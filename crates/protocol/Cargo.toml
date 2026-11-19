@@ -3,3 +3,10 @@ name = "crosscut-protocol"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
+description = "Wire contract: preamble, string IDs, lifecycle messages, typed errors and dispatch"
+
+[dependencies]
+crosscut-contracts = { path = "../contracts" }
+schemars = "1.2.3"
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"

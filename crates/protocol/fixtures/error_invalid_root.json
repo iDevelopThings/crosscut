@@ -1,0 +1,10 @@
+{
+  "code": "invalid_root",
+  "data": {
+    "reason": "no_checkout",
+    "worktrees": [
+      "F:\\work\\toy-main"
+    ]
+  },
+  "message": "The path is a bare repository with no checkout."
+}

@@ -1,0 +1,8 @@
+{
+  "code": "wrong_scope",
+  "data": {
+    "actual": "ws_00000000000000000000000000004444",
+    "expected": "ws_00000000000000000000000000002222"
+  },
+  "message": "The handle belongs to a different workspace."
+}

@@ -1,0 +1,8 @@
+{
+  "code": "unavailable",
+  "data": {
+    "operation": "references",
+    "reason": "toy backend not installed"
+  },
+  "message": "The operation is unavailable: toy backend not installed"
+}

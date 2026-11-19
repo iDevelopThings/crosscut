@@ -1,0 +1,14 @@
+{
+  "code": "revision_expired",
+  "data": {
+    "current": {
+      "sequence": "18446744073709551615",
+      "workspace_id": "ws_00000000000000000000000000002222"
+    },
+    "requested": {
+      "sequence": "7",
+      "workspace_id": "ws_00000000000000000000000000002222"
+    }
+  },
+  "message": "The revision is no longer current."
+}

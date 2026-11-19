@@ -1,0 +1,14 @@
+{
+  "attachment_id": "att_00000000000000000000000000003333",
+  "checkout_kind": "linked_worktree",
+  "nested": [
+    {
+      "kind": "submodule",
+      "relative_root": "vendor/lib"
+    }
+  ],
+  "repository_id": "repo_00000000000000000000000000001111",
+  "repository_kind": "git",
+  "root": "F:\\work\\toy-feature",
+  "workspace_id": "ws_00000000000000000000000000002222"
+}

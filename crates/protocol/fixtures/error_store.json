@@ -1,0 +1,4 @@
+{
+  "code": "store",
+  "message": "The store failed: database is locked"
+}

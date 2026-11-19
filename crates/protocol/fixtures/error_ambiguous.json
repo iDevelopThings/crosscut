@@ -1,0 +1,19 @@
+{
+  "code": "ambiguous",
+  "data": {
+    "alternatives": [
+      {
+        "anchor": "app/toy.proj",
+        "display_name": "App",
+        "key": "app",
+        "kind_label": "toy project"
+      },
+      {
+        "display_name": "Lib",
+        "key": "lib",
+        "kind_label": "toy project"
+      }
+    ]
+  },
+  "message": "Several project contexts apply; choose one."
+}

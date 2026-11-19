@@ -1,0 +1,65 @@
+{
+  "attachments": 2,
+  "checkout_kind": "linked_worktree",
+  "languages": [
+    {
+      "capabilities": [
+        {
+          "available": true,
+          "operation": "search_symbols"
+        },
+        {
+          "available": true,
+          "operation": "file_outline"
+        },
+        {
+          "available": false,
+          "operation": "graph_neighbors",
+          "reason": "toy backend not installed"
+        },
+        {
+          "available": false,
+          "operation": "trace_paths",
+          "reason": "toy backend not installed"
+        },
+        {
+          "available": false,
+          "operation": "index_coverage",
+          "reason": "toy backend not installed"
+        },
+        {
+          "available": false,
+          "operation": "definition",
+          "reason": "toy backend not installed"
+        },
+        {
+          "available": false,
+          "operation": "references",
+          "reason": "toy backend not installed"
+        },
+        {
+          "available": false,
+          "operation": "diagnostics",
+          "reason": "toy backend not installed"
+        },
+        {
+          "available": false,
+          "operation": "prepare_rename",
+          "reason": "toy backend not installed"
+        }
+      ],
+      "display_name": "Toy",
+      "id": "toy"
+    }
+  ],
+  "nested": [
+    {
+      "kind": "submodule",
+      "relative_root": "vendor/lib"
+    }
+  ],
+  "repository_id": "repo_00000000000000000000000000001111",
+  "repository_kind": "git",
+  "root": "F:\\work\\toy-feature",
+  "workspace_id": "ws_00000000000000000000000000002222"
+}
