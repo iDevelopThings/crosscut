@@ -1,3 +1,5 @@
 //! Workspace registration, revisions, scheduling, query routing and edit application.
 //!
 //! Use provider interfaces from contracts. The daemon composition root supplies concrete implementations.
+
+pub mod registry;

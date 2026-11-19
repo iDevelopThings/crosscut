@@ -88,6 +88,9 @@ dependencies = [
 [[package]]
 name = "crosscut-service"
 version = "0.1.0"
+dependencies = [
+ "crosscut-contracts",
+]
 
 [[package]]
 name = "crosscut-sqlite"
