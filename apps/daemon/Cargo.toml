@@ -4,3 +4,12 @@ version.workspace = true
 edition.workspace = true
 publish.workspace = true
 description = "Per-user Windows daemon and composition root for Crosscut"
+
+[dev-dependencies]
+crosscut-contracts = { path = "../../crates/contracts" }
+crosscut-host = { path = "../../crates/host" }
+crosscut-protocol = { path = "../../crates/protocol" }
+crosscut-service = { path = "../../crates/service" }
+crosscut-sqlite = { path = "../../crates/sqlite" }
+dunce = "1.0.5"
+serde_json = "1.0.154"

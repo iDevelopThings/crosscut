@@ -103,6 +103,15 @@ dependencies = [
 [[package]]
 name = "crosscutd"
 version = "0.1.0"
+dependencies = [
+ "crosscut-contracts",
+ "crosscut-host",
+ "crosscut-protocol",
+ "crosscut-service",
+ "crosscut-sqlite",
+ "dunce",
+ "serde_json",
+]
 
 [[package]]
 name = "dunce"
