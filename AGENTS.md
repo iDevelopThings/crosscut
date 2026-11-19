@@ -8,6 +8,14 @@ Read the **Handoff and first assignment** in [plan.md](plan.md) and [ADR 0001](d
 
 For structural exploration use the installed `codebase-memory` skill when available, bound to this checkout. If its index is stale, incomplete or unavailable, inspect the affected source directly. Compiler-backed references can verify semantic questions. Crosscut itself is under construction.
 
+## Own the whole acceptance case
+
+Before coding, identify each promised behavior and the observable result that would prove it. Use the user's request and the accepted milestone as the source. Record these briefly in the task or session handoff. Reuse existing fixtures. Keep deliberately later milestones in their agreed scope.
+
+The lead owns the original acceptance criteria through integration. When delegating, give each worker the target checkout, its behavior and shared owner, and the evidence to return. Assign cross-component verification to a named owner, defaulting to the lead. A worker who finds a gap outside its edit area reports the affected caller and consequence to the lead. The lead coordinates the shared fix and reruns the public case on the combined checkout. A solo agent carries both responsibilities.
+
+Fix in-scope gaps discovered during implementation or review. An unresolved requirement stays open even if the code compiles, a subagent finishes, or a follow-up ticket exists. At a handoff record the missing behavior, user-visible consequence, next owner and the test that would close it. Surface a genuine change to the user's promised outcome for a scope decision. Routine shared refactors are already authorized. Record unrelated debt separately only when it is concrete and actionable.
+
 ## Change the shared owner
 
 - A ticket includes the shared refactor and migration of all affected callers needed to implement its behavior correctly. Trace sibling call paths and fix the owner. A harness exception, duplicated resolver or copied data model requires a documented reason that survives the next milestone.
@@ -29,4 +37,8 @@ Reproduce a reported bug through the public operation before fixing it. For rout
 
 Run `.\scripts\check.ps1` from the checkout root plus the relevant milestone checks. Record exact commands, observed outcomes and any checks unavailable in the current environment. Back performance claims with the same recorded workload before and after, including the cost to other repositories. When a milestone advances, update the handoff in `plan.md` with the evidence and next open assignment.
 
-Review the shared owner, sibling callers and acceptance evidence. A passing crate-local test cannot establish routing correctness, edit recovery or performance through a real harness.
+For each acceptance criterion, report the observed result and its reproducer, or mark it **open** with the reason. Verify the intended tests actually executed. A stub, ignored fixture, mocked provider or empty-success fallback cannot substantiate a claim about a real provider. For example, the C# oracle proves overload selection. Proving Crosscut routing also requires concurrent calls through the shared MCP connection.
+
+Review changes to tests, lint suppressions, Cargo dependency allowances and performance thresholds alongside production changes. Preserve the original defect as a discriminating case. If a guard legitimately changes, explain the new contract and demonstrate that its replacement still rejects a known bad case. For a new isolation or edit-safety guard, show a red-before-fix run or a safe negative control in a disposable checkout.
+
+For a delegated change to a shared contract, have a separate reviewer inspect the integrated diff against the original criteria when independent review is available. Give the reviewer the checkout and reproducer. They check sibling paths and challenge the weakest evidence. For a solo run, perform that review as a second pass and label it self-review. A missed criterion reopens the work.

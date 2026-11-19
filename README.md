@@ -15,6 +15,6 @@ From the checkout root in PowerShell 7 on Windows, run:
 .\scripts\check.ps1
 ```
 
-Install stable Rust for Windows MSVC with the C++ build tools, rustfmt and Clippy. The check formats in check mode, lints all workspace targets and runs the tests. The Cargo workspace uses edition 2024. The C# oracle has its own .NET prerequisite and instructions in the fixture guide.
+Install stable Rust for Windows MSVC with the C++ build tools, rustfmt and Clippy. The check formats in check mode, lints all workspace targets and runs the tests. It also verifies that the architecture and workspace-revision tests each ran and passed once. The Cargo workspace uses edition 2024. The C# oracle has its own .NET prerequisite and instructions in the fixture guide.
 
 The two binaries are entry-point scaffolds. Running them prints the implementation status and exits unsuccessfully. No harness registration or background service is needed to contribute to the scaffold.

@@ -14,7 +14,7 @@ Read [AGENTS.md](AGENTS.md) and [ADR 0001](docs/decisions/0001-service-boundarie
 
 Run the [C# overload oracle](tests/fixtures/overload/README.md) before implementing semantic navigation. For the integration baseline use disposable worktrees of GameEngine (C#), Tracker (Go) and the coordinator (TypeScript). On the original machine their roots were `F:\GameDev\GameEngine`, `F:\Go\tracker` and `F:\Node\agent-coordinator-electrobun`. Accept caller-supplied local roots. Record commands, Git revisions, tool versions, checkout dirtiness, cache state, sample counts and per-repository latency/resources. Keep the workload reusable by both graph providers. The synthetic fixtures run independently of these private repositories.
 
-**Milestone handoff.** Update this section with the completed fixture or benchmark, its reproducible command and the next unverified public behavior when a milestone advances. Implement the first transport-to-provider slice in milestone 2. Each integration becomes a release claim after its acceptance case runs.
+**Milestone handoff.** The lead reconciles each milestone claim with evidence on the combined checkout, following [the acceptance rules](AGENTS.md#own-the-whole-acceptance-case). Update this section with verified behaviors, their reproducible commands and any open criterion with its next owner. Advance the milestone once its required criteria have passed. Implement the first transport-to-provider slice in milestone 2.
 
 ## 1. Background and original Claude proposal
 
