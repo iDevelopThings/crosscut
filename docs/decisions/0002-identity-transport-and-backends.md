@@ -119,7 +119,7 @@ Versions are those current on 2026-11-19. Take whatever is current when a crate 
 | Parsing | `tree-sitter` 0.27 with `tree-sitter-c-sharp` 0.24, `tree-sitter-go` 0.25, `tree-sitter-typescript` 0.23 | The TypeScript grammar has had no commits since January 2025. Expect error nodes on newer syntax and report them as coverage gaps. One parser per worker, shared compiled queries. |
 | Language-server types | `gen-lsp-types` 0.11 with hand-written framing | Keep a raw JSON path for Roslyn's custom messages. |
 | Watching and walking | `notify` 8, `ignore` 0.4 | One recursive watch per root. A rescan event means re-walk and re-hash that root. |
-| Git | `gix` 0.90, with the `git` executable as fallback | Discovery, common directory, index and status. |
+| Git | The `git` executable for checkout discovery. `gix` 0.90 for index and status reads when the index walk needs them. | Discovery through Git itself matches the user's configuration exactly. |
 | Processes | `win32job` 2.1 plus `windows` | Live private commit is the sum over the job's process list. |
 | Hashing | `blake3` 1.8 | |
 | Wire types | `serde_json`, `schemars` 1.x | Generate the TypeScript client's types from the JSON Schema. |

@@ -6,28 +6,35 @@ Support Claude Code CLI/Desktop and Codex CLI/Desktop. The initial language plug
 
 ## Handoff and first assignment
 
-**Current state.** The Cargo workspace, ownership checks, domain identity types and C# compiler oracle are scaffolded. The [scripted model harness](tests/fake-model/README.md) exercises real Claude Code and Codex CLI tool calls against an isolated stdio MCP fixture. Service operations, persistence, Crosscut transports and language backends are planned. [ADR 0002](docs/decisions/0002-identity-transport-and-backends.md) settles checkout identity, transport, libraries and the semantic sharing strategy. Verified on 2026-11-19: `.\scripts\check.ps1 -Harness` and `.\scripts\check-overload-fixture.ps1` pass on the development machine.
+**Current state.** Milestone 1 part A is verified on branch `milestone-1`. Part B, the baseline, is the next assignment. The daemon, pipe, bridge, MCP, index and language backends are still planned. The CLI and daemon entry points exit with a scaffold message until milestone 2.
 
-Read [AGENTS.md](AGENTS.md), [ADR 0001](docs/decisions/0001-service-boundaries.md) and ADR 0002. Run `.\scripts\check.ps1` from the checkout root. The CLI and daemon entry points exit with a scaffold message until their first real operations land.
+Read [AGENTS.md](AGENTS.md), [ADR 0001](docs/decisions/0001-service-boundaries.md) and [ADR 0002](docs/decisions/0002-identity-transport-and-backends.md). Run `.\scripts\check.ps1` from the checkout root.
 
-**Next assignment — milestone 1, part A: contracts and the registry.** The purpose is that every later piece has a shape to build against, including pieces with no consumer yet. Done means all of the following are observed.
+**Verified — milestone 1, part A (2026-11-19).** Reproduce with `.\scripts\check.ps1 -Harness`. To cover both filesystems set `CROSSCUT_TEST_ROOTS` to a semicolon-separated list of scratch directories first, for example a directory under `target\` on the ReFS Dev Drive plus the NTFS temp directory. Observed: exit 0, 83 tests passed with none ignored, every required test passed exactly once, and both CLI harness cases passed.
 
-1. **Contracts.** `crates/contracts` defines the modules listed in ADR 0002 section 4. Each language plugin compiles a stub that implements the plugin interface and reports its semantic capabilities as unavailable with a reason. A contract test drives two in-memory fake semantic backends through the same service-facing interface: one process per view, and one worker hosting several views. Both must fit without a special case. A fourth, toy language plugin defined only in the tests passes through the registry and service with no change outside the test. A text check fails if a core crate names one of the shipped languages or backends.
-2. **Protocol.** `crates/protocol` specifies open, status and release requests, responses and typed errors, with serialized fixtures checked in. IDs and revision sequences are strings on the wire.
-3. **Registry.** `crates/service` implements workspace lifecycle against injected host and store interfaces. `crates/host` implements Git discovery and root identity. The fixture creates disposable Git repositories and asserts:
-   - two unrelated repositories with the same leaf names get different repository and workspace IDs;
-   - an external linked worktree joins its repository and gets its own workspace;
-   - reopening a checkout, or a subdirectory of it, returns the same workspace with a new attachment;
-   - releasing an attachment twice succeeds and leaves another agent's attachment intact;
-   - removal and recreation at the same path yields a new workspace, and the old ID returns a typed failure;
-   - `git worktree move` followed by reopening keeps the workspace ID;
-   - a submodule, a nested repository, a plain directory and a bare repository each resolve as ADR 0002 section 1 states.
+| Criterion | Evidence |
+|---|---|
+| Contracts cover the whole design | `crates/contracts` has the modules in ADR 0002 section 4. `one_worker_per_view_and_one_shared_worker_fit_the_same_contract` drives both backend shapes through one router. The fakes are test doubles and prove the interface shape, not a real backend. |
+| Language neutrality | `an_unknown_language_is_usable_through_the_plugin_interface_alone` and `an_unknown_toy_language_appears_in_status_with_its_capabilities` use a language defined only in the tests. `core_crates_do_not_name_a_language` rejected a line naming a backend in the service crate. The three shipped plugins are stubs that report every operation unavailable. |
+| Protocol | `crates/protocol` with 22 checked-in fixtures. `every_error_code_has_a_fixture` and `id::tests::revision_sequence_round_trips_u64_max_as_a_string`. |
+| Registry on real Git | The 12 `real_*` tests in `apps/daemon/tests/workspace_registry.rs` compose the real Git probe, SQLite store and registry with no test double. They passed on NTFS and ReFS: same leaf names in two repositories, external linked worktree, reopen and subdirectory, double release and disconnect, removal and recreation at the same path, `git worktree move`, submodule, nested repository, plain directory and bare repository. One test goes through wire dispatch. |
+| Store | `real_restart_on_the_same_database_keeps_ids_and_nested_and_forgets_attachments` drops the registry and store and reopens the database file. |
+| Checks are mandatory | The acceptance tests are in the required list in `scripts/check.ps1`. Marking one `#[ignore]` made the check fail naming it. |
 
-   Run the fixture on an NTFS root and a ReFS root. Accept a list of scratch roots from the environment.
-4. **Store.** `crates/sqlite` holds the registry schema. Repository and workspace IDs survive closing and reopening the database, which stands in for a daemon restart.
-5. **Checks.** Add the new tests to the required list in `scripts/check.ps1`.
+Decisions made during part A:
 
-**Part B: baseline.** Crosscut replaces Codebase Memory MCP and the language-server bridge, so measure what they cost and stop there. On disposable worktrees of GameEngine (C#), Tracker (Go) and the coordinator (TypeScript):
+- The Git probe uses the `git` executable, not a library, so discovery matches the user's Git exactly.
+- A workspace record retired because its old path was reused is revived when the same directory identity is opened again.
+- Releasing an attachment for a workspace ID that was never issued is `unknown_workspace`. Releasing a stale attachment of a known workspace reports that nothing was released.
+
+**Open after part A.**
+
+- A nested independent repository is not listed under a workspace's nested checkouts. Only submodules are, from `.gitmodules`. Status therefore under-reports until the index walk finds them. Owner: the milestone 2 index walk in `crates/host`. Closing test: status of a workspace containing a nested repository lists it.
+- Opening a subdirectory of a plain directory before its parent creates two workspaces. Opening the parent first reuses it. Accepted for now.
+- The fallback for a filesystem without file IDs is untested. No such volume is in use.
+- Not yet exercised because their transports do not exist: the named pipe, concurrent calls on a shared MCP connection, and the direct client. These gate milestone 2.
+
+**Next assignment — milestone 1, part B: baseline.** Crosscut replaces Codebase Memory MCP and the language-server bridge, so measure what they cost and stop there. On disposable worktrees of GameEngine (C#), Tracker (Go) and the coordinator (TypeScript):
 
 - For CBM, record index time, index size and daemon memory for one checkout, an identical sibling, a one-file change and a second repository, plus warm latency for a small fixed query script.
 - For semantics, start one dedicated language server per worktree (`roslyn-language-server`, `gopls`, the workspace's TypeScript server) and record cold start, private commit across the process tree and warm definition and references latency. This is the number the sharing gates in ADR 0002 must beat. Install `gopls` and `roslyn-language-server` first.
