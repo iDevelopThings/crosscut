@@ -3,19 +3,35 @@
 use std::path::Path;
 use std::sync::Arc;
 
+use crate::graph::{ExtractionProfile, FactKey};
+use crate::resource::{Interruption, RequestContext};
 use crate::scope::WorkspaceRevision;
 use crate::source::{ContentId, WorkspacePath};
+use crate::store::{BaseMapKey, StoreError};
 
+/// One file of a view.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct FileEntry {
     pub path: WorkspacePath,
     pub content: ContentId,
     pub size: u64,
+    /// The extraction whose facts describe this file in this view. `None` for a file no
+    /// plugin has structural rules for, or one that was skipped; coverage reports the reason.
+    pub extraction: Option<ExtractionProfile>,
+}
+
+impl FileEntry {
+    pub fn fact_key(&self) -> Option<FactKey> {
+        self.extraction.clone().map(|profile| FactKey {
+            content: self.content,
+            profile,
+        })
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum FileChange {
-    /// Added, or replaced with different bytes.
+    /// Added, or replaced with different bytes or a different extraction.
     Upsert(FileEntry),
     Remove(WorkspacePath),
 }
@@ -34,20 +50,61 @@ pub enum SnapshotError {
     /// The bytes on disk no longer hash to the revision's `ContentId`.
     Superseded(WorkspacePath),
     Io(String),
+    Store(StoreError),
+    Interrupted(Interruption),
 }
 
-/// One immutable revision of a workspace. Holding it keeps the revision alive.
+impl From<StoreError> for SnapshotError {
+    fn from(error: StoreError) -> Self {
+        match error {
+            StoreError::Interrupted(why) => Self::Interrupted(why),
+            other => Self::Store(other),
+        }
+    }
+}
+
+/// One immutable revision of a workspace. Holding it keeps the revision from being collected.
+///
+/// The file map lives in the view store, so every lookup can fail or be interrupted, and a
+/// listing comes in pages. A view of a large repository is never materialised in memory.
 pub trait Snapshot: Send + Sync {
     fn revision(&self) -> WorkspaceRevision;
 
     /// The checkout root on disk, for backends that load projects themselves.
     fn root(&self) -> &Path;
 
-    fn entry(&self, path: &WorkspacePath) -> Option<FileEntry>;
+    fn entry(
+        &self,
+        cx: &RequestContext,
+        path: &WorkspacePath,
+    ) -> Result<Option<FileEntry>, SnapshotError>;
 
-    fn entries(&self) -> Box<dyn Iterator<Item = FileEntry> + '_>;
+    /// One page of files in path order, starting after `after`, optionally only those beneath
+    /// the directory `under`.
+    fn entries(
+        &self,
+        cx: &RequestContext,
+        under: Option<&WorkspacePath>,
+        after: Option<&WorkspacePath>,
+        limit: u32,
+    ) -> Result<Vec<FileEntry>, SnapshotError>;
+
+    /// The shared base this view is stored against, if any. Two snapshots with the same base
+    /// hold the same files except for their [`Snapshot::differences`], so a backend that
+    /// has loaded one can serve the other by applying those alone.
+    fn base(&self) -> Option<BaseMapKey>;
+
+    /// One page, in path order, of the files in which this view differs from its base: at
+    /// most [`BATCH_LIMIT`](crate::store::BATCH_LIMIT) in all. With no base it is the whole
+    /// view, which is then that small.
+    fn differences(
+        &self,
+        cx: &RequestContext,
+        after: Option<&WorkspacePath>,
+        limit: u32,
+    ) -> Result<Vec<FileChange>, SnapshotError>;
 
     /// Reads the bytes of this revision. A file that changed since returns `Superseded`,
     /// so a provider never answers for one revision from another revision's bytes.
-    fn read(&self, path: &WorkspacePath) -> Result<Arc<[u8]>, SnapshotError>;
+    fn read(&self, cx: &RequestContext, path: &WorkspacePath) -> Result<Arc<[u8]>, SnapshotError>;
 }

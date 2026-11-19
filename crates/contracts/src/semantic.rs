@@ -11,6 +11,7 @@ use crate::BoxFuture;
 use crate::edit::FileOperation;
 use crate::error::DomainError;
 use crate::evidence::{Answer, Page, PageRequest, ProviderInfo};
+use crate::plugin::LanguageId;
 use crate::project::{InputFingerprint, ProjectCandidate};
 use crate::resource::{ProcessHost, RequestContext};
 use crate::revision::{RevisionDelta, Snapshot};
@@ -28,9 +29,18 @@ pub struct ViewSpec {
     pub inputs: InputFingerprint,
 }
 
-/// Views with equal keys may live in one worker.
+/// Views of one backend with equal keys may live in one worker. The key means nothing
+/// outside the backend that returned it.
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub struct SharingKey(pub String);
+
+/// What the service keys its workers by. The language is part of it, so two plugins that
+/// return the same sharing key never share a worker.
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+pub struct WorkerKey {
+    pub language: LanguageId,
+    pub sharing: SharingKey,
+}
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Placement {
@@ -90,12 +100,13 @@ pub enum DiagnosticScope {
     Project,
 }
 
-/// Diagnostics plus what was actually analyzed. An empty list over open files only does not
-/// show that a project is clean.
+/// One page of diagnostics plus what was actually analyzed. An empty list over open files
+/// only does not show that a project is clean. A project can report tens of thousands, so
+/// they always come in pages.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct DiagnosticReport {
     pub analyzed: DiagnosticScope,
-    pub diagnostics: Vec<Diagnostic>,
+    pub diagnostics: Page<Diagnostic>,
 }
 
 /// The edits a rename would make. The edit service turns this into a bound plan.
@@ -163,6 +174,7 @@ pub trait SemanticWorker: Send + Sync {
         cx: &'a RequestContext,
         view: ViewId,
         scope: DiagnosticScope,
+        page: PageRequest,
     ) -> BoxFuture<'a, SemanticResult<DiagnosticReport>>;
 
     fn prepare_rename<'a>(

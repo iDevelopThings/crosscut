@@ -19,14 +19,15 @@ use crosscut_contracts::graph::StructuralRules;
 use crosscut_contracts::plugin::{LanguageId, LanguagePlugin};
 use crosscut_contracts::project::{InputFingerprint, ProjectCandidate, ProjectDiscovery};
 use crosscut_contracts::resource::{ManagedProcess, ProcessHost, ProcessSpec, RequestContext};
-use crosscut_contracts::revision::{FileEntry, RevisionDelta, Snapshot, SnapshotError};
+use crosscut_contracts::revision::{FileChange, FileEntry, RevisionDelta, Snapshot, SnapshotError};
 use crosscut_contracts::scope::{ProjectContextId, RepositoryId, WorkspaceId, WorkspaceRevision};
 use crosscut_contracts::semantic::{
     DiagnosticReport, DiagnosticScope, Placement, Readiness, RenamePreview, ResolvedFile,
     ResolvedLocation, SemanticBackend, SemanticResult, SemanticWorker, SharingKey, ViewId,
-    ViewSpec,
+    ViewSpec, WorkerKey,
 };
 use crosscut_contracts::source::{ByteRange, SourcePosition, WorkspacePath};
+use crosscut_contracts::store::BaseMapKey;
 
 fn block_on<T>(future: impl Future<Output = T>) -> T {
     let mut future = pin!(future);
@@ -51,13 +52,34 @@ impl Snapshot for FixedSnapshot {
     fn root(&self) -> &Path {
         &self.root
     }
-    fn entry(&self, _: &WorkspacePath) -> Option<FileEntry> {
+    fn entry(
+        &self,
+        _: &RequestContext,
+        _: &WorkspacePath,
+    ) -> Result<Option<FileEntry>, SnapshotError> {
+        Ok(None)
+    }
+    fn entries(
+        &self,
+        _: &RequestContext,
+        _: Option<&WorkspacePath>,
+        _: Option<&WorkspacePath>,
+        _: u32,
+    ) -> Result<Vec<FileEntry>, SnapshotError> {
+        Ok(Vec::new())
+    }
+    fn base(&self) -> Option<BaseMapKey> {
         None
     }
-    fn entries(&self) -> Box<dyn Iterator<Item = FileEntry> + '_> {
-        Box::new(std::iter::empty())
+    fn differences(
+        &self,
+        _: &RequestContext,
+        _: Option<&WorkspacePath>,
+        _: u32,
+    ) -> Result<Vec<FileChange>, SnapshotError> {
+        Ok(Vec::new())
     }
-    fn read(&self, path: &WorkspacePath) -> Result<Arc<[u8]>, SnapshotError> {
+    fn read(&self, _: &RequestContext, path: &WorkspacePath) -> Result<Arc<[u8]>, SnapshotError> {
         Err(SnapshotError::NotInRevision(path.clone()))
     }
 }
@@ -65,8 +87,12 @@ impl Snapshot for FixedSnapshot {
 struct NoProcesses;
 
 impl ProcessHost for NoProcesses {
-    fn spawn(&self, _: ProcessSpec) -> Result<Arc<dyn ManagedProcess>, DomainError> {
-        Err(DomainError::Internal("the fakes start no process".into()))
+    fn spawn<'a>(
+        &'a self,
+        _: &'a RequestContext,
+        _: ProcessSpec,
+    ) -> BoxFuture<'a, Result<Arc<dyn ManagedProcess>, DomainError>> {
+        Box::pin(async { Err(DomainError::Internal("the fakes start no process".into())) })
     }
 }
 
@@ -261,13 +287,17 @@ impl SemanticWorker for FakeWorker {
         _: &'a RequestContext,
         view: ViewId,
         scope: DiagnosticScope,
+        _: PageRequest,
     ) -> BoxFuture<'a, SemanticResult<DiagnosticReport>> {
         Box::pin(async move {
             self.answer(
                 view,
                 DiagnosticReport {
                     analyzed: scope,
-                    diagnostics: Vec::new(),
+                    diagnostics: Page {
+                        items: Vec::new(),
+                        next: None,
+                    },
                 },
             )
         })
@@ -294,25 +324,30 @@ impl SemanticWorker for FakeWorker {
     }
 }
 
-/// A shape-agnostic router: the minimum a service needs to place and query views.
+/// A shape-agnostic router: the minimum a service needs to place and query views. Workers are
+/// keyed by language and sharing key, so equal sharing keys from two backends stay apart.
 #[derive(Default)]
 struct Router {
-    workers: HashMap<SharingKey, Arc<dyn SemanticWorker>>,
+    workers: HashMap<WorkerKey, Arc<dyn SemanticWorker>>,
 }
 
 impl Router {
     fn open(
         &mut self,
+        language: &str,
         backend: &dyn SemanticBackend,
         spec: ViewSpec,
     ) -> (Arc<dyn SemanticWorker>, ViewId) {
         let cx = RequestContext::interactive();
-        let key = backend.place(&spec).sharing_key;
+        let key = WorkerKey {
+            language: LanguageId(language.into()),
+            sharing: backend.place(&spec).sharing_key,
+        };
         let worker = match self.workers.get(&key) {
             Some(worker) => worker.clone(),
             None => {
                 let worker =
-                    block_on(backend.start_worker(&cx, key.clone(), Arc::new(NoProcesses)))
+                    block_on(backend.start_worker(&cx, key.sharing.clone(), Arc::new(NoProcesses)))
                         .unwrap();
                 self.workers.insert(key, worker.clone());
                 worker
@@ -357,8 +392,8 @@ fn define(worker: &dyn SemanticWorker, view: ViewId) -> Answer<Vec<ResolvedLocat
 fn drive(shape: Shape) -> (u64, usize) {
     let backend = FakeBackend::new(shape);
     let mut router = Router::default();
-    let (worker_a, view_a) = router.open(&backend, view(1, "/checkouts/a"));
-    let (worker_b, view_b) = router.open(&backend, view(2, "/checkouts/b"));
+    let (worker_a, view_a) = router.open("toy", &backend, view(1, "/checkouts/a"));
+    let (worker_b, view_b) = router.open("toy", &backend, view(2, "/checkouts/b"));
 
     let a = define(worker_a.as_ref(), view_a);
     let b = define(worker_b.as_ref(), view_b);
@@ -462,6 +497,31 @@ fn an_unknown_language_is_usable_through_the_plugin_interface_alone() {
     ));
 
     let mut router = Router::default();
-    let (worker, view_id) = router.open(plugin.semantic().unwrap(), view(1, "/checkouts/a"));
+    let (worker, view_id) = router.open(
+        &plugin.id().0,
+        plugin.semantic().unwrap(),
+        view(1, "/checkouts/a"),
+    );
     assert_eq!(define(worker.as_ref(), view_id).value.len(), 1);
+}
+
+#[test]
+fn two_languages_returning_the_same_sharing_key_get_separate_workers() {
+    let (one, two) = (
+        FakeBackend::new(Shape::SharedWorker),
+        FakeBackend::new(Shape::SharedWorker),
+    );
+    let spec = view(1, "/checkouts/a");
+    assert_eq!(one.place(&spec), two.place(&spec), "the keys collide");
+
+    let mut router = Router::default();
+    let (worker_one, _) = router.open("toy", &one, spec.clone());
+    let (worker_two, _) = router.open("toy2", &two, spec.clone());
+    let (again, _) = router.open("toy", &one, spec);
+
+    assert!(!Arc::ptr_eq(&worker_one, &worker_two));
+    assert!(Arc::ptr_eq(&worker_one, &again));
+    assert_eq!(router.workers.len(), 2);
+    assert_eq!(one.workers_started.load(Ordering::SeqCst), 1);
+    assert_eq!(two.workers_started.load(Ordering::SeqCst), 1);
 }

@@ -1,5 +1,7 @@
 //! Semantic project contexts and the inputs that determine a semantic answer.
 
+use crate::error::DomainError;
+use crate::resource::RequestContext;
 use crate::revision::Snapshot;
 use crate::source::WorkspacePath;
 
@@ -38,13 +40,32 @@ pub struct SemanticInputs {
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub struct InputFingerprint(pub [u8; 32]);
 
+/// Discovery reads the view through the snapshot, which pages and can fail, so every method
+/// takes the request and returns a result.
 pub trait ProjectDiscovery: Send + Sync {
-    /// Every project context in the workspace.
-    fn discover(&self, snapshot: &dyn Snapshot) -> Vec<ProjectCandidate>;
+    /// One page of the project contexts in the workspace, ordered by `key`, starting after
+    /// the key `after`.
+    fn discover(
+        &self,
+        cx: &RequestContext,
+        snapshot: &dyn Snapshot,
+        after: Option<&str>,
+        limit: u32,
+    ) -> Result<Vec<ProjectCandidate>, DomainError>;
 
     /// Contexts that can interpret `file`, most preferred first. More than one means the
     /// choice can change the answer and the caller may pick explicitly.
-    fn contexts_for(&self, snapshot: &dyn Snapshot, file: &WorkspacePath) -> Vec<ProjectCandidate>;
+    fn contexts_for(
+        &self,
+        cx: &RequestContext,
+        snapshot: &dyn Snapshot,
+        file: &WorkspacePath,
+    ) -> Result<Vec<ProjectCandidate>, DomainError>;
 
-    fn inputs(&self, snapshot: &dyn Snapshot, project: &ProjectCandidate) -> SemanticInputs;
+    fn inputs(
+        &self,
+        cx: &RequestContext,
+        snapshot: &dyn Snapshot,
+        project: &ProjectCandidate,
+    ) -> Result<SemanticInputs, DomainError>;
 }

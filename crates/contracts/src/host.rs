@@ -3,6 +3,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use crate::resource::{Interruption, RequestContext};
 use crate::scope::{CheckoutKind, NestedCheckout, RepositoryKind, RootIdentity};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -16,6 +17,10 @@ pub enum ProbeError {
     },
     Io(String),
     Git(String),
+    /// The probe stopped early and says nothing about the path. Cancelled when the request
+    /// was; out of time when its deadline, or the probe's own limit for one Git process,
+    /// passed. Any process the probe started has been stopped.
+    Interrupted(Interruption),
 }
 
 /// How a path resolves to a checkout.
@@ -39,9 +44,11 @@ pub struct ProbedCheckout {
 
 pub trait CheckoutProbe: Send + Sync {
     /// Resolves any absolute path inside a directory tree. The nearest enclosing repository wins.
-    fn probe(&self, path: &Path) -> Result<ProbedCheckout, ProbeError>;
+    /// Stops any process it started when the request is cancelled or its deadline passes.
+    fn probe(&self, cx: &RequestContext, path: &Path) -> Result<ProbedCheckout, ProbeError>;
 
-    /// Current identity of a directory. `None` when it no longer exists.
+    /// Current identity of a directory. `None` when it no longer exists. A single filesystem
+    /// query, cheap enough to run on every scoped call.
     fn identity(&self, directory: &Path) -> Result<Option<RootIdentity>, ProbeError>;
 }
 
@@ -54,9 +61,11 @@ pub struct WalkedFile {
 }
 
 pub trait TreeWalker: Send + Sync {
-    /// Visits every file under `root` that is not ignored or matched by `exclusions`.
+    /// Visits every file under `root` that is not ignored or matched by `exclusions`, and
+    /// stops with [`ProbeError::Interrupted`] when the request is.
     fn walk(
         &self,
+        cx: &RequestContext,
         root: &Path,
         exclusions: &[String],
         visit: &mut dyn FnMut(WalkedFile),

@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use crate::capability::CapabilitySet;
 use crate::error::DomainError;
 use crate::plugin::LanguageId;
+use crate::resource::RequestContext;
 use crate::scope::{
     AttachmentId, CheckoutKind, ConnectionId, NestedCheckout, RepositoryId, RepositoryKind,
     WorkspaceId,
@@ -42,24 +43,71 @@ pub struct WorkspaceStatus {
     pub languages: Vec<LanguageStatus>,
 }
 
+/// What one maintenance pass did.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct MaintenanceReport {
+    /// Live workspaces retired because their checkout is gone, or was replaced, and they
+    /// were not opened for the retention period.
+    pub retired: u32,
+    /// Retired workspaces deleted because the retention period passed again. The store
+    /// deleted their revisions and stat records in the same transaction. Whoever holds
+    /// in-memory state for them, such as a compiler worker, drops it on this report.
+    pub pruned: Vec<WorkspaceId>,
+    /// Whether the pass stopped at its work limit with more left to do.
+    pub more: bool,
+}
+
 pub trait WorkspaceLifecycle: Send + Sync {
+    /// Announces a transport connection before its first request. Attachments can only be
+    /// acquired by a connection that is currently connected.
+    fn connect(&self, connection: ConnectionId);
+
     /// Registers the checkout containing `path` and acquires an attachment owned by `connection`.
     /// Opening the same checkout again returns the same workspace with a new attachment.
-    fn open(&self, connection: ConnectionId, path: &Path) -> Result<OpenedWorkspace, DomainError>;
+    ///
+    /// Waits for no other repository's registration. A connection that is not connected is
+    /// refused as [`DomainError::Cancelled`] before any work. If the connection disconnects
+    /// before the attachment is recorded, the open fails the same way and leaves no
+    /// attachment, even if the same ID has connected again meanwhile.
+    fn open(
+        &self,
+        cx: &RequestContext,
+        connection: ConnectionId,
+        path: &Path,
+    ) -> Result<OpenedWorkspace, DomainError>;
 
-    fn status(&self, workspace: WorkspaceId) -> Result<WorkspaceStatus, DomainError>;
+    fn status(
+        &self,
+        cx: &RequestContext,
+        workspace: WorkspaceId,
+    ) -> Result<WorkspaceStatus, DomainError>;
 
     /// Releases one attachment. Returns whether it was live. Releasing twice is not an error.
+    /// Never touches the checkout or the store, so it cannot block. An ID that was never
+    /// issued also reports `false`.
     fn release(
         &self,
         workspace: WorkspaceId,
         attachment: AttachmentId,
     ) -> Result<bool, DomainError>;
 
-    /// Releases every attachment the connection owns. Returns how many.
+    /// Releases every attachment the connection owns and refuses it any more. Returns how
+    /// many were released. An `open` still running for the connection acquires nothing.
     fn disconnect(&self, connection: ConnectionId) -> u32;
 
     /// Validates a workspace ID at the point of use: registered, and its root is still the
-    /// same directory incarnation. Every scoped operation calls this before doing work.
-    fn resolve(&self, workspace: WorkspaceId) -> Result<WorkspaceDescription, DomainError>;
+    /// same directory incarnation. Every scoped operation calls this before doing work, so it
+    /// costs one store read snapshot and one filesystem query, and takes no lock shared with
+    /// other workspaces.
+    fn resolve(
+        &self,
+        cx: &RequestContext,
+        workspace: WorkspaceId,
+    ) -> Result<WorkspaceDescription, DomainError>;
+
+    /// One bounded pass of registry upkeep: retires live workspaces whose checkout is gone
+    /// and that were not opened for the retention period, then prunes workspaces retired for
+    /// longer than it. The daemon schedules it as background work. No request path runs it,
+    /// so a failure here never fails an `open`.
+    fn maintain(&self, cx: &RequestContext) -> Result<MaintenanceReport, DomainError>;
 }

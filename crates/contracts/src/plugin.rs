@@ -32,7 +32,10 @@ pub trait LanguagePlugin: Send + Sync {
     /// Extraction rules, one per dialect. Empty when the plugin has no structural support.
     fn structural_rules(&self) -> Vec<StructuralRules>;
 
-    /// Directory names the graph walk skips for this language, such as build output.
+    /// Directory names beneath which this plugin's files are not indexed, such as build
+    /// output. They apply to this plugin's files only: another plugin's source in a
+    /// directory of the same name is still indexed. The walk skips a directory outright
+    /// only when the checkout ignores it or every plugin excludes it.
     fn walk_exclusions(&self) -> Vec<String>;
 
     fn projects(&self) -> Option<&dyn ProjectDiscovery>;

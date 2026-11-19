@@ -5,7 +5,9 @@ use std::fmt;
 use crate::capability::Operation;
 use crate::host::ProbeError;
 use crate::project::ProjectCandidate;
+use crate::resource::Interruption;
 use crate::scope::{WorkspaceId, WorkspaceRevision};
+use crate::store::StoreError;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum DomainError {
@@ -17,7 +19,9 @@ pub enum DomainError {
         /// The workspace now registered at that path, if it has been opened.
         current: Option<WorkspaceId>,
     },
-    /// The checkout no longer exists at its last known path.
+    /// The checkout no longer exists at its last known path, or its record was retired and
+    /// its own directory is there again. Opening the checkout where it now is returns the
+    /// same workspace ID.
     WorkspaceGone(WorkspaceId),
     RevisionExpired {
         requested: WorkspaceRevision,
@@ -36,19 +40,90 @@ pub enum DomainError {
     Ambiguous {
         alternatives: Vec<ProjectCandidate>,
     },
+    /// The path given to `open` is not a usable root. Never carries
+    /// [`ProbeError::Interrupted`]; convert a probe failure with `From`.
     InvalidRoot(ProbeError),
     InvalidArgument(String),
     Cancelled,
     DeadlineExceeded,
-    /// The queue is full. Retrying later may succeed.
+    /// The work could not start now: a queue is full, or the checkout being opened kept
+    /// being replaced while it was inspected. Retrying later may succeed.
     Busy,
-    Store(String),
+    /// The work needs more memory than the whole machine-wide budget, so no amount of
+    /// waiting lets it start. A well-formed request: never [`DomainError::InvalidArgument`].
+    OverBudget {
+        requested_bytes: u64,
+        total_bytes: u64,
+    },
+    /// Never carries [`StoreError::Interrupted`] or [`StoreError::Busy`]; convert a store
+    /// failure with `From`.
+    Store(StoreError),
+    /// The filesystem refused a query about a registered checkout, such as access denied.
+    Io(String),
     Internal(String),
+}
+
+impl From<Interruption> for DomainError {
+    fn from(why: Interruption) -> Self {
+        match why {
+            Interruption::Cancelled => Self::Cancelled,
+            Interruption::DeadlineExceeded => Self::DeadlineExceeded,
+        }
+    }
+}
+
+/// An interrupted store call is the request's interruption, and a full store queue is the
+/// service being busy. Neither is a failure of the store.
+impl From<StoreError> for DomainError {
+    fn from(error: StoreError) -> Self {
+        match error {
+            StoreError::Interrupted(why) => why.into(),
+            StoreError::Busy => Self::Busy,
+            other => Self::Store(other),
+        }
+    }
+}
+
+/// An interrupted probe is the request's interruption. Anything else describes the root.
+impl From<ProbeError> for DomainError {
+    fn from(error: ProbeError) -> Self {
+        match error {
+            ProbeError::Interrupted(why) => why.into(),
+            other => Self::InvalidRoot(other),
+        }
+    }
 }
 
 impl fmt::Display for DomainError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{self:?}")
+        match self {
+            Self::UnknownWorkspace(_) => f.write_str("no workspace has this ID"),
+            Self::WorkspaceReplaced { .. } => {
+                f.write_str("the checkout was replaced by another at the same path")
+            }
+            Self::WorkspaceGone(_) => f.write_str("the checkout no longer exists"),
+            Self::RevisionExpired { .. } => f.write_str("the revision is no longer current"),
+            Self::WrongScope { .. } => f.write_str("the handle belongs to another workspace"),
+            Self::Unavailable { reason, .. } => write!(f, "the operation is unavailable: {reason}"),
+            Self::Ambiguous { alternatives } => {
+                write!(f, "{} project contexts apply", alternatives.len())
+            }
+            Self::InvalidRoot(error) => write!(f, "the path is not a usable root: {error:?}"),
+            Self::InvalidArgument(detail) => write!(f, "invalid argument: {detail}"),
+            Self::Cancelled => f.write_str("the request was cancelled"),
+            Self::DeadlineExceeded => f.write_str("the request ran out of time"),
+            Self::Busy => f.write_str("the service is busy"),
+            Self::OverBudget {
+                requested_bytes,
+                total_bytes,
+            } => write!(
+                f,
+                "the work needs {requested_bytes} bytes and the whole budget is {total_bytes}"
+            ),
+            Self::Store(error) => write!(f, "the store failed: {error:?}"),
+            Self::Io(detail) => write!(f, "the filesystem refused: {detail}"),
+            Self::Internal(detail) => write!(f, "internal error: {detail}"),
+        }
     }
 }
 

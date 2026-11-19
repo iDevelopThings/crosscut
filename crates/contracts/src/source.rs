@@ -210,8 +210,9 @@ impl LineIndex {
                 PositionEncoding::Utf16 => ch.len_utf16(),
             } as u32;
         }
-        // The last character straddles the column only when it overshot it.
-        (units <= position.character || units == 0).then_some((start + line.len()) as u32)
+        // At or past the line end clamps to it. Overshooting means the last character
+        // straddles the column.
+        (units <= position.character).then_some((start + line.len()) as u32)
     }
 }
 

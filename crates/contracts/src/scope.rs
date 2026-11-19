@@ -29,6 +29,15 @@ pub struct WorkspaceRevision {
     pub sequence: u64,
 }
 
+/// Milliseconds since the Unix epoch.
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub struct Timestamp(pub u64);
+
+/// Wall-clock time. Injected so tests control it.
+pub trait Clock: Send + Sync {
+    fn now(&self) -> Timestamp;
+}
+
 /// Source of fresh 128-bit identifiers. Production uses random values.
 pub trait IdSource: Send + Sync {
     fn next_id(&self) -> u128;

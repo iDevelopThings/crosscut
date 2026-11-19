@@ -23,6 +23,9 @@ pub struct StructuralRules {
     /// File extensions without the dot, lower case.
     pub extensions: Vec<String>,
     pub grammar: GrammarEntry,
+    /// Version of the compiled grammar, as the plugin's build reports it. Part of the fact
+    /// cache key, so upgrading a grammar never serves facts the old one produced.
+    pub grammar_version: String,
     /// Query that captures definitions and references.
     pub tags_query: String,
     /// Bump when the query or its interpretation changes.
@@ -55,13 +58,28 @@ pub enum EdgeKind {
     Contains,
 }
 
-/// Key of immutable extraction results. Covers every input that determines them.
+/// Every input besides a file's bytes that determines what extraction yields from it. The
+/// indexer builds it from the plugin and the [`StructuralRules`] it applied; nothing in it is
+/// optional, so two plugins, two dialects or two grammar builds never share a record.
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+pub struct ExtractionProfile {
+    /// The plugin whose rules were applied. Dialect names are only unique within it.
+    pub language: LanguageId,
+    /// The plugin-declared dialect of [`StructuralRules`] that was applied.
+    pub dialect: String,
+    /// [`StructuralRules::grammar_version`].
+    pub grammar_version: String,
+    pub rules_version: u32,
+    /// Version of the extractor that interprets the query's captures.
+    pub extractor_version: u32,
+}
+
+/// Key of immutable extraction results. Covers every input that determines them, so
+/// checkouts with the same bytes under the same rules share one record.
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub struct FactKey {
     pub content: ContentId,
-    pub dialect: String,
-    pub rules_version: u32,
-    pub extractor_version: u32,
+    pub profile: ExtractionProfile,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -156,11 +174,12 @@ pub struct TraceQuery {
     pub max_paths: u32,
 }
 
+/// Totals for the whole scope asked about, plus one page of the gaps behind them.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct CoverageReport {
     pub files_indexed: u64,
     pub files_skipped: u64,
-    pub gaps: Vec<CoverageGap>,
+    pub gaps: Page<CoverageGap>,
 }
 
 pub type GraphResult<T> = Result<Answer<T>, DomainError>;
@@ -200,5 +219,6 @@ pub trait GraphProvider: Send + Sync {
         cx: &'a RequestContext,
         snapshot: Arc<dyn Snapshot>,
         under: Option<WorkspacePath>,
+        gaps: PageRequest,
     ) -> BoxFuture<'a, GraphResult<CoverageReport>>;
 }
