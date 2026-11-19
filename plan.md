@@ -6,7 +6,7 @@ Support Claude Code CLI/Desktop and Codex CLI/Desktop. The initial language plug
 
 ## Handoff and first assignment
 
-**Current state.** The Cargo workspace, ownership checks, domain identity types and C# compiler oracle are scaffolded. Service operations, persistence, transports and language backends are planned. The recorded CBM figures below describe the previous toolchain.
+**Current state.** The Cargo workspace, ownership checks, domain identity types and C# compiler oracle are scaffolded. The [scripted model harness](tests/fake-model/README.md) exercises real Claude Code and Codex CLI tool calls against an isolated stdio MCP fixture. Service operations, persistence, Crosscut transports and language backends are planned. The recorded CBM figures below describe the previous toolchain.
 
 Read [AGENTS.md](AGENTS.md) and [ADR 0001](docs/decisions/0001-service-boundaries.md). Run `.\scripts\check.ps1` from the checkout root. The CLI and daemon entry points exit with a scaffold message until their first real operations land.
 
@@ -105,6 +105,8 @@ Instrument cache hits, files parsed, bytes added per checkout, watcher count, wo
 **Milestone 1 — Establish the contracts and baseline.** Write the architecture decision record, shared public types, provider boundaries, and executable fixtures before dividing implementation into tickets. Benchmark existing CBM plus the current LSP tooling on disposable checkouts of GameEngine, Tracker, and the TypeScript coordinator. Capture the cost of a second client, an identical sibling worktree, a one-file change, and a second unrelated repository. Keep the existing installations and caches available for comparison.
 
 **Milestone 2 — Prove routing and isolation end to end.** Deliver workspace registration, the direct TypeScript client, MCP, one Tree-sitter query, and one Roslyn query. Exercise the scenarios below as their operations land. Gate milestone 2 on registration, structural query and definition. Run the cross-project edit and diagnostics assertions at milestone 4.
+
+Point the existing scripted CLI launchers at the real Crosscut MCP bridge and verify the result received by the model for each checkout. Keep the fixture-only smoke test to distinguish CLI protocol regressions from Crosscut routing failures. Record Desktop acceptance separately at milestone 4.
 
 - **Same connection, divergent worktrees.** Keep a C# caller byte-identical in A and B. Add an unstaged overload only in B. Concurrent queries through one MCP connection resolve differently. A reviewer attaching to B sees B’s result and creates no additional worker.
 - **Different sessions, different repositories.** Run GameEngine and Tracker concurrently with a lead and subagents in each. Give fixtures in both repositories the same symbol name and relative file path. Interleave searches, diagnostics, and rename previews. Each answer contains only evidence from its requested workspace. Applying a GameEngine edit plan with a Tracker ID fails before any write.

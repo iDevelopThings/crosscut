@@ -1,0 +1,7 @@
+[
+  {
+    "call": {"name": "mcp__crosscut_probe__identify", "input": {"workspace_id": "fixture-workspace"}},
+    "codex": {"namespace": "mcp__crosscut_probe", "name": "identify", "input": {"workspace_id": "fixture-workspace"}}
+  },
+  {"text": "Crosscut fixture complete."}
+]

@@ -1,0 +1,93 @@
+import {mkdir, mkdtemp, rm, writeFile, readFile} from "node:fs/promises";
+import {tmpdir} from "node:os";
+import {join} from "node:path";
+import type {Provider} from "./server";
+
+type McpServer = {command: string; args: string[]};
+type Options = {
+    provider: Provider;
+    model: {url: string};
+    script: string;
+    serverName: string;
+    server: McpServer;
+    tools: string[];
+    /** Existing disposable checkout for a product scenario. Defaults to an empty temporary directory. */
+    cwd?: string;
+};
+
+function childEnvironment(home: string, modelUrl: string): Record<string, string> {
+    // Inherit Windows launch prerequisites. Give each CLI its own configuration and dummy credentials.
+    const env: Record<string, string> = {};
+    for (const name of ["PATH", "SystemRoot", "WINDIR", "ComSpec", "PATHEXT", "ProgramFiles", "ProgramFiles(x86)", "ProgramData", "TEMP", "TMP", "CLAUDE_CODE_GIT_BASH_PATH"]) {
+        if (process.env[name]) env[name] = process.env[name]!;
+    }
+    return Object.assign(env, {
+        USERPROFILE: home, HOME: home, APPDATA: join(home, "roaming"), LOCALAPPDATA: join(home, "local"),
+        CLAUDE_CONFIG_DIR: join(home, "claude"), CODEX_HOME: join(home, "codex"),
+        ANTHROPIC_BASE_URL: modelUrl, ANTHROPIC_API_KEY: "crosscut-fixture",
+        CROSSCUT_FAKE_KEY: "crosscut-fixture", CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
+        DISABLE_AUTOUPDATER: "1", DISABLE_TELEMETRY: "1",
+        HTTP_PROXY: modelUrl, HTTPS_PROXY: modelUrl, ALL_PROXY: modelUrl, NO_PROXY: "127.0.0.1,localhost,::1",
+    });
+}
+
+export async function runSession(options: Options): Promise<string> {
+    const {provider, model, script, server, serverName} = options;
+    if (new URL(model.url).hostname !== "127.0.0.1") throw new Error("The fixture requires a loopback model");
+    if (!/^[a-zA-Z0-9_]+$/.test(serverName)) throw new Error("Invalid fixture MCP server name");
+    const override = provider === "claude" ? process.env.CROSSCUT_CLAUDE_EXE : process.env.CROSSCUT_CODEX_EXE;
+    const executable = Bun.which(override ?? `${provider}.exe`);
+    if (!executable) throw new Error(`Cannot find ${provider}.exe for the explicitly requested CLI test`);
+
+    const home = await mkdtemp(join(tmpdir(), `crosscut-${provider}-`));
+    try {
+        const env = childEnvironment(home, model.url);
+        const cwd = options.cwd ?? join(home, "workspace");
+        for (const dir of [env.CLAUDE_CONFIG_DIR, env.CODEX_HOME, env.APPDATA, env.LOCALAPPDATA]) {
+            await mkdir(dir, {recursive: true});
+        }
+        if (!options.cwd) await mkdir(cwd);
+        const prompt = `Run the local test scenario fake-script:${script}`;
+        const finalFile = join(home, "final.txt");
+        let args: string[];
+        if (provider === "claude") {
+            const config = join(home, "mcp.json");
+            await writeFile(config, JSON.stringify({mcpServers: {[serverName]: server}}));
+            args = ["--print", "--bare", "--model", "sonnet", "--no-session-persistence", "--strict-mcp-config",
+                "--mcp-config", config, "--permission-mode", "dontAsk", "--allowedTools", ...options.tools.map(name => `mcp__${serverName}__${name}`),
+                "--tools", "", "--", prompt];
+        } else {
+            const config = [
+                'approval_policy = "never"', 'web_search = "disabled"',
+                '[analytics]', 'enabled = false', '[features]', 'plugins = false',
+                `[mcp_servers.${serverName}]`, `command = ${JSON.stringify(server.command)}`,
+                `args = ${JSON.stringify(server.args)}`, `enabled_tools = ${JSON.stringify(options.tools)}`,
+                ...options.tools.flatMap(name => [`[mcp_servers.${serverName}.tools.${JSON.stringify(name)}]`, 'approval_mode = "approve"']), '',
+            ];
+            await writeFile(join(env.CODEX_HOME, "config.toml"), config.join("\n"));
+            const modelProvider = `{name="Crosscut fixture", base_url=${JSON.stringify(model.url + "/v1")}, wire_api="responses", env_key="CROSSCUT_FAKE_KEY", stream_max_retries=0, request_max_retries=0}`;
+            args = ["exec", "-c", 'model_provider="crosscut_fixture"', "-c", `model_providers.crosscut_fixture=${modelProvider}`,
+                "--model", "crosscut-fixture", "--skip-git-repo-check", "--ephemeral", "--sandbox", "read-only",
+                "--color", "never", "--output-last-message", finalFile, prompt];
+        }
+        const proc = Bun.spawn([executable, ...args], {cwd, env, stdin: "ignore", stdout: "pipe", stderr: "pipe"});
+        const timer = setTimeout(() => {
+            if (proc.exitCode === null) {
+                // On Windows the CLI can also own an MCP subprocess holding the test files open.
+                Bun.spawnSync(["taskkill.exe", "/PID", String(proc.pid), "/T", "/F"], {stdout: "ignore", stderr: "ignore"});
+                proc.kill();
+            }
+        }, 45_000);
+        try {
+            const [code, stdout, stderr] = await Promise.all([
+                proc.exited, new Response(proc.stdout).text(), new Response(proc.stderr).text(),
+            ]);
+            if (code !== 0) throw new Error(`${provider} exited ${code}: ${stderr.slice(-1600)} ${stdout.slice(-400)}`);
+            return (provider === "codex" ? await readFile(finalFile, "utf8") : stdout).trim();
+        } finally {
+            clearTimeout(timer);
+        }
+    } finally {
+        await rm(home, {recursive: true, force: true, maxRetries: 6, retryDelay: 150});
+    }
+}

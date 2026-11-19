@@ -1,4 +1,5 @@
 # Run from any directory. All commands operate on this checkout.
+param([switch]$Harness)
 $ErrorActionPreference = 'Stop'
 Push-Location -LiteralPath (Split-Path -Parent $PSScriptRoot)
 try {
@@ -24,6 +25,23 @@ try {
     foreach ($test in $required.Keys) {
         if ($required[$test] -ne 1) {
             throw "Expected one passing execution of '$test', observed $($required[$test])."
+        }
+    }
+
+    if ($Harness) {
+        $report = Join-Path ([IO.Path]::GetTempPath()) ("crosscut-harness-" + [Guid]::NewGuid() + ".xml")
+        try {
+            bun test tests/fake-model --reporter=junit --reporter-outfile $report
+            if ($LASTEXITCODE -ne 0) { throw 'Scripted harness tests failed.' }
+            [xml]$suite = Get-Content -LiteralPath $report -Raw
+            $passed = @($suite.SelectNodes('//testcase[not(skipped or failure or error)]') | ForEach-Object { $_.GetAttribute('name') })
+            foreach ($cli in @('claude', 'codex')) {
+                $case = "$cli CLI returns the stdio MCP receipt to the scripted model"
+                if (@($passed -ceq $case).Count -ne 1) { throw "Missing passing harness case: $case" }
+            }
+        }
+        finally {
+            if (Test-Path -LiteralPath $report) { Remove-Item -LiteralPath $report }
         }
     }
 }

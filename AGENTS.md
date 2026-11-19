@@ -33,6 +33,8 @@ Fix in-scope gaps discovered during implementation or review. An unresolved requ
 
 ## Validate and hand off
 
+For changes to the Claude or Codex integration, extend the [scripted harness](tests/fake-model/README.md) and run `.\scripts\check.ps1 -Harness`. Assert the tool result returned to the client. Use the real Crosscut bridge for product acceptance and identify any test double in the evidence.
+
 Reproduce a reported bug through the public operation before fixing it. For routing, persistence, scheduling and edit changes, run the affected public multi-worktree or multi-repository fixture as it becomes available. If the change first enables an acceptance scenario, implement its executable check in that change. The C# compiler oracle only establishes fixture behavior.
 
 Run `.\scripts\check.ps1` from the checkout root plus the relevant milestone checks. Record exact commands, observed outcomes and any checks unavailable in the current environment. Back performance claims with the same recorded workload before and after, including the cost to other repositories. When a milestone advances, update the handoff in `plan.md` with the evidence and next open assignment.
