@@ -3,3 +3,9 @@ name = "crosscut-host"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
+
+[dependencies]
+crosscut-contracts = { path = "../contracts" }
+dunce = "1.0.5"
+getrandom = "0.4.3"
+windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Storage_FileSystem"] }
