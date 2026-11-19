@@ -72,7 +72,10 @@ impl LspServer for TypeScriptLanguageServer {
 
     fn diagnostics(&self) -> Diagnostics {
         // typescript-language-server 4.4.0 publishes without a version, only when a file's
-        // diagnostics change, and answers no pull request.
+        // diagnostics change, and answers no pull request. Each publication merges per-kind
+        // lists (syntactic, semantic, suggestion) that a change does not clear, so results
+        // are only ever "last published". Gate C decides whether its tsserver passthrough
+        // command gives exact results instead.
         Diagnostics::PushUnversioned {
             settle: Duration::from_secs(2),
         }

@@ -128,9 +128,11 @@ pub enum Diagnostics {
     /// publication at that version.
     PushAfterSave,
     /// `textDocument/publishDiagnostics` without a version, which the server sends only when a
-    /// file's diagnostics change. A publication that arrives after the document's last change
-    /// is reported as current; silence for `settle` after that change is reported as partial,
-    /// since a file that stayed clean and one not yet checked look the same.
+    /// file's diagnostics change. Nothing ties a publication to a document version: one that
+    /// arrives after a change can still carry diagnostics computed before it, and silence
+    /// cannot tell a clean file from one not yet checked. The worker waits `settle` after the
+    /// document's last change and reports what was last published, always with partial
+    /// coverage, never as current or as a complete empty list.
     PushUnversioned { settle: Duration },
 }
 
