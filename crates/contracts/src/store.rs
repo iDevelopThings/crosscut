@@ -309,9 +309,17 @@ impl dyn RegistryStore + '_ {
 pub trait FactStore: Send + Sync {
     /// Which keys already have a record, in order. An indexing pass asks before it parses, so
     /// a byte-identical sibling checkout parses nothing. At most [`PAGE_LIMIT`] keys.
+    ///
+    /// The pass stores the file entries that name a content before it asks, not after. A
+    /// record an entry names is never collected, so an answer of `true` then stays true;
+    /// asked first, an old record nothing yet refers to could be collected between the
+    /// answer and the entry, and the file would stay a gap.
     fn present(&self, cx: &RequestContext, keys: &[FactKey]) -> StoreResult<Vec<bool>>;
 
-    /// One result per key, in order. At most [`PAGE_LIMIT`] keys.
+    /// One result per key, in order, for a prefix of the keys: the answer stops before a
+    /// record that would take the definitions and references returned past
+    /// [`FACT_ROW_LIMIT`], and always covers the first key. The caller asks again for the
+    /// keys left over. At most [`PAGE_LIMIT`] keys.
     fn get_many(
         &self,
         cx: &RequestContext,
@@ -320,19 +328,39 @@ pub trait FactStore: Send + Sync {
 
     /// Stores every record in one transaction. A key that already has a record is left as it
     /// is, since equal keys mean equal facts. Bounded by [`BATCH_LIMIT`] records and by
-    /// [`FACT_ROW_LIMIT`] definitions plus references in total; a single record above
-    /// [`FACT_ROW_LIMIT`] can never be stored.
+    /// [`FACT_ROW_LIMIT`] definitions, references and unreadable ranges in total; a single
+    /// record above [`FACT_ROW_LIMIT`] can never be stored.
+    ///
+    /// Refused with [`StoreError::Unrepresentable`], and nothing written, when a record is
+    /// not well formed: a range that ends before it starts, or a `container` or `enclosing`
+    /// that is not the index of one of the record's own definitions. What is stored can
+    /// therefore be indexed into without checking.
     fn put_many(&self, cx: &RequestContext, facts: Vec<(FactKey, FileFacts)>) -> StoreResult<()>;
 
-    /// Deletes up to `limit` records that no base map and no revision refers to and that were
-    /// stored before `stored_before`, so a record an indexing pass has just written is not
-    /// collected before its view is published. Returns how many were deleted.
+    /// Examines up to `limit` records, continuing after `after`, and deletes those that no
+    /// file map refers to and that were stored before `stored_before`, so a record an
+    /// indexing pass has just written is not collected before its view is published. The
+    /// bound is on records examined, not deleted: a store in which every record is in use
+    /// costs a sweep the same as one full of garbage.
     fn collect_unreferenced(
         &self,
         cx: &RequestContext,
         stored_before: Timestamp,
+        after: Option<SweepCursor>,
         limit: u32,
-    ) -> StoreResult<u32>;
+    ) -> StoreResult<Sweep>;
+}
+
+/// Where a collection sweep continues. Opaque.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct SweepCursor(pub u64);
+
+/// What one bounded step of a collection sweep did.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct Sweep {
+    pub deleted: u32,
+    /// `None` when the sweep reached the end.
+    pub next: Option<SweepCursor>,
 }
 
 // ---------------------------------------------------------------------------------------
@@ -406,17 +434,22 @@ pub struct PublishedRevision {
 pub enum IndexTarget {
     /// A base map, building or sealed.
     Base(BaseMapKey),
-    /// The overlay of a workspace's latest revision.
+    /// The overlay files of a workspace, in whichever retained revision holds them.
     Overlay(WorkspaceId),
 }
+
+/// Where a pass of [`ViewStore::index_names`] continues. Opaque.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct IndexCursor(pub u64);
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct IndexProgress {
     /// Files posted by this call.
     pub posted: u32,
-    /// Whether files that could be posted now are left. Not a count: an exact one would
-    /// need a scan, or a counter kept by every write that touches a shared file.
-    pub more: bool,
+    /// Where the pass continues; `None` when it has examined every unposted file. Not a
+    /// count of what is left: an exact one would need a scan, or a counter kept by every
+    /// write that touches a shared file.
+    pub next: Option<IndexCursor>,
 }
 
 /// File maps of published revisions. A reader sees a whole revision or none of it.
@@ -429,7 +462,8 @@ pub trait ViewStore: Send + Sync {
     -> StoreResult<Option<BaseMapState>>;
 
     /// Adds entries to a base that is being built, creating it on the first call. Refused
-    /// with [`StoreError::Constraint`] once the base is sealed.
+    /// with [`StoreError::Constraint`] once the base is sealed, or for a path the base
+    /// already has: entries are added, never replaced.
     fn extend_base(
         &self,
         cx: &RequestContext,
@@ -441,7 +475,11 @@ pub trait ViewStore: Send + Sync {
     fn seal_base(&self, cx: &RequestContext, key: BaseMapKey) -> StoreResult<()>;
 
     /// Publishes a revision atomically. Its sequence must be greater than the workspace's
-    /// latest, and its base, if any, sealed.
+    /// latest, and its base, if any, sealed. The workspace must be registered.
+    ///
+    /// The store keeps the overlay minimal, so the caller need not know what the base
+    /// holds: an upsert equal to the base's entry for that path, or a removal of a path the
+    /// base does not have, leaves no overlay entry. That costs one keyed probe per change.
     fn publish(&self, cx: &RequestContext, publication: Publication) -> StoreResult<()>;
 
     fn latest(
@@ -470,22 +508,28 @@ pub trait ViewStore: Send + Sync {
 
     /// Makes findable, through [`SymbolIndex`], the names of files whose entry and facts are
     /// both stored but whose postings are not yet written. One call examines at most
-    /// [`PAGE_LIMIT`] entries of the target's stored list of unposted files and writes
-    /// whole files up to [`FACT_ROW_LIMIT`] posting rows. The indexer calls it after
-    /// storing facts and entries, in either order, until `more` is false; lookups meanwhile
-    /// answer from what is posted and report the rest as gaps.
+    /// [`PAGE_LIMIT`] entries of the target's stored list of unposted files, continuing
+    /// after `after`, and writes whole files up to [`FACT_ROW_LIMIT`] posting rows. A pass
+    /// is the calls from `after: None` until `next` is `None`. The indexer runs a pass
+    /// after storing facts and entries, in either order; lookups meanwhile answer from
+    /// what is posted and report the rest as gaps.
     ///
     /// An entry joins the unposted list when it is added. One whose facts are not stored
-    /// is passed over at no more than one keyed probe and stays a gap; an entry with no
-    /// extraction profile never joins. A call resumes after the entries it passed over, so
-    /// files that never get facts are not examined again until the indexer stores more.
+    /// is passed over at one keyed probe and stays a gap, to be picked up by a later pass;
+    /// an entry with no extraction profile never joins. The store keeps no position of its
+    /// own, so a pass costs in proportion to the unposted entries, not to the file map.
     ///
     /// Postings of a base are shared by every checkout on it and written once. Postings of
-    /// a workspace's overlay are keyed by file and content, so they are written once per
-    /// changed file, serve every revision whose overlay holds that file with that content,
-    /// and are deleted by [`ViewStore::collect_revisions`] when no revision does. A
-    /// revision's lookups therefore never change except to become complete.
-    fn index_names(&self, cx: &RequestContext, target: IndexTarget) -> StoreResult<IndexProgress>;
+    /// a workspace's overlay belong to one stored version of one file, so they are written
+    /// once per changed file, serve every revision whose overlay holds that version, and
+    /// are deleted by [`ViewStore::collect_revisions`] when no revision does. A revision's
+    /// lookups therefore never change except to become complete.
+    fn index_names(
+        &self,
+        cx: &RequestContext,
+        target: IndexTarget,
+        after: Option<IndexCursor>,
+    ) -> StoreResult<IndexProgress>;
 
     /// One page, in path order, of the revision's overlay: exactly the files in which the
     /// workspace differs from its base. A consumer that already holds state for the base,
@@ -514,13 +558,13 @@ pub trait ViewStore: Send + Sync {
         limit: u32,
     ) -> StoreResult<bool>;
 
-    /// Deletes what is stored for a retired workspace: its revisions, newest first and each
-    /// one whole, then the overlay postings they leave behind. One call deletes at most
-    /// `limit` revisions and at most [`FACT_ROW_LIMIT`] posting rows, and returns `true`
-    /// when none are left, after which its record can be pruned. Refused with
-    /// [`StoreError::Constraint`] for a live workspace. If the workspace is revived between
-    /// two calls it is left with whole older revisions or none, never a partial one, and
-    /// the next indexing pass publishes afresh.
+    /// Deletes what is stored for a retired workspace: first its revisions, newest first,
+    /// then the overlay files and postings they leave behind. One call deletes at most
+    /// `limit` revisions or overlay files and at most [`FACT_ROW_LIMIT`] posting rows, and
+    /// returns `true` when nothing is left, after which its record can be pruned. Refused
+    /// with [`StoreError::Constraint`] for a live workspace. A revision keeps every overlay
+    /// file until it is itself deleted, so a workspace revived between two calls has whole
+    /// revisions or none; if it has none, its next publication must be a `Replace`.
     fn forget_workspace(
         &self,
         cx: &RequestContext,
@@ -543,15 +587,17 @@ pub trait ViewStore: Send + Sync {
 // Name lookups over a view
 // ---------------------------------------------------------------------------------------
 
-/// How a name is matched. Every mode is served by an index, never by reading every fact of
-/// the view.
+/// How a name is matched. Every mode is served by an index seek on the name, never by
+/// reading every fact of the view.
+///
+/// There is no substring mode. It needs an index of each file map's distinct names by
+/// three-character pieces, whose disk price is only known once real extraction output
+/// exists; the graph milestone adds it here if that price is worth paying.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum NameMatch {
     Exact(String),
     /// Ignoring case.
     Prefix(String),
-    /// Ignoring case. At least three characters.
-    Contains(String),
 }
 
 /// Where a hit list continues. Opaque: the store chooses an order it can continue by index
@@ -616,9 +662,8 @@ pub struct IndexCounts {
 /// a call stops with `next` set once it has examined [`PAGE_LIMIT`] candidates, so no call
 /// is unbounded whatever `kinds` and `under` reject. Neither the size of the overlay nor the
 /// facts of another base, workspace or repository enter into it, and continuing a list
-/// repeats none of the earlier pages' work. `Exact` and `Prefix` are seeks on the name.
-/// `Contains` is served from an index of the base's distinct names by three-character
-/// pieces, so finishing such a list costs in proportion to the names that share the pieces.
+/// repeats none of the earlier pages' work. Candidates include overlay files superseded in
+/// revisions that are still retained, until [`ViewStore::collect_revisions`] removes them.
 ///
 /// **What it answers for.** The files whose postings [`ViewStore::index_names`] has written.
 /// [`SymbolIndex::counts`] and [`SymbolIndex::gaps`] report the rest.
@@ -679,9 +724,10 @@ pub trait SymbolIndex: Send + Sync {
     fn counts(&self, cx: &RequestContext, revision: WorkspaceRevision) -> StoreResult<IndexCounts>;
 
     /// One page, in path order, of files in the view that are not indexed or whose facts
-    /// record parse errors. Served from a list of gaps the store keeps beside the postings,
-    /// so a fully indexed view answers with one seek that finds nothing; it is never
-    /// computed by reading the view.
+    /// record parse errors: files with no extraction profile, files whose facts are not
+    /// stored or not yet posted, and files with unreadable ranges. Served from a list of
+    /// gaps the store keeps beside the postings, so a fully indexed view answers with one
+    /// seek that finds nothing; it is never computed by reading the view.
     fn gaps(
         &self,
         cx: &RequestContext,
@@ -742,15 +788,16 @@ pub trait HashCacheStore: Send + Sync {
         known: Vec<(BlobKey, KnownContent)>,
     ) -> StoreResult<()>;
 
-    /// Deletes up to `limit` blob records whose content no base map and no revision refers
-    /// to and that were recorded before `recorded_before`, the same rule as
-    /// [`FactStore::collect_unreferenced`]. Returns how many were deleted.
+    /// Examines up to `limit` blob records, continuing after `after`, and deletes those
+    /// whose content no file map refers to and that were recorded before `recorded_before`.
+    /// The same rule and the same bound as [`FactStore::collect_unreferenced`].
     fn collect_blobs(
         &self,
         cx: &RequestContext,
         recorded_before: Timestamp,
+        after: Option<SweepCursor>,
         limit: u32,
-    ) -> StoreResult<u32>;
+    ) -> StoreResult<Sweep>;
 
     /// One result per path, in order. For untracked and modified files of one workspace. At
     /// most [`PAGE_LIMIT`] paths.

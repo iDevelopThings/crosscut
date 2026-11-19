@@ -45,10 +45,10 @@ use crate::rows::{
     self, Columns, Record, Shape, execute, insert, query_many, query_one, returning, select, upsert,
 };
 
-/// Schema version 1. Workspaces keep their nested checkouts in a child table, written with
+/// The registry tables, the first part of schema version 1. Workspaces keep their nested checkouts in a child table, written with
 /// the workspace in the same transaction. Foreign keys are immediate, so a transaction must
 /// put a repository before anything that refers to it.
-pub(crate) const SCHEMA_V1: &str = "
+pub(crate) const REGISTRY_TABLES: &str = "
 CREATE TABLE repositories (
     id BLOB NOT NULL PRIMARY KEY CHECK (length(id) = 16),
     kind TEXT NOT NULL,
@@ -584,6 +584,14 @@ impl RegistryTransaction for Registry<'_, Writing> {
     /// `limit` is the batch: above [`crosscut_contracts::store::BATCH_LIMIT`] it is refused, never clamped, since a
     /// clamped result shorter than `limit` would claim none are left. Each deleted workspace
     /// counts toward the transaction's batch.
+    ///
+    /// A workspace that still has rows keyed by it in the store tables (`stats`, or an overlay map
+    /// in `maps`) cannot be deleted: those tables refer to `workspaces (id)` by an immediate
+    /// foreign key without a cascade, so the delete fails with
+    /// [`crosscut_contracts::store::StoreError::Constraint`] and the whole transaction, every
+    /// workspace of the page included, rolls back. Maintenance drains them first with
+    /// [`crosscut_contracts::store::HashCacheStore::forget_workspace`] and
+    /// [`crosscut_contracts::store::ViewStore::forget_workspace`].
     fn prune_retired(
         &mut self,
         retired_before: Timestamp,

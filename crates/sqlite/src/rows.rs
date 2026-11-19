@@ -2,7 +2,8 @@
 //! columns; a [`Record`] is a shape that is also a whole stored row, so it owns how a value
 //! binds to them too. Statement text is generated from the column list, so no query repeats
 //! it, and [`query_one`] / [`query_many`] own the decode loop. A query that reads only some
-//! columns, or reads what a `DELETE ... RETURNING` removed, declares a [`Shape`] for them.
+//! columns, or reads what a `DELETE ... RETURNING` removed, declares a [`Shape`] for them;
+//! one that reads a single column uses [`query_value`] / [`query_values`].
 
 use rusqlite::types::FromSql;
 use rusqlite::{Connection, OptionalExtension, Params, Row};
@@ -112,6 +113,31 @@ pub(crate) fn query_many<T: Shape>(
 ) -> StoreResult<Vec<T>> {
     let mut statement = conn.prepare_cached(sql).store()?;
     let rows = statement.query_map(params, decode::<T>).store()?;
+    rows.collect::<rusqlite::Result<Vec<T>>>().store()
+}
+
+/// Reads the first column of the first row, if there is one: a probe such as
+/// `SELECT 1 FROM t WHERE key = ?`, or an `INSERT ... RETURNING id`.
+pub(crate) fn query_value<T: FromSql>(
+    conn: &Connection,
+    sql: &str,
+    params: impl Params,
+) -> StoreResult<Option<T>> {
+    conn.prepare_cached(sql)
+        .store()?
+        .query_row(params, |row| row.get(0))
+        .optional()
+        .store()
+}
+
+/// Reads the first column of every row, such as a page of IDs.
+pub(crate) fn query_values<T: FromSql>(
+    conn: &Connection,
+    sql: &str,
+    params: impl Params,
+) -> StoreResult<Vec<T>> {
+    let mut statement = conn.prepare_cached(sql).store()?;
+    let rows = statement.query_map(params, |row| row.get(0)).store()?;
     rows.collect::<rusqlite::Result<Vec<T>>>().store()
 }
 

@@ -1,0 +1,652 @@
+//! The stored form of [`FileFacts`]: one compact, versioned BLOB per record (`facts.body`).
+//!
+//! ```text
+//! body       = version:u8  count definition*  count reference*  count range*
+//! definition = string symbol-kind range range option        (name, name, body, container)
+//! reference  = string edge-kind range option                 (name, kind, range, enclosing)
+//! range      = varint start  varint length                   (end = start + length)
+//! option     = varint 0 for None, n + 1 for Some(n)
+//! string     = varint byte-length, UTF-8 bytes
+//! symbol-kind = varint code; code OTHER is followed by a string
+//! edge-kind  = varint code
+//! ```
+//!
+//! Varints are unsigned LEB128 in their shortest form. A range is stored as start and length,
+//! so an end before its start cannot be written; its stored analogue, an end beyond
+//! `u32::MAX`, is rejected. Decoding rejects every malformed input as
+//! [`StoreError::Corrupt`] and never panics, and never reserves memory from a count before
+//! checking that the remaining bytes can hold that many elements. The codes are part of the
+//! format: a change to them, or to the layout, is a new version.
+
+use crosscut_contracts::graph::{DefinitionFact, EdgeKind, FileFacts, ReferenceFact, SymbolKind};
+use crosscut_contracts::source::ByteRange;
+use crosscut_contracts::store::{FACT_ROW_LIMIT, StoreError, StoreResult};
+
+/// The layout this build writes and the only one it reads.
+pub(crate) const VERSION: u8 = 1;
+
+/// Code of [`SymbolKind::Other`]; the built-in kinds are 0 to 9.
+const OTHER: u64 = 10;
+
+/// Fewest bytes each element can occupy, which bounds how many a body of a given length can
+/// hold: a definition is an empty name, a kind, two ranges and an option.
+const MIN_DEFINITION: usize = 1 + 1 + 2 + 2 + 1;
+/// An empty name, a kind, a range and an option.
+const MIN_REFERENCE: usize = 1 + 1 + 2 + 1;
+const MIN_RANGE: usize = 2;
+
+fn symbol_code(kind: &SymbolKind) -> u64 {
+    match kind {
+        SymbolKind::Namespace => 0,
+        SymbolKind::Module => 1,
+        SymbolKind::Type => 2,
+        SymbolKind::Interface => 3,
+        SymbolKind::Function => 4,
+        SymbolKind::Method => 5,
+        SymbolKind::Field => 6,
+        SymbolKind::Property => 7,
+        SymbolKind::Variable => 8,
+        SymbolKind::Constant => 9,
+        SymbolKind::Other(_) => OTHER,
+    }
+}
+
+fn edge_code(kind: EdgeKind) -> u64 {
+    match kind {
+        EdgeKind::Calls => 0,
+        EdgeKind::References => 1,
+        EdgeKind::Imports => 2,
+        EdgeKind::Inherits => 3,
+        EdgeKind::Implements => 4,
+        EdgeKind::Contains => 5,
+    }
+}
+
+/// Encodes `facts`. Refuses, as [`StoreError::Unrepresentable`], a record that is not well
+/// formed: a range whose end is before its start, which [`ByteRange::new`] never builds but
+/// its public fields allow, or a `container` or `enclosing` that is not the index of one of
+/// the record's definitions.
+pub(crate) fn encode(facts: &FileFacts) -> StoreResult<Vec<u8>> {
+    let indexes = facts
+        .definitions
+        .iter()
+        .map(|definition| definition.container)
+        .chain(facts.references.iter().map(|reference| reference.enclosing));
+    if let Some(index) = indexes
+        .flatten()
+        .find(|i| !is_definition(*i, facts.definitions.len()))
+    {
+        return Err(StoreError::Unrepresentable(format!(
+            "definition index {index} in a record of {} definitions",
+            facts.definitions.len()
+        )));
+    }
+    let mut out = Writer(Vec::with_capacity(estimate(facts)));
+    out.0.push(VERSION);
+    out.count(facts.definitions.len());
+    for definition in &facts.definitions {
+        out.string(&definition.name);
+        out.varint(symbol_code(&definition.kind));
+        if let SymbolKind::Other(text) = &definition.kind {
+            out.string(text);
+        }
+        out.range(definition.name_range)?;
+        out.range(definition.body_range)?;
+        out.option(definition.container);
+    }
+    out.count(facts.references.len());
+    for reference in &facts.references {
+        out.string(&reference.name);
+        out.varint(edge_code(reference.kind));
+        out.range(reference.range)?;
+        out.option(reference.enclosing);
+    }
+    out.count(facts.error_ranges.len());
+    for range in &facts.error_ranges {
+        out.range(*range)?;
+    }
+    Ok(out.0)
+}
+
+/// A capacity close to the encoded size, so encoding a large record does not reallocate
+/// repeatedly.
+fn estimate(facts: &FileFacts) -> usize {
+    let names: usize = facts
+        .definitions
+        .iter()
+        .map(|d| d.name.len())
+        .sum::<usize>()
+        + facts.references.iter().map(|r| r.name.len()).sum::<usize>();
+    16 + names
+        + facts.definitions.len() * 12
+        + facts.references.len() * 8
+        + facts.error_ranges.len() * 4
+}
+
+/// Whether `index` names one of `definitions` definitions.
+fn is_definition(index: u32, definitions: usize) -> bool {
+    usize::try_from(index).is_ok_and(|index| index < definitions)
+}
+
+/// Decodes a body written by [`encode`]. Any other input is `Corrupt`, so what it returns
+/// can be indexed by `container` and `enclosing` without checking.
+pub(crate) fn decode(bytes: &[u8]) -> StoreResult<FileFacts> {
+    let mut input = Reader { bytes, at: 0 };
+    let version = input.byte()?;
+    if version != VERSION {
+        return Err(corrupt(format!("unknown fact body version {version}")));
+    }
+    let count = input.count(MIN_DEFINITION)?;
+    if count > FACT_ROW_LIMIT {
+        return Err(corrupt(format!("{count} definitions exceed the row limit")));
+    }
+    let mut definitions = Vec::with_capacity(count);
+    for _ in 0..count {
+        let name = input.string()?;
+        let kind = match input.varint()? {
+            OTHER => SymbolKind::Other(input.string()?),
+            code => symbol_kind(code)?,
+        };
+        definitions.push(DefinitionFact {
+            name,
+            kind,
+            name_range: input.range()?,
+            body_range: input.range()?,
+            container: input.option()?,
+        });
+    }
+    let count = input.count(MIN_REFERENCE)?;
+    if definitions.len() + count > FACT_ROW_LIMIT {
+        return Err(corrupt(format!(
+            "{} definitions and {count} references exceed the row limit",
+            definitions.len()
+        )));
+    }
+    let mut references = Vec::with_capacity(count);
+    for _ in 0..count {
+        references.push(ReferenceFact {
+            name: input.string()?,
+            kind: edge_kind(input.varint()?)?,
+            range: input.range()?,
+            enclosing: input.option()?,
+        });
+    }
+    let count = input.count(MIN_RANGE)?;
+    if definitions.len() + references.len() + count > FACT_ROW_LIMIT {
+        return Err(corrupt(format!(
+            "{count} unreadable ranges take the record past the row limit"
+        )));
+    }
+    let mut error_ranges = Vec::with_capacity(count);
+    for _ in 0..count {
+        error_ranges.push(input.range()?);
+    }
+    let indexes = definitions
+        .iter()
+        .map(|definition| definition.container)
+        .chain(references.iter().map(|reference| reference.enclosing));
+    if let Some(index) = indexes
+        .flatten()
+        .find(|i| !is_definition(*i, definitions.len()))
+    {
+        return Err(corrupt(format!(
+            "definition index {index} in a record of {} definitions",
+            definitions.len()
+        )));
+    }
+    if input.at != bytes.len() {
+        return Err(corrupt(format!(
+            "{} trailing bytes after the fact body",
+            bytes.len() - input.at
+        )));
+    }
+    Ok(FileFacts {
+        definitions,
+        references,
+        error_ranges,
+    })
+}
+
+fn corrupt(message: String) -> StoreError {
+    StoreError::Corrupt(message)
+}
+
+fn symbol_kind(code: u64) -> StoreResult<SymbolKind> {
+    Ok(match code {
+        0 => SymbolKind::Namespace,
+        1 => SymbolKind::Module,
+        2 => SymbolKind::Type,
+        3 => SymbolKind::Interface,
+        4 => SymbolKind::Function,
+        5 => SymbolKind::Method,
+        6 => SymbolKind::Field,
+        7 => SymbolKind::Property,
+        8 => SymbolKind::Variable,
+        9 => SymbolKind::Constant,
+        other => return Err(corrupt(format!("unknown symbol kind code {other}"))),
+    })
+}
+
+fn edge_kind(code: u64) -> StoreResult<EdgeKind> {
+    Ok(match code {
+        0 => EdgeKind::Calls,
+        1 => EdgeKind::References,
+        2 => EdgeKind::Imports,
+        3 => EdgeKind::Inherits,
+        4 => EdgeKind::Implements,
+        5 => EdgeKind::Contains,
+        other => return Err(corrupt(format!("unknown edge kind code {other}"))),
+    })
+}
+
+struct Writer(Vec<u8>);
+
+impl Writer {
+    fn varint(&mut self, mut value: u64) {
+        loop {
+            let low = (value & 0x7f) as u8;
+            value >>= 7;
+            if value == 0 {
+                self.0.push(low);
+                return;
+            }
+            self.0.push(low | 0x80);
+        }
+    }
+
+    fn count(&mut self, n: usize) {
+        // usize is at most 64 bits on every supported target.
+        self.varint(n as u64);
+    }
+
+    fn string(&mut self, text: &str) {
+        self.count(text.len());
+        self.0.extend_from_slice(text.as_bytes());
+    }
+
+    fn range(&mut self, range: ByteRange) -> StoreResult<()> {
+        let length = range.end.checked_sub(range.start).ok_or_else(|| {
+            StoreError::Unrepresentable(format!(
+                "byte range ends at {} before it starts at {}",
+                range.end, range.start
+            ))
+        })?;
+        self.varint(u64::from(range.start));
+        self.varint(u64::from(length));
+        Ok(())
+    }
+
+    fn option(&mut self, value: Option<u32>) {
+        self.varint(value.map_or(0, |n| u64::from(n) + 1));
+    }
+}
+
+struct Reader<'a> {
+    bytes: &'a [u8],
+    at: usize,
+}
+
+impl Reader<'_> {
+    fn remaining(&self) -> usize {
+        self.bytes.len() - self.at
+    }
+
+    fn byte(&mut self) -> StoreResult<u8> {
+        let byte = *self
+            .bytes
+            .get(self.at)
+            .ok_or_else(|| corrupt("the fact body is truncated".into()))?;
+        self.at += 1;
+        Ok(byte)
+    }
+
+    /// An unsigned LEB128 value of at most 64 bits in its shortest form.
+    fn varint(&mut self) -> StoreResult<u64> {
+        let mut value = 0u64;
+        for shift in (0..64).step_by(7) {
+            let byte = self.byte()?;
+            let bits = u64::from(byte & 0x7f);
+            if shift == 63 && bits > 1 {
+                return Err(corrupt("a varint overflows 64 bits".into()));
+            }
+            value |= bits << shift;
+            if byte & 0x80 == 0 {
+                if byte == 0 && shift > 0 {
+                    return Err(corrupt("a varint is not in its shortest form".into()));
+                }
+                return Ok(value);
+            }
+        }
+        Err(corrupt("a varint is longer than ten bytes".into()))
+    }
+
+    fn u32(&mut self) -> StoreResult<u32> {
+        let value = self.varint()?;
+        u32::try_from(value).map_err(|_| corrupt(format!("{value} does not fit 32 bits")))
+    }
+
+    /// A count of elements of at least `min_size` bytes each, refused when the remaining
+    /// bytes cannot hold that many, so no allocation is sized by an untrusted count.
+    fn count(&mut self, min_size: usize) -> StoreResult<usize> {
+        let value = self.varint()?;
+        let fits = usize::try_from(value).ok().filter(|n| {
+            n.checked_mul(min_size)
+                .is_some_and(|b| b <= self.remaining())
+        });
+        fits.ok_or_else(|| {
+            corrupt(format!(
+                "a count of {value} exceeds the {} bytes left",
+                self.remaining()
+            ))
+        })
+    }
+
+    fn string(&mut self) -> StoreResult<String> {
+        let length = self.count(1)?;
+        let bytes = &self.bytes[self.at..self.at + length];
+        self.at += length;
+        String::from_utf8(bytes.to_vec())
+            .map_err(|error| corrupt(format!("a name is not UTF-8: {error}")))
+    }
+
+    fn range(&mut self) -> StoreResult<ByteRange> {
+        let start = self.u32()?;
+        let length = self.u32()?;
+        let end = start
+            .checked_add(length)
+            .ok_or_else(|| corrupt(format!("a range from {start} of {length} bytes overflows")))?;
+        Ok(ByteRange { start, end })
+    }
+
+    fn option(&mut self) -> StoreResult<Option<u32>> {
+        match self.varint()? {
+            0 => Ok(None),
+            n => u32::try_from(n - 1)
+                .map(Some)
+                .map_err(|_| corrupt(format!("an index of {} does not fit 32 bits", n - 1))),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn range(start: u32, end: u32) -> ByteRange {
+        ByteRange { start, end }
+    }
+
+    fn definition(name: &str, kind: SymbolKind, container: Option<u32>) -> DefinitionFact {
+        DefinitionFact {
+            name: name.into(),
+            kind,
+            name_range: range(3, 7),
+            body_range: range(0, 40),
+            container,
+        }
+    }
+
+    fn reference(name: &str, kind: EdgeKind, enclosing: Option<u32>) -> ReferenceFact {
+        ReferenceFact {
+            name: name.into(),
+            kind,
+            range: range(10, 12),
+            enclosing,
+        }
+    }
+
+    fn round_trip(facts: &FileFacts) {
+        let bytes = encode(facts).unwrap();
+        assert_eq!(bytes[0], VERSION);
+        assert_eq!(&decode(&bytes).unwrap(), facts);
+    }
+
+    fn every_kind() -> FileFacts {
+        let mut definitions: Vec<_> = crate::codec::BUILT_IN_SYMBOL_KINDS
+            .into_iter()
+            .enumerate()
+            .map(|(n, kind)| definition(&format!("d{n}"), kind, n.checked_sub(1).map(|p| p as u32)))
+            .collect();
+        definitions.push(definition("empty", SymbolKind::Other(String::new()), None));
+        definitions.push(definition(
+            "über",
+            SymbolKind::Other("Ünïcödé 種類 🦀".into()),
+            Some(0),
+        ));
+        definitions.push(definition("", SymbolKind::Function, Some(12)));
+        let references = [
+            EdgeKind::Calls,
+            EdgeKind::References,
+            EdgeKind::Imports,
+            EdgeKind::Inherits,
+            EdgeKind::Implements,
+            EdgeKind::Contains,
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(n, kind)| reference(&format!("r{n}"), kind, Some(n as u32)))
+        .chain([reference("none", EdgeKind::Calls, None)])
+        .collect();
+        FileFacts {
+            definitions,
+            references,
+            error_ranges: vec![range(0, 0), range(5, 9)],
+        }
+    }
+
+    #[test]
+    fn empty_facts_round_trip_in_four_bytes() {
+        let empty = FileFacts::default();
+        assert_eq!(encode(&empty).unwrap(), [VERSION, 0, 0, 0]);
+        round_trip(&empty);
+    }
+
+    #[test]
+    fn every_kind_other_with_empty_and_non_ascii_text_and_none_versus_zero_round_trip() {
+        let facts = every_kind();
+        round_trip(&facts);
+        // `Some(0)` and `None` are told apart.
+        let decoded = decode(&encode(&facts).unwrap()).unwrap();
+        assert_eq!(decoded.definitions[0].container, None);
+        assert_eq!(decoded.definitions[1].container, Some(0));
+    }
+
+    #[test]
+    fn extreme_ranges_round_trip() {
+        let facts = FileFacts {
+            definitions: vec![DefinitionFact {
+                name: "x".into(),
+                kind: SymbolKind::Type,
+                name_range: range(u32::MAX, u32::MAX),
+                body_range: range(0, u32::MAX),
+                container: Some(0),
+            }],
+            references: vec![ReferenceFact {
+                name: "y".into(),
+                kind: EdgeKind::Contains,
+                range: range(u32::MAX - 1, u32::MAX),
+                enclosing: Some(0),
+            }],
+            error_ranges: vec![range(u32::MAX, u32::MAX), range(0, u32::MAX)],
+        };
+        round_trip(&facts);
+    }
+
+    #[test]
+    fn a_record_of_exactly_the_row_limit_round_trips() {
+        let half = FACT_ROW_LIMIT / 2;
+        let facts = FileFacts {
+            definitions: (0..half)
+                .map(|n| definition(&format!("name{n}"), SymbolKind::Method, Some(n as u32)))
+                .collect(),
+            references: (0..FACT_ROW_LIMIT - half)
+                .map(|n| reference(&format!("ref{n}"), EdgeKind::Calls, None))
+                .collect(),
+            error_ranges: Vec::new(),
+        };
+        round_trip(&facts);
+    }
+
+    #[test]
+    fn a_backwards_range_is_unrepresentable() {
+        let facts = FileFacts {
+            error_ranges: vec![range(5, 4)],
+            ..FileFacts::default()
+        };
+        assert!(matches!(
+            encode(&facts),
+            Err(StoreError::Unrepresentable(_))
+        ));
+    }
+
+    #[test]
+    fn an_index_that_names_no_definition_is_unrepresentable() {
+        // A container one past the last definition, and an enclosing in a record of none.
+        let container = FileFacts {
+            definitions: vec![definition("a", SymbolKind::Type, Some(1))],
+            ..FileFacts::default()
+        };
+        let enclosing = FileFacts {
+            references: vec![reference("r", EdgeKind::Calls, Some(0))],
+            ..FileFacts::default()
+        };
+        for facts in [container, enclosing] {
+            let outcome = encode(&facts);
+            assert!(
+                matches!(outcome, Err(StoreError::Unrepresentable(_))),
+                "{outcome:?}"
+            );
+        }
+        // The last definition's own index is accepted.
+        round_trip(&FileFacts {
+            definitions: vec![definition("a", SymbolKind::Type, Some(0))],
+            references: vec![reference("r", EdgeKind::Calls, Some(0))],
+            error_ranges: Vec::new(),
+        });
+    }
+
+    /// A body with one definition named `name`, kind `kind_bytes`, and two ranges.
+    fn one_definition(name: &[u8], kind_bytes: &[u8]) -> Vec<u8> {
+        let mut bytes = vec![VERSION, 1, name.len() as u8];
+        bytes.extend_from_slice(name);
+        bytes.extend_from_slice(kind_bytes);
+        bytes.extend_from_slice(&[0, 1, 0, 1, 0]);
+        bytes.extend_from_slice(&[0, 0]);
+        bytes
+    }
+
+    #[test]
+    fn every_malformed_input_is_corrupt_and_never_panics() {
+        let valid = encode(&every_kind()).unwrap();
+        let mut trailing = valid.clone();
+        trailing.push(0);
+        // The well-formed control decodes.
+        assert!(decode(&one_definition(b"ok", &[4])).is_ok());
+        // Minimal definitions and references, so every count fits the bytes and only the
+        // row bound rejects the body.
+        let minimal = |definitions: usize, references: usize| {
+            let mut w = Writer(vec![VERSION]);
+            w.count(definitions);
+            for _ in 0..definitions {
+                w.0.extend_from_slice(&[0, 4, 0, 0, 0, 0, 0]);
+            }
+            w.count(references);
+            for _ in 0..references {
+                w.0.extend_from_slice(&[0, 0, 0, 0, 0]);
+            }
+            w.count(0);
+            w.0
+        };
+        assert!(decode(&minimal(1, FACT_ROW_LIMIT - 1)).is_ok());
+        let cases: Vec<(&str, Vec<u8>)> = vec![
+            ("empty input", vec![]),
+            ("unknown version", vec![VERSION + 1, 0, 0, 0]),
+            ("version zero", vec![0, 0, 0, 0]),
+            ("missing counts", vec![VERSION]),
+            ("missing the last count", vec![VERSION, 0, 0]),
+            ("truncated mid-record", valid[..valid.len() / 2].to_vec()),
+            ("truncated by one byte", valid[..valid.len() - 1].to_vec()),
+            ("trailing bytes", trailing),
+            ("unterminated varint", vec![VERSION, 0x80]),
+            (
+                "varint over ten bytes",
+                vec![
+                    VERSION, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0,
+                ],
+            ),
+            (
+                "varint over 64 bits",
+                vec![
+                    VERSION, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x02,
+                ],
+            ),
+            (
+                "varint not in shortest form",
+                vec![VERSION, 0x80, 0x00, 0, 0],
+            ),
+            (
+                "count beyond the remaining bytes",
+                vec![VERSION, 0xff, 0xff, 0xff, 0xff, 0x0f, 0, 0],
+            ),
+            ("count of u64::MAX", {
+                let mut b = vec![VERSION];
+                let mut w = Writer(Vec::new());
+                w.varint(u64::MAX);
+                b.extend_from_slice(&w.0);
+                b
+            }),
+            (
+                "name longer than the input",
+                vec![VERSION, 1, 0x20, b'a', b'b', b'c', b'd', b'e', b'f'],
+            ),
+            ("name not UTF-8", one_definition(&[0xff, 0xfe], &[4])),
+            ("unknown symbol kind", one_definition(b"ok", &[11])),
+            (
+                "other kind text longer than the input",
+                vec![VERSION, 1, 0, 10, 0x7f, 0, 0, 0, 0],
+            ),
+            ("unknown edge kind", vec![VERSION, 0, 1, 0, 6, 0, 0, 0, 0]),
+            (
+                "range end beyond u32::MAX",
+                vec![VERSION, 0, 0, 1, 0xff, 0xff, 0xff, 0xff, 0x0f, 1],
+            ),
+            (
+                "range start beyond u32::MAX",
+                vec![VERSION, 0, 0, 1, 0x80, 0x80, 0x80, 0x80, 0x10, 0],
+            ),
+            (
+                "index beyond u32::MAX",
+                vec![VERSION, 0, 1, 0, 0, 0, 0, 0x81, 0x80, 0x80, 0x80, 0x10, 0],
+            ),
+            (
+                "container that names no definition",
+                vec![VERSION, 1, 0, 4, 0, 0, 0, 0, 2, 0, 0],
+            ),
+            (
+                "enclosing that names no definition",
+                vec![VERSION, 0, 1, 0, 0, 0, 0, 1, 0],
+            ),
+            ("unreadable ranges past the row limit", {
+                let mut w = Writer(vec![VERSION, 0, 0]);
+                w.count(FACT_ROW_LIMIT + 1);
+                w.0.extend(std::iter::repeat_n(0, 2 * (FACT_ROW_LIMIT + 1)));
+                w.0
+            }),
+            (
+                "more definitions than the row limit",
+                minimal(FACT_ROW_LIMIT + 1, 0),
+            ),
+            (
+                "more definitions and references than the row limit",
+                minimal(1, FACT_ROW_LIMIT),
+            ),
+        ];
+        for (what, bytes) in cases {
+            let outcome = std::panic::catch_unwind(|| decode(&bytes));
+            match outcome {
+                Ok(Err(StoreError::Corrupt(_))) => {}
+                other => panic!("{what}: expected Corrupt, got {other:?}"),
+            }
+        }
+    }
+}

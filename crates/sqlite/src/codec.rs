@@ -12,15 +12,20 @@
 //! - [`PathText`] / [`StoredPath`]: a path as TEXT. A path that is not valid Unicode is
 //!   refused as unrepresentable, never stored lossily.
 //! - [`Code`]: a kind enum as a short TEXT code from its [`TextCode`] table.
+//! - [`symbol_kind_code`] / [`symbol_kind_from_code`] ([`SymbolCode`] binds them): a
+//!   [`SymbolKind`] as TEXT. It cannot be a [`TextCode`], since `Other` carries a string.
+//! - [`Hash32`]: a 32-byte hash, such as a [`ContentId`], as a 32-byte BLOB.
 
+use std::borrow::Cow;
 use std::fmt::Debug;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
+use crosscut_contracts::graph::{EdgeKind, SymbolKind};
 use crosscut_contracts::scope::{
     CheckoutKind, NestedKind, RepositoryId, RepositoryKind, Timestamp, WorkspaceId,
 };
-use crosscut_contracts::source::WorkspacePath;
+use crosscut_contracts::source::{ContentId, WorkspacePath};
 use rusqlite::types::{FromSql, FromSqlError, FromSqlResult, ToSql, ToSqlOutput, Value, ValueRef};
 use rusqlite::vtab::array::Array;
 
@@ -255,6 +260,155 @@ impl TextCode for NestedKind {
     ];
 }
 
+impl TextCode for EdgeKind {
+    const CODES: &'static [(Self, &'static str)] = &[
+        (Self::Calls, "calls"),
+        (Self::References, "references"),
+        (Self::Imports, "imports"),
+        (Self::Inherits, "inherits"),
+        (Self::Implements, "implements"),
+        (Self::Contains, "contains"),
+    ];
+}
+
+/// Every symbol kind but `Other`, which [`symbol_kind_from_code`] searches.
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "for the posting columns of the view store, which follows"
+    )
+)]
+pub(crate) const BUILT_IN_SYMBOL_KINDS: [SymbolKind; 10] = [
+    SymbolKind::Namespace,
+    SymbolKind::Module,
+    SymbolKind::Type,
+    SymbolKind::Interface,
+    SymbolKind::Function,
+    SymbolKind::Method,
+    SymbolKind::Field,
+    SymbolKind::Property,
+    SymbolKind::Variable,
+    SymbolKind::Constant,
+];
+
+/// Starts the code of [`SymbolKind::Other`], followed by its text verbatim, so any text
+/// round-trips and none collides with a built-in code, none of which starts with it.
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "for the posting columns of the view store, which follows"
+    )
+)]
+const OTHER_KIND_PREFIX: char = '+';
+
+/// The stored TEXT code of a symbol kind: the one mapping, checked exhaustively by the
+/// compiler. Equal kinds have equal codes and different kinds different codes, so a column
+/// of them can be filtered with `=`.
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "for the posting columns of the view store, which follows"
+    )
+)]
+pub(crate) fn symbol_kind_code(kind: &SymbolKind) -> Cow<'_, str> {
+    Cow::Borrowed(match kind {
+        SymbolKind::Namespace => "namespace",
+        SymbolKind::Module => "module",
+        SymbolKind::Type => "type",
+        SymbolKind::Interface => "interface",
+        SymbolKind::Function => "function",
+        SymbolKind::Method => "method",
+        SymbolKind::Field => "field",
+        SymbolKind::Property => "property",
+        SymbolKind::Variable => "variable",
+        SymbolKind::Constant => "constant",
+        SymbolKind::Other(text) => return Cow::Owned(format!("{OTHER_KIND_PREFIX}{text}")),
+    })
+}
+
+/// The inverse of [`symbol_kind_code`]; `None` for a code it never produces.
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "for the posting columns of the view store, which follows"
+    )
+)]
+pub(crate) fn symbol_kind_from_code(code: &str) -> Option<SymbolKind> {
+    if let Some(text) = code.strip_prefix(OTHER_KIND_PREFIX) {
+        return Some(SymbolKind::Other(text.to_owned()));
+    }
+    BUILT_IN_SYMBOL_KINDS
+        .into_iter()
+        .find(|kind| symbol_kind_code(kind) == code)
+}
+
+/// Binds or reads a [`SymbolKind`] through [`symbol_kind_code`].
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "for the posting columns of the view store, which follows"
+    )
+)]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct SymbolCode(pub SymbolKind);
+
+impl ToSql for SymbolCode {
+    fn to_sql(&self) -> rusqlite::Result<ToSqlOutput<'_>> {
+        Ok(match symbol_kind_code(&self.0) {
+            Cow::Borrowed(code) => ToSqlOutput::Borrowed(ValueRef::Text(code.as_bytes())),
+            Cow::Owned(code) => ToSqlOutput::Owned(Value::Text(code)),
+        })
+    }
+}
+
+impl FromSql for SymbolCode {
+    fn column_result(value: ValueRef<'_>) -> FromSqlResult<Self> {
+        let text = value.as_str()?;
+        symbol_kind_from_code(text)
+            .map(Self)
+            .ok_or_else(|| undecodable(format!("unknown symbol kind {text:?}")))
+    }
+}
+
+/// A 32-byte hash stored as a 32-byte BLOB.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct Hash32(pub [u8; 32]);
+
+impl From<ContentId> for Hash32 {
+    fn from(id: ContentId) -> Self {
+        Self(id.0)
+    }
+}
+
+impl From<Hash32> for ContentId {
+    fn from(hash: Hash32) -> Self {
+        ContentId(hash.0)
+    }
+}
+
+impl ToSql for Hash32 {
+    fn to_sql(&self) -> rusqlite::Result<ToSqlOutput<'_>> {
+        Ok(ToSqlOutput::Borrowed(ValueRef::Blob(&self.0)))
+    }
+}
+
+impl FromSql for Hash32 {
+    fn column_result(value: ValueRef<'_>) -> FromSqlResult<Self> {
+        let bytes = value.as_blob()?;
+        <[u8; 32]>::try_from(bytes)
+            .map(Self)
+            .map_err(|_| FromSqlError::InvalidBlobSize {
+                expected_size: 32,
+                blob_size: bytes.len(),
+            })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -300,6 +454,44 @@ mod tests {
         assert_codes_round_trip::<RepositoryKind>(&conn);
         assert_codes_round_trip::<CheckoutKind>(&conn);
         assert_codes_round_trip::<NestedKind>(&conn);
+        assert_codes_round_trip::<EdgeKind>(&conn);
+        assert_eq!(EdgeKind::CODES.len(), 6, "every edge kind has a code");
+    }
+
+    #[test]
+    fn symbol_kind_codes_round_trip_and_other_never_collides_with_a_built_in_code() {
+        let scratch = Scratch::new("codec-symbol");
+        let conn = Connection::open(scratch.file("codec.db")).unwrap();
+        let mut kinds: Vec<SymbolKind> = BUILT_IN_SYMBOL_KINDS.to_vec();
+        // `Other` spelled like a built-in code, like the prefix, empty, and non-ASCII.
+        for text in ["", "function", "+", "+function", "Ünïcödé 種類", " type"] {
+            kinds.push(SymbolKind::Other(text.into()));
+        }
+        let mut seen = std::collections::HashSet::new();
+        for kind in &kinds {
+            let code = symbol_kind_code(kind).into_owned();
+            assert!(seen.insert(code.clone()), "{kind:?} shares code {code:?}");
+            assert_eq!(
+                symbol_kind_from_code(&code).as_ref(),
+                Some(kind),
+                "{code:?}"
+            );
+            let stored: String = round_trip(&conn, SymbolCode(kind.clone()));
+            assert_eq!(stored, code);
+            let back: SymbolCode = round_trip(&conn, SymbolCode(kind.clone()));
+            assert_eq!(&back.0, kind);
+        }
+        for bogus in ["", "Function", "other", "bogus"] {
+            assert_eq!(symbol_kind_from_code(bogus), None, "{bogus:?}");
+        }
+        let unknown: rusqlite::Result<SymbolCode> =
+            conn.query_row("SELECT 'bogus'", [], |row| row.get(0));
+        assert!(unknown.is_err());
+        let short: rusqlite::Result<Hash32> =
+            conn.query_row("SELECT zeroblob(31)", [], |row| row.get(0));
+        assert!(short.is_err());
+        let hash: Hash32 = round_trip(&conn, Hash32([7; 32]));
+        assert_eq!(hash, Hash32([7; 32]));
     }
 
     #[test]

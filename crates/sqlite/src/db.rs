@@ -77,8 +77,11 @@ impl DatabaseOptions {
     }
 }
 
-/// Statements cached per connection. Each store's statement set fits with room to spare.
-const STATEMENT_CACHE: usize = 64;
+/// Statements cached per connection, shared by every store, so it must hold all their
+/// statement sets at once: the registry issues 16, extraction profiles 3, facts 7 and the
+/// hash caches 10, 36 in all. The view and lookup stores still to come will add a few
+/// dozen more; 128 leaves room for them without evicting a hot statement.
+const STATEMENT_CACHE: usize = 128;
 
 /// Refuses a write of more than [`BATCH_LIMIT`] items before anything is written.
 pub(crate) fn check_batch(items: usize) -> StoreResult<()> {

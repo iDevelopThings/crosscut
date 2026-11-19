@@ -48,7 +48,7 @@ try {
     # Store (crates/sqlite): indexed reads, reads beside writes, fair bounded queues,
     # interruption, atomic bounded batches, typed failures, pruning.
     $required.Add('tests::records_survive_reopen_including_high_bit_values', 0)
-    $required.Add('tests::every_registry_statement_is_served_by_an_index', 0)
+    $required.Add('tests::every_statement_of_every_store_is_served_by_an_index_with_and_without_statistics', 0)
     $required.Add('db::tests::a_read_completes_while_a_write_is_held_open_and_sees_the_state_before_it', 0)
     $required.Add('tests::a_store_read_completes_while_a_registry_write_is_held_open_and_sees_the_old_state', 0)
     $required.Add('db::tests::queued_interactive_jobs_run_before_queued_background_jobs', 0)

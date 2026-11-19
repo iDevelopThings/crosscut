@@ -1,6 +1,6 @@
-//! What only the SQLite registry store has to show, on real database files: reopening,
-//! stored encodings, query plans, real concurrency and file-level failures. The `RegistryStore`
-//! contract itself is the shared conformance suite in `tests/registry_conformance.rs`.
+//! What only the SQLite store has to show, on real database files: reopening,
+//! stored encodings, the query plans of every store, real concurrency and file-level
+//! failures. The store contracts themselves are the suites in `crates/sqlite/tests/`.
 
 use std::path::PathBuf;
 use std::sync::mpsc;
@@ -21,7 +21,7 @@ use rusqlite::Connection;
 
 use crate::error::SqlResultExt;
 use crate::testing::{PATIENCE, Scratch};
-use crate::{SqliteStore, registry};
+use crate::{SqliteStore, facts, hashes, profiles, registry};
 
 fn cx() -> RequestContext {
     RequestContext::interactive()
@@ -133,7 +133,7 @@ fn prune(store: &SqliteStore, before: u64, limit: u32) -> StoreResult<Vec<u128>>
 }
 
 fn schema_version() -> u32 {
-    u32::try_from(crate::SCHEMA.len()).unwrap()
+    u32::try_from(crate::schema().len()).unwrap()
 }
 
 #[test]
@@ -342,76 +342,241 @@ fn plan(conn: &Connection, sql: &str) -> Vec<String> {
     steps
 }
 
-/// No step scans a table, and a statement that reads rows reaches them by an index search.
-/// The one scan allowed is of `rarray`, which is the statement's own parameter list.
-fn served_by_index(sql: &str, steps: &[String]) -> bool {
+/// Every statement every store issues, each store contributing its own list.
+fn all_statements() -> Vec<(&'static str, String)> {
+    [
+        registry::statements(),
+        profiles::statements(),
+        facts::statements(),
+        hashes::statements(),
+    ]
+    .concat()
+}
+
+/// Plan steps allowed to scan a table, as (statement, step, why the scan never runs or is
+/// bounded). Each names the exact step, so another scan in the same statement still fails.
+const JUSTIFIED_SCANS: &[(&str, &str, &str)] = &[
+    (
+        "profile_insert",
+        "SCAN entries",
+        "foreign-key bookkeeping of an insert into a parent table: SQLite plans a scan of each          child table to clear outstanding violations, and skips it (OP_FkIfZero) unless some          are outstanding, which immediate foreign keys never leave between statements",
+    ),
+    (
+        "profile_insert",
+        "SCAN facts USING COVERING INDEX sqlite_autoindex_facts_1",
+        "the same foreign-key bookkeeping, for `facts`",
+    ),
+];
+
+/// Statements that must be rejected by [`served_by_index`]: each is a real statement with
+/// the index it depends on taken away, or a query no index serves.
+fn negative_controls() -> Vec<(&'static str, String)> {
+    vec![
+        (
+            "negative control",
+            "SELECT id FROM workspaces WHERE root = ?1".into(),
+        ),
+        (
+            "negative control (sort)",
+            "SELECT id FROM workspaces WHERE root_key = ?1 AND retired_at IS NULL \
+             ORDER BY last_opened_at"
+                .into(),
+        ),
+        (
+            "negative control (fact sweep without entries_by_content)",
+            "DELETE FROM facts WHERE id > ?1 AND id <= ?2 AND stored_at < ?3 \
+             AND NOT EXISTS (SELECT 1 FROM entries NOT INDEXED \
+             WHERE entries.content = facts.content AND entries.profile = facts.profile)"
+                .into(),
+        ),
+        (
+            "negative control (blob sweep without entries_by_content)",
+            "DELETE FROM blobs WHERE id > ?1 AND id <= ?2 AND recorded_at < ?3 \
+             AND NOT EXISTS (SELECT 1 FROM entries NOT INDEXED \
+             WHERE entries.content = blobs.content)"
+                .into(),
+        ),
+        (
+            "negative control (blob by conversion alone)",
+            "SELECT content FROM blobs WHERE conversion = ?1".into(),
+        ),
+    ]
+}
+
+/// No step scans a table, unless that step of that statement is on [`JUSTIFIED_SCANS`];
+/// nothing is sorted;
+/// and a statement that reads rows reaches them by an index search. The one scan allowed
+/// everywhere is of `rarray`, which is the statement's own parameter list.
+fn served_by_index(name: &str, sql: &str, steps: &[String]) -> bool {
+    let justified = |step: &str| {
+        JUSTIFIED_SCANS
+            .iter()
+            .any(|(statement, allowed, _)| *statement == name && *allowed == step)
+    };
     let scans = steps.iter().any(|step| {
         step.starts_with("SCAN ")
             && step != "SCAN CONSTANT ROW"
             && !step.starts_with("SCAN rarray VIRTUAL TABLE")
+            && !justified(step)
     });
     let sorts = steps.iter().any(|step| step.contains("TEMP B-TREE"));
     let searches = steps.iter().any(|step| step.starts_with("SEARCH "));
     !scans && !sorts && (searches || sql.trim_start().starts_with("INSERT"))
 }
 
-#[test]
-fn every_registry_statement_is_served_by_an_index() {
-    let scratch = Scratch::new("plans");
+/// Fills every table with rows whose keys are spread like real ones, then runs `ANALYZE`, so
+/// the planner chooses with statistics as it will on a store in use.
+fn populate_and_analyze(tx: &Connection) {
+    tx.execute_batch(
+        "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 4)
+         INSERT INTO repositories
+         SELECT CAST(printf('r%015d', i) AS BLOB), 'git', 'r' || i, i, randomblob(16), i, NULL,
+                1 FROM n;
+         WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 400)
+         INSERT INTO workspaces
+         SELECT CAST(printf('w%015d', i) AS BLOB), CAST(printf('r%015d', 1 + i % 4) AS BLOB),
+                'primary', 'w' || i, 'w' || i, i, randomblob(16), i, 1, i,
+                CASE WHEN i % 3 = 0 THEN i END FROM n;
+         WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 6)
+         INSERT INTO profiles (language, dialect, grammar_version, rules_version,
+                               extractor_version)
+         SELECT 'lang-' || i, 'd', '1', 1, 1 FROM n;
+         WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 4000)
+         INSERT INTO facts (content, profile, stored_at, fact_rows, error_ranges, body)
+         SELECT randomblob(32), 1 + i % 6, i, 0, 0, x'01000000' FROM n;
+         WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 4)
+         INSERT INTO maps (base_key, state, created_at) SELECT randomblob(32), 1, i FROM n;
+         WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 6000)
+         INSERT INTO entries (map, path, added_seq, removed_seq, tombstone, content, size,
+                              profile, state)
+         SELECT 1 + i % 4, 'p/' || i, 0, 9223372036854775807, 0,
+                coalesce((SELECT content FROM facts WHERE id = i AND i % 2 = 0),
+                         randomblob(32)),
+                i, 1 + i % 6, i % 4 FROM n;
+         WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 4000)
+         INSERT INTO blobs (blob, conversion, content, size, recorded_at)
+         SELECT randomblob(20), zeroblob(32), randomblob(32), i, i FROM n;
+         WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 4000)
+         INSERT INTO stats
+         SELECT CAST(printf('w%015d', 1 + i % 40) AS BLOB), 'p/' || i,
+                i, i, i, randomblob(32) FROM n;
+         ANALYZE;",
+    )
+    .unwrap();
+}
+
+/// Plans every statement and every negative control, on an empty store or on one with rows
+/// and statistics.
+fn plans(populated: bool) -> Vec<(&'static str, String, Vec<String>)> {
+    let scratch = Scratch::new(if populated {
+        "plans-analyzed"
+    } else {
+        "plans-empty"
+    });
     let store = open(&scratch);
-    let plans = store
+    store
         .db
-        .write(&cx(), |tx| {
-            let mut plans: Vec<(&str, String, Vec<String>)> = registry::statements()
+        .write(&cx(), move |tx| {
+            if populated {
+                populate_and_analyze(tx);
+            }
+            Ok(all_statements()
                 .into_iter()
+                .chain(negative_controls())
                 .map(|(name, sql)| {
                     let steps = plan(tx, &sql);
                     (name, sql, steps)
                 })
-                .collect();
-            // Negative controls: the same check rejects a lookup with no index behind it and
-            // a page that has to be sorted.
-            for (name, unindexed) in [
-                (
-                    "negative control",
-                    "SELECT id FROM workspaces WHERE root = ?1",
-                ),
-                (
-                    "negative control (sort)",
-                    "SELECT id FROM workspaces WHERE root_key = ?1 AND retired_at IS NULL \
-                     ORDER BY last_opened_at",
-                ),
-            ] {
-                let steps = plan(tx, unindexed);
-                plans.push((name, unindexed.to_owned(), steps));
-            }
-            Ok(plans)
+                .collect())
         })
-        .unwrap();
+        .unwrap()
+}
 
-    let mut failures = Vec::new();
-    for (name, sql, steps) in &plans {
-        println!("{name}: {steps:?}");
-        let ok = served_by_index(sql, steps);
-        if ok == name.starts_with("negative control") {
-            failures.push(format!("{name}: {sql}\n  {steps:?}"));
+#[test]
+fn every_statement_of_every_store_is_served_by_an_index_with_and_without_statistics() {
+    for populated in [false, true] {
+        let plans = plans(populated);
+        let mut failures = Vec::new();
+        for (name, sql, steps) in &plans {
+            println!("{name} (populated: {populated}): {steps:?}");
+            let ok = served_by_index(name, sql, steps);
+            if ok == name.starts_with("negative control") {
+                failures.push(format!("{name}: {sql}\n  {steps:?}"));
+            }
+        }
+        assert_eq!(
+            plans.len(),
+            all_statements().len() + negative_controls().len()
+        );
+        assert!(
+            failures.is_empty(),
+            "populated: {populated}\n{}",
+            failures.join("\n")
+        );
+        let steps_of = |wanted: &str| {
+            plans
+                .iter()
+                .find(|(name, _, _)| *name == wanted)
+                .map(|(_, _, steps)| steps.clone())
+                .unwrap()
+        };
+        // `retired_workspaces_before` and `prune_retired` both page retired rows with this
+        // one statement; it must walk the partial index in order, not search another and
+        // sort.
+        let retired = steps_of("retired_page");
+        assert!(
+            retired
+                .iter()
+                .any(|s| s.contains("INDEX retired_workspaces ")),
+            "{retired:?}"
+        );
+        // Each swept row is probed through `entries_by_content`.
+        for sweep in ["fact_sweep_delete", "blob_sweep_delete"] {
+            let steps = steps_of(sweep);
+            assert!(
+                steps
+                    .iter()
+                    .any(|s| s.contains("INDEX entries_by_content ")),
+                "{sweep}: {steps:?}"
+            );
         }
     }
-    assert_eq!(plans.len(), registry::statements().len() + 2);
+    // Every store contributes its whole list.
     assert!(registry::statements().len() >= 16);
-    assert!(failures.is_empty(), "{}", failures.join("\n"));
-    // `retired_workspaces_before` and `prune_retired` both page retired rows with this one
-    // statement; it must walk the partial index in order, not search another and sort.
-    let (_, _, retired) = plans
-        .iter()
-        .find(|(name, _, _)| *name == "retired_page")
+    assert_eq!(profiles::statements().len(), 3);
+    assert_eq!(facts::statements().len(), 6);
+    assert_eq!(hashes::statements().len(), 10);
+}
+
+/// Backs the [`JUSTIFIED_SCANS`] entries: the scans planned for an insert into `profiles`
+/// are guarded by `FkIfZero`, which jumps over them while no violation is outstanding.
+#[test]
+fn the_justified_foreign_key_scans_are_guarded_by_fk_if_zero() {
+    let scratch = Scratch::new("fk-if-zero");
+    let store = open(&scratch);
+    let opcodes: Vec<String> = store
+        .db
+        .write(&cx(), |tx| {
+            let sql = profiles::statements()
+                .into_iter()
+                .find(|(name, _)| *name == "profile_insert")
+                .map(|(_, sql)| sql)
+                .unwrap();
+            let mut statement = tx.prepare(&format!("EXPLAIN {sql}")).store()?;
+            let mut rows = statement.raw_query();
+            let mut opcodes = Vec::new();
+            while let Some(row) = rows.next().store()? {
+                opcodes.push(row.get::<_, String>(1).store()?);
+            }
+            Ok(opcodes)
+        })
         .unwrap();
-    assert!(
-        retired
-            .iter()
-            .any(|step| step.contains("INDEX retired_workspaces ")),
-        "{retired:?}"
-    );
+    let guards = opcodes.iter().filter(|op| *op == "FkIfZero").count();
+    let justified = JUSTIFIED_SCANS
+        .iter()
+        .filter(|(statement, _, _)| *statement == "profile_insert")
+        .count();
+    assert!(guards >= justified, "{opcodes:?}");
 }
 
 #[test]

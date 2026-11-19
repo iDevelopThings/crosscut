@@ -3,7 +3,7 @@
 //!
 //! Written only against `crosscut_contracts`. Shared through
 //! `#[path = "<relative path to this file>"] #[macro_use] mod <name>;` by
-//! `crates/sqlite/tests/registry_conformance.rs` (the SQLite store) and
+//! `crates/sqlite/tests/stores/main.rs` (the SQLite store) and
 //! `crates/service/tests/registry.rs` (the in-memory store the service suite runs on). The
 //! includer then invokes [`registry_store_conformance!`] once, which makes one named test per
 //! case below in a module of its choosing, so every case runs, by name, in both crates.

@@ -1,0 +1,191 @@
+//! The store tables beside the registry's: extraction facts, file maps, name postings and the
+//! hash caches. Version 1 of the schema is the registry tables followed by these.
+//!
+//! # File maps
+//!
+//! A *map* is a set of files that share postings. There are two kinds in one table, so every
+//! statement over files and postings is written once and serves both:
+//!
+//! - a **base** map, keyed by its [`BaseMapKey`](crosscut_contracts::store::BaseMapKey),
+//!   whose entries are immutable once added, and
+//! - the **overlay** map of one workspace, whose entries are versioned by revision sequence.
+//!
+//! An entry is one file of a map. In a base, `added_seq` is 0 and `removed_seq` is
+//! [`CURRENT`]. In an overlay, an entry is in the overlay of revision `s` when
+//! `added_seq <= s < removed_seq`. Publishing a change to a path closes the path's current
+//! entry (`removed_seq = s`) and adds a new one (`added_seq = s`), so a revision costs one or
+//! two rows per changed file, not a copy of the overlay. A `tombstone` entry says the overlay
+//! removes a file the base has.
+//!
+//! The view of revision `s` of a workspace is its base's entries, with each path the overlay
+//! holds at `s` replaced or removed. Every read merges the two by path: a base row is dropped
+//! when the overlay holds its path at `s`, which is one seek on `(map, path, added_seq)`.
+//!
+//! # Postings
+//!
+//! `defs` and `refs` hold one row per definition and reference of a posted entry, keyed by
+//! `(map, name, file, idx)` where `file` is the entry's ID. A name lookup is therefore one
+//! range seek per map, in key order, with no sort, and never touches another map's rows.
+//! `defs.fold` is the name lower-cased in Rust (never by SQL, whose `lower` is ASCII only),
+//! which serves prefix matching without regard to case; `refs.name` is exact.
+//!
+//! Postings are derived from the entry's facts, so deleting an entry's postings needs no
+//! index by file: decode the facts and delete each row by its primary key. `defs_by_file`
+//! exists for one read, the definition a reference occurs in.
+//!
+//! # Entry state
+//!
+//! `state` drives two partial indexes, which are the stored lists the contract promises:
+//!
+//! | state | meaning | `entries_unposted` | `entries_gaps` |
+//! |---|---|---|---|
+//! | 0 | has a profile, postings not written | yes | yes |
+//! | 1 | posted, no unreadable ranges | | |
+//! | 2 | posted, facts record unreadable ranges | | yes |
+//! | 3 | nothing to post: no profile, or a tombstone | | yes, unless a tombstone |
+//!
+//! # Totals
+//!
+//! A base map's `files`, `indexed` and `with_errors` are maintained by the statements that
+//! add entries and write postings. An overlay map does not use them; a revision's totals are
+//! `revisions.files`, fixed when it is published, and its base's `indexed` and `with_errors`
+//! corrected by the at most `BATCH_LIMIT` entries the overlay holds.
+//!
+//! # What refers to what
+//!
+//! `maps.workspace` and `stats.workspace` reference `workspaces (id)` with no cascade, so
+//! pruning a workspace that still has an overlay map or stat records fails as a constraint
+//! violation. Maintenance drains them first. Postings carry no foreign keys: they are written
+//! and deleted only together with the state of their entry, in one transaction.
+//!
+//! `profiles` interns extraction profiles. It holds a row per plugin, dialect and version
+//! combination ever seen, which is a handful, and is never collected.
+
+/// `removed_seq` of an entry that is current. Sequences above it are refused.
+pub(crate) const CURRENT: i64 = i64::MAX;
+
+/// `entries.state` and `maps.state` values. See the module documentation.
+pub(crate) mod state {
+    pub const UNPOSTED: i64 = 0;
+    pub const POSTED: i64 = 1;
+    pub const POSTED_WITH_ERRORS: i64 = 2;
+    pub const NOTHING_TO_POST: i64 = 3;
+
+    pub const BASE_BUILDING: i64 = 0;
+    /// A sealed base, and every overlay map.
+    pub const SEALED: i64 = 1;
+    /// A base being collected. Nothing may be added to it or published against it.
+    pub const DELETING: i64 = 2;
+}
+
+pub(crate) const STORE_TABLES: &str = "
+CREATE TABLE profiles (
+    id INTEGER PRIMARY KEY,
+    language TEXT NOT NULL,
+    dialect TEXT NOT NULL,
+    grammar_version TEXT NOT NULL,
+    rules_version INTEGER NOT NULL,
+    extractor_version INTEGER NOT NULL,
+    UNIQUE (language, dialect, grammar_version, rules_version, extractor_version)
+) STRICT;
+
+CREATE TABLE facts (
+    id INTEGER PRIMARY KEY,
+    content BLOB NOT NULL CHECK (length(content) = 32),
+    profile INTEGER NOT NULL REFERENCES profiles (id),
+    stored_at INTEGER NOT NULL,
+    fact_rows INTEGER NOT NULL,
+    error_ranges INTEGER NOT NULL,
+    body BLOB NOT NULL,
+    UNIQUE (content, profile)
+) STRICT;
+
+CREATE TABLE maps (
+    id INTEGER PRIMARY KEY,
+    base_key BLOB UNIQUE CHECK (base_key IS NULL OR length(base_key) = 32),
+    workspace BLOB UNIQUE REFERENCES workspaces (id),
+    state INTEGER NOT NULL,
+    created_at INTEGER NOT NULL,
+    files INTEGER NOT NULL DEFAULT 0,
+    indexed INTEGER NOT NULL DEFAULT 0,
+    with_errors INTEGER NOT NULL DEFAULT 0,
+    CHECK ((base_key IS NULL) <> (workspace IS NULL))
+) STRICT;
+CREATE INDEX base_maps_by_created ON maps (created_at, id) WHERE base_key IS NOT NULL;
+
+CREATE TABLE revisions (
+    map INTEGER NOT NULL REFERENCES maps (id),
+    sequence INTEGER NOT NULL,
+    base INTEGER REFERENCES maps (id),
+    files INTEGER NOT NULL,
+    overlay_len INTEGER NOT NULL,
+    PRIMARY KEY (map, sequence)
+) STRICT, WITHOUT ROWID;
+CREATE INDEX revisions_by_base ON revisions (base);
+
+CREATE TABLE entries (
+    id INTEGER PRIMARY KEY,
+    map INTEGER NOT NULL REFERENCES maps (id),
+    path TEXT NOT NULL,
+    added_seq INTEGER NOT NULL,
+    removed_seq INTEGER NOT NULL,
+    tombstone INTEGER NOT NULL,
+    content BLOB CHECK (content IS NULL OR length(content) = 32),
+    size INTEGER NOT NULL,
+    profile INTEGER REFERENCES profiles (id),
+    state INTEGER NOT NULL,
+    UNIQUE (map, path, added_seq),
+    CHECK ((tombstone = 1) = (content IS NULL))
+) STRICT;
+CREATE INDEX entries_unposted ON entries (map, id) WHERE state = 0;
+CREATE INDEX entries_gaps ON entries (map, path, added_seq) WHERE state <> 1 AND tombstone = 0;
+CREATE INDEX entries_by_content ON entries (content, profile) WHERE content IS NOT NULL;
+
+CREATE TABLE defs (
+    map INTEGER NOT NULL,
+    fold TEXT NOT NULL,
+    file INTEGER NOT NULL,
+    idx INTEGER NOT NULL,
+    name TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    name_start INTEGER NOT NULL,
+    name_end INTEGER NOT NULL,
+    body_start INTEGER NOT NULL,
+    body_end INTEGER NOT NULL,
+    container INTEGER,
+    PRIMARY KEY (map, fold, file, idx)
+) STRICT, WITHOUT ROWID;
+CREATE INDEX defs_by_file ON defs (file, idx);
+
+CREATE TABLE refs (
+    map INTEGER NOT NULL,
+    name TEXT NOT NULL,
+    file INTEGER NOT NULL,
+    idx INTEGER NOT NULL,
+    kind TEXT NOT NULL,
+    range_start INTEGER NOT NULL,
+    range_end INTEGER NOT NULL,
+    enclosing INTEGER,
+    PRIMARY KEY (map, name, file, idx)
+) STRICT, WITHOUT ROWID;
+
+CREATE TABLE blobs (
+    id INTEGER PRIMARY KEY,
+    blob BLOB NOT NULL,
+    conversion BLOB NOT NULL CHECK (length(conversion) = 32),
+    content BLOB NOT NULL CHECK (length(content) = 32),
+    size INTEGER NOT NULL,
+    recorded_at INTEGER NOT NULL,
+    UNIQUE (blob, conversion)
+) STRICT;
+
+CREATE TABLE stats (
+    workspace BLOB NOT NULL REFERENCES workspaces (id),
+    path TEXT NOT NULL,
+    size INTEGER NOT NULL,
+    modified_ticks INTEGER NOT NULL,
+    changed_ticks INTEGER NOT NULL,
+    content BLOB NOT NULL CHECK (length(content) = 32),
+    PRIMARY KEY (workspace, path)
+) STRICT, WITHOUT ROWID;
+";
