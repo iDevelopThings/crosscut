@@ -8,3 +8,6 @@ publish.workspace = true
 crosscut-contracts = { path = "../../crates/contracts" }
 crosscut-lsp = { path = "../../crates/lsp" }
 serde_json = "1.0.154"
+
+[dev-dependencies]
+tokio = { version = "1.54.1", features = ["macros", "rt", "rt-multi-thread", "sync", "time"] }

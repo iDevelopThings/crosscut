@@ -1,0 +1,1293 @@
+//! The generic language-server worker against a scripted fake server.
+//!
+//! The fake is a test double (see `support`): these tests establish what the worker sends,
+//! what it does with replies, and what it reports, not how a real server behaves.
+
+mod support;
+
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use crosscut_contracts::edit::{FileOperation, TextEdit};
+use crosscut_contracts::error::DomainError;
+use crosscut_contracts::evidence::{Coverage, Cursor, GapReason, PageRequest};
+use crosscut_contracts::resource::{CpuClass, RequestContext};
+use crosscut_contracts::revision::{FileChange, RevisionDelta, Snapshot, TreeId};
+use crosscut_contracts::scope::{WorkspaceId, WorkspaceRevision};
+use crosscut_contracts::semantic::{
+    DiagnosticScope, Readiness, ResolvedFile, SemanticWorker, Severity, ViewId, ViewSource,
+};
+use crosscut_contracts::source::{ByteRange, SourcePosition};
+use crosscut_lsp::{DeletedFile, Diagnostics, LspWorker, ReadyWhen, WorkerConfig, file_uri};
+use serde_json::{Value, json};
+use support::*;
+
+fn cx() -> RequestContext {
+    RequestContext::interactive()
+}
+
+fn at(path: &str, offset: u32) -> SourcePosition {
+    SourcePosition {
+        path: wp(path),
+        offset,
+    }
+}
+
+fn all() -> PageRequest {
+    PageRequest {
+        limit: 100,
+        after: None,
+    }
+}
+
+fn unscripted(_: &FakeSession, _: &str, _: &Value) -> Reply {
+    Reply::Error(-32601, "unscripted".into())
+}
+
+struct Rig {
+    worker: Arc<LspWorker>,
+    _logs: TempDir,
+}
+
+fn rig(fake: &Arc<Fake>, toy: Toy) -> Rig {
+    let logs = TempDir::new("logs");
+    let mut config = WorkerConfig::new(logs.0.clone());
+    config.diagnostics_wait = Duration::from_secs(5);
+    config.startup_timeout = Duration::from_secs(5);
+    Rig {
+        worker: LspWorker::new(Arc::new(toy), fake.host(), config),
+        _logs: logs,
+    }
+}
+
+async fn open_own(
+    rig: &Rig,
+    root: &TempDir,
+    snapshot: FakeSnapshot,
+    anchor: Option<&str>,
+) -> ViewId {
+    rig.worker
+        .open_view(
+            &cx(),
+            spec(&root.0, anchor, false),
+            Arc::new(snapshot),
+            ViewSource::Own,
+        )
+        .await
+        .expect("the view opens")
+}
+
+fn files(dir: &TempDir, files: &[(&str, &str)]) {
+    for (path, text) in files {
+        dir.write(path, text);
+    }
+}
+
+fn partial_reasons(coverage: &Coverage) -> Vec<GapReason> {
+    match coverage {
+        Coverage::Complete => Vec::new(),
+        Coverage::Partial(gaps) => gaps.iter().map(|g| g.reason).collect(),
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn requests_correlate_out_of_order_and_an_interrupted_request_is_cancelled_at_the_server() {
+    let root = TempDir::new("view");
+    // Line 1: "second " is 7 bytes; "é" is 2 bytes and 1 UTF-16 unit; "😀" 4 bytes, 2 units.
+    let text = "first\nsecond é😀 x\n";
+    files(&root, &[("a.toy", text)]);
+    let target = root.0.join("a.toy");
+    let a_path = target.clone();
+    let fake =
+        Fake::new(
+            move |_, method, params| match (method, params["position"]["line"].as_u64()) {
+                ("textDocument/definition", Some(0)) => Reply::After(
+                    Duration::from_millis(300),
+                    json!({"uri": file_uri(&target), "range": range(0, 0, 0, 5)}),
+                ),
+                ("textDocument/definition", Some(1)) => {
+                    Reply::Result(json!([{"uri": file_uri(&target), "range": range(1, 7, 1, 10)}]))
+                }
+                ("textDocument/references", _) => Reply::Never,
+                _ => Reply::Error(-32601, "unscripted".into()),
+            },
+        );
+    let rig = rig(&fake, Toy::per_view());
+    let snapshot = FakeSnapshot::new(1, &root.0, &[("a.toy", text)]);
+    let view = open_own(&rig, &root, snapshot, None).await;
+    let server = fake.session(0);
+
+    // Launch, handshake and the document opened so the server loads.
+    let spawned = fake.spawns.lock().unwrap()[0].clone();
+    assert_eq!(spawned.program, std::path::PathBuf::from("toy-server"));
+    assert_eq!(
+        spawned.args,
+        vec!["--stdio".to_owned(), format!("--root={}", root.0.display())]
+    );
+    assert_eq!(spawned.cpu, CpuClass::Background);
+    assert_eq!(spawned.working_directory.as_deref(), Some(root.0.as_path()));
+    assert!(
+        spawned
+            .environment
+            .contains(&("TOY_THREADS".into(), "2".into()))
+    );
+    let init = server.wait_method("initialize");
+    assert_eq!(init["params"]["rootUri"], file_uri(&root.0));
+    assert_eq!(
+        init["params"]["initializationOptions"]["root"],
+        json!(root.0)
+    );
+    assert_eq!(
+        init["params"]["capabilities"]["general"]["positionEncodings"],
+        json!(["utf-16"])
+    );
+    assert_eq!(
+        init["params"]["capabilities"]["workspace"]["didChangeWatchedFiles"]["dynamicRegistration"],
+        true
+    );
+    server.wait_method("textDocument/didOpen");
+    let methods = server.methods();
+    let order = |m: &str| {
+        methods
+            .iter()
+            .position(|x| x == m)
+            .unwrap_or_else(|| panic!("no {m}"))
+    };
+    assert!(order("initialize") < order("initialized"));
+    assert!(order("initialized") < order("toy/load"));
+    assert!(order("toy/load") < order("textDocument/didOpen"));
+    assert_eq!(server.docs()[&file_uri(&a_path)].1, text);
+    assert_eq!(rig.worker.readiness(view), Readiness::Ready);
+
+    // Two requests in flight; the first is answered last.
+    let x = text.find('x').unwrap() as u32;
+    let (cx1, cx2) = (cx(), cx());
+    let (slow, fast) = tokio::join!(
+        rig.worker.definition(&cx1, view, at("a.toy", 0)),
+        rig.worker.definition(&cx2, view, at("a.toy", x)),
+    );
+    let (slow, fast) = (slow.unwrap(), fast.unwrap());
+    assert_eq!(slow.value[0].range, ByteRange::new(0, 5).unwrap());
+    let emoji = text.find('é').unwrap() as u32;
+    assert_eq!(
+        fast.value[0].range,
+        ByteRange::new(emoji, emoji + 6).unwrap()
+    );
+    assert_eq!(fast.value[0].file, ResolvedFile::Workspace(wp("a.toy")));
+    assert_eq!(fast.coverage, Coverage::Complete);
+    assert_eq!(fast.revision.sequence, 1);
+    let asked = server.wait_for(0, |m| {
+        m["method"] == "textDocument/definition" && m["params"]["position"]["line"] == 1
+    });
+    assert_eq!(
+        asked["params"]["position"]["character"], 11,
+        "UTF-16 columns"
+    );
+
+    // Cancellation reaches the server as $/cancelRequest for that request's ID.
+    let trigger = Arc::new(Trigger::default());
+    let cancelled = RequestContext {
+        cancel: trigger.clone(),
+        ..RequestContext::interactive()
+    };
+    let firing = trigger.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        firing.fire();
+    });
+    let refs = rig
+        .worker
+        .references(&cancelled, view, at("a.toy", 0), true, all())
+        .await;
+    assert_eq!(refs, Err(DomainError::Cancelled));
+    let request = server.wait_method("textDocument/references");
+    let cancel = server.wait_method("$/cancelRequest");
+    assert_eq!(cancel["params"]["id"], request["id"]);
+
+    let late = RequestContext {
+        deadline: Some(Instant::now() + Duration::from_millis(50)),
+        ..RequestContext::interactive()
+    };
+    let refs = rig
+        .worker
+        .references(&late, view, at("a.toy", 0), true, all())
+        .await;
+    assert_eq!(refs, Err(DomainError::DeadlineExceeded));
+
+    // The tree ran interactive only while interactive requests were in flight.
+    let cpu = fake.cpu.lock().unwrap().clone();
+    assert!(cpu.contains(&CpuClass::Interactive));
+    assert_eq!(cpu.last(), Some(&CpuClass::Background));
+    let raised = cpu.iter().filter(|c| **c == CpuClass::Interactive).count();
+    let lowered = cpu.iter().filter(|c| **c == CpuClass::Background).count();
+    assert_eq!(raised, lowered);
+
+    // A process per view holds one view.
+    let second = rig
+        .worker
+        .open_view(
+            &cx(),
+            spec(&root.0, None, false),
+            Arc::new(FakeSnapshot::new(1, &root.0, &[("a.toy", text)])),
+            ViewSource::Own,
+        )
+        .await;
+    assert!(matches!(second, Err(DomainError::Internal(_))));
+
+    rig.worker.close_view(view).await;
+    server.wait_method("shutdown");
+    server.wait_method("exit");
+    assert!(fake.process(0).exit_code().is_some());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_daemon_serves_each_view_its_own_session_and_restarts_when_its_port_was_taken() {
+    let fake = Fake::new(unscripted);
+    fake.squat_next_port();
+    let rig = rig(&fake, Toy::daemon());
+    let (a, b) = (TempDir::new("a"), TempDir::new("b"));
+    files(&a, &[("x.toy", "a")]);
+    files(&b, &[("x.toy", "b")]);
+    let va = open_own(
+        &rig,
+        &a,
+        FakeSnapshot::new(1, &a.0, &[("x.toy", "a")]),
+        None,
+    )
+    .await;
+    let vb = open_own(
+        &rig,
+        &b,
+        FakeSnapshot::new(1, &b.0, &[("x.toy", "b")]),
+        None,
+    )
+    .await;
+
+    // The first daemon found its port taken and exited; the second serves both views.
+    assert_eq!(fake.spawns.lock().unwrap().len(), 2);
+    assert_eq!(fake.process(0).exit_code(), Some(1));
+    assert_eq!(fake.process(1).exit_code(), None);
+    assert!(fake.spawns.lock().unwrap()[1].args[0].starts_with("--port="));
+    assert_eq!(fake.session_count(), 2);
+    let (sa, sb) = (fake.session(0), fake.session(1));
+    assert_eq!(
+        sa.wait_method("initialize")["params"]["rootUri"],
+        file_uri(&a.0)
+    );
+    assert_eq!(
+        sb.wait_method("initialize")["params"]["rootUri"],
+        file_uri(&b.0)
+    );
+
+    // Server requests are answered per session.
+    let items = json!({"items": [{"section": "toy"}, {"section": "other"}]});
+    assert_eq!(
+        sa.ask("workspace/configuration", items.clone())["result"],
+        json!([{"root": a.0}, null])
+    );
+    assert_eq!(
+        sb.ask("workspace/configuration", items)["result"],
+        json!([{"root": b.0}, null])
+    );
+    assert_eq!(
+        sa.ask("workspace/workspaceFolders", Value::Null)["result"][0]["uri"],
+        file_uri(&a.0)
+    );
+    let registration = json!({"registrations": [{"id": "r", "method": "workspace/didChangeWatchedFiles",
+        "registerOptions": {"watchers": [{"globPattern": "**/*.toy"}]}}]});
+    assert_eq!(
+        sa.ask("client/registerCapability", registration)["result"],
+        Value::Null
+    );
+    assert_eq!(
+        sa.ask("window/workDoneProgress/create", json!({"token": "t"}))["result"],
+        Value::Null
+    );
+    let applied = sa.ask("workspace/applyEdit", json!({"edit": {"changes": {}}}));
+    assert_eq!(applied["result"]["applied"], false);
+    assert_eq!(sa.ask("toy/unknown", Value::Null)["error"]["code"], -32601);
+
+    // Closing one view ends its session, not the daemon or the other view.
+    rig.worker.close_view(va).await;
+    sa.wait_method("exit");
+    assert_eq!(fake.process(1).exit_code(), None);
+    assert_eq!(rig.worker.readiness(vb), Readiness::Ready);
+    rig.worker.shutdown().await;
+    assert!(fake.process(1).exit_code().is_some());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn readiness_follows_each_signal_and_answers_while_loading_are_partial() {
+    // A notification, sent once per load batch.
+    let fake = Fake::new(|_, _, _| Reply::Result(Value::Null));
+    let rig1 = rig(
+        &fake,
+        Toy {
+            ready: ReadyWhen::Notification("toy/ready".into()),
+            ..Toy::per_view()
+        },
+    );
+    let root = TempDir::new("ready");
+    files(&root, &[("a.toy", "x")]);
+    let view = open_own(
+        &rig1,
+        &root,
+        FakeSnapshot::new(1, &root.0, &[("a.toy", "x")]),
+        None,
+    )
+    .await;
+    let server = fake.session(0);
+    assert_eq!(rig1.worker.readiness(view), Readiness::Loading);
+    let answer = rig1
+        .worker
+        .definition(&cx(), view, at("a.toy", 0))
+        .await
+        .unwrap();
+    assert_eq!(
+        partial_reasons(&answer.coverage),
+        vec![GapReason::BackendLoading]
+    );
+    server.notify("toy/ready", Value::Null);
+    eventually("ready", || rig1.worker.readiness(view) == Readiness::Ready).await;
+    server.notify(
+        "$/progress",
+        json!({"token": 1, "value": {"kind": "begin", "title": "Batch"}}),
+    );
+    eventually("reloading", || {
+        rig1.worker.readiness(view) == Readiness::Reloading
+    })
+    .await;
+    server.notify("toy/ready", Value::Null);
+    eventually("ready again", || {
+        rig1.worker.readiness(view) == Readiness::Ready
+    })
+    .await;
+
+    // A progress that begins only once a document is open.
+    let fake = Fake::new(unscripted);
+    let rig2 = rig(
+        &fake,
+        Toy {
+            ready: ReadyWhen::ProgressEnds("Loading toy".into()),
+            ..Toy::per_view()
+        },
+    );
+    let view = open_own(
+        &rig2,
+        &root,
+        FakeSnapshot::new(1, &root.0, &[("a.toy", "x")]),
+        None,
+    )
+    .await;
+    let server = fake.session(0);
+    server.wait_method("textDocument/didOpen");
+    server.notify(
+        "$/progress",
+        json!({"token": "o", "value": {"kind": "begin", "title": "Indexing"}}),
+    );
+    server.notify(
+        "$/progress",
+        json!({"token": "o", "value": {"kind": "end"}}),
+    );
+    server.notify(
+        "$/progress",
+        json!({"token": "p", "value": {"kind": "begin", "title": "Loading toy project"}}),
+    );
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_eq!(rig2.worker.readiness(view), Readiness::Loading);
+    server.notify(
+        "$/progress",
+        json!({"token": "p", "value": {"kind": "end"}}),
+    );
+    eventually("ready", || rig2.worker.readiness(view) == Readiness::Ready).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_base_view_shows_its_overlay_as_documents_and_follows_its_revisions() {
+    let checkout = FakeCheckout::new(&[
+        ("a.toy", "base a"),
+        ("b.toy", "base b"),
+        ("gone.toy", "package gone\nrest"),
+        ("notes.md", "notes"),
+    ]);
+    let target = checkout.dir.0.clone();
+    let fake = Fake::new(move |_, method, _| match method {
+        "textDocument/definition" => Reply::Result(json!([
+            {"uri": odd_uri(&target.join("b.toy")), "range": range(0, 5, 0, 6)},
+            {"uri": file_uri(&target.join("gone.toy")), "range": range(0, 0, 0, 1)},
+        ])),
+        _ => Reply::Error(-32601, "unscripted".into()),
+    });
+    let rig = rig(&fake, Toy::daemon());
+    let root = TempDir::new("overlay");
+    let first = FakeSnapshot::new(
+        1,
+        &root.0,
+        &[
+            ("a.toy", "view a"),
+            ("b.toy", "base b"),
+            ("new.toy", "new"),
+            ("notes.md", "changed"),
+        ],
+    )
+    .on_base(&["a.toy", "new.toy", "notes.md"], &["gone.toy"]);
+    let view = rig
+        .worker
+        .open_view(
+            &cx(),
+            spec(&root.0, None, true),
+            Arc::new(first),
+            ViewSource::Base(checkout.clone()),
+        )
+        .await
+        .unwrap();
+    let server = fake.session(0);
+    assert_eq!(
+        server.wait_method("initialize")["params"]["rootUri"],
+        file_uri(&checkout.dir.0)
+    );
+    let uri = |p: &str| file_uri(&checkout.dir.0.join(p));
+    server.wait_for(0, |m| {
+        m["method"] == "textDocument/didOpen"
+            && m["params"]["textDocument"]["uri"] == uri("new.toy")
+    });
+    let docs = server.docs();
+    let texts: Vec<(&str, &str)> = docs
+        .iter()
+        .map(|(u, (_, t))| (u.as_str(), t.as_str()))
+        .collect();
+    assert_eq!(
+        texts,
+        vec![
+            (uri("a.toy").as_str(), "view a"),
+            (uri("gone.toy").as_str(), ""),
+            (uri("new.toy").as_str(), "new"),
+        ],
+        "added, changed and deleted documents; nothing for an unchanged or undocumented file"
+    );
+
+    // Locations in unchanged files read the base; one in a deleted file is dropped.
+    let answer = rig
+        .worker
+        .definition(&cx(), view, at("new.toy", 0))
+        .await
+        .unwrap();
+    assert_eq!(answer.value.len(), 1);
+    assert_eq!(answer.value[0].file, ResolvedFile::Workspace(wp("b.toy")));
+    assert_eq!(answer.value[0].range, ByteRange::new(5, 6).unwrap());
+
+    // Revision 2 reverts a.toy to its base bytes and edits new.toy again.
+    let new_version = docs[&uri("new.toy")].0;
+    let mark = server.received().len();
+    let second = FakeSnapshot::new(
+        2,
+        &root.0,
+        &[
+            ("a.toy", "base a"),
+            ("b.toy", "base b"),
+            ("new.toy", "newer"),
+            ("notes.md", "changed"),
+        ],
+    )
+    .on_base(&["new.toy", "notes.md"], &["gone.toy"]);
+    let delta = RevisionDelta {
+        from: first_revision(),
+        to: second.revision(),
+        changes: vec![
+            FileChange::Upsert(second_entry(&second, "a.toy")),
+            FileChange::Upsert(second_entry(&second, "new.toy")),
+        ],
+    };
+    rig.worker
+        .sync_view(&cx(), view, delta, Arc::new(second))
+        .await
+        .unwrap();
+    server.wait_for(mark, |m| m["method"] == "textDocument/didClose");
+    let docs = server.docs();
+    assert!(
+        !docs.contains_key(&uri("a.toy")),
+        "a reverted file is read from the base again"
+    );
+    assert_eq!(docs[&uri("new.toy")].1, "newer");
+    assert!(docs[&uri("new.toy")].0 > new_version);
+    assert_eq!(docs[&uri("gone.toy")].1, "");
+    let after: Vec<String> = server.methods().split_off(mark);
+    assert_eq!(
+        after,
+        vec!["textDocument/didChange", "textDocument/didClose"]
+    );
+
+    // A delta that does not start at the view's revision is refused.
+    let stale = RevisionDelta {
+        from: first_revision(),
+        to: WorkspaceRevision {
+            workspace_id: WorkspaceId(1),
+            sequence: 3,
+        },
+        changes: Vec::new(),
+    };
+    let mut third = FakeSnapshot::new(3, &root.0, &[]).on_base(&[], &[]);
+    third.revision.sequence = 3;
+    let refused = rig
+        .worker
+        .sync_view(&cx(), view, stale, Arc::new(third))
+        .await;
+    assert!(matches!(refused, Err(DomainError::Internal(_))));
+}
+
+fn first_revision() -> WorkspaceRevision {
+    WorkspaceRevision {
+        workspace_id: WorkspaceId(1),
+        sequence: 1,
+    }
+}
+
+fn second_entry(snapshot: &FakeSnapshot, path: &str) -> crosscut_contracts::revision::FileEntry {
+    snapshot.entry(&cx(), &wp(path)).unwrap().unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn deleted_base_files_are_shown_the_way_the_plugin_describes() {
+    let checkout =
+        FakeCheckout::new(&[("gone.toy", "package gone\nfunc f() {}\n"), ("a.toy", "a")]);
+    let root = TempDir::new("deleted");
+    let snapshot = || FakeSnapshot::new(1, &root.0, &[("a.toy", "a")]).on_base(&[], &["gone.toy"]);
+    let uri = file_uri(&checkout.dir.0.join("gone.toy"));
+
+    let fake = Fake::new(unscripted);
+    let keep = rig(
+        &fake,
+        Toy {
+            deleted: DeletedFile::KeepLinesMatching("^package ".into()),
+            ..Toy::per_view()
+        },
+    );
+    keep.worker
+        .open_view(
+            &cx(),
+            spec(&root.0, None, true),
+            Arc::new(snapshot()),
+            ViewSource::Base(checkout.clone()),
+        )
+        .await
+        .unwrap();
+    let server = fake.session(0);
+    server.wait_method("textDocument/didOpen");
+    assert_eq!(server.docs()[&uri].1, "package gone");
+
+    let fake = Fake::new(unscripted);
+    let watched = rig(
+        &fake,
+        Toy {
+            deleted: DeletedFile::WatchedFileDeleted,
+            ..Toy::per_view()
+        },
+    );
+    let view = watched
+        .worker
+        .open_view(
+            &cx(),
+            spec(&root.0, None, true),
+            Arc::new(snapshot()),
+            ViewSource::Base(checkout.clone()),
+        )
+        .await
+        .unwrap();
+    let server = fake.session(0);
+    let event = server.wait_method("workspace/didChangeWatchedFiles");
+    assert_eq!(event["params"]["changes"], json!([{"uri": uri, "type": 3}]));
+    assert!(!server.docs().contains_key(&uri));
+    // Restored: the server is told the base file exists again.
+    let restored = FakeSnapshot::new(
+        2,
+        &root.0,
+        &[("a.toy", "a"), ("gone.toy", "package gone\nfunc f() {}\n")],
+    )
+    .on_base(&[], &[]);
+    let delta = RevisionDelta {
+        from: first_revision(),
+        to: restored.revision(),
+        changes: vec![FileChange::Upsert(second_entry(&restored, "gone.toy"))],
+    };
+    let mark = server.received().len();
+    watched
+        .worker
+        .sync_view(&cx(), view, delta, Arc::new(restored))
+        .await
+        .unwrap();
+    let event = server.wait_for(mark, |m| m["method"] == "workspace/didChangeWatchedFiles");
+    assert_eq!(event["params"]["changes"], json!([{"uri": uri, "type": 1}]));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_base_checkout_is_refused_before_anything_starts_when_it_cannot_serve_the_view() {
+    let root = TempDir::new("refused");
+    let snapshot = || Arc::new(FakeSnapshot::new(1, &root.0, &[("a.toy", "a")]).on_base(&[], &[]));
+    let good = FakeCheckout::new(&[("a.toy", "a")]);
+
+    let fake = Fake::new(unscripted);
+    let own_only = rig(
+        &fake,
+        Toy {
+            accepts_base: false,
+            ..Toy::per_view()
+        },
+    );
+    let refused = own_only
+        .worker
+        .open_view(
+            &cx(),
+            spec(&root.0, None, true),
+            snapshot(),
+            ViewSource::Base(good.clone()),
+        )
+        .await;
+    assert!(
+        matches!(refused, Err(DomainError::Internal(_))),
+        "{refused:?}"
+    );
+
+    let other_tree = Arc::new(FakeCheckout {
+        dir: TempDir::new("other"),
+        repository: good.repository,
+        tree: TreeId("0".repeat(40)),
+        conversion: good.conversion,
+    });
+    let other_conversion = Arc::new(FakeCheckout {
+        dir: TempDir::new("other"),
+        repository: good.repository,
+        tree: good.tree.clone(),
+        conversion: [9; 32],
+    });
+    let other_repository = Arc::new(FakeCheckout {
+        dir: TempDir::new("other"),
+        repository: crosscut_contracts::scope::RepositoryId(2),
+        tree: good.tree.clone(),
+        conversion: good.conversion,
+    });
+    let rig = rig(&fake, Toy::per_view());
+    for wrong in [other_tree, other_conversion, other_repository] {
+        let refused = rig
+            .worker
+            .open_view(
+                &cx(),
+                spec(&root.0, None, true),
+                snapshot(),
+                ViewSource::Base(wrong),
+            )
+            .await;
+        assert!(
+            matches!(refused, Err(DomainError::Internal(_))),
+            "{refused:?}"
+        );
+    }
+    // A view without a base cannot be served from one.
+    let refused = rig
+        .worker
+        .open_view(
+            &cx(),
+            spec(&root.0, None, false),
+            snapshot(),
+            ViewSource::Base(good.clone()),
+        )
+        .await;
+    assert!(
+        matches!(refused, Err(DomainError::Internal(_))),
+        "{refused:?}"
+    );
+    assert!(
+        fake.spawns.lock().unwrap().is_empty(),
+        "nothing was started"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn pulled_diagnostics_are_complete_for_the_revision_and_unavailable_without_a_provider() {
+    let fake = Fake::new(|_, method, _| match method {
+        "textDocument/diagnostic" => Reply::Result(json!({"kind": "full", "items": [
+            {"range": range(0, 0, 0, 4), "severity": 2, "code": 7, "message": "careful"},
+        ]})),
+        _ => Reply::Error(-32601, "unscripted".into()),
+    });
+    *fake.initialize.lock().unwrap() =
+        json!({"capabilities": {"diagnosticProvider": {"interFileDependencies": true}}});
+    let rig = rig(
+        &fake,
+        Toy {
+            diagnostics: Diagnostics::Pull,
+            ..Toy::per_view()
+        },
+    );
+    let root = TempDir::new("pull");
+    files(&root, &[("a.toy", "warn me")]);
+    let view = open_own(
+        &rig,
+        &root,
+        FakeSnapshot::new(4, &root.0, &[("a.toy", "warn me")]),
+        None,
+    )
+    .await;
+    let report = rig
+        .worker
+        .diagnostics(&cx(), view, DiagnosticScope::File(wp("a.toy")), all())
+        .await
+        .unwrap();
+    assert_eq!(report.coverage, Coverage::Complete);
+    assert_eq!(report.revision.sequence, 4);
+    let found = &report.value.diagnostics.items;
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].severity, Severity::Warning);
+    assert_eq!(found[0].code.as_deref(), Some("7"));
+    assert_eq!(found[0].location.range, ByteRange::new(0, 4).unwrap());
+
+    let fake = Fake::new(unscripted);
+    let bare = rig_with(
+        &fake,
+        Toy {
+            diagnostics: Diagnostics::Pull,
+            ..Toy::per_view()
+        },
+    );
+    let view = open_own(
+        &bare,
+        &root,
+        FakeSnapshot::new(1, &root.0, &[("a.toy", "warn me")]),
+        None,
+    )
+    .await;
+    let refused = bare
+        .worker
+        .diagnostics(&cx(), view, DiagnosticScope::File(wp("a.toy")), all())
+        .await;
+    assert!(
+        matches!(refused, Err(DomainError::Unavailable { .. })),
+        "{refused:?}"
+    );
+}
+
+fn rig_with(fake: &Arc<Fake>, toy: Toy) -> Rig {
+    rig(fake, toy)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn pushed_diagnostics_wait_for_the_opened_version_and_a_save_when_the_server_needs_one() {
+    let root = TempDir::new("push");
+    let texts = [("a.toy", "alpha"), ("b.toy", "beta")];
+    files(&root, &texts);
+    let a = file_uri(&root.0.join("a.toy"));
+    let b = file_uri(&root.0.join("b.toy"));
+
+    let fake = Fake::new(unscripted);
+    let rig1 = Arc::new(rig(&fake, Toy::per_view()));
+    let view = open_own(
+        &rig1,
+        &root,
+        FakeSnapshot::new(1, &root.0, &texts),
+        Some("a.toy"),
+    )
+    .await;
+    let server = fake.session(0);
+    let opened = server.wait_method("textDocument/didOpen");
+    assert_eq!(
+        opened["params"]["textDocument"]["uri"], a,
+        "the anchor is the document opened"
+    );
+    let version = opened["params"]["textDocument"]["version"]
+        .as_i64()
+        .unwrap();
+
+    let worker = rig1.worker.clone();
+    let pending = tokio::spawn(async move {
+        worker
+            .diagnostics(&cx(), view, DiagnosticScope::File(wp("a.toy")), all())
+            .await
+    });
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    // A publication for another version is not this revision's.
+    server.notify(
+        "textDocument/publishDiagnostics",
+        json!({"uri": a, "version": version + 50,
+        "diagnostics": [{"range": range(0, 0, 0, 1), "message": "stale"}]}),
+    );
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert!(!pending.is_finished());
+    server.notify(
+        "textDocument/publishDiagnostics",
+        json!({"uri": odd_uri(&root.0.join("a.toy")),
+        "version": version, "diagnostics": [{"range": range(0, 0, 0, 5), "message": "current"}]}),
+    );
+    let report = pending.await.unwrap().unwrap();
+    assert_eq!(report.coverage, Coverage::Complete);
+    assert_eq!(report.value.diagnostics.items[0].message, "current");
+
+    // A file not open is opened for the request, then closed.
+    let worker = rig1.worker.clone();
+    let pending = tokio::spawn(async move {
+        worker
+            .diagnostics(&cx(), view, DiagnosticScope::File(wp("b.toy")), all())
+            .await
+    });
+    let opened = server.wait_for(0, |m| {
+        m["method"] == "textDocument/didOpen" && m["params"]["textDocument"]["uri"] == b
+    });
+    let version = opened["params"]["textDocument"]["version"].clone();
+    server.notify(
+        "textDocument/publishDiagnostics",
+        json!({"uri": b, "version": version, "diagnostics": []}),
+    );
+    let report = pending.await.unwrap().unwrap();
+    assert_eq!(
+        report.coverage,
+        Coverage::Complete,
+        "an empty versioned publication is a clean file"
+    );
+    assert!(report.value.diagnostics.items.is_empty());
+    server.wait_for(0, |m| {
+        m["method"] == "textDocument/didClose" && m["params"]["textDocument"]["uri"] == b
+    });
+
+    // Project scope reports what was published, as partial.
+    let report = rig1
+        .worker
+        .diagnostics(&cx(), view, DiagnosticScope::Project, all())
+        .await
+        .unwrap();
+    assert!(partial_reasons(&report.coverage).contains(&GapReason::Other));
+    assert_eq!(report.value.diagnostics.items.len(), 1);
+
+    // After a save: nothing is analysed until the worker sends one.
+    let fake = Fake::new(unscripted);
+    let rig2 = Arc::new(rig(
+        &fake,
+        Toy {
+            diagnostics: Diagnostics::PushAfterSave,
+            ..Toy::per_view()
+        },
+    ));
+    let view = open_own(
+        &rig2,
+        &root,
+        FakeSnapshot::new(1, &root.0, &texts),
+        Some("a.toy"),
+    )
+    .await;
+    let server = fake.session(0);
+    let version =
+        server.wait_method("textDocument/didOpen")["params"]["textDocument"]["version"].clone();
+    let worker = rig2.worker.clone();
+    let pending = tokio::spawn(async move {
+        worker
+            .diagnostics(&cx(), view, DiagnosticScope::File(wp("a.toy")), all())
+            .await
+    });
+    let saved = server.wait_method("textDocument/didSave");
+    assert_eq!(saved["params"]["textDocument"]["uri"], a);
+    server.notify(
+        "textDocument/publishDiagnostics",
+        json!({"uri": a, "version": version,
+        "diagnostics": [{"range": range(0, 0, 0, 5), "severity": 1, "message": "saved"}]}),
+    );
+    let report = pending.await.unwrap().unwrap();
+    assert_eq!(report.coverage, Coverage::Complete);
+    assert_eq!(report.value.diagnostics.items[0].severity, Severity::Error);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn unversioned_diagnostics_are_always_partial_whether_stale_or_silent() {
+    let root = TempDir::new("unversioned");
+    let texts = [("a.toy", "alpha"), ("b.toy", "beta")];
+    files(&root, &texts);
+    let a = file_uri(&root.0.join("a.toy"));
+    let fake = Fake::new(unscripted);
+    let rig = rig(
+        &fake,
+        Toy {
+            diagnostics: Diagnostics::PushUnversioned {
+                settle: Duration::from_millis(100),
+            },
+            ..Toy::per_view()
+        },
+    );
+    let view = open_own(
+        &rig,
+        &root,
+        FakeSnapshot::new(1, &root.0, &texts),
+        Some("a.toy"),
+    )
+    .await;
+    let server = fake.session(0);
+    server.wait_method("textDocument/didOpen");
+    // Published after the document opened, but nothing ties it to this text.
+    server.notify(
+        "textDocument/publishDiagnostics",
+        json!({"uri": a,
+        "diagnostics": [{"range": range(0, 0, 0, 1), "message": "maybe stale"}]}),
+    );
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    let report = rig
+        .worker
+        .diagnostics(&cx(), view, DiagnosticScope::File(wp("a.toy")), all())
+        .await
+        .unwrap();
+    assert_ne!(report.coverage, Coverage::Complete);
+    assert_eq!(report.value.diagnostics.items[0].message, "maybe stale");
+    // Silence is not a clean file.
+    let started = Instant::now();
+    let report = rig
+        .worker
+        .diagnostics(&cx(), view, DiagnosticScope::File(wp("b.toy")), all())
+        .await
+        .unwrap();
+    assert!(
+        started.elapsed() >= Duration::from_millis(100),
+        "the worker waits out the settling time"
+    );
+    assert_ne!(report.coverage, Coverage::Complete);
+    assert!(report.value.diagnostics.items.is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn locations_decode_every_uri_form_and_external_unreadable_and_stale_files_are_reported() {
+    let root = TempDir::new("locations");
+    let outside = TempDir::new("outside");
+    let text = "café x\n";
+    files(&root, &[("a.toy", text), ("c.toy", "changed on disk")]);
+    outside.write("ext.toy", "external\n");
+    let (inside, ext, c) = (
+        root.0.join("a.toy"),
+        outside.0.join("ext.toy"),
+        root.0.join("c.toy"),
+    );
+    let missing = root.0.join("missing.toy");
+    let ext_path = ext.clone();
+    let fake = Fake::new(move |_, method, _| match method {
+        "textDocument/definition" => Reply::Result(json!([
+            {"targetUri": odd_uri(&inside), "targetRange": range(0, 0, 0, 6), "targetSelectionRange": range(0, 3, 0, 4)},
+            {"uri": file_uri(&ext), "range": range(0, 0, 0, 8)},
+            {"uri": "untitled:scratch", "range": range(0, 0, 0, 1)},
+            {"uri": file_uri(&missing), "range": range(0, 0, 0, 1)},
+            {"uri": file_uri(&c), "range": range(0, 0, 0, 1)},
+        ])),
+        _ => Reply::Error(-32601, "unscripted".into()),
+    });
+    let rig = rig(&fake, Toy::per_view());
+    let mut snapshot = FakeSnapshot::new(1, &root.0, &[("a.toy", text), ("c.toy", "old")]);
+    snapshot.superseded.insert(wp("c.toy"));
+    let view = open_own(&rig, &root, snapshot, Some("a.toy")).await;
+    let answer = rig
+        .worker
+        .definition(&cx(), view, at("a.toy", 0))
+        .await
+        .unwrap();
+    let e = text.find('é').unwrap() as u32;
+    assert_eq!(answer.value.len(), 2, "{:?}", answer.value);
+    assert_eq!(answer.value[0].file, ResolvedFile::Workspace(wp("a.toy")));
+    assert_eq!(answer.value[0].range, ByteRange::new(e, e + 2).unwrap());
+    assert_eq!(
+        answer.value[1].file,
+        ResolvedFile::External(ext_path.clone())
+    );
+    assert_eq!(answer.value[1].range, ByteRange::new(0, 8).unwrap());
+    let Coverage::Partial(gaps) = &answer.coverage else {
+        panic!("complete")
+    };
+    assert!(gaps.iter().any(|g| g.detail.contains("untitled:scratch")));
+    assert!(
+        gaps.iter()
+            .any(|g| g.path == Some(wp("c.toy")) && g.detail.contains("changed on disk"))
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_own_checkout_view_sends_watched_file_events_for_the_registered_patterns() {
+    let root = TempDir::new("watched");
+    let first_files = [("notes.md", "n"), ("x.toy", "x1"), ("z.toy", "z")];
+    files(&root, &first_files);
+    let fake = Fake::new(unscripted);
+    let rig = rig(&fake, Toy::per_view());
+    let view = open_own(
+        &rig,
+        &root,
+        FakeSnapshot::new(1, &root.0, &first_files),
+        None,
+    )
+    .await;
+    let server = fake.session(0);
+    server.wait_method("textDocument/didOpen");
+    let x = file_uri(&root.0.join("x.toy"));
+    assert_eq!(
+        server.docs()[&x].1,
+        "x1",
+        "the first file the server takes is opened"
+    );
+    let registration = json!({"registrations": [{"id": "w", "method": "workspace/didChangeWatchedFiles",
+        "registerOptions": {"watchers": [{"globPattern": "**/*.toy"}]}}]});
+    server.ask("client/registerCapability", registration);
+
+    let second = FakeSnapshot::new(
+        2,
+        &root.0,
+        &[("notes.md", "n2"), ("x.toy", "x2"), ("y.toy", "y")],
+    );
+    let delta = RevisionDelta {
+        from: first_revision(),
+        to: second.revision(),
+        changes: vec![
+            FileChange::Upsert(second_entry(&second, "notes.md")),
+            FileChange::Upsert(second_entry(&second, "x.toy")),
+            FileChange::Upsert(second_entry(&second, "y.toy")),
+            FileChange::Remove(wp("z.toy")),
+        ],
+    };
+    rig.worker
+        .sync_view(&cx(), view, delta, Arc::new(second))
+        .await
+        .unwrap();
+    let event = server.wait_method("workspace/didChangeWatchedFiles");
+    assert_eq!(
+        event["params"]["changes"],
+        json!([
+            {"uri": x, "type": 2},
+            {"uri": file_uri(&root.0.join("y.toy")), "type": 1},
+            {"uri": file_uri(&root.0.join("z.toy")), "type": 3},
+        ])
+    );
+    assert_eq!(
+        server.docs()[&x].1,
+        "x2",
+        "the open document follows the revision"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_server_that_exits_stops_the_worker_with_its_exit_code_and_stderr() {
+    let root = TempDir::new("crash");
+    files(&root, &[("a.toy", "a")]);
+    let fake = Fake::new(unscripted);
+    let rig = rig(&fake, Toy::per_view());
+    let view = open_own(
+        &rig,
+        &root,
+        FakeSnapshot::new(1, &root.0, &[("a.toy", "a")]),
+        None,
+    )
+    .await;
+    fake.process(0).write_stderr("fatal: out of toys\n");
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    fake.process(0).exit(3);
+    let reason = tokio::time::timeout(WAIT, rig.worker.stopped())
+        .await
+        .expect("stopped");
+    assert!(reason.contains("exit code 3"), "{reason}");
+    assert!(reason.contains("out of toys"), "{reason}");
+    assert!(matches!(
+        rig.worker.readiness(view),
+        Readiness::Failed { .. }
+    ));
+    let refused = rig
+        .worker
+        .open_view(
+            &cx(),
+            spec(&root.0, None, false),
+            Arc::new(FakeSnapshot::new(1, &root.0, &[])),
+            ViewSource::Own,
+        )
+        .await;
+    assert!(refused.is_err());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_rename_becomes_file_operations_bound_to_the_revisions_content() {
+    let root = TempDir::new("rename");
+    let a_text = "let old = old;";
+    files(&root, &[("a.toy", a_text), ("b.toy", "old")]);
+    let (a, b) = (root.0.join("a.toy"), root.0.join("b.toy"));
+    let outside = TempDir::new("outside").0.join("sdk.toy");
+    let fake = Fake::new(
+        move |_, method, params| match (method, params["newName"].as_str()) {
+            ("textDocument/rename", Some("fresh")) => Reply::Result(json!({"changes": {
+                file_uri(&a): [
+                    {"range": range(0, 10, 0, 13), "newText": "fresh"},
+                    {"range": range(0, 4, 0, 7), "newText": "fresh"},
+                ],
+            }})),
+            ("textDocument/rename", Some("moved")) => Reply::Result(json!({"documentChanges": [
+                {"textDocument": {"uri": file_uri(&b), "version": null}, "edits": [{"range": range(0, 0, 0, 3), "newText": "moved"}]},
+                {"kind": "rename", "oldUri": file_uri(&b), "newUri": file_uri(&b.with_file_name("c.toy"))},
+            ]})),
+            ("textDocument/rename", _) => Reply::Result(json!({"changes": {
+                file_uri(&outside): [{"range": range(0, 0, 0, 1), "newText": "x"}],
+            }})),
+            _ => Reply::Error(-32601, "unscripted".into()),
+        },
+    );
+    let rig = rig(&fake, Toy::per_view());
+    let view = open_own(
+        &rig,
+        &root,
+        FakeSnapshot::new(1, &root.0, &[("a.toy", a_text), ("b.toy", "old")]),
+        None,
+    )
+    .await;
+    let preview = rig
+        .worker
+        .prepare_rename(&cx(), view, at("a.toy", 4), "fresh".into())
+        .await
+        .unwrap();
+    assert_eq!(
+        preview.value.operations,
+        vec![FileOperation::Modify {
+            path: wp("a.toy"),
+            expected: content(a_text.as_bytes()),
+            edits: vec![
+                TextEdit {
+                    range: ByteRange::new(4, 7).unwrap(),
+                    new_text: "fresh".into()
+                },
+                TextEdit {
+                    range: ByteRange::new(10, 13).unwrap(),
+                    new_text: "fresh".into()
+                },
+            ],
+        }]
+    );
+    let preview = rig
+        .worker
+        .prepare_rename(&cx(), view, at("a.toy", 4), "moved".into())
+        .await
+        .unwrap();
+    assert_eq!(
+        preview.value.operations,
+        vec![
+            FileOperation::Modify {
+                path: wp("b.toy"),
+                expected: content(b"old"),
+                edits: vec![TextEdit {
+                    range: ByteRange::new(0, 3).unwrap(),
+                    new_text: "moved".into()
+                }],
+            },
+            FileOperation::Rename {
+                from: wp("b.toy"),
+                to: wp("c.toy"),
+                expected: content(b"old")
+            },
+        ]
+    );
+    let refused = rig
+        .worker
+        .prepare_rename(&cx(), view, at("a.toy", 4), "elsewhere".into())
+        .await;
+    assert!(
+        matches!(refused, Err(DomainError::InvalidArgument(_))),
+        "{refused:?}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn reference_pages_continue_only_with_a_cursor_from_the_same_call_and_revision() {
+    let root = TempDir::new("pages");
+    let text = "a\nb\nc\n";
+    files(&root, &[("a.toy", text)]);
+    let target = root.0.join("a.toy");
+    let fake = Fake::new(move |_, method, _| match method {
+        "textDocument/references" => Reply::Result(json!([
+            {"uri": file_uri(&target), "range": range(2, 0, 2, 1)},
+            {"uri": file_uri(&target), "range": range(0, 0, 0, 1)},
+            {"uri": file_uri(&target), "range": range(1, 0, 1, 1)},
+        ])),
+        _ => Reply::Error(-32601, "unscripted".into()),
+    });
+    let rig = rig(&fake, Toy::per_view());
+    let view = open_own(
+        &rig,
+        &root,
+        FakeSnapshot::new(1, &root.0, &[("a.toy", text)]),
+        None,
+    )
+    .await;
+    let first = rig
+        .worker
+        .references(
+            &cx(),
+            view,
+            at("a.toy", 0),
+            true,
+            PageRequest {
+                limit: 2,
+                after: None,
+            },
+        )
+        .await
+        .unwrap()
+        .value;
+    let starts: Vec<u32> = first.items.iter().map(|l| l.range.start).collect();
+    assert_eq!(starts, vec![0, 2]);
+    let cursor = first.next.clone().expect("a second page");
+    let second = rig
+        .worker
+        .references(
+            &cx(),
+            view,
+            at("a.toy", 0),
+            true,
+            PageRequest {
+                limit: 2,
+                after: Some(cursor.clone()),
+            },
+        )
+        .await
+        .unwrap()
+        .value;
+    assert_eq!(
+        second
+            .items
+            .iter()
+            .map(|l| l.range.start)
+            .collect::<Vec<_>>(),
+        vec![4]
+    );
+    assert!(second.next.is_none());
+
+    let other_call = rig
+        .worker
+        .references(
+            &cx(),
+            view,
+            at("a.toy", 2),
+            true,
+            PageRequest {
+                limit: 2,
+                after: Some(cursor.clone()),
+            },
+        )
+        .await;
+    assert!(
+        matches!(other_call, Err(DomainError::InvalidArgument(_))),
+        "{other_call:?}"
+    );
+    let old = Cursor {
+        revision: WorkspaceRevision {
+            workspace_id: WorkspaceId(1),
+            sequence: 9,
+        },
+        token: cursor.token,
+    };
+    let expired = rig
+        .worker
+        .references(
+            &cx(),
+            view,
+            at("a.toy", 0),
+            true,
+            PageRequest {
+                limit: 2,
+                after: Some(old),
+            },
+        )
+        .await;
+    assert!(
+        matches!(expired, Err(DomainError::RevisionExpired { .. })),
+        "{expired:?}"
+    );
+}

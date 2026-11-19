@@ -2,8 +2,8 @@
 //!
 //! A plugin describes its server with [`LspServer`]: how to launch it, how views map onto
 //! processes or sessions, what to answer when the server asks, when a view is ready, and how
-//! the view's overlay is shown to it. The generic worker built on this description (milestone
-//! 2) owns framing, request correlation, server-initiated requests, readiness, cancellation,
+//! the view's overlay is shown to it. The generic worker built on this description,
+//! [`LspWorker`], owns framing, request correlation, server-initiated requests, readiness, cancellation,
 //! UTF-16 position translation through [`LineIndex`](crosscut_contracts::source::LineIndex),
 //! and path translation through [`PathMap`](crosscut_contracts::semantic::PathMap). Nothing in
 //! this crate names a language; every difference between servers is a value a plugin returns.
@@ -27,8 +27,18 @@
 //! - Opening a view opens at least one of its documents, the project anchor when the plugin
 //!   recognizes it, because some servers start loading only when a document opens.
 
+mod jsonrpc;
+mod session;
+mod text;
+mod uri;
+mod worker;
+
 use std::path::PathBuf;
 use std::time::Duration;
+
+pub use jsonrpc::{frame, read_message};
+pub use uri::{file_uri, uri_path};
+pub use worker::{LspWorker, WorkerConfig};
 
 use crosscut_contracts::plugin::LanguageId;
 use crosscut_contracts::semantic::{PathMap, ViewSpec, WorkerPolicy};
@@ -42,8 +52,6 @@ pub enum ArgPart {
     Text(String),
     /// A loopback TCP port the worker reserved for a listening server.
     Port,
-    /// A named pipe the worker chose for a listening server.
-    PipeName,
     /// A directory the worker created for this process's logs.
     LogDirectory,
     /// The directory the server is pointed at: the view's root for a process per view, or
@@ -73,13 +81,12 @@ pub struct Launch {
     pub threads: Option<u32>,
 }
 
-/// How a listening server is reached.
+/// How a listening server is reached. Named pipes are not offered: a synchronous pipe handle
+/// serializes reads and writes, so a client would need overlapped I/O, and no server needs it.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Listen {
     /// The launch arguments contain [`ArgPart::Port`].
     LoopbackTcp,
-    /// The launch arguments contain [`ArgPart::PipeName`].
-    NamedPipe,
 }
 
 /// How views map onto server processes.
@@ -212,25 +219,6 @@ pub trait LspServer: Send + Sync {
     }
 }
 
-/// A `file:` URI for an absolute Windows or Unix path, percent-encoding what a URI path may
-/// not hold. Servers receive the checkout root and project files this way.
-pub fn file_uri(path: &std::path::Path) -> String {
-    let text = path.to_string_lossy().replace('\\', "/");
-    let mut out = String::from("file://");
-    if !text.starts_with('/') {
-        out.push('/');
-    }
-    for byte in text.bytes() {
-        match byte {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'/' | b'-' | b'.' | b'_' | b'~' | b':' => {
-                out.push(byte as char)
-            }
-            other => out.push_str(&format!("%{other:02X}")),
-        }
-    }
-    out
-}
-
 /// Checks that a description is consistent with itself, so a plugin mistake fails its own
 /// tests instead of a worker at run time.
 pub fn validate(server: &dyn LspServer) -> Result<(), String> {
@@ -246,7 +234,7 @@ pub fn validate(server: &dyn LspServer) -> Result<(), String> {
                     policy.max_views
                 ));
             }
-            if has(&ArgPart::Port) || has(&ArgPart::PipeName) {
+            if has(&ArgPart::Port) {
                 return Err(
                     "a process per view is spoken to over its streams, not a listener".into(),
                 );
@@ -254,9 +242,6 @@ pub fn validate(server: &dyn LspServer) -> Result<(), String> {
         }
         Sessions::ListeningDaemon(Listen::LoopbackTcp) if !has(&ArgPart::Port) => {
             return Err("a TCP daemon needs the port among its arguments".into());
-        }
-        Sessions::ListeningDaemon(Listen::NamedPipe) if !has(&ArgPart::PipeName) => {
-            return Err("a pipe daemon needs the pipe name among its arguments".into());
         }
         Sessions::ListeningDaemon(_) => {}
     }
@@ -408,13 +393,6 @@ mod tests {
                 },
             ),
             (
-                "a pipe daemon without its name",
-                Described {
-                    sessions: Sessions::ListeningDaemon(Listen::NamedPipe),
-                    ..daemon()
-                },
-            ),
-            (
                 "no views",
                 Described {
                     max_views: 0,
@@ -462,19 +440,5 @@ mod tests {
         for (case, description) in bad {
             assert!(validate(&description).is_err(), "accepted {case}");
         }
-    }
-
-    #[test]
-    fn file_uris_encode_drive_paths_spaces_and_unicode() {
-        assert_eq!(
-            file_uri(std::path::Path::new(
-                r"F:\Game Dev\Engine\.lsp\workspace.toyproj"
-            )),
-            "file:///F:/Game%20Dev/Engine/.lsp/workspace.toyproj"
-        );
-        assert_eq!(
-            file_uri(std::path::Path::new("/srv/é")),
-            "file:///srv/%C3%A9"
-        );
     }
 }

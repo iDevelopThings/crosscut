@@ -1,0 +1,463 @@
+//! One LSP session: a connection, what the server told it, and what it asked for.
+
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+use std::time::Instant;
+
+use crosscut_contracts::resource::RequestContext;
+use crosscut_contracts::semantic::{PathMap, Readiness, ResolvedFile, ViewSpec};
+use crosscut_contracts::source::{PositionEncoding, WorkspacePath};
+use globset::{GlobBuilder, GlobSet, GlobSetBuilder};
+use serde_json::{Value, json};
+use tokio::sync::watch;
+
+use crate::jsonrpc::{CallError, Connection, Incoming, METHOD_NOT_FOUND, RpcError};
+use crate::text::encoding_name;
+use crate::uri::{file_uri, uri_path};
+use crate::{LspServer, ReadyWhen, ViewContext};
+
+/// Diagnostics the server last published for one file.
+#[derive(Clone, Debug)]
+pub(crate) struct Published {
+    pub version: Option<i64>,
+    pub items: Vec<Value>,
+    /// Increases with every publication the session receives, for any file.
+    pub sequence: u64,
+}
+
+/// What the session's handler shares with the worker.
+pub(crate) struct SessionState {
+    server: Arc<dyn LspServer>,
+    spec: ViewSpec,
+    paths: PathMap,
+    readiness: watch::Sender<Readiness>,
+    /// Work-done progress tokens in flight, with their titles.
+    progress: Mutex<HashMap<String, String>>,
+    /// Registrations by ID: the method and its options.
+    registrations: Mutex<HashMap<String, (String, Value)>>,
+    diagnostics: Mutex<HashMap<WorkspacePath, Published>>,
+    /// Counts publications, so a waiter can wait for the next one.
+    published: watch::Sender<u64>,
+}
+
+impl SessionState {
+    pub(crate) fn new(server: Arc<dyn LspServer>, spec: ViewSpec, paths: PathMap) -> Arc<Self> {
+        Arc::new(Self {
+            server,
+            spec,
+            paths,
+            readiness: watch::channel(Readiness::Loading).0,
+            progress: Mutex::default(),
+            registrations: Mutex::default(),
+            diagnostics: Mutex::default(),
+            published: watch::channel(0).0,
+        })
+    }
+
+    pub(crate) fn readiness(&self) -> Readiness {
+        self.readiness.borrow().clone()
+    }
+
+    pub(crate) fn server(&self) -> &dyn LspServer {
+        self.server.as_ref()
+    }
+
+    /// Every file the server has published diagnostics for.
+    pub(crate) fn published_paths(&self) -> Vec<WorkspacePath> {
+        self.diagnostics.lock().unwrap().keys().cloned().collect()
+    }
+
+    pub(crate) fn set_readiness(&self, readiness: Readiness) {
+        self.readiness.send_if_modified(|current| {
+            // A failure is final.
+            if matches!(current, Readiness::Failed { .. }) || *current == readiness {
+                return false;
+            }
+            *current = readiness;
+            true
+        });
+    }
+
+    fn mark_loading(&self) {
+        let next = match self.readiness() {
+            Readiness::Ready | Readiness::Reloading => Readiness::Reloading,
+            _ => Readiness::Loading,
+        };
+        self.set_readiness(next);
+    }
+
+    pub(crate) fn published(&self, path: &WorkspacePath) -> Option<Published> {
+        self.diagnostics.lock().unwrap().get(path).cloned()
+    }
+
+    pub(crate) fn publication_count(&self) -> u64 {
+        *self.published.borrow()
+    }
+
+    /// Resolves once a publication beyond `seen` has arrived.
+    pub(crate) async fn next_publication(&self, seen: u64) {
+        let mut receiver = self.published.subscribe();
+        let _ = receiver.wait_for(|count| *count > seen).await;
+    }
+
+    /// Whether the server registered for a method, statically or not.
+    pub(crate) fn registered(&self, method: &str) -> bool {
+        self.registrations
+            .lock()
+            .unwrap()
+            .values()
+            .any(|(registered, _)| registered == method)
+    }
+
+    /// The patterns the server asked to watch, relative to the server root.
+    pub(crate) fn watched(&self) -> Option<GlobSet> {
+        let registrations = self.registrations.lock().unwrap();
+        let mut builder = GlobSetBuilder::new();
+        let mut any = false;
+        for (method, options) in registrations.values() {
+            if method != "workspace/didChangeWatchedFiles" {
+                continue;
+            }
+            let watchers = options.get("watchers").and_then(Value::as_array);
+            for watcher in watchers.into_iter().flatten() {
+                let Some(pattern) = self.watch_pattern(watcher.get("globPattern")) else {
+                    continue;
+                };
+                if let Ok(glob) = GlobBuilder::new(&pattern)
+                    .case_insensitive(true)
+                    .literal_separator(true)
+                    .build()
+                {
+                    builder.add(glob);
+                    any = true;
+                }
+            }
+        }
+        any.then(|| builder.build().ok()).flatten()
+    }
+
+    /// A glob relative to the server root: a plain pattern, or a relative pattern whose base
+    /// lies beneath the root.
+    fn watch_pattern(&self, glob: Option<&Value>) -> Option<String> {
+        match glob? {
+            Value::String(pattern) => {
+                // An absolute pattern under the root becomes relative to it.
+                let root = self
+                    .paths
+                    .server_root()
+                    .to_string_lossy()
+                    .replace('\\', "/");
+                let pattern = pattern.replace('\\', "/");
+                let under = pattern.len() > root.len()
+                    && pattern.is_char_boundary(root.len())
+                    && pattern[..root.len()].eq_ignore_ascii_case(&root);
+                Some(if under {
+                    pattern[root.len()..].trim_start_matches('/').to_owned()
+                } else {
+                    pattern
+                })
+            }
+            Value::Object(relative) => {
+                let base = relative.get("baseUri")?;
+                let base = base.as_str().or_else(|| base.get("uri")?.as_str())?;
+                let pattern = relative.get("pattern")?.as_str()?;
+                match self.paths.resolve(&uri_path(base)?) {
+                    ResolvedFile::Workspace(prefix) => {
+                        Some(format!("{}/{pattern}", prefix.as_str()))
+                    }
+                    ResolvedFile::External(path) if path == self.paths.server_root() => {
+                        Some(pattern.to_owned())
+                    }
+                    ResolvedFile::External(_) => None,
+                }
+            }
+            _ => None,
+        }
+    }
+
+    fn context(&self) -> ViewContext<'_> {
+        ViewContext {
+            spec: &self.spec,
+            paths: &self.paths,
+        }
+    }
+}
+
+impl Incoming for SessionState {
+    fn request(&self, method: &str, params: Value) -> Result<Value, RpcError> {
+        match method {
+            "workspace/configuration" => {
+                let items = params.get("items").and_then(Value::as_array);
+                let answers: Vec<Value> = items
+                    .into_iter()
+                    .flatten()
+                    .map(|item| {
+                        let section = item.get("section").and_then(Value::as_str).unwrap_or("");
+                        self.server
+                            .configuration(&self.context(), section)
+                            .unwrap_or(Value::Null)
+                    })
+                    .collect();
+                Ok(Value::Array(answers))
+            }
+            "client/registerCapability" => {
+                let mut registrations = self.registrations.lock().unwrap();
+                let list = params.get("registrations").and_then(Value::as_array);
+                for registration in list.into_iter().flatten() {
+                    let id = registration.get("id").and_then(Value::as_str).unwrap_or("");
+                    let method = registration.get("method").and_then(Value::as_str);
+                    let options = registration.get("registerOptions").cloned();
+                    if let Some(method) = method {
+                        registrations.insert(
+                            id.to_owned(),
+                            (method.to_owned(), options.unwrap_or(Value::Null)),
+                        );
+                    }
+                }
+                Ok(Value::Null)
+            }
+            "client/unregisterCapability" => {
+                let mut registrations = self.registrations.lock().unwrap();
+                // The protocol spells the field this way.
+                let list = params.get("unregisterations").and_then(Value::as_array);
+                for registration in list.into_iter().flatten() {
+                    if let Some(id) = registration.get("id").and_then(Value::as_str) {
+                        registrations.remove(id);
+                    }
+                }
+                Ok(Value::Null)
+            }
+            "window/workDoneProgress/create" | "window/showMessageRequest" => Ok(Value::Null),
+            "workspace/workspaceFolders" => Ok(json!([{
+                "uri": file_uri(self.paths.server_root()),
+                "name": "root",
+            }])),
+            "workspace/applyEdit" => Ok(json!({
+                "applied": false,
+                "failureReason": "the client applies edits only through its own edit service",
+            })),
+            "window/showDocument" => Ok(json!({"success": false})),
+            _ => Err(RpcError {
+                code: METHOD_NOT_FOUND,
+                message: format!("the client does not implement {method}"),
+            }),
+        }
+    }
+
+    fn notification(&self, method: &str, params: Value) {
+        let ready = self.server.ready_when();
+        if let ReadyWhen::Notification(signal) = &ready
+            && method == signal
+        {
+            self.set_readiness(Readiness::Ready);
+            return;
+        }
+        match method {
+            "$/progress" => {
+                let token = match params.get("token") {
+                    Some(Value::String(token)) => token.clone(),
+                    Some(other) => other.to_string(),
+                    None => return,
+                };
+                let value = params.get("value").cloned().unwrap_or(Value::Null);
+                match value.get("kind").and_then(Value::as_str) {
+                    Some("begin") => {
+                        let title = value.get("title").and_then(Value::as_str).unwrap_or("");
+                        self.progress
+                            .lock()
+                            .unwrap()
+                            .insert(token, title.to_owned());
+                        match &ready {
+                            ReadyWhen::ProgressEnds(prefix)
+                                if title.starts_with(prefix.as_str()) =>
+                            {
+                                self.mark_loading()
+                            }
+                            // A load batch in progress: answers may be stale until the next
+                            // signal.
+                            ReadyWhen::Notification(_) if self.readiness() == Readiness::Ready => {
+                                self.set_readiness(Readiness::Reloading)
+                            }
+                            _ => {}
+                        }
+                    }
+                    Some("end") => {
+                        let title = self.progress.lock().unwrap().remove(&token);
+                        if let (ReadyWhen::ProgressEnds(prefix), Some(title)) = (&ready, title)
+                            && title.starts_with(prefix.as_str())
+                        {
+                            self.set_readiness(Readiness::Ready);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            "textDocument/publishDiagnostics" => {
+                let Some(uri) = params.get("uri").and_then(Value::as_str) else {
+                    return;
+                };
+                let Some(path) = uri_path(uri) else { return };
+                let ResolvedFile::Workspace(path) = self.paths.resolve(&path) else {
+                    return;
+                };
+                let items = params
+                    .get("diagnostics")
+                    .and_then(Value::as_array)
+                    .cloned()
+                    .unwrap_or_default();
+                let version = params.get("version").and_then(Value::as_i64);
+                let mut store = self.diagnostics.lock().unwrap();
+                let sequence = *self.published.borrow() + 1;
+                store.insert(
+                    path,
+                    Published {
+                        version,
+                        items,
+                        sequence,
+                    },
+                );
+                self.published.send_replace(sequence);
+            }
+            _ => {}
+        }
+    }
+}
+
+/// A started session: the connection and what `initialize` negotiated.
+pub(crate) struct Session {
+    pub connection: Arc<Connection>,
+    pub state: Arc<SessionState>,
+    pub encoding: PositionEncoding,
+    pub server_info: (String, String),
+    /// When each document was last opened or changed, for settling unversioned diagnostics.
+    pub changed: Mutex<HashMap<WorkspacePath, Instant>>,
+}
+
+impl Session {
+    /// Runs `initialize`, `initialized` and the plugin's notifications after it.
+    pub(crate) async fn initialize(
+        cx: &RequestContext,
+        connection: Arc<Connection>,
+        state: Arc<SessionState>,
+    ) -> Result<Self, CallError> {
+        let server = state.server.clone();
+        let wanted = server.position_encoding();
+        let root = state.paths.server_root().to_path_buf();
+        let root_uri = file_uri(&root);
+        let params = json!({
+            "processId": std::process::id(),
+            "clientInfo": {"name": "crosscut", "version": env!("CARGO_PKG_VERSION")},
+            "rootUri": root_uri,
+            "rootPath": root.to_string_lossy(),
+            "workspaceFolders": [{"uri": root_uri, "name": "root"}],
+            "initializationOptions": server.initialization_options(&state.context()),
+            "capabilities": client_capabilities(wanted),
+        });
+        let result = connection.request(cx, "initialize", params).await?;
+        let capabilities = result.get("capabilities").cloned().unwrap_or(Value::Null);
+        let encoding = match capabilities.get("positionEncoding").and_then(Value::as_str) {
+            None | Some("utf-16") => PositionEncoding::Utf16,
+            Some("utf-8") if wanted == PositionEncoding::Utf8 => PositionEncoding::Utf8,
+            Some(other) => {
+                return Err(CallError::Server(RpcError {
+                    code: 0,
+                    message: format!("the server chose the position encoding {other}"),
+                }));
+            }
+        };
+        // A statically declared pull-diagnostics provider counts as a registration.
+        if capabilities.get("diagnosticProvider").is_some() {
+            state.registrations.lock().unwrap().insert(
+                "static:textDocument/diagnostic".into(),
+                (
+                    "textDocument/diagnostic".into(),
+                    capabilities["diagnosticProvider"].clone(),
+                ),
+            );
+        }
+        let info = result.get("serverInfo");
+        let name = info
+            .and_then(|i| i.get("name"))
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+            .unwrap_or_else(|| {
+                server
+                    .launch()
+                    .program
+                    .file_stem()
+                    .map(|s| s.to_string_lossy().into_owned())
+                    .unwrap_or_default()
+            });
+        let version = info
+            .and_then(|i| i.get("version"))
+            .and_then(Value::as_str)
+            .unwrap_or("unknown")
+            .to_owned();
+        connection.notify("initialized", json!({}));
+        for notification in server.after_initialized(&state.context()) {
+            connection.notify(&notification.method, notification.params);
+        }
+        if server.ready_when() == ReadyWhen::Initialized {
+            state.set_readiness(Readiness::Ready);
+        }
+        Ok(Self {
+            connection,
+            state,
+            encoding,
+            server_info: (name, version),
+            changed: Mutex::default(),
+        })
+    }
+
+    pub(crate) fn uri(&self, path: &WorkspacePath) -> String {
+        file_uri(&self.state.paths.server_path(path))
+    }
+
+    pub(crate) fn paths(&self) -> &PathMap {
+        &self.state.paths
+    }
+
+    pub(crate) fn touched(&self, path: &WorkspacePath) {
+        self.changed
+            .lock()
+            .unwrap()
+            .insert(path.clone(), Instant::now());
+    }
+
+    pub(crate) fn last_change(&self, path: &WorkspacePath) -> Option<Instant> {
+        self.changed.lock().unwrap().get(path).copied()
+    }
+
+    /// Readiness, failed once the connection has ended.
+    pub(crate) fn readiness(&self) -> Readiness {
+        match self.connection.closed_reason() {
+            Some(reason) => Readiness::Failed { reason },
+            None => self.state.readiness(),
+        }
+    }
+}
+
+fn client_capabilities(encoding: PositionEncoding) -> Value {
+    json!({
+        "general": {"positionEncodings": [encoding_name(encoding)]},
+        "workspace": {
+            "applyEdit": false,
+            "configuration": true,
+            "workspaceFolders": true,
+            "didChangeWatchedFiles": {"dynamicRegistration": true, "relativePatternSupport": true},
+            "workspaceEdit": {
+                "documentChanges": true,
+                "resourceOperations": ["create", "rename", "delete"],
+            },
+        },
+        "textDocument": {
+            "synchronization": {"dynamicRegistration": true, "didSave": true},
+            "definition": {"linkSupport": true},
+            "references": {},
+            "rename": {"prepareSupport": false},
+            "publishDiagnostics": {"versionSupport": true},
+            "diagnostic": {"dynamicRegistration": true},
+        },
+        "window": {"workDoneProgress": true},
+    })
+}
