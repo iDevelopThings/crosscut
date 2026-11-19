@@ -15,6 +15,10 @@ name = "crosscut-graph-tree-sitter"
 version = "0.1.0"
 
 [[package]]
+name = "crosscut-host"
+version = "0.1.0"
+
+[[package]]
 name = "crosscut-lang-csharp"
 version = "0.1.0"
 
@@ -24,6 +28,10 @@ version = "0.1.0"
 
 [[package]]
 name = "crosscut-lang-typescript"
+version = "0.1.0"
+
+[[package]]
+name = "crosscut-lsp"
 version = "0.1.0"
 
 [[package]]

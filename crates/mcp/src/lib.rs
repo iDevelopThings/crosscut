@@ -1,3 +1,3 @@
 //! MCP tool descriptions and translation to the daemon protocol.
 //!
-//! Both stdio and loopback hosts use this adapter. Workspace selection is an explicit tool argument.
+//! The daemon serves this adapter on the named pipe for every MCP host. Workspace selection is an explicit tool argument.

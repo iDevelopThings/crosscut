@@ -10,17 +10,19 @@ $contracts = 'crosscut-contracts'
 $protocol = 'crosscut-protocol'
 $mcp = 'crosscut-mcp'
 $service = 'crosscut-service'
-$adapters = @('crosscut-sqlite', 'crosscut-graph-tree-sitter',
-    'crosscut-lang-csharp', 'crosscut-lang-typescript', 'crosscut-lang-go')
+$lsp = 'crosscut-lsp'
+$plugins = @('crosscut-lang-csharp', 'crosscut-lang-typescript', 'crosscut-lang-go')
+$adapters = @('crosscut-sqlite', 'crosscut-graph-tree-sitter', 'crosscut-host', $lsp)
 $allowed = @{
     'crosscut' = @($protocol, $mcp)
-    'crosscutd' = @($contracts, $protocol, $mcp, $service) + $adapters
+    'crosscutd' = @($contracts, $protocol, $mcp, $service) + $adapters + $plugins
     'crosscut-contracts' = @()
     'crosscut-protocol' = @($contracts)
     'crosscut-mcp' = @($protocol)
     'crosscut-service' = @($contracts)
 }
 foreach ($name in $adapters) { $allowed[$name] = @($contracts) }
+foreach ($name in $plugins) { $allowed[$name] = @($contracts, $lsp) }
 
 $packages = @($metadata.packages | Where-Object { $metadata.workspace_members -contains $_.id })
 $byDirectory = @{}
