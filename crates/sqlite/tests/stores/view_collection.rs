@@ -274,3 +274,90 @@ fn a_base_being_deleted_refuses_extend_seal_index_and_publish() {
         .extend_base(&cx(), key, vec![file("new", 9, None)])
         .unwrap();
 }
+
+#[test]
+fn a_workspace_revived_after_forget_finished_cannot_reuse_a_sequence() {
+    let scratch = Scratch::new("views-forget-sequence");
+    let views = scratch.views();
+    register(&scratch, 1, None);
+    replace(views, 1, 1, None, vec![upsert(file("a", 1, None))]).unwrap();
+    amend(views, 1, 1, 2, vec![upsert(file("a", 2, None))]).unwrap();
+    amend(views, 1, 2, 3, vec![upsert(file("b", 3, None))]).unwrap();
+    set_retired(&scratch, 1, Some(START));
+    let mut calls = 0;
+    while !views.forget_workspace(&cx(), WorkspaceId(1), 1).unwrap() {
+        calls += 1;
+        assert!(calls < 100);
+    }
+    set_retired(&scratch, 1, None);
+    assert_eq!(latest(views, 1), None, "nothing is left to amend");
+    for used in [2, 3] {
+        constraint(replace(
+            views,
+            1,
+            used,
+            None,
+            vec![upsert(file("c", 9, None))],
+        ));
+    }
+    replace(views, 1, 4, None, vec![upsert(file("c", 9, None))]).unwrap();
+    assert_eq!(latest(views, 1).unwrap().revision, rev(1, 4));
+}
+
+/// How many revisions and entries the overlay of workspace 1 holds, and whether its map
+/// row exists.
+fn overlay_rows(scratch: &Scratch) -> (i64, i64, bool) {
+    let raw = scratch.raw();
+    let map: Option<i64> = raw
+        .query_row("SELECT id FROM maps WHERE workspace IS NOT NULL", [], |r| {
+            r.get(0)
+        })
+        .ok();
+    let count = |sql: &str| -> i64 { raw.query_row(sql, [map], |r| r.get(0)).unwrap() };
+    (
+        count("SELECT count(*) FROM revisions WHERE map = ?1"),
+        count("SELECT count(*) FROM entries WHERE map = ?1"),
+        map.is_some(),
+    )
+}
+
+#[test]
+fn prune_fails_while_the_overlay_holds_revisions_or_entries_and_takes_the_emptied_map_with_it() {
+    let scratch = Scratch::new("views-forget-cascade");
+    let views = scratch.views();
+    register(&scratch, 1, None);
+    let files: Vec<_> = (0..4)
+        .map(|n| upsert(file(&format!("f{n}"), n, None)))
+        .collect();
+    replace(views, 1, 1, None, files).unwrap();
+    amend(views, 1, 1, 2, vec![upsert(file("f0", 10, None))]).unwrap();
+    set_retired(&scratch, 1, Some(START));
+    let registry = scratch.registry();
+    let prune = || registry.update(&cx(), |tx| tx.prune_retired(Timestamp(START + 1), 10));
+
+    assert_eq!(overlay_rows(&scratch), (2, 5, true));
+    constraint(prune());
+    // One row per call: the two revisions go first, then the entries one at a time.
+    let mut entries_only = false;
+    while !views.forget_workspace(&cx(), WorkspaceId(1), 1).unwrap() {
+        let (revisions, entries, _) = overlay_rows(&scratch);
+        if revisions == 0 && entries > 0 {
+            entries_only = true;
+            constraint(prune());
+        } else if revisions > 0 {
+            constraint(prune());
+        }
+    }
+    assert!(entries_only, "some call left entries without revisions");
+    assert_eq!(
+        overlay_rows(&scratch),
+        (0, 0, true),
+        "the emptied map row stays"
+    );
+    assert_eq!(prune().unwrap(), [WorkspaceId(1)]);
+    assert_eq!(
+        overlay_rows(&scratch),
+        (0, 0, false),
+        "and goes with the record"
+    );
+}

@@ -308,7 +308,15 @@ impl FactStore for SqliteStore {
         limit: u32,
     ) -> StoreResult<Sweep> {
         self.db.write(cx, move |tx| {
-            sweep::step(tx, SWEEP_PAGE, SWEEP_DELETE, stored_before, after, limit)
+            sweep::step(
+                tx,
+                sweep::Scope::Facts,
+                SWEEP_PAGE,
+                SWEEP_DELETE,
+                stored_before,
+                after,
+                limit,
+            )
         })
     }
 }

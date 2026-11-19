@@ -12,6 +12,9 @@
 //!
 //! The bound is on rows examined, never on rows deleted, so a sweep over a table in which
 //! every row is in use costs the same as over one full of garbage.
+//!
+//! A cursor names the sweep that issued it by [`Scope`], and is refused by any other, so
+//! an ID of one table is never read as a position in another.
 
 use crosscut_contracts::scope::Timestamp;
 use crosscut_contracts::store::{BATCH_LIMIT, Sweep, SweepCursor};
@@ -21,10 +24,24 @@ use rusqlite::Transaction;
 use crate::codec::Millis;
 use crate::rows::{execute, query_values};
 
+/// Which sweep a cursor belongs to: its [`SweepCursor::scope`].
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum Scope {
+    Facts = 1,
+    Blobs = 2,
+}
+
 /// The cursor as the ID it continues after. `None` is before every ID. The cast is a
-/// bit-cast, so a cursor this module issued always converts back exactly.
-fn after_id(after: Option<SweepCursor>) -> i64 {
-    after.map_or(i64::MIN, |cursor| cursor.0.cast_signed())
+/// bit-cast, so a cursor this module issued always converts back exactly. A cursor of
+/// another sweep is refused.
+fn after_id(scope: Scope, after: Option<SweepCursor>) -> StoreResult<i64> {
+    match after {
+        None => Ok(i64::MIN),
+        Some(cursor) if cursor.scope == scope as u64 => Ok(cursor.position.cast_signed()),
+        Some(_) => Err(StoreError::Constraint(
+            "the sweep cursor belongs to another sweep".into(),
+        )),
+    }
 }
 
 /// Runs one step inside `tx`. `limit` is clamped to `1..=BATCH_LIMIT`: zero would examine
@@ -34,6 +51,7 @@ fn after_id(after: Option<SweepCursor>) -> i64 {
 /// the page is read to tell, so a sweep over `n` rows ends in exactly `ceil(n / limit)` steps.
 pub(crate) fn step(
     tx: &Transaction<'_>,
+    scope: Scope,
     page: &str,
     delete: &str,
     cutoff: Timestamp,
@@ -43,7 +61,7 @@ pub(crate) fn step(
     let limit = usize::try_from(limit)
         .unwrap_or(usize::MAX)
         .clamp(1, BATCH_LIMIT);
-    let from = after_id(after);
+    let from = after_id(scope, after)?;
     let probe = i64::try_from(limit + 1).map_err(|_| StoreError::Internal("page size".into()))?;
     let ids: Vec<i64> = query_values(tx, page, (from, probe))?;
     let more = ids.len() > limit;
@@ -54,6 +72,9 @@ pub(crate) fn step(
     Ok(Sweep {
         deleted: u32::try_from(deleted)
             .map_err(|_| StoreError::Internal("a sweep deleted more than it examined".into()))?,
-        next: more.then_some(SweepCursor(last.cast_unsigned())),
+        next: more.then_some(SweepCursor {
+            scope: scope as u64,
+            position: last.cast_unsigned(),
+        }),
     })
 }

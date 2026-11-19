@@ -28,10 +28,11 @@
 //! are gone is a range seek that never reads the current overlay or a base.
 //!
 //! `maps.last_sequence` is, for an overlay map, the highest sequence ever published to it. It
-//! outlives the revisions themselves: a workspace whose revisions were all deleted by
-//! `forget_workspace` and that was revived before its entries went still has entries
-//! stamped with those sequences, so a new publication must use a higher one or it would
-//! collide with them. It is `NULL` for a base, and for an overlay before its first revision.
+//! outlives the revisions and entries themselves: `forget_workspace` empties the overlay
+//! map but leaves its row, so a workspace revived at any point before its record is pruned
+//! must publish above every sequence it ever used, as the contract requires; before the
+//! entries are gone a reused sequence would also collide with them. It is `NULL` for a
+//! base, and for an overlay before its first revision.
 //!
 //! `bases_deleting` lists the base being collected, so the next collection call finds it
 //! with one seek.
@@ -59,7 +60,10 @@
 //! | 0 | has a profile, postings not written | yes | yes |
 //! | 1 | posted, no unreadable ranges | | |
 //! | 2 | posted, facts record unreadable ranges | | yes |
-//! | 3 | nothing to post: no profile, or a tombstone | | yes, unless a tombstone |
+//! | 3 | nothing to post: no profile, a tombstone, or an overlay version closed before it was posted | | yes, unless a tombstone |
+//!
+//! An overlay version closed before it was posted is never posted, since `index_names`
+//! posts only current files; it stays a gap in the older retained revisions that hold it.
 //!
 //! # Totals
 //!
@@ -70,9 +74,12 @@
 //!
 //! # What refers to what
 //!
-//! `maps.workspace` and `stats.workspace` reference `workspaces (id)` with no cascade, so
-//! pruning a workspace that still has an overlay map or stat records fails as a constraint
-//! violation. Maintenance drains them first. Postings carry no foreign keys: they are written
+//! `stats.workspace` references `workspaces (id)` with no cascade, so pruning a workspace
+//! that still has stat records fails as a constraint violation. `maps.workspace` cascades,
+//! so pruning deletes the workspace's overlay map row; but `revisions.map` and
+//! `entries.map` reference `maps (id)` with no cascade, so the prune still fails while the
+//! overlay holds a revision or an entry. Maintenance drains both first; what the cascade
+//! removes is only the emptied map row that kept `last_sequence`. Postings carry no foreign keys: they are written
 //! and deleted only together with the state of their entry, in one transaction.
 //!
 //! `profiles` interns extraction profiles. It holds a row per plugin, dialect and version
@@ -120,7 +127,7 @@ CREATE TABLE facts (
 CREATE TABLE maps (
     id INTEGER PRIMARY KEY,
     base_key BLOB UNIQUE CHECK (base_key IS NULL OR length(base_key) = 32),
-    workspace BLOB UNIQUE REFERENCES workspaces (id),
+    workspace BLOB UNIQUE REFERENCES workspaces (id) ON DELETE CASCADE,
     state INTEGER NOT NULL,
     created_at INTEGER NOT NULL,
     files INTEGER NOT NULL DEFAULT 0,

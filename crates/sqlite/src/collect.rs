@@ -243,10 +243,14 @@ pub(crate) fn revisions(
 
 /// [`ViewStore::forget_workspace`](crosscut_contracts::store::ViewStore::forget_workspace).
 ///
-/// Revisions go oldest first, not newest first as the contract says: a workspace revived
-/// part way then still holds its newest revisions, whole, so its next publication can amend
-/// its latest. Deleting newest first would leave entries the deleted revisions opened still
-/// open, and an amendment of the older latest would read them as its own.
+/// Revisions go oldest first: a workspace revived part way then still holds its newest
+/// revisions, whole, so its next publication can amend its latest. Deleting newest first
+/// would leave entries the deleted revisions opened still open, and an amendment of the
+/// older latest would read them as its own.
+///
+/// When nothing is left the overlay's map row stays, empty, holding `last_sequence`, so a
+/// workspace revived before its record is pruned still cannot reuse a sequence. Pruning the
+/// record deletes that row by `ON DELETE CASCADE`.
 pub(crate) fn workspace(
     tx: &Transaction<'_>,
     workspace: WorkspaceId,
@@ -268,11 +272,7 @@ pub(crate) fn workspace(
         let doomed: Vec<Doomed> = query_many(tx, &ENTRIES_OF_MAP, (map.id, bind(left)))?;
         delete_entries(tx, map.id, &doomed)?;
     }
-    if exists(tx, ANY_ENTRY, [map.id])? {
-        return Ok(false);
-    }
-    execute(tx, DELETE_MAP, [map.id])?;
-    Ok(true)
+    Ok(!exists(tx, ANY_ENTRY, [map.id])?)
 }
 
 /// The base to collect next: the one being deleted, else the oldest created before

@@ -391,6 +391,23 @@ pub(crate) fn workspace_liveness(conn: &Connection, id: WorkspaceId) -> StoreRes
     query_value(conn, WORKSPACE_LIVE, [Id::from(id)])
 }
 
+/// The check before adding to what a store keeps for a workspace: refused with
+/// [`StoreError::Constraint`] unless the workspace is registered and live, so nothing is
+/// added to a workspace maintenance is draining.
+pub(crate) fn require_live(conn: &Connection, id: WorkspaceId) -> StoreResult<()> {
+    match workspace_liveness(conn, id)? {
+        Some(true) => Ok(()),
+        None => Err(StoreError::Constraint(format!(
+            "workspace {:032x} is not registered",
+            id.0
+        ))),
+        Some(false) => Err(StoreError::Constraint(format!(
+            "workspace {:032x} is retired",
+            id.0
+        ))),
+    }
+}
+
 /// The check before deleting what a store keeps for a workspace: `true` for a retired
 /// workspace, `false` for an unknown one (nothing can be stored for it, since every such
 /// row refers to its record), and [`StoreError::Constraint`] for a live one.
@@ -610,11 +627,13 @@ impl RegistryTransaction for Registry<'_, Writing> {
     /// clamped result shorter than `limit` would claim none are left. Each deleted workspace
     /// counts toward the transaction's batch.
     ///
-    /// A workspace that still has rows keyed by it in the store tables (`stats`, or an overlay map
-    /// in `maps`) cannot be deleted: those tables refer to `workspaces (id)` by an immediate
-    /// foreign key without a cascade, so the delete fails with
+    /// A workspace that still has rows keyed by it in the store tables cannot be deleted:
+    /// `stats` refers to `workspaces (id)` by an immediate foreign key without a cascade, and
+    /// its overlay map, which the delete cascades to, is still referred to by its revisions
+    /// and entries the same way. Either fails the delete with
     /// [`crosscut_contracts::store::StoreError::Constraint`] and the whole transaction, every
-    /// workspace of the page included, rolls back. Maintenance drains them first with
+    /// workspace of the page included, rolls back. Only an emptied overlay map, kept to hold
+    /// the workspace's last sequence, goes with the record. Maintenance drains them first with
     /// [`crosscut_contracts::store::HashCacheStore::forget_workspace`] and
     /// [`crosscut_contracts::store::ViewStore::forget_workspace`].
     fn prune_retired(

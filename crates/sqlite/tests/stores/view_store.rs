@@ -645,3 +645,62 @@ fn a_superseded_overlay_file_leaves_the_unposted_list() {
     assert_eq!(counts(&scratch, 2).indexed, 1);
     assert_eq!(counts(&scratch, 1).indexed, 0);
 }
+
+#[test]
+fn an_index_cursor_is_refused_with_any_target_but_the_one_that_issued_it() {
+    let scratch = Scratch::new("views-post-cursor-scope");
+    let views = scratch.views();
+    // Two files of more than half the batch each, so a pass over either map stops after
+    // one file and hands back a cursor.
+    let half = POSTING_ROW_BATCH / 2 + 1;
+    let big = |at: &str, n: u32| {
+        let f = file(at, n, x());
+        store_facts(&scratch, vec![(&f, defs("big", half))]);
+        f
+    };
+    let base_one = [big("a", 1), big("b", 2)];
+    sealed_base(views, base_key(1), &base_one);
+    let base_two = [big("c", 3)];
+    sealed_base(views, base_key(2), &base_two);
+    register(&scratch, 1, None);
+    replace(
+        views,
+        1,
+        1,
+        None,
+        vec![upsert(big("d", 4)), upsert(big("e", 5))],
+    )
+    .unwrap();
+
+    let first = views
+        .index_names(&cx(), IndexTarget::Base(base_key(1)), None)
+        .unwrap();
+    assert_eq!(first.posted, 1);
+    let base_cursor = first.next.expect("the batch stopped the pass");
+    let overlay = IndexTarget::Overlay(WorkspaceId(1));
+    let overlay_cursor = views
+        .index_names(&cx(), overlay, None)
+        .unwrap()
+        .next
+        .expect("the batch stopped the pass");
+    // Base 1's cursor given to base 2 would skip its one file and report the pass done.
+    constraint(views.index_names(&cx(), IndexTarget::Base(base_key(2)), Some(base_cursor)));
+    constraint(views.index_names(&cx(), IndexTarget::Base(base_key(1)), Some(overlay_cursor)));
+    constraint(views.index_names(&cx(), overlay, Some(base_cursor)));
+    // A workspace with no overlay issues no cursor, so any cursor is another target's.
+    constraint(views.index_names(
+        &cx(),
+        IndexTarget::Overlay(WorkspaceId(9)),
+        Some(base_cursor),
+    ));
+    // Nothing was posted by the refused calls; each pass continues with its own cursor.
+    assert_eq!(index_all(views, IndexTarget::Base(base_key(2))), 1);
+    let rest = views
+        .index_names(&cx(), IndexTarget::Base(base_key(1)), Some(base_cursor))
+        .unwrap();
+    assert_eq!((rest.posted, rest.next), (1, None));
+    let rest = views
+        .index_names(&cx(), overlay, Some(overlay_cursor))
+        .unwrap();
+    assert_eq!((rest.posted, rest.next), (1, None));
+}

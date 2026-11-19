@@ -359,9 +359,14 @@ pub trait FactStore: Send + Sync {
     ) -> StoreResult<Sweep>;
 }
 
-/// Where a collection sweep continues. Opaque.
+/// Where a collection sweep continues. Opaque to the caller. `scope` names the sweep that
+/// issued it; a cursor presented to another sweep is refused with
+/// [`StoreError::Constraint`], never read as a position in the wrong records.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct SweepCursor(pub u64);
+pub struct SweepCursor {
+    pub scope: u64,
+    pub position: u64,
+}
 
 /// What one bounded step of a collection sweep did.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -450,9 +455,14 @@ pub enum IndexTarget {
     Overlay(WorkspaceId),
 }
 
-/// Where a pass of [`ViewStore::index_names`] continues. Opaque.
+/// Where a pass of [`ViewStore::index_names`] continues. Opaque to the caller. `scope`
+/// names the target that issued it; a cursor presented with another target is refused with
+/// [`StoreError::Constraint`], so a pass can never skip files and report that it finished.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct IndexCursor(pub u64);
+pub struct IndexCursor {
+    pub scope: u64,
+    pub position: u64,
+}
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct IndexProgress {
@@ -541,7 +551,9 @@ pub trait ViewStore: Send + Sync {
     /// a workspace's overlay belong to one stored version of one file, so they are written
     /// once per changed file, serve every revision whose overlay holds that version, and
     /// are deleted by [`ViewStore::collect_revisions`] when no revision does. A revision's
-    /// lookups therefore never change except to become complete.
+    /// lookups therefore never change except to gain files. Only current files are
+    /// posted: a version superseded before it was posted stays a gap in the older
+    /// revisions that hold it.
     fn index_names(
         &self,
         cx: &RequestContext,
@@ -586,6 +598,8 @@ pub trait ViewStore: Send + Sync {
     /// No overlay file is deleted while a revision is left, and the newest revisions go
     /// last, so a workspace revived between two calls has its newest revisions whole, and
     /// can amend the latest, or has none, and its next publication must be a `Replace`.
+    /// The highest sequence ever published is kept until the workspace's record is pruned,
+    /// so a workspace revived after `true` still cannot reuse a sequence.
     fn forget_workspace(
         &self,
         cx: &RequestContext,
@@ -693,8 +707,11 @@ pub struct IndexCounts {
 pub trait SymbolIndex: Send + Sync {
     /// Definitions in the view whose name matches. Empty `kinds` means every kind. An
     /// exact match seeks the name itself, so names that differ from it only by case are
-    /// never read. A limit of zero is treated as one. A cursor belongs to the list and the
-    /// revision that returned it and is refused, as [`StoreError::Constraint`], for another.
+    /// never read. Case is ignored character by character, so a prefix matches whatever
+    /// follows it. A limit of zero is treated as one. A cursor belongs to the call that
+    /// returned it: the same revision, match, kinds and directory. Presented with any
+    /// other it is refused, as [`StoreError::Constraint`], never answered with an empty
+    /// or restarted list.
     #[allow(clippy::too_many_arguments)]
     fn definitions(
         &self,
@@ -836,9 +853,9 @@ pub trait HashCacheStore: Send + Sync {
         paths: &[WorkspacePath],
     ) -> StoreResult<Vec<Option<StatRecord>>>;
 
-    /// Deletes up to `limit` stat records of a retired workspace. Returns `true` when none
-    /// are left, after which its record can be pruned. Refused with
-    /// [`StoreError::Constraint`] for a live workspace.
+    /// Deletes up to `limit` stat records of a retired workspace, a limit of zero being
+    /// treated as one. Returns `true` when none are left, after which its record can be
+    /// pruned. Refused with [`StoreError::Constraint`] for a live workspace.
     fn forget_workspace(
         &self,
         cx: &RequestContext,
@@ -847,6 +864,8 @@ pub trait HashCacheStore: Send + Sync {
     ) -> StoreResult<bool>;
 
     /// Upserts and removals in one transaction. Both lists count toward [`BATCH_LIMIT`].
+    /// Refused with [`StoreError::Constraint`] unless the workspace is registered and live,
+    /// so nothing is added to a workspace maintenance is draining.
     fn record_stats(
         &self,
         cx: &RequestContext,

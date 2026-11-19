@@ -3,6 +3,7 @@
 //!
 //! [`RegistryStore`]: crosscut_contracts::store::RegistryStore
 
+use crosscut_contracts::graph::FileFacts;
 use crosscut_contracts::scope::{Timestamp, WorkspaceId};
 use crosscut_contracts::source::{ContentId, WorkspacePath};
 use crosscut_contracts::store::{
@@ -13,7 +14,7 @@ use crosscut_contracts::store::{
 use crosscut_contracts::revision::{FileChange, FileEntry};
 
 use crate::support::{
-    START, Scratch, amend, base_key, cx, interrupted, register, replace, sealed_base,
+    START, Scratch, amend, base_key, cx, interrupted, profile, register, replace, sealed_base,
 };
 
 /// A file with no extraction profile whose bytes are content `n`.
@@ -488,18 +489,19 @@ fn forget_workspace_deletes_at_most_limit_rows_per_call_and_true_means_none_are_
     };
     assert_eq!(store.forget_workspace(&cx(), WorkspaceId(1), 4), Ok(false));
     assert_eq!(remaining(store), BATCH_LIMIT + 6);
+    // A limit of zero is treated as one.
     assert_eq!(store.forget_workspace(&cx(), WorkspaceId(1), 0), Ok(false));
-    assert_eq!(remaining(store), BATCH_LIMIT + 6);
+    assert_eq!(remaining(store), BATCH_LIMIT + 5);
     // A limit above the batch limit is clamped to it.
     assert_eq!(
         store.forget_workspace(&cx(), WorkspaceId(1), u32::MAX),
         Ok(false)
     );
-    assert_eq!(remaining(store), 6);
+    assert_eq!(remaining(store), 5);
     // Exactly what is left: nothing remains, and the call says so.
-    assert_eq!(store.forget_workspace(&cx(), WorkspaceId(1), 6), Ok(true));
+    assert_eq!(store.forget_workspace(&cx(), WorkspaceId(1), 5), Ok(true));
     assert_eq!(remaining(store), 0);
-    assert_eq!(store.forget_workspace(&cx(), WorkspaceId(1), 6), Ok(true));
+    assert_eq!(store.forget_workspace(&cx(), WorkspaceId(1), 5), Ok(true));
     // The other workspace's rows are untouched.
     assert_eq!(
         stats_of(store, 2, &["f/000002"]),
@@ -599,4 +601,58 @@ fn calls_with_an_interrupted_context_run_nothing() {
         stats_of(store, 1, &["f/000000", "f/000001", "new"]),
         [Some(stat("f/000000", 0)), Some(stat("f/000001", 1)), None]
     );
+}
+
+#[test]
+fn a_sweep_cursor_is_refused_by_the_other_sweep() {
+    let scratch = Scratch::new("sweep-cursor-scope");
+    let store = scratch.hashes();
+    let facts = scratch.facts();
+    store
+        .record_blobs(&cx(), (0..3).map(|n| (blob(n, 20), known(n, 1))).collect())
+        .unwrap();
+    let records = (0..3)
+        .map(|n| {
+            let f = crate::support::file(&format!("f{n}"), n, Some(profile("x")));
+            (f.fact_key().unwrap(), FileFacts::default())
+        })
+        .collect();
+    facts.put_many(&cx(), records).unwrap();
+    // A cutoff before everything: the sweeps examine and keep.
+    let blobs = sweep(store, 0, None, 1).next.expect("more blobs");
+    let fact_cursor = facts
+        .collect_unreferenced(&cx(), Timestamp(0), None, 1)
+        .unwrap()
+        .next
+        .expect("more facts");
+    let refused = |outcome: Result<Sweep, StoreError>| {
+        assert!(
+            matches!(outcome, Err(StoreError::Constraint(_))),
+            "{outcome:?}"
+        );
+    };
+    refused(facts.collect_unreferenced(&cx(), Timestamp(0), Some(blobs), 1));
+    refused(store.collect_blobs(&cx(), Timestamp(0), Some(fact_cursor), 1));
+    // Each continues with its own.
+    assert!(sweep(store, 0, Some(blobs), 1).next.is_some());
+    assert!(
+        facts
+            .collect_unreferenced(&cx(), Timestamp(0), Some(fact_cursor), 1)
+            .unwrap()
+            .next
+            .is_some()
+    );
+}
+
+#[test]
+fn record_stats_for_a_retired_workspace_is_refused_and_writes_nothing() {
+    let scratch = Scratch::new("stats-retired");
+    let store = scratch.hashes();
+    register(&scratch, 1, Some(START));
+    let outcome = store.record_stats(&cx(), WorkspaceId(1), vec![stat("a", 1)], Vec::new());
+    assert!(
+        matches!(outcome, Err(StoreError::Constraint(_))),
+        "{outcome:?}"
+    );
+    assert_eq!(stats_of(store, 1, &["a"]), [None]);
 }

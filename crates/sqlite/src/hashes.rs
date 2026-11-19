@@ -250,6 +250,7 @@ impl HashCacheStore for SqliteStore {
         self.db.write(cx, move |tx| {
             sweep::step(
                 tx,
+                sweep::Scope::Blobs,
                 BLOB_SWEEP_PAGE,
                 BLOB_SWEEP_DELETE,
                 recorded_before,
@@ -284,10 +285,12 @@ impl HashCacheStore for SqliteStore {
         workspace: WorkspaceId,
         limit: u32,
     ) -> StoreResult<bool> {
+        // Clamped to `1..=BATCH_LIMIT`: zero would delete nothing and could only report the
+        // end falsely or not at all.
         let limit = i64::try_from(
             usize::try_from(limit)
                 .unwrap_or(BATCH_LIMIT)
-                .min(BATCH_LIMIT),
+                .clamp(1, BATCH_LIMIT),
         )
         .map_err(|_| StoreError::Internal("batch limit".into()))?;
         self.db.write(cx, move |tx| {
@@ -309,8 +312,9 @@ impl HashCacheStore for SqliteStore {
         removals: Vec<WorkspacePath>,
     ) -> StoreResult<()> {
         check_batch(upserts.len().saturating_add(removals.len()))?;
-        let workspace = Id::from(workspace);
         self.db.write(cx, move |tx| {
+            registry::require_live(tx, workspace)?;
+            let workspace = Id::from(workspace);
             for record in upserts {
                 rows::write(tx, &STAT_UPSERT, &StatRow { workspace, record })?;
             }

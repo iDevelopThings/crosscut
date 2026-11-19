@@ -47,7 +47,7 @@ use crate::codec::{Below, Hash32, RelativePath};
 use crate::db::page_limit;
 use crate::entries::{View, view};
 use crate::error::SqlResultExt;
-use crate::hit_cursor::{List, Position, Stream, decode_cursor, encode_cursor};
+use crate::hit_cursor::{Call, Position, Stream, decode_cursor, encode_cursor};
 use crate::postings::fold;
 use crate::rows::{Columns, Lazy, Shape, query_one, select};
 
@@ -314,7 +314,8 @@ pub(crate) struct Found<R> {
 struct Lookup<'a> {
     view: View,
     revision: WorkspaceRevision,
-    list: List,
+    /// Who the call is, which its cursors carry.
+    call: Call,
     seek: Seek,
     after: Option<&'a HitCursor>,
     limit: usize,
@@ -332,7 +333,7 @@ fn candidates<R: Posting>(
     let view = lookup.view;
     let resume = lookup
         .after
-        .map(|cursor| decode_cursor(cursor, lookup.list, lookup.revision))
+        .map(|cursor| decode_cursor(cursor, &lookup.call, lookup.revision))
         .transpose()?;
     let seek = &lookup.seek;
     // Where each stream resumes: after the cursor's own candidate in its own stream; at the
@@ -434,7 +435,7 @@ fn candidates<R: Posting>(
         None
     } else {
         match last {
-            Some(at) => Some(encode_cursor(lookup.list, lookup.revision, &at)),
+            Some(at) => Some(encode_cursor(&lookup.call, lookup.revision, &at)),
             None => lookup.after.cloned(),
         }
     };
@@ -520,7 +521,7 @@ impl SqliteStore {
             let lookup = Lookup {
                 view: view(conn, revision)?,
                 revision,
-                list: List::Definitions,
+                call: Call::definitions(name, kinds, under),
                 seek,
                 after,
                 limit: hit_limit(limit),
@@ -576,7 +577,8 @@ impl SqliteStore {
                     let lookup = Lookup {
                         view,
                         revision,
-                        list: List::Definitions,
+                        // Its cursors never reach the caller.
+                        call: Call::definitions(&NameMatch::Exact(name.clone()), &[], None),
                         seek: Seek::definitions_named(name),
                         after: None,
                         limit: each,
@@ -613,7 +615,7 @@ impl SqliteStore {
             let lookup = Lookup {
                 view: view(conn, revision)?,
                 revision,
-                list: List::References,
+                call: Call::references(name, kinds),
                 seek: Seek::references_named(name),
                 after,
                 limit: hit_limit(limit),

@@ -748,6 +748,13 @@ fn every_statement_of_every_store_is_served_by_an_index_with_and_without_statist
     assert_eq!(postings::statements().len(), 8);
     assert_eq!(collect::statements().len(), 19);
     assert_eq!(lookup::statements().len(), 7);
+    // Every statement fits the per-connection cache with a quarter of it to spare.
+    let total = all_statements().len();
+    assert!(
+        total * 4 <= crate::db::STATEMENT_CACHE * 3,
+        "{total} statements crowd a cache of {}",
+        crate::db::STATEMENT_CACHE
+    );
 }
 
 /// Backs the [`JUSTIFIED_SCANS`] entries: the scans planned for an insert into `profiles`

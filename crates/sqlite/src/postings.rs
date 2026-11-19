@@ -29,9 +29,12 @@ use crate::schema::state;
 use crate::views::{overlay_of, usable_base};
 
 /// The stored name key of a definition: its name lower-cased by Rust's full Unicode
-/// mapping, never by SQL's ASCII-only `lower`.
+/// mapping, never by SQL's ASCII-only `lower`, one character at a time. Lower-casing a
+/// whole string is context-sensitive (a final capital sigma becomes `ς`, elsewhere `σ`),
+/// so the fold of a prefix would not be a prefix of the fold of a longer name; per
+/// character, `fold(a + b) == fold(a) + fold(b)`.
 pub(crate) fn fold(name: &str) -> String {
-    name.to_lowercase()
+    name.chars().flat_map(char::to_lowercase).collect()
 }
 
 impl Shape for DefinitionFact {
@@ -340,15 +343,22 @@ pub(crate) fn index_names(
     target: IndexTarget,
     after: Option<IndexCursor>,
 ) -> StoreResult<IndexProgress> {
+    let foreign = || StoreError::Constraint("the index cursor belongs to another target".into());
     let (map, is_base) = match target {
         IndexTarget::Base(key) => (usable_base(tx, key)?.id, true),
         IndexTarget::Overlay(workspace) => match overlay_of(tx, workspace)? {
             Some(overlay) => (overlay.id, false),
+            None if after.is_some() => return Err(foreign()),
             None => return Ok(IndexProgress::default()),
         },
     };
-    // Entry IDs are positive, so 0 is before every one; a cursor this call issued is an ID.
-    let from = after.map_or(0, |cursor| cursor.0.cast_signed());
+    // A cursor is scoped by the target's map ID. Entry IDs are positive, so 0 is before
+    // every one; a cursor this call issued is an ID.
+    let from = match after {
+        None => 0,
+        Some(cursor) if cursor.scope == map.cast_unsigned() => cursor.position.cast_signed(),
+        Some(_) => return Err(foreign()),
+    };
     let page: Vec<Unposted> = query_many(tx, &UNPOSTED_PAGE, (map, from, i64::from(PAGE_LIMIT)))?;
     let full = page.len() == PAGE_LIMIT as usize;
     let (mut written, mut posted, mut with_errors) = (0usize, 0u32, 0u32);
@@ -382,7 +392,11 @@ pub(crate) fn index_names(
         execute(tx, ADD_INDEXED, (map, posted, with_errors))?;
     }
     let next = if stopped || full {
-        last.map(|id| IndexCursor(id.cast_unsigned())).or(after)
+        last.map(|id| IndexCursor {
+            scope: map.cast_unsigned(),
+            position: id.cast_unsigned(),
+        })
+        .or(after)
     } else {
         None
     };

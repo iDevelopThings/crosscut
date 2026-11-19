@@ -328,21 +328,7 @@ fn check_publication(publication: Publication) -> StoreResult<Checked> {
 /// [`schema`](crate::schema): each change costs one probe in the base and one in the
 /// overlay, and writes at most two entry rows.
 fn publish_in(tx: &Transaction<'_>, p: Checked, now: Timestamp) -> StoreResult<()> {
-    match registry::workspace_liveness(tx, p.workspace)? {
-        None => {
-            return Err(StoreError::Constraint(format!(
-                "workspace {:032x} is not registered",
-                p.workspace.0
-            )));
-        }
-        Some(false) => {
-            return Err(StoreError::Constraint(format!(
-                "workspace {:032x} is retired",
-                p.workspace.0
-            )));
-        }
-        Some(true) => {}
-    }
+    registry::require_live(tx, p.workspace)?;
     let map = match overlay_of(tx, p.workspace)? {
         Some(map) => map,
         None => OverlayMap {
