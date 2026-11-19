@@ -1,4 +1,9 @@
 {
-  "code": "store",
-  "message": "The store failed: database is locked"
+  "code": -32000,
+  "data": {
+    "code": "store",
+    "detail": "workspace row 7 has unknown checkout kind 9",
+    "kind": "corrupt"
+  },
+  "message": "The store holds a damaged or undecodable value."
 }

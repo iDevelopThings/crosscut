@@ -1,4 +1,7 @@
 {
-  "code": "cancelled",
+  "code": -32000,
+  "data": {
+    "code": "cancelled"
+  },
   "message": "The request was cancelled."
 }

@@ -1,6 +1,7 @@
 {
-  "code": "unknown_workspace",
+  "code": -32000,
   "data": {
+    "code": "unknown_workspace",
     "workspace_id": "ws_00000000000000000000000000002222"
   },
   "message": "No workspace has this ID."

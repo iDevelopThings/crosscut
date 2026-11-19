@@ -1,0 +1,9 @@
+{
+  "code": -32000,
+  "data": {
+    "code": "store",
+    "detail": "the write job ended without a result (it panicked)",
+    "kind": "internal"
+  },
+  "message": "The store failed because of a defect in Crosscut."
+}

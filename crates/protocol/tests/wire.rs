@@ -1,16 +1,20 @@
 //! Fixture and dispatch tests. Set `CROSSCUT_BLESS=1` to rewrite fixtures after an intended change.
 
+use std::collections::BTreeSet;
 use std::fmt::Debug;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 use crosscut_contracts::capability::{Availability, CapabilitySet, Operation};
 use crosscut_contracts::error::DomainError;
 use crosscut_contracts::host::ProbeError;
 use crosscut_contracts::plugin::LanguageId;
 use crosscut_contracts::project::ProjectCandidate;
+use crosscut_contracts::resource::{Interruption, RequestContext};
 use crosscut_contracts::scope::*;
 use crosscut_contracts::source::WorkspacePath;
+use crosscut_contracts::store::StoreError;
 use crosscut_contracts::workspace::*;
 use crosscut_protocol::*;
 use schemars::schema_for;
@@ -145,6 +149,7 @@ fn status_lists_every_operation_with_reasons_only_when_unavailable() {
     }
 }
 
+/// One domain error per wire `data.code`, named by the code it maps to.
 fn error_cases() -> Vec<(&'static str, DomainError)> {
     let ws = |n| WorkspaceId(n);
     vec![
@@ -216,7 +221,23 @@ fn error_cases() -> Vec<(&'static str, DomainError)> {
         ("cancelled", DomainError::Cancelled),
         ("deadline_exceeded", DomainError::DeadlineExceeded),
         ("busy", DomainError::Busy),
-        ("store", DomainError::Store("database is locked".into())),
+        (
+            "over_budget",
+            DomainError::OverBudget {
+                requested_bytes: 64 * 1024 * 1024 * 1024,
+                total_bytes: 8 * 1024 * 1024 * 1024,
+            },
+        ),
+        (
+            "store",
+            DomainError::Store(StoreError::Corrupt(
+                "workspace row 7 has unknown checkout kind 9".into(),
+            )),
+        ),
+        (
+            "io",
+            DomainError::Io(r"access denied reading F:\work\toy-feature".into()),
+        ),
         (
             "internal",
             DomainError::Internal("invariant violated".into()),
@@ -224,21 +245,154 @@ fn error_cases() -> Vec<(&'static str, DomainError)> {
     ]
 }
 
+/// The JSON-RPC integer each `data.code` must travel with, written out independently of the
+/// crate's mapping so the test can catch a wrong class.
+fn expected_rpc_code(code: &str) -> i64 {
+    match code {
+        "unknown_method" => -32601,
+        "invalid_argument" => -32602,
+        _ => -32000,
+    }
+}
+
+fn to_json(wire: &WireError) -> Value {
+    serde_json::to_value(wire).unwrap()
+}
+
+/// The `data.code` string of a serialized error.
+fn code_of(wire: &WireError) -> String {
+    to_json(wire)["data"]["code"].as_str().unwrap().to_owned()
+}
+
+/// The serialized `data` object.
+fn data_of(wire: &WireError) -> Value {
+    to_json(wire)["data"].clone()
+}
+
 #[test]
 fn every_error_code_has_a_fixture() {
+    let mut covered = BTreeSet::new();
     for (name, domain) in &error_cases() {
         let wire = WireError::from(domain);
-        assert_eq!(
-            serde_json::to_value(wire.code).unwrap(),
-            json!(name),
-            "code string for {name}"
-        );
+        assert_eq!(code_of(&wire), *name, "data.code for {name}");
         check(&format!("error_{name}"), &wire);
+        covered.insert(name.to_string());
     }
+    let unknown_method = WireError::unknown_method("workspace.nope");
+    check("error_unknown_method", &unknown_method);
+    covered.insert(code_of(&unknown_method));
     check(
-        "error_unknown_method",
-        &WireError::unknown_method("workspace.nope"),
+        "error_store_incompatible",
+        &WireError::from(DomainError::Store(StoreError::Incompatible {
+            found: 4,
+            supported: 3,
+        })),
     );
+    check(
+        "error_store_internal",
+        &WireError::from(DomainError::Store(StoreError::Internal(
+            "the write job ended without a result (it panicked)".into(),
+        ))),
+    );
+
+    let declared: BTreeSet<String> = error_variants().into_iter().map(|(code, _)| code).collect();
+    assert_eq!(
+        covered, declared,
+        "fixture cases versus codes in the schema"
+    );
+
+    // Every error fixture on disk is one of the cases above, so none is stale.
+    let mut on_disk = BTreeSet::new();
+    for entry in std::fs::read_dir(fixture_path("x").parent().unwrap()).unwrap() {
+        let name = entry.unwrap().file_name().to_string_lossy().into_owned();
+        if let Some(stem) = name
+            .strip_prefix("error_")
+            .and_then(|n| n.strip_suffix(".json"))
+        {
+            on_disk.insert(stem.to_owned());
+        }
+    }
+    let mut expected = covered.clone();
+    expected.insert("store_incompatible".into());
+    expected.insert("store_internal".into());
+    assert_eq!(on_disk, expected, "error fixtures on disk");
+}
+
+#[test]
+fn every_error_is_a_json_rpc_error_object_with_typed_data_beside_its_code() {
+    let mut wires: Vec<WireError> = error_cases()
+        .iter()
+        .map(|(_, domain)| WireError::from(domain))
+        .collect();
+    wires.push(WireError::unknown_method("workspace.nope"));
+    wires.push(WireError::invalid_params("missing field `root`"));
+    let mut classes = BTreeSet::new();
+    for wire in &wires {
+        let json = to_json(wire);
+        let object = json.as_object().unwrap();
+        let keys: BTreeSet<&str> = object.keys().map(String::as_str).collect();
+        assert_eq!(keys, BTreeSet::from(["code", "message", "data"]), "{json}");
+        let code = code_of(wire);
+        assert_eq!(
+            json["code"].as_i64(),
+            Some(expected_rpc_code(&code)),
+            "integer of {code}"
+        );
+        assert_eq!(i64::from(wire.code()), expected_rpc_code(&code));
+        assert!(json["message"].is_string());
+        let data = json["data"].as_object().unwrap();
+        assert!(!data.contains_key("data"), "nested data in {code}: {json}");
+        // `data` is the standalone typed error, usable as MCP structured content.
+        assert_eq!(serde_json::to_value(&wire.data).unwrap(), json["data"]);
+        let alone: ErrorData = serde_json::from_value(json["data"].clone()).unwrap();
+        assert_eq!(alone, wire.data);
+        classes.insert(json["code"].as_i64().unwrap());
+    }
+    assert_eq!(
+        classes,
+        BTreeSet::from([
+            i64::from(RPC_OPERATION_FAILED),
+            i64::from(RPC_INVALID_PARAMS),
+            i64::from(RPC_METHOD_NOT_FOUND)
+        ])
+    );
+    assert_eq!(
+        (
+            RPC_METHOD_NOT_FOUND,
+            RPC_INVALID_PARAMS,
+            RPC_OPERATION_FAILED
+        ),
+        (-32601, -32602, -32000)
+    );
+}
+
+#[test]
+fn error_fields_sit_beside_data_code() {
+    let ws = WorkspaceIdStr(WorkspaceId(WS));
+    let cases = [
+        (
+            DomainError::WorkspaceGone(WorkspaceId(WS)),
+            json!({ "code": "workspace_gone", "workspace_id": ws }),
+        ),
+        (
+            DomainError::InvalidRoot(ProbeError::NotFound),
+            json!({ "code": "invalid_root", "reason": "not_found" }),
+        ),
+        (
+            DomainError::Store(StoreError::BatchTooLarge { items: 1025 }),
+            json!({ "code": "store", "kind": "batch_too_large", "items": 1025 }),
+        ),
+        (
+            DomainError::Io("access denied".into()),
+            json!({ "code": "io", "detail": "access denied" }),
+        ),
+        (DomainError::Cancelled, json!({ "code": "cancelled" })),
+    ];
+    for (domain, data) in cases {
+        let wire = WireError::from(&domain);
+        assert_eq!(data_of(&wire), data);
+        assert_eq!(to_json(&wire)["code"], json!(-32000));
+    }
 }
 
 #[test]
@@ -253,9 +407,87 @@ fn invalid_root_carries_each_sub_reason() {
     ];
     for (probe, reason) in reasons {
         let wire = WireError::from(DomainError::InvalidRoot(probe));
-        assert_eq!(wire.code, ErrorCode::InvalidRoot);
-        assert_eq!(wire.data.unwrap()["reason"], json!(reason));
+        assert_eq!(code_of(&wire), "invalid_root");
+        assert_eq!(data_of(&wire)["reason"], json!(reason));
+        assert_eq!(wire.code(), RPC_OPERATION_FAILED);
+        let back: WireError = serde_json::from_value(to_json(&wire)).unwrap();
+        assert_eq!(back, wire);
     }
+}
+
+#[test]
+fn an_interruption_has_one_wire_form_wherever_it_was_observed() {
+    for (why, code) in [
+        (Interruption::Cancelled, "cancelled"),
+        (Interruption::DeadlineExceeded, "deadline_exceeded"),
+    ] {
+        let direct = WireError::from(DomainError::from(why));
+        assert_eq!(code_of(&direct), code);
+        assert_eq!(data_of(&direct), json!({ "code": code }));
+        // Built directly, bypassing the contract's `From`, as a careless caller could.
+        for observed in [
+            DomainError::InvalidRoot(ProbeError::Interrupted(why)),
+            DomainError::Store(StoreError::Interrupted(why)),
+        ] {
+            assert_eq!(WireError::from(&observed), direct, "{observed:?}");
+        }
+    }
+    let busy = WireError::from(DomainError::Busy);
+    assert_eq!(data_of(&busy), json!({ "code": "busy" }));
+    assert_eq!(
+        WireError::from(DomainError::Store(StoreError::Busy)),
+        busy,
+        "a full store queue is the service being busy"
+    );
+}
+
+#[test]
+fn store_failures_carry_each_kind_with_its_detail() {
+    let kinds = [
+        (
+            StoreError::Constraint("missing repository".into()),
+            json!({ "code": "store", "kind": "constraint", "detail": "missing repository" }),
+        ),
+        (
+            StoreError::Corrupt("bad row".into()),
+            json!({ "code": "store", "kind": "corrupt", "detail": "bad row" }),
+        ),
+        (
+            StoreError::Incompatible {
+                found: 9,
+                supported: 2,
+            },
+            json!({ "code": "store", "kind": "incompatible", "found": 9, "supported": 2 }),
+        ),
+        (
+            StoreError::Unrepresentable("unpaired surrogate".into()),
+            json!({ "code": "store", "kind": "unrepresentable", "detail": "unpaired surrogate" }),
+        ),
+        (
+            StoreError::BatchTooLarge { items: 4096 },
+            json!({ "code": "store", "kind": "batch_too_large", "items": 4096 }),
+        ),
+        (
+            StoreError::Io("disk full".into()),
+            json!({ "code": "store", "kind": "io", "detail": "disk full" }),
+        ),
+        (
+            StoreError::Internal("2 values for 1 parameter".into()),
+            json!({ "code": "store", "kind": "internal", "detail": "2 values for 1 parameter" }),
+        ),
+    ];
+    let declared: BTreeSet<String> = store_kinds();
+    let mut seen = BTreeSet::new();
+    for (error, data) in kinds {
+        let wire = WireError::from(DomainError::Store(error));
+        assert_eq!(code_of(&wire), "store");
+        assert_eq!(data_of(&wire), data);
+        assert_eq!(wire.code(), RPC_OPERATION_FAILED);
+        let back: WireError = serde_json::from_value(to_json(&wire)).unwrap();
+        assert_eq!(back, wire);
+        seen.insert(data["kind"].as_str().unwrap().to_owned());
+    }
+    assert_eq!(seen, declared, "store kinds tested versus the schema");
 }
 
 #[test]
@@ -264,7 +496,109 @@ fn replaced_without_a_current_workspace_omits_it() {
         requested: WorkspaceId(WS),
         current: None,
     });
-    assert!(wire.data.unwrap().get("current_workspace_id").is_none());
+    assert_eq!(
+        data_of(&wire),
+        json!({ "code": "workspace_replaced", "workspace_id": WorkspaceIdStr(WorkspaceId(WS)) })
+    );
+}
+
+#[test]
+fn deserialization_rejects_a_mismatched_integer_or_data_for_another_code() {
+    let ws = WorkspaceIdStr(WorkspaceId(WS));
+    let valid = json!({
+        "code": -32000,
+        "message": "m",
+        "data": { "code": "workspace_gone", "workspace_id": ws },
+    });
+    // Positive control: each rejection below differs from this in one place.
+    assert!(serde_json::from_value::<WireError>(valid.clone()).is_ok());
+    let with = |pointer: &str, value: Value| {
+        let mut changed = valid.clone();
+        *changed.pointer_mut(pointer).unwrap() = value;
+        changed
+    };
+    let rejected = [
+        ("integer of another class", with("/code", json!(-32601))),
+        ("integer of the third class", with("/code", json!(-32602))),
+        ("unlisted integer", with("/code", json!(-32603))),
+        (
+            "string code at the top",
+            with("/code", json!("workspace_gone")),
+        ),
+        (
+            "fields of another code",
+            with(
+                "/data",
+                json!({ "code": "workspace_gone", "expected": ws, "actual": ws }),
+            ),
+        ),
+        (
+            "store data without a kind",
+            with("/data", json!({ "code": "store", "reason": "not_found" })),
+        ),
+        (
+            "invalid root data with a store kind",
+            with(
+                "/data",
+                json!({ "code": "invalid_root", "kind": "corrupt", "detail": "x" }),
+            ),
+        ),
+        (
+            "the old interrupted reason",
+            with(
+                "/data",
+                json!({ "code": "invalid_root", "reason": "interrupted" }),
+            ),
+        ),
+        (
+            "the old busy store kind",
+            with("/data", json!({ "code": "store", "kind": "busy" })),
+        ),
+        (
+            "nested data",
+            with(
+                "/data",
+                json!({ "code": "workspace_gone", "data": { "workspace_id": ws } }),
+            ),
+        ),
+        (
+            "unknown code",
+            with("/data", json!({ "code": "no_such_code" })),
+        ),
+        (
+            "over budget without a field",
+            with(
+                "/data",
+                json!({ "code": "over_budget", "requested_bytes": 5 }),
+            ),
+        ),
+        (
+            "over budget with a negative number",
+            with(
+                "/data",
+                json!({ "code": "over_budget", "requested_bytes": -1, "total_bytes": 5 }),
+            ),
+        ),
+        ("missing data", {
+            let mut changed = valid.clone();
+            changed.as_object_mut().unwrap().remove("data");
+            changed
+        }),
+    ];
+    for (label, value) in rejected {
+        assert!(
+            serde_json::from_value::<WireError>(value.clone()).is_err(),
+            "{label} was accepted: {value}"
+        );
+    }
+    // Each class rejects an integer of another class, in both directions.
+    let method = to_json(&WireError::unknown_method("x"));
+    let params = to_json(&WireError::invalid_params("x"));
+    for (mut value, wrong) in [(method, -32000), (params, -32000)] {
+        assert!(serde_json::from_value::<WireError>(value.clone()).is_ok());
+        value["code"] = json!(wrong);
+        assert!(serde_json::from_value::<WireError>(value).is_err());
+    }
 }
 
 #[test]
@@ -278,6 +612,7 @@ fn schemas_generate_for_every_wire_type() {
         serde_json::to_value(schema_for!(ReleaseRequest)).unwrap(),
         serde_json::to_value(schema_for!(ReleaseResponse)).unwrap(),
         serde_json::to_value(schema_for!(WireError)).unwrap(),
+        serde_json::to_value(schema_for!(ErrorData)).unwrap(),
     ];
     let open = &schemas[2];
     let text = open.to_string();
@@ -286,55 +621,516 @@ fn schemas_generate_for_every_wire_type() {
         "id pattern missing: {text}"
     );
     assert!(text.contains("attachment_id"));
+    let error = &schemas[7];
+    assert_eq!(error["properties"]["code"]["type"], json!("integer"));
+    assert_eq!(
+        error["properties"]["data"]["$ref"],
+        json!("#/$defs/ErrorData")
+    );
+    assert_eq!(error["additionalProperties"], json!(false));
 }
 
-// --- dispatch against a fake lifecycle ---
-
-struct Fake {
-    calls: Mutex<Vec<(ConnectionId, String)>>,
+/// Each `code` the `ErrorData` schema declares, with that variant's schema.
+fn error_variants() -> Vec<(String, Value)> {
+    let root = serde_json::to_value(schema_for!(ErrorData)).unwrap();
+    let variants = root["oneOf"]
+        .as_array()
+        .unwrap_or_else(|| panic!("error data schema has no oneOf over codes: {root:#}"));
+    variants
+        .iter()
+        .map(|variant| {
+            let code = variant["properties"]["code"]["const"]
+                .as_str()
+                .unwrap_or_else(|| panic!("variant without a constant code: {variant:#}"))
+                .to_owned();
+            assert!(
+                variant["required"]
+                    .as_array()
+                    .is_some_and(|r| r.contains(&json!("code"))),
+                "code of {code} is optional"
+            );
+            (code, variant.clone())
+        })
+        .collect()
 }
 
-impl WorkspaceLifecycle for Fake {
-    fn open(&self, connection: ConnectionId, path: &Path) -> Result<OpenedWorkspace, DomainError> {
-        self.calls
-            .lock()
-            .unwrap()
-            .push((connection, path.to_string_lossy().into_owned()));
-        if !path.is_absolute() {
-            return Err(DomainError::InvalidRoot(ProbeError::NotAbsolute));
+/// The `kind` values the `store` variant declares.
+fn store_kinds() -> BTreeSet<String> {
+    let (_, store) = error_variants()
+        .into_iter()
+        .find(|(code, _)| code == "store")
+        .unwrap();
+    store["oneOf"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|kind| {
+            kind["properties"]["kind"]["const"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        })
+        .collect()
+}
+
+/// Follows a local `$ref` into `$defs`.
+fn resolve(root: &Value, schema: &Value) -> Value {
+    match schema.get("$ref").and_then(Value::as_str) {
+        Some(reference) => {
+            let name = reference
+                .strip_prefix("#/$defs/")
+                .unwrap_or_else(|| panic!("non-local reference {reference}"));
+            resolve(root, &root["$defs"][name])
         }
-        Ok(opened())
+        None => schema.clone(),
     }
+}
 
-    fn status(&self, workspace: WorkspaceId) -> Result<WorkspaceStatus, DomainError> {
+/// Records each path inside `schema` that accepts any JSON value, or any object or array.
+fn unconstrained(root: &Value, schema: &Value, at: &str, found: &mut Vec<String>) {
+    let schema = resolve(root, schema);
+    let Some(object) = schema.as_object() else {
+        // `true` accepts anything; `false` accepts nothing.
+        if schema != json!(false) {
+            found.push(at.to_owned());
+        }
+        return;
+    };
+    let mut constrained = object.contains_key("const") || object.contains_key("enum");
+    for key in ["oneOf", "anyOf", "allOf"] {
+        if let Some(branches) = object.get(key).and_then(Value::as_array) {
+            constrained = true;
+            for (i, branch) in branches.iter().enumerate() {
+                unconstrained(root, branch, &format!("{at}/{key}/{i}"), found);
+            }
+        }
+    }
+    // `type` is one name, or a list such as `["string", "null"]` for an optional scalar.
+    if object.get("type").is_some_and(Value::is_array) {
+        constrained = true;
+    }
+    match object.get("type").and_then(Value::as_str) {
+        Some("object") => {
+            let properties = object.get("properties").and_then(Value::as_object);
+            if properties.is_none_or(|p| p.is_empty()) && !constrained {
+                found.push(at.to_owned());
+            }
+            for (name, property) in properties.into_iter().flatten() {
+                unconstrained(root, property, &format!("{at}/{name}"), found);
+            }
+            if let Some(extra) = object.get("additionalProperties")
+                && extra != &json!(false)
+            {
+                unconstrained(root, extra, &format!("{at}/additionalProperties"), found);
+            }
+        }
+        Some("array") => match object.get("items") {
+            Some(items) => unconstrained(root, items, &format!("{at}/items"), found),
+            None => found.push(format!("{at}/items")),
+        },
+        Some(_) => {}
+        None if constrained => {}
+        None => found.push(at.to_owned()),
+    }
+}
+
+#[test]
+fn every_error_code_with_data_has_a_fully_typed_data_schema() {
+    let root = serde_json::to_value(schema_for!(WireError)).unwrap();
+    let mut found = Vec::new();
+    // The whole error object, `data` and every variant beneath it included.
+    unconstrained(&root, &root, "error", &mut found);
+    assert!(found.is_empty(), "untyped error schema at {found:?}");
+
+    // The standalone `data` schema, variant by variant.
+    let data_root = serde_json::to_value(schema_for!(ErrorData)).unwrap();
+    let variants = error_variants();
+    for (code, variant) in &variants {
+        unconstrained(&data_root, variant, code, &mut found);
+    }
+    assert!(found.is_empty(), "untyped error data at {found:?}");
+    // The walk reached every variant: there is one per code.
+    assert_eq!(variants.len(), error_cases().len() + 1);
+}
+
+#[test]
+fn the_untyped_data_check_rejects_free_form_schemas() {
+    let root = json!({ "$defs": { "Loose": true } });
+    for (schema, label) in [
+        (json!(true), "anything"),
+        (json!({}), "empty schema"),
+        (
+            json!({ "description": "free form" }),
+            "described but untyped",
+        ),
+        (json!({ "type": "object" }), "any object"),
+        (
+            json!({ "type": "object", "additionalProperties": true }),
+            "open map",
+        ),
+        (json!({ "type": "array" }), "untyped items"),
+        (
+            json!({ "type": "object", "properties": { "x": { "$ref": "#/$defs/Loose" } } }),
+            "untyped field behind a reference",
+        ),
+        (
+            json!({ "oneOf": [
+                { "type": "object", "properties": { "code": { "const": "a" } } },
+                { "type": "object", "properties": { "code": { "const": "b" }, "data": {} } }
+            ] }),
+            "untyped field in one variant of a tagged union",
+        ),
+    ] {
+        let mut found = Vec::new();
+        unconstrained(&root, &schema, label, &mut found);
+        assert!(!found.is_empty(), "{label} passed the check");
+    }
+}
+
+// --- the generated schema accepts exactly what serde writes ---
+
+fn json_type_matches(name: &str, value: &Value) -> bool {
+    match name {
+        "object" => value.is_object(),
+        "array" => value.is_array(),
+        "string" => value.is_string(),
+        "integer" => value.is_i64() || value.is_u64(),
+        "number" => value.is_number(),
+        "boolean" => value.is_boolean(),
+        "null" => value.is_null(),
+        other => panic!("unknown JSON type {other}"),
+    }
+}
+
+/// Validates `value` against the subset of JSON Schema that `schemars` emits for this crate.
+/// An unknown keyword panics, so a schema feature it does not check cannot pass silently.
+/// `pattern` and `format` are annotations here; the ID codecs' own tests cover the patterns.
+fn validate(root: &Value, schema: &Value, value: &Value, at: &str, errors: &mut Vec<String>) {
+    let object = match schema {
+        Value::Bool(true) => return,
+        Value::Bool(false) => return errors.push(format!("{at}: schema false")),
+        Value::Object(object) => object,
+        other => panic!("not a schema at {at}: {other}"),
+    };
+    for (keyword, rule) in object {
+        match keyword.as_str() {
+            "$schema" | "$defs" | "title" | "description" | "pattern" | "format" => {}
+            "$ref" => validate(root, &resolve(root, schema), value, at, errors),
+            "type" => {
+                let ok = match rule {
+                    Value::String(name) => json_type_matches(name, value),
+                    Value::Array(names) => names
+                        .iter()
+                        .any(|n| json_type_matches(n.as_str().unwrap(), value)),
+                    other => panic!("bad type {other}"),
+                };
+                if !ok {
+                    errors.push(format!("{at}: expected type {rule}, got {value}"));
+                }
+            }
+            "const" if value != rule => errors.push(format!("{at}: expected {rule}, got {value}")),
+            "const" => {}
+            "enum" if !rule.as_array().unwrap().contains(value) => {
+                errors.push(format!("{at}: {value} not in {rule}"))
+            }
+            "enum" => {}
+            "minimum" => {
+                if let Some(n) = value.as_f64()
+                    && n < rule.as_f64().unwrap()
+                {
+                    errors.push(format!("{at}: {n} below {rule}"));
+                }
+            }
+            "properties" => {
+                if let Some(fields) = value.as_object() {
+                    for (name, property) in rule.as_object().unwrap() {
+                        if let Some(field) = fields.get(name) {
+                            validate(root, property, field, &format!("{at}/{name}"), errors);
+                        }
+                    }
+                }
+            }
+            "required" => {
+                if let Some(fields) = value.as_object() {
+                    for name in rule.as_array().unwrap() {
+                        if !fields.contains_key(name.as_str().unwrap()) {
+                            errors.push(format!("{at}: missing {name}"));
+                        }
+                    }
+                }
+            }
+            "additionalProperties" => {
+                if let Some(fields) = value.as_object() {
+                    let declared = object.get("properties").and_then(Value::as_object);
+                    for (name, field) in fields {
+                        if !declared.is_some_and(|d| d.contains_key(name)) {
+                            validate(root, rule, field, &format!("{at}/{name}"), errors);
+                        }
+                    }
+                }
+            }
+            "items" => {
+                if let Some(items) = value.as_array() {
+                    for (i, item) in items.iter().enumerate() {
+                        validate(root, rule, item, &format!("{at}/{i}"), errors);
+                    }
+                }
+            }
+            "oneOf" | "anyOf" | "allOf" => {
+                let branches = rule.as_array().unwrap();
+                let passing = branches
+                    .iter()
+                    .filter(|branch| {
+                        let mut inner = Vec::new();
+                        validate(root, branch, value, at, &mut inner);
+                        inner.is_empty()
+                    })
+                    .count();
+                let ok = match keyword.as_str() {
+                    "oneOf" => passing == 1,
+                    "anyOf" => passing >= 1,
+                    _ => passing == branches.len(),
+                };
+                if !ok {
+                    errors.push(format!(
+                        "{at}: {passing} of {} {keyword} branches match {value}",
+                        branches.len()
+                    ));
+                }
+            }
+            other => panic!("validator does not know keyword {other} at {at}"),
+        }
+    }
+}
+
+fn schema_errors(schema: &Value, value: &Value) -> Vec<String> {
+    let mut errors = Vec::new();
+    validate(schema, schema, value, "", &mut errors);
+    errors
+}
+
+#[test]
+fn every_fixture_validates_against_its_generated_schema() {
+    let error = serde_json::to_value(schema_for!(WireError)).unwrap();
+    let data = serde_json::to_value(schema_for!(ErrorData)).unwrap();
+    let typed = [
+        (
+            "preamble",
+            serde_json::to_value(schema_for!(Preamble)).unwrap(),
+        ),
+        (
+            "workspace_open.request",
+            serde_json::to_value(schema_for!(OpenRequest)).unwrap(),
+        ),
+        (
+            "workspace_open.response",
+            serde_json::to_value(schema_for!(OpenResponse)).unwrap(),
+        ),
+        (
+            "workspace_status.request",
+            serde_json::to_value(schema_for!(StatusRequest)).unwrap(),
+        ),
+        (
+            "workspace_status.response",
+            serde_json::to_value(schema_for!(StatusResponse)).unwrap(),
+        ),
+        (
+            "workspace_release.request",
+            serde_json::to_value(schema_for!(ReleaseRequest)).unwrap(),
+        ),
+        (
+            "workspace_release.response",
+            serde_json::to_value(schema_for!(ReleaseResponse)).unwrap(),
+        ),
+    ];
+    let mut checked = 0;
+    for entry in std::fs::read_dir(fixture_path("x").parent().unwrap()).unwrap() {
+        let path = entry.unwrap().path();
+        let name = path.file_stem().unwrap().to_string_lossy().into_owned();
+        let value: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        if name.starts_with("error_") {
+            assert_eq!(
+                schema_errors(&error, &value),
+                Vec::<String>::new(),
+                "{name}"
+            );
+            assert_eq!(
+                schema_errors(&data, &value["data"]),
+                Vec::<String>::new(),
+                "data of {name}"
+            );
+        } else {
+            let (_, schema) = typed
+                .iter()
+                .find(|(fixture, _)| *fixture == name)
+                .unwrap_or_else(|| panic!("no schema for fixture {name}"));
+            assert_eq!(
+                schema_errors(schema, &value),
+                Vec::<String>::new(),
+                "{name}"
+            );
+        }
+        checked += 1;
+    }
+    assert_eq!(checked, typed.len() + error_cases().len() + 3);
+}
+
+#[test]
+fn the_schema_validator_rejects_values_the_schema_forbids() {
+    let error = serde_json::to_value(schema_for!(WireError)).unwrap();
+    let ws = WorkspaceIdStr(WorkspaceId(WS));
+    let valid = to_json(&WireError::from(DomainError::WorkspaceGone(WorkspaceId(
+        WS,
+    ))));
+    assert!(schema_errors(&error, &valid).is_empty());
+    let with = |pointer: &str, value: Value| {
+        let mut changed = valid.clone();
+        *changed.pointer_mut(pointer).unwrap() = value;
+        changed
+    };
+    for (label, value) in [
+        ("string code", with("/code", json!("workspace_gone"))),
+        ("unlisted integer", with("/code", json!(-32603))),
+        (
+            "missing field",
+            with("/data", json!({ "code": "workspace_gone" })),
+        ),
+        (
+            "extra field",
+            with(
+                "/data",
+                json!({ "code": "workspace_gone", "workspace_id": ws, "x": 1 }),
+            ),
+        ),
+        (
+            "nested data",
+            with(
+                "/data",
+                json!({ "code": "workspace_gone", "data": { "workspace_id": ws } }),
+            ),
+        ),
+        (
+            "store data without a kind",
+            with("/data", json!({ "code": "store", "reason": "not_found" })),
+        ),
+        (
+            "over budget without a field",
+            with(
+                "/data",
+                json!({ "code": "over_budget", "requested_bytes": 5 }),
+            ),
+        ),
+        (
+            "over budget with a negative number",
+            with(
+                "/data",
+                json!({ "code": "over_budget", "requested_bytes": -1, "total_bytes": 5 }),
+            ),
+        ),
+        (
+            "negative batch size",
+            with(
+                "/data",
+                json!({ "code": "store", "kind": "batch_too_large", "items": -1 }),
+            ),
+        ),
+        (
+            "unknown code",
+            with("/data", json!({ "code": "no_such_code" })),
+        ),
+        ("extra top-level field", {
+            let mut changed = valid.clone();
+            changed["extra"] = json!(1);
+            changed
+        }),
+    ] {
+        assert!(
+            !schema_errors(&error, &value).is_empty(),
+            "{label} passed the schema: {value}"
+        );
+    }
+}
+
+// --- dispatch against a lifecycle double ---
+
+/// Follows the [`WorkspaceLifecycle`] contract for one registered workspace, `WS`, with one
+/// live attachment, `ATT`.
+#[derive(Default)]
+struct Fake {
+    /// Connection, path and request deadline of each `open`.
+    calls: Mutex<Vec<(ConnectionId, String, Option<Instant>)>>,
+    /// Request deadline of each `status`.
+    status_deadlines: Mutex<Vec<Option<Instant>>>,
+    /// Calls of `connect`, `disconnect` and `maintain`, none of which a client may reach.
+    transport_calls: Mutex<Vec<&'static str>>,
+}
+
+impl Fake {
+    fn describe(&self, workspace: WorkspaceId) -> Result<WorkspaceStatus, DomainError> {
         if workspace == WorkspaceId(WS) {
             Ok(status())
         } else {
             Err(DomainError::UnknownWorkspace(workspace))
         }
     }
+}
 
+impl WorkspaceLifecycle for Fake {
+    fn connect(&self, _: ConnectionId) {
+        self.transport_calls.lock().unwrap().push("connect");
+    }
+
+    fn open(
+        &self,
+        cx: &RequestContext,
+        connection: ConnectionId,
+        path: &Path,
+    ) -> Result<OpenedWorkspace, DomainError> {
+        self.calls.lock().unwrap().push((
+            connection,
+            path.to_string_lossy().into_owned(),
+            cx.deadline,
+        ));
+        if !path.is_absolute() {
+            return Err(DomainError::InvalidRoot(ProbeError::NotAbsolute));
+        }
+        Ok(opened())
+    }
+
+    fn status(
+        &self,
+        cx: &RequestContext,
+        workspace: WorkspaceId,
+    ) -> Result<WorkspaceStatus, DomainError> {
+        self.status_deadlines.lock().unwrap().push(cx.deadline);
+        self.describe(workspace)
+    }
+
+    /// An unknown workspace or attachment releases nothing and is not an error.
     fn release(
         &self,
         workspace: WorkspaceId,
         attachment: AttachmentId,
     ) -> Result<bool, DomainError> {
-        self.status(workspace)?;
-        Ok(attachment == AttachmentId(ATT))
+        Ok(workspace == WorkspaceId(WS) && attachment == AttachmentId(ATT))
     }
 
     fn disconnect(&self, _: ConnectionId) -> u32 {
+        self.transport_calls.lock().unwrap().push("disconnect");
         0
     }
 
-    fn resolve(&self, workspace: WorkspaceId) -> Result<WorkspaceDescription, DomainError> {
-        self.status(workspace).map(|s| s.description)
+    fn resolve(
+        &self,
+        _: &RequestContext,
+        workspace: WorkspaceId,
+    ) -> Result<WorkspaceDescription, DomainError> {
+        self.describe(workspace).map(|s| s.description)
     }
-}
 
-fn fake() -> Fake {
-    Fake {
-        calls: Mutex::new(Vec::new()),
+    fn maintain(&self, _: &RequestContext) -> Result<MaintenanceReport, DomainError> {
+        self.transport_calls.lock().unwrap().push("maintain");
+        Ok(MaintenanceReport::default())
     }
 }
 
@@ -345,19 +1141,33 @@ const ABSOLUTE: &str = "/work/toy-feature";
 
 #[test]
 fn dispatch_runs_open_status_release_end_to_end() {
-    let lifecycle = fake();
+    let lifecycle = Fake::default();
+    let deadline = Instant::now() + Duration::from_secs(600);
+    let cx = RequestContext {
+        deadline: Some(deadline),
+        ..RequestContext::interactive()
+    };
     let conn = ConnectionId(9);
 
-    let opened_json = dispatch(&lifecycle, conn, METHOD_OPEN, json!({ "root": ABSOLUTE })).unwrap();
+    let opened_json = dispatch(
+        &lifecycle,
+        &cx,
+        conn,
+        METHOD_OPEN,
+        json!({ "root": ABSOLUTE }),
+    )
+    .unwrap();
     let opened: OpenResponse = serde_json::from_value(opened_json).unwrap();
     assert_eq!(opened.description.workspace_id, WorkspaceId(WS).into());
     assert_eq!(
         lifecycle.calls.lock().unwrap()[0],
-        (conn, ABSOLUTE.to_owned())
+        (conn, ABSOLUTE.to_owned(), Some(deadline)),
+        "open receives the caller's connection, path and context"
     );
 
     let status_json = dispatch(
         &lifecycle,
+        &cx,
         conn,
         METHOD_STATUS,
         json!({ "workspace_id": opened.description.workspace_id }),
@@ -366,68 +1176,138 @@ fn dispatch_runs_open_status_release_end_to_end() {
     let status: StatusResponse = serde_json::from_value(status_json).unwrap();
     assert_eq!(status.attachments, 2);
     assert_eq!(status.languages[0].id, "toy");
+    assert_eq!(
+        *lifecycle.status_deadlines.lock().unwrap(),
+        vec![Some(deadline)],
+        "status receives the caller's context"
+    );
 
-    let release = |attachment: &AttachmentIdStr| {
+    let release = |workspace: &WorkspaceIdStr, attachment: &AttachmentIdStr| {
         dispatch(
             &lifecycle,
+            &cx,
             conn,
             METHOD_RELEASE,
-            json!({ "workspace_id": opened.description.workspace_id, "attachment_id": attachment }),
+            json!({ "workspace_id": workspace, "attachment_id": attachment }),
         )
         .unwrap()
     };
-    assert_eq!(release(&opened.attachment_id), json!({ "released": true }));
+    let workspace = &opened.description.workspace_id;
     assert_eq!(
-        release(&AttachmentId(0x9999).into()),
+        release(workspace, &opened.attachment_id),
+        json!({ "released": true })
+    );
+    assert_eq!(
+        release(workspace, &AttachmentId(0x9999).into()),
         json!({ "released": false })
+    );
+    assert_eq!(
+        release(&WorkspaceId(0xdead).into(), &opened.attachment_id),
+        json!({ "released": false }),
+        "releasing in an unknown workspace is not an error"
     );
 }
 
 #[test]
 fn dispatch_maps_domain_failures_to_wire_errors() {
-    let lifecycle = fake();
+    let lifecycle = Fake::default();
+    let cx = RequestContext::interactive();
     let conn = ConnectionId(1);
 
     let unknown = dispatch(
         &lifecycle,
+        &cx,
         conn,
         METHOD_STATUS,
         json!({ "workspace_id": WorkspaceIdStr(WorkspaceId(0xdead)) }),
     )
     .unwrap_err();
-    assert_eq!(unknown.code, ErrorCode::UnknownWorkspace);
+    assert_eq!(
+        unknown.data,
+        ErrorData::UnknownWorkspace(WorkspaceData {
+            workspace_id: WorkspaceIdStr(WorkspaceId(0xdead)),
+        })
+    );
+    assert_eq!(to_json(&unknown)["code"], json!(-32000));
 
-    let relative =
-        dispatch(&lifecycle, conn, METHOD_OPEN, json!({ "root": "rel/path" })).unwrap_err();
-    assert_eq!(relative.code, ErrorCode::InvalidRoot);
-    assert_eq!(relative.data.unwrap()["reason"], json!("not_absolute"));
+    let relative = dispatch(
+        &lifecycle,
+        &cx,
+        conn,
+        METHOD_OPEN,
+        json!({ "root": "rel/path" }),
+    )
+    .unwrap_err();
+    assert_eq!(
+        relative.data,
+        ErrorData::InvalidRoot(InvalidRootData::NotAbsolute)
+    );
+    assert_eq!(to_json(&relative)["code"], json!(-32000));
 }
 
 #[test]
 fn dispatch_rejects_unknown_methods_and_malformed_params() {
-    let lifecycle = fake();
+    let lifecycle = Fake::default();
+    let cx = RequestContext::interactive();
     let conn = ConnectionId(1);
 
-    let unknown = dispatch(&lifecycle, conn, "workspace.nope", Value::Null).unwrap_err();
-    assert_eq!(unknown.code, ErrorCode::UnknownMethod);
+    let unknown = dispatch(&lifecycle, &cx, conn, "workspace.nope", Value::Null).unwrap_err();
+    assert_eq!(
+        unknown.data,
+        ErrorData::UnknownMethod(UnknownMethodData {
+            method: "workspace.nope".into(),
+        })
+    );
+    assert_eq!(to_json(&unknown)["code"], json!(-32601));
 
     let wrong_kind = dispatch(
         &lifecycle,
+        &cx,
         conn,
         METHOD_STATUS,
         json!({ "workspace_id": AttachmentIdStr(AttachmentId(WS)) }),
     )
     .unwrap_err();
-    assert_eq!(wrong_kind.code, ErrorCode::InvalidArgument);
+    let ErrorData::InvalidArgument(DetailData { detail }) = &wrong_kind.data else {
+        panic!("{wrong_kind:?}");
+    };
+    assert!(detail.contains("workspace ID"), "{detail}");
     assert!(
         wrong_kind.message.contains("workspace ID"),
         "{}",
         wrong_kind.message
     );
+    assert_eq!(to_json(&wrong_kind)["code"], json!(-32602));
 
-    let missing = dispatch(&lifecycle, conn, METHOD_OPEN, json!({})).unwrap_err();
-    assert_eq!(missing.code, ErrorCode::InvalidArgument);
-    let null = dispatch(&lifecycle, conn, METHOD_RELEASE, Value::Null).unwrap_err();
-    assert_eq!(null.code, ErrorCode::InvalidArgument);
+    let missing = dispatch(&lifecycle, &cx, conn, METHOD_OPEN, json!({})).unwrap_err();
+    assert!(matches!(missing.data, ErrorData::InvalidArgument(_)));
+    assert_eq!(missing.code(), RPC_INVALID_PARAMS);
+    let null = dispatch(&lifecycle, &cx, conn, METHOD_RELEASE, Value::Null).unwrap_err();
+    assert!(matches!(null.data, ErrorData::InvalidArgument(_)));
     assert!(lifecycle.calls.lock().unwrap().is_empty());
+    assert!(lifecycle.status_deadlines.lock().unwrap().is_empty());
+}
+
+#[test]
+fn dispatch_does_not_expose_connection_or_maintenance_calls() {
+    let lifecycle = Fake::default();
+    let cx = RequestContext::interactive();
+    for method in [
+        "connect",
+        "disconnect",
+        "maintain",
+        "workspace.connect",
+        "workspace.disconnect",
+        "workspace.maintain",
+        "workspace.resolve",
+    ] {
+        let error = dispatch(&lifecycle, &cx, ConnectionId(1), method, json!({})).unwrap_err();
+        assert_eq!(
+            error.data,
+            ErrorData::UnknownMethod(UnknownMethodData {
+                method: method.into()
+            })
+        );
+    }
+    assert!(lifecycle.transport_calls.lock().unwrap().is_empty());
 }

@@ -1,4 +1,7 @@
 {
-  "code": "busy",
+  "code": -32000,
+  "data": {
+    "code": "busy"
+  },
   "message": "The service is busy; retry later."
 }

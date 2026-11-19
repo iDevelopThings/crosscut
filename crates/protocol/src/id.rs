@@ -72,11 +72,11 @@ impl fmt::Display for IdParseError {
 
 impl std::error::Error for IdParseError {}
 
-pub fn encode_id(kind: IdKind, value: u128) -> String {
+fn encode_id(kind: IdKind, value: u128) -> String {
     format!("{}{value:032x}", kind.prefix())
 }
 
-pub fn parse_id(kind: IdKind, text: &str) -> Result<u128, IdParseError> {
+fn parse_id(kind: IdKind, text: &str) -> Result<u128, IdParseError> {
     let fail = |problem| IdParseError {
         expected: kind,
         problem,
@@ -122,12 +122,6 @@ macro_rules! wire_id {
             }
         }
 
-        impl From<$name> for $domain {
-            fn from(id: $name) -> Self {
-                id.0
-            }
-        }
-
         impl Serialize for $name {
             fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
                 serializer.collect_str(self)
@@ -170,6 +164,8 @@ wire_id!(
     IdKind::Attachment,
     "^att_[0-9a-f]{32}$"
 );
+// No message carries a context yet. Its consumer is the explicit project-context argument of
+// `definition` and `references` (plan section 2, milestone 2).
 wire_id!(
     ContextIdStr,
     ProjectContextId,
@@ -221,15 +217,6 @@ impl From<WorkspaceRevision> for WireWorkspaceRevision {
         Self {
             workspace_id: r.workspace_id.into(),
             sequence: WireRevision(r.sequence),
-        }
-    }
-}
-
-impl From<WireWorkspaceRevision> for WorkspaceRevision {
-    fn from(r: WireWorkspaceRevision) -> Self {
-        Self {
-            workspace_id: r.workspace_id.into(),
-            sequence: r.sequence.0,
         }
     }
 }

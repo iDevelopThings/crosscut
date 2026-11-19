@@ -1,6 +1,7 @@
 {
-  "code": "unknown_method",
+  "code": -32601,
   "data": {
+    "code": "unknown_method",
     "method": "workspace.nope"
   },
   "message": "Unknown method workspace.nope."

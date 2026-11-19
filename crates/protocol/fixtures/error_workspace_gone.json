@@ -1,6 +1,7 @@
 {
-  "code": "workspace_gone",
+  "code": -32000,
   "data": {
+    "code": "workspace_gone",
     "workspace_id": "ws_00000000000000000000000000002222"
   },
   "message": "The checkout no longer exists."

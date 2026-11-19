@@ -1,4 +1,8 @@
 {
-  "code": "invalid_argument",
-  "message": "limit must be positive"
+  "code": -32602,
+  "data": {
+    "code": "invalid_argument",
+    "detail": "limit must be positive"
+  },
+  "message": "Invalid argument: limit must be positive"
 }

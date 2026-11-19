@@ -1,4 +1,7 @@
 {
-  "code": "deadline_exceeded",
+  "code": -32000,
+  "data": {
+    "code": "deadline_exceeded"
+  },
   "message": "The request ran out of time."
 }

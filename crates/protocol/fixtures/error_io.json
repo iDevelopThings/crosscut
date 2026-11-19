@@ -1,0 +1,8 @@
+{
+  "code": -32000,
+  "data": {
+    "code": "io",
+    "detail": "access denied reading F:\\work\\toy-feature"
+  },
+  "message": "The filesystem refused a query about the checkout."
+}

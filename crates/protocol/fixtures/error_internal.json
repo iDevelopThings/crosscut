@@ -1,4 +1,8 @@
 {
-  "code": "internal",
+  "code": -32000,
+  "data": {
+    "code": "internal",
+    "detail": "invariant violated"
+  },
   "message": "Internal error: invariant violated"
 }

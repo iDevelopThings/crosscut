@@ -1,6 +1,7 @@
 {
-  "code": "invalid_root",
+  "code": -32000,
   "data": {
+    "code": "invalid_root",
     "reason": "no_checkout",
     "worktrees": [
       "F:\\work\\toy-main"

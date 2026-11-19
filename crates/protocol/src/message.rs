@@ -155,15 +155,6 @@ impl From<RepositoryKind> for WireRepositoryKind {
     }
 }
 
-impl From<WireRepositoryKind> for RepositoryKind {
-    fn from(kind: WireRepositoryKind) -> Self {
-        match kind {
-            WireRepositoryKind::Git => Self::Git,
-            WireRepositoryKind::Plain => Self::Plain,
-        }
-    }
-}
-
 impl From<CheckoutKind> for WireCheckoutKind {
     fn from(kind: CheckoutKind) -> Self {
         match kind {
@@ -175,31 +166,11 @@ impl From<CheckoutKind> for WireCheckoutKind {
     }
 }
 
-impl From<WireCheckoutKind> for CheckoutKind {
-    fn from(kind: WireCheckoutKind) -> Self {
-        match kind {
-            WireCheckoutKind::Primary => Self::Primary,
-            WireCheckoutKind::LinkedWorktree => Self::LinkedWorktree,
-            WireCheckoutKind::Submodule => Self::Submodule,
-            WireCheckoutKind::Plain => Self::Plain,
-        }
-    }
-}
-
 impl From<NestedKind> for WireNestedKind {
     fn from(kind: NestedKind) -> Self {
         match kind {
             NestedKind::Submodule => Self::Submodule,
             NestedKind::Repository => Self::Repository,
-        }
-    }
-}
-
-impl From<WireNestedKind> for NestedKind {
-    fn from(kind: WireNestedKind) -> Self {
-        match kind {
-            WireNestedKind::Submodule => Self::Submodule,
-            WireNestedKind::Repository => Self::Repository,
         }
     }
 }
@@ -216,22 +187,6 @@ impl From<Operation> for WireOperation {
             Operation::References => Self::References,
             Operation::Diagnostics => Self::Diagnostics,
             Operation::PrepareRename => Self::PrepareRename,
-        }
-    }
-}
-
-impl From<WireOperation> for Operation {
-    fn from(operation: WireOperation) -> Self {
-        match operation {
-            WireOperation::SearchSymbols => Self::SearchSymbols,
-            WireOperation::FileOutline => Self::FileOutline,
-            WireOperation::GraphNeighbors => Self::GraphNeighbors,
-            WireOperation::TracePaths => Self::TracePaths,
-            WireOperation::IndexCoverage => Self::IndexCoverage,
-            WireOperation::Definition => Self::Definition,
-            WireOperation::References => Self::References,
-            WireOperation::Diagnostics => Self::Diagnostics,
-            WireOperation::PrepareRename => Self::PrepareRename,
         }
     }
 }

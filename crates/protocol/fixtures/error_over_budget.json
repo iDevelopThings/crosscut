@@ -1,0 +1,9 @@
+{
+  "code": -32000,
+  "data": {
+    "code": "over_budget",
+    "requested_bytes": 68719476736,
+    "total_bytes": 8589934592
+  },
+  "message": "The work needs more memory than the whole budget allows."
+}

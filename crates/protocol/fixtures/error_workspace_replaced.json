@@ -1,6 +1,7 @@
 {
-  "code": "workspace_replaced",
+  "code": -32000,
   "data": {
+    "code": "workspace_replaced",
     "current_workspace_id": "ws_00000000000000000000000000004444",
     "workspace_id": "ws_00000000000000000000000000002222"
   },

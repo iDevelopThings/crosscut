@@ -1,6 +1,7 @@
 {
-  "code": "unavailable",
+  "code": -32000,
   "data": {
+    "code": "unavailable",
     "operation": "references",
     "reason": "toy backend not installed"
   },

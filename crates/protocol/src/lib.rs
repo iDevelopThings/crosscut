@@ -9,7 +9,11 @@ pub mod id;
 pub mod message;
 
 pub use dispatch::{METHOD_OPEN, METHOD_RELEASE, METHOD_STATUS, dispatch};
-pub use error::{ErrorCode, InvalidRootData, WireError};
+pub use error::{
+    AmbiguousData, DetailData, ErrorData, InvalidRootData, RPC_INVALID_PARAMS,
+    RPC_METHOD_NOT_FOUND, RPC_OPERATION_FAILED, ReplacedData, RevisionExpiredData, StoreData,
+    UnavailableData, UnknownMethodData, WireCandidate, WireError, WorkspaceData, WrongScopeData,
+};
 pub use id::{
     AttachmentIdStr, ContextIdStr, IdKind, IdParseError, IdProblem, RepositoryIdStr, WireRevision,
     WireWorkspaceRevision, WorkspaceIdStr,

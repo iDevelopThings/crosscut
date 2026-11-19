@@ -1,0 +1,10 @@
+{
+  "code": -32000,
+  "data": {
+    "code": "store",
+    "found": 4,
+    "kind": "incompatible",
+    "supported": 3
+  },
+  "message": "The store was written by a newer version of Crosscut."
+}

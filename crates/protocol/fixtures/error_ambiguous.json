@@ -1,5 +1,5 @@
 {
-  "code": "ambiguous",
+  "code": -32000,
   "data": {
     "alternatives": [
       {
@@ -13,7 +13,8 @@
         "key": "lib",
         "kind_label": "toy project"
       }
-    ]
+    ],
+    "code": "ambiguous"
   },
   "message": "Several project contexts apply; choose one."
 }
