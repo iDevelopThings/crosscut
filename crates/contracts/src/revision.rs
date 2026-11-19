@@ -36,6 +36,19 @@ pub enum FileChange {
     Remove(WorkspacePath),
 }
 
+/// A Git tree object name in hex, as Git prints it. Opaque outside the host adapter.
+#[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub struct TreeId(pub String);
+
+/// The shared base a snapshot is stored against.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SnapshotBase {
+    pub map: BaseMapKey,
+    /// The Git tree the base map describes, when it was built from one. A base built from
+    /// the listing of a directory without Git cannot be checked out again and has none.
+    pub tree: Option<TreeId>,
+}
+
 /// Everything that differs between two revisions of one workspace.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct RevisionDelta {
@@ -91,8 +104,8 @@ pub trait Snapshot: Send + Sync {
 
     /// The shared base this view is stored against, if any. Two snapshots with the same base
     /// hold the same files except for their [`Snapshot::differences`], so a backend that
-    /// has loaded one can serve the other by applying those alone.
-    fn base(&self) -> Option<BaseMapKey>;
+    /// has loaded the base can serve either by applying those alone.
+    fn base(&self) -> Option<SnapshotBase>;
 
     /// One page, in path order, of the files in which this view differs from its base: at
     /// most [`BATCH_LIMIT`](crate::store::BATCH_LIMIT) in all. With no base it is the whole

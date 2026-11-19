@@ -20,6 +20,13 @@ try {
     $required.Add('one_worker_per_view_and_one_shared_worker_fit_the_same_contract', 0)
     $required.Add('two_languages_returning_the_same_sharing_key_get_separate_workers', 0)
     $required.Add('an_unknown_language_is_usable_through_the_plugin_interface_alone', 0)
+    $required.Add('views_on_one_base_share_a_checkout_and_a_view_whose_inputs_changed_reads_its_own', 0)
+    $required.Add('a_path_map_returns_view_paths_beneath_its_root_and_external_files_elsewhere', 0)
+    $required.Add('tests::validate_accepts_both_session_shapes_and_rejects_each_inconsistency', 0)
+    $required.Add('tests::file_uris_encode_drive_paths_spaces_and_unicode', 0)
+    $required.Add('server::tests::the_gopls_description_is_consistent', 0)
+    $required.Add('server::tests::the_typescript_language_server_description_is_consistent', 0)
+    $required.Add('server::tests::the_roslyn_description_is_consistent_and_opens_the_views_anchor_under_the_server_root', 0)
     $required.Add('source::tests::positions_after_non_ascii_text_differ_by_encoding_and_round_trip', 0)
     # Wire (crates/protocol): JSON-RPC error objects with typed data, schemas, dispatch surface.
     $required.Add('every_error_code_has_a_fixture', 0)

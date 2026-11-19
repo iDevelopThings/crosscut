@@ -3,8 +3,12 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use crate::BoxFuture;
+use crate::error::DomainError;
 use crate::resource::{Interruption, RequestContext};
-use crate::scope::{CheckoutKind, NestedCheckout, RepositoryKind, RootIdentity};
+use crate::revision::TreeId;
+use crate::scope::{CheckoutKind, NestedCheckout, RepositoryId, RepositoryKind, RootIdentity};
+use crate::semantic::BaseCheckoutSpec;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ProbeError {
@@ -89,4 +93,35 @@ pub trait ChangeWatcher: Send + Sync {
         root: &Path,
         sink: Arc<dyn ChangeSink>,
     ) -> Result<Box<dyn WatchGuard>, ProbeError>;
+}
+
+/// What a base checkout is made from.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct BaseCheckoutRequest {
+    pub repository: RepositoryId,
+    /// A live checkout of the repository, to read Git objects through.
+    pub source: PathBuf,
+    pub tree: TreeId,
+    pub spec: BaseCheckoutSpec,
+}
+
+/// An immutable checkout of one tree, owned by Crosscut. Nothing writes to it after its
+/// preparation steps finish. Dropping the last reference lets the host delete it.
+pub trait BaseCheckout: Send + Sync {
+    fn root(&self) -> &Path;
+
+    fn tree(&self) -> &TreeId;
+}
+
+/// Makes and keeps base checkouts. One per (repository, tree, spec): concurrent requests for
+/// the same one wait for a single preparation, and an interrupted waiter leaves without
+/// abandoning it for the others. The files and preparation steps run through the host's
+/// accounted processes. A checkout no view holds is deleted after a grace period, so a worker
+/// restarted after an idle stop finds it prepared.
+pub trait BaseCheckouts: Send + Sync {
+    fn acquire<'a>(
+        &'a self,
+        cx: &'a RequestContext,
+        request: BaseCheckoutRequest,
+    ) -> BoxFuture<'a, Result<Arc<dyn BaseCheckout>, DomainError>>;
 }

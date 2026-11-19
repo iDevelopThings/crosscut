@@ -1,6 +1,7 @@
-//! The semantic contract must fit both backend shapes without a special case:
-//! one worker per view, and one worker hosting many views. The router below uses only
-//! the contract and never asks which shape it is driving.
+//! The semantic contract must fit every backend shape without a special case: one worker per
+//! view, one worker hosting many views, and one worker hosting many views on a shared base
+//! checkout, falling back to a view's own checkout when its inputs changed. The router below
+//! uses only the contract and never asks which shape it is driving.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -16,15 +17,19 @@ use crosscut_contracts::evidence::{
     Answer, Coverage, CoverageGap, GapReason, Page, PageRequest, Provenance, ProviderInfo,
 };
 use crosscut_contracts::graph::StructuralRules;
+use crosscut_contracts::host::{BaseCheckout, BaseCheckoutRequest};
 use crosscut_contracts::plugin::{LanguageId, LanguagePlugin};
 use crosscut_contracts::project::{InputFingerprint, ProjectCandidate, ProjectDiscovery};
 use crosscut_contracts::resource::{ManagedProcess, ProcessHost, ProcessSpec, RequestContext};
-use crosscut_contracts::revision::{FileChange, FileEntry, RevisionDelta, Snapshot, SnapshotError};
+use crosscut_contracts::revision::{
+    FileChange, FileEntry, RevisionDelta, Snapshot, SnapshotBase, SnapshotError, TreeId,
+};
 use crosscut_contracts::scope::{ProjectContextId, RepositoryId, WorkspaceId, WorkspaceRevision};
 use crosscut_contracts::semantic::{
-    DiagnosticReport, DiagnosticScope, Placement, Readiness, RenamePreview, ResolvedFile,
-    ResolvedLocation, SemanticBackend, SemanticResult, SemanticWorker, SharingKey, ViewId,
-    ViewSpec, WorkerKey,
+    BaseCheckoutSpec, CheckoutChoice, DiagnosticReport, DiagnosticScope, PathMap, Placement,
+    PrepareStep, Readiness, RenamePreview, ResolvedFile, ResolvedLocation, SemanticBackend,
+    SemanticResult, SemanticWorker, SharingKey, ViewBase, ViewId, ViewSource, ViewSpec, WorkerKey,
+    WorkerPolicy,
 };
 use crosscut_contracts::source::{ByteRange, SourcePosition, WorkspacePath};
 use crosscut_contracts::store::BaseMapKey;
@@ -43,6 +48,7 @@ fn block_on<T>(future: impl Future<Output = T>) -> T {
 struct FixedSnapshot {
     revision: WorkspaceRevision,
     root: PathBuf,
+    base: Option<SnapshotBase>,
 }
 
 impl Snapshot for FixedSnapshot {
@@ -68,8 +74,8 @@ impl Snapshot for FixedSnapshot {
     ) -> Result<Vec<FileEntry>, SnapshotError> {
         Ok(Vec::new())
     }
-    fn base(&self) -> Option<BaseMapKey> {
-        None
+    fn base(&self) -> Option<SnapshotBase> {
+        self.base.clone()
     }
     fn differences(
         &self,
@@ -100,16 +106,33 @@ impl ProcessHost for NoProcesses {
 enum Shape {
     WorkerPerView,
     SharedWorker,
+    /// One worker per repository; views read a shared base checkout unless their inputs changed.
+    SharedBase,
 }
 
-/// One fake backend in either shape. The shape changes only what `place` returns and how
-/// many views a worker accepts.
+fn base_spec() -> BaseCheckoutSpec {
+    BaseCheckoutSpec {
+        include: vec!["*.toy".into(), "toy.project".into()],
+        prepare: vec![PrepareStep {
+            label: "toy restore".into(),
+            program: PathBuf::from("toy"),
+            args: vec!["restore".into()],
+            directory: None,
+            environment: Vec::new(),
+            expected_bytes: 1,
+        }],
+    }
+}
+
+/// One fake backend in any shape. The shape changes only what `place` returns and how many
+/// views a worker accepts.
 struct FakeBackend {
     shape: Shape,
     workers_started: AtomicU64,
 }
 
-type OpenView = (ViewSpec, Arc<dyn Snapshot>, Readiness);
+/// A view's spec, revision, readiness and the directory its worker reads.
+type OpenView = (ViewSpec, Arc<dyn Snapshot>, Readiness, PathBuf);
 
 struct FakeWorker {
     shape: Shape,
@@ -138,10 +161,19 @@ impl SemanticBackend for FakeBackend {
         let sharing_key = match self.shape {
             Shape::WorkerPerView => format!("{:x}/{:x}", view.workspace.0, view.project_id.0),
             Shape::SharedWorker => format!("{:x}/{:?}", view.repository.0, view.inputs.0),
+            Shape::SharedBase => format!("{:x}", view.repository.0),
+        };
+        let checkout = match (self.shape, &view.base) {
+            (Shape::SharedBase, Some(base)) if !base.inputs_changed => {
+                CheckoutChoice::SharedBase(base_spec())
+            }
+            _ => CheckoutChoice::Own,
         };
         Placement {
             sharing_key: SharingKey(sharing_key),
-            estimated_bytes: 1,
+            checkout,
+            first_view_bytes: 100,
+            later_view_bytes: 1,
         }
     }
 
@@ -164,7 +196,7 @@ impl SemanticBackend for FakeBackend {
 impl FakeWorker {
     fn answer<T>(&self, view: ViewId, value: T) -> SemanticResult<T> {
         let views = self.views.lock().unwrap();
-        let (spec, snapshot, readiness) = views
+        let (spec, snapshot, readiness, _) = views
             .get(&view)
             .ok_or_else(|| DomainError::Internal("unknown view".into()))?;
         let coverage = match readiness {
@@ -191,19 +223,36 @@ impl FakeWorker {
 }
 
 impl SemanticWorker for FakeWorker {
+    fn policy(&self) -> WorkerPolicy {
+        WorkerPolicy {
+            max_views: if matches!(self.shape, Shape::WorkerPerView) {
+                1
+            } else {
+                8
+            },
+            max_concurrent_requests: 1,
+            idle_stop: None,
+        }
+    }
+
     fn open_view<'a>(
         &'a self,
         _: &'a RequestContext,
         spec: ViewSpec,
         snapshot: Arc<dyn Snapshot>,
+        source: ViewSource,
     ) -> BoxFuture<'a, Result<ViewId, DomainError>> {
         Box::pin(async move {
             let mut views = self.views.lock().unwrap();
-            if matches!(self.shape, Shape::WorkerPerView) && !views.is_empty() {
-                return Err(DomainError::Internal("this worker holds one view".into()));
+            if views.len() >= self.policy().max_views as usize {
+                return Err(DomainError::Internal("the worker is full".into()));
             }
+            let server_root = match &source {
+                ViewSource::Own => snapshot.root().to_path_buf(),
+                ViewSource::Base(checkout) => checkout.root().to_path_buf(),
+            };
             let id = ViewId(self.next_view.fetch_add(1, Ordering::SeqCst));
-            views.insert(id, (spec, snapshot, Readiness::Loading));
+            views.insert(id, (spec, snapshot, Readiness::Loading, server_root));
             Ok(id)
         })
     }
@@ -247,19 +296,27 @@ impl SemanticWorker for FakeWorker {
         at: SourcePosition,
     ) -> BoxFuture<'a, SemanticResult<Vec<ResolvedLocation>>> {
         Box::pin(async move {
-            // Resolve under the view's own root so a cross-view leak is visible.
-            let root = self
+            let server_root = self
                 .views
                 .lock()
                 .unwrap()
                 .get(&view)
-                .map(|v| v.0.root.clone())
+                .map(|v| v.3.clone())
                 .ok_or_else(|| DomainError::Internal("unknown view".into()))?;
+            // A real backend reports the file where it read it, beneath the directory it was
+            // pointed at; the worker maps it back. The second location names that directory
+            // itself, so a test can see which checkout answered.
+            let map = PathMap::new(server_root.clone());
+            let range = ByteRange { start: 0, end: 1 };
             let target = ResolvedLocation {
-                file: ResolvedFile::External(root.join(at.path.as_str())),
-                range: ByteRange { start: 0, end: 1 },
+                file: map.resolve(&map.server_path(&at.path)),
+                range,
             };
-            self.answer(view, vec![target])
+            let read_from = ResolvedLocation {
+                file: ResolvedFile::External(server_root),
+                range,
+            };
+            self.answer(view, vec![target, read_from])
         })
     }
 
@@ -318,9 +375,48 @@ impl SemanticWorker for FakeWorker {
         })
     }
 
+    fn stopped(&self) -> BoxFuture<'_, String> {
+        Box::pin(std::future::pending())
+    }
+
     fn shutdown(&self) -> BoxFuture<'_, ()> {
         self.views.lock().unwrap().clear();
         Box::pin(async {})
+    }
+}
+
+struct FakeCheckout {
+    root: PathBuf,
+    tree: TreeId,
+}
+
+impl BaseCheckout for FakeCheckout {
+    fn root(&self) -> &Path {
+        &self.root
+    }
+    fn tree(&self) -> &TreeId {
+        &self.tree
+    }
+}
+
+/// Base checkouts keyed as the contract requires: one per (repository, tree, spec).
+#[derive(Default)]
+struct FakeCheckouts {
+    made: HashMap<(RepositoryId, TreeId, BaseCheckoutSpec), Arc<FakeCheckout>>,
+}
+
+impl FakeCheckouts {
+    fn acquire(&mut self, request: BaseCheckoutRequest) -> Arc<dyn BaseCheckout> {
+        let next = self.made.len();
+        self.made
+            .entry((request.repository, request.tree.clone(), request.spec))
+            .or_insert_with(|| {
+                Arc::new(FakeCheckout {
+                    root: PathBuf::from(format!("/crosscut/bases/{next}")),
+                    tree: request.tree,
+                })
+            })
+            .clone()
     }
 }
 
@@ -329,6 +425,7 @@ impl SemanticWorker for FakeWorker {
 #[derive(Default)]
 struct Router {
     workers: HashMap<WorkerKey, Arc<dyn SemanticWorker>>,
+    checkouts: FakeCheckouts,
 }
 
 impl Router {
@@ -339,9 +436,26 @@ impl Router {
         spec: ViewSpec,
     ) -> (Arc<dyn SemanticWorker>, ViewId) {
         let cx = RequestContext::interactive();
+        let placement = backend.place(&spec);
         let key = WorkerKey {
             language: LanguageId(language.into()),
-            sharing: backend.place(&spec).sharing_key,
+            sharing: placement.sharing_key,
+        };
+        let source = match placement.checkout {
+            CheckoutChoice::Own => ViewSource::Own,
+            CheckoutChoice::SharedBase(base_spec) => {
+                let base = spec
+                    .base
+                    .as_ref()
+                    .filter(|base| !base.inputs_changed)
+                    .expect("the service refuses a shared base for this view");
+                ViewSource::Base(self.checkouts.acquire(BaseCheckoutRequest {
+                    repository: spec.repository,
+                    source: spec.root.clone(),
+                    tree: base.tree.clone(),
+                    spec: base_spec,
+                }))
+            }
         };
         let worker = match self.workers.get(&key) {
             Some(worker) => worker.clone(),
@@ -359,8 +473,12 @@ impl Router {
                 sequence: 1,
             },
             root: spec.root.clone(),
+            base: spec.base.as_ref().map(|base| SnapshotBase {
+                map: BaseMapKey([7; 32]),
+                tree: Some(base.tree.clone()),
+            }),
         });
-        let view = block_on(worker.open_view(&cx, spec, snapshot)).unwrap();
+        let view = block_on(worker.open_view(&cx, spec, snapshot, source)).unwrap();
         (worker, view)
     }
 }
@@ -378,6 +496,17 @@ fn view(workspace: u128, root: &str) -> ViewSpec {
             anchor: None,
         },
         inputs: InputFingerprint([0; 32]),
+        base: None,
+    }
+}
+
+fn on_base(workspace: u128, root: &str, inputs_changed: bool) -> ViewSpec {
+    ViewSpec {
+        base: Some(ViewBase {
+            tree: TreeId("4b825dc642cb6eb9a060e54bf8d69288fbee4904".into()),
+            inputs_changed,
+        }),
+        ..view(workspace, root)
     }
 }
 
@@ -398,17 +527,21 @@ fn drive(shape: Shape) -> (u64, usize) {
     let a = define(worker_a.as_ref(), view_a);
     let b = define(worker_b.as_ref(), view_b);
 
-    // Each answer names its own workspace, revision and checkout.
+    // Each answer names its own workspace and revision, a workspace path, and the checkout
+    // its worker read.
     assert_eq!(a.revision.workspace_id, WorkspaceId(1));
     assert_eq!(b.revision.workspace_id, WorkspaceId(2));
-    let file = |answer: &Answer<Vec<ResolvedLocation>>| answer.value[0].file.clone();
+    let caller = ResolvedFile::Workspace(WorkspacePath::new("src/caller.toy").unwrap());
+    for answer in [&a, &b] {
+        assert_eq!(answer.value[0].file, caller);
+    }
     assert_eq!(
-        file(&a),
-        ResolvedFile::External(PathBuf::from("/checkouts/a/src/caller.toy"))
+        a.value[1].file,
+        ResolvedFile::External(PathBuf::from("/checkouts/a"))
     );
     assert_eq!(
-        file(&b),
-        ResolvedFile::External(PathBuf::from("/checkouts/b/src/caller.toy"))
+        b.value[1].file,
+        ResolvedFile::External(PathBuf::from("/checkouts/b"))
     );
 
     // Before the first sync the worker is loading, so the answer is partial, not empty-complete.
@@ -425,6 +558,7 @@ fn drive(shape: Shape) -> (u64, usize) {
     let next = Arc::new(FixedSnapshot {
         revision: delta.to,
         root: PathBuf::from("/checkouts/a"),
+        base: None,
     });
     block_on(worker_a.sync_view(&RequestContext::interactive(), view_a, delta, next)).unwrap();
     let a = define(worker_a.as_ref(), view_a);
@@ -502,7 +636,10 @@ fn an_unknown_language_is_usable_through_the_plugin_interface_alone() {
         plugin.semantic().unwrap(),
         view(1, "/checkouts/a"),
     );
-    assert_eq!(define(worker.as_ref(), view_id).value.len(), 1);
+    assert_eq!(
+        define(worker.as_ref(), view_id).value[0].file,
+        ResolvedFile::Workspace(WorkspacePath::new("src/caller.toy").unwrap())
+    );
 }
 
 #[test]
@@ -524,4 +661,93 @@ fn two_languages_returning_the_same_sharing_key_get_separate_workers() {
     assert_eq!(router.workers.len(), 2);
     assert_eq!(one.workers_started.load(Ordering::SeqCst), 1);
     assert_eq!(two.workers_started.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn views_on_one_base_share_a_checkout_and_a_view_whose_inputs_changed_reads_its_own() {
+    let backend = FakeBackend::new(Shape::SharedBase);
+    let mut router = Router::default();
+    let (worker, a) = router.open("toy", &backend, on_base(1, "/checkouts/a", false));
+    let (same, b) = router.open("toy", &backend, on_base(2, "/checkouts/b", false));
+    let (also, c) = router.open("toy", &backend, on_base(3, "/checkouts/c", true));
+    let (again, d) = router.open("toy", &backend, view(4, "/checkouts/d"));
+
+    // One worker per repository, one checkout for the two views whose inputs match the base.
+    assert!(
+        Arc::ptr_eq(&worker, &same) && Arc::ptr_eq(&worker, &also) && Arc::ptr_eq(&worker, &again)
+    );
+    assert_eq!(backend.workers_started.load(Ordering::SeqCst), 1);
+    assert_eq!(router.checkouts.made.len(), 1);
+
+    let caller = ResolvedFile::Workspace(WorkspacePath::new("src/caller.toy").unwrap());
+    let read_from = |view| {
+        let answer = define(worker.as_ref(), view);
+        assert_eq!(
+            answer.value[0].file, caller,
+            "answers come back as the view's paths"
+        );
+        answer.value[1].file.clone()
+    };
+    let base = ResolvedFile::External(PathBuf::from("/crosscut/bases/0"));
+    assert_eq!(read_from(a), base);
+    assert_eq!(read_from(b), base);
+    assert_eq!(
+        read_from(c),
+        ResolvedFile::External(PathBuf::from("/checkouts/c"))
+    );
+    assert_eq!(
+        read_from(d),
+        ResolvedFile::External(PathBuf::from("/checkouts/d"))
+    );
+
+    // Another spec, such as different sparse patterns or preparation, is another checkout.
+    let mut other = base_spec();
+    other.include.push("*.extra".into());
+    router.checkouts.acquire(BaseCheckoutRequest {
+        repository: RepositoryId(9),
+        source: PathBuf::from("/checkouts/a"),
+        tree: TreeId("4b825dc642cb6eb9a060e54bf8d69288fbee4904".into()),
+        spec: other,
+    });
+    assert_eq!(router.checkouts.made.len(), 2);
+}
+
+#[test]
+fn a_path_map_returns_view_paths_beneath_its_root_and_external_files_elsewhere() {
+    let map = PathMap::new(PathBuf::from(r"F:\crosscut\bases\b1"));
+    let inside = |p: &str| ResolvedFile::Workspace(WorkspacePath::new(p).unwrap());
+    let outside = |p: &str| ResolvedFile::External(PathBuf::from(p));
+
+    assert_eq!(
+        map.server_path(&WorkspacePath::new("src/a/B.toy").unwrap()),
+        PathBuf::from(r"F:\crosscut\bases\b1\src\a\B.toy")
+    );
+    assert_eq!(
+        map.resolve(Path::new(r"F:\crosscut\bases\b1\src\a\B.toy")),
+        inside("src/a/B.toy")
+    );
+    // Servers report drive letters in either case.
+    assert_eq!(
+        map.resolve(Path::new(r"f:\crosscut\bases\b1\src\B.toy")),
+        inside("src/B.toy")
+    );
+    // A sibling whose name extends the root's last component is not beneath it.
+    assert_eq!(
+        map.resolve(Path::new(r"F:\crosscut\bases\b10\src\B.toy")),
+        outside(r"F:\crosscut\bases\b10\src\B.toy")
+    );
+    // Directory names other than the drive compare exactly.
+    assert_eq!(
+        map.resolve(Path::new(r"F:\Crosscut\bases\b1\src\B.toy")),
+        outside(r"F:\Crosscut\bases\b1\src\B.toy")
+    );
+    // The root itself is no file of the view; an SDK file is external.
+    assert_eq!(
+        map.resolve(Path::new(r"F:\crosscut\bases\b1")),
+        outside(r"F:\crosscut\bases\b1")
+    );
+    assert_eq!(
+        map.resolve(Path::new(r"C:\Program Files\toolchain\lib\core.toylib")),
+        outside(r"C:\Program Files\toolchain\lib\core.toylib")
+    );
 }

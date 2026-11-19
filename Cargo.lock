@@ -51,6 +51,8 @@ name = "crosscut-lang-csharp"
 version = "0.1.0"
 dependencies = [
  "crosscut-contracts",
+ "crosscut-lsp",
+ "serde_json",
 ]
 
 [[package]]
@@ -58,6 +60,8 @@ name = "crosscut-lang-go"
 version = "0.1.0"
 dependencies = [
  "crosscut-contracts",
+ "crosscut-lsp",
+ "serde_json",
 ]
 
 [[package]]
@@ -65,11 +69,17 @@ name = "crosscut-lang-typescript"
 version = "0.1.0"
 dependencies = [
  "crosscut-contracts",
+ "crosscut-lsp",
+ "serde_json",
 ]
 
 [[package]]
 name = "crosscut-lsp"
 version = "0.1.0"
+dependencies = [
+ "crosscut-contracts",
+ "serde_json",
+]
 
 [[package]]
 name = "crosscut-mcp"

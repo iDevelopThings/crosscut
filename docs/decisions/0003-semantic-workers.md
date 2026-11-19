@@ -1,12 +1,12 @@
-# ADR 0003 — Semantic workers: one base, many overlays (proposed)
+# ADR 0003 — Semantic workers: one base, many overlays
 
-Status: **proposed**, 2026-11-19. Amends ADR 0002 section 5 once accepted. Inputs: the [baseline](../baseline/2026-11-19.md) and the backend research of 2026-11-19 (Roslyn, gopls, TypeScript; summarised under Evidence).
+Status: **accepted**, 2026-11-19. Replaces the strategy table of ADR 0002 section 5. Inputs: the [baseline](../baseline/2026-11-19.md) and the backend research of 2026-11-19 (Roslyn, gopls, TypeScript; summarised under Evidence).
 
 ## Problem
 
 One language server per worktree costs 0.5 to 1.1 GiB each and its own CPU: its own project load, its own file watcher over the whole tree, its own background analysis. Eight GameEngine worktrees on dedicated Roslyn servers need 5.6 to 8.8 GiB against a 4 GiB budget, and 10 to 12 s of load each. Sibling worktrees are nearly identical, and the store already describes every worktree as a shared base plus an overlay of at most 1,024 files ([ADR 0002 §7](0002-identity-transport-and-backends.md)). The semantic side should be built on the same fact.
 
-## Decision (proposed)
+## Decision
 
 ### 1. The unit of semantic work is a base, not a worktree
 
@@ -23,7 +23,7 @@ Consequences:
 
 | | Base load | Overlay per worktree | Fallback |
 |---|---|---|---|
-| **C#** | A Crosscut .NET worker on the Roslyn Workspaces API (`MSBuildWorkspace`) loads the base solution and warms compilations. | A forked immutable `Solution`: `WithDocumentText`, `AddDocument`, `RemoveDocument`. Unchanged trees and compilations are shared; an edit recompiles its project and dependents, lazily. | One `roslyn-language-server --daemon-mode` session per base, which shares the runtime and metadata only. |
+| **C#** | A Crosscut .NET worker on the Roslyn Workspaces API (`MSBuildWorkspace`) loads the base solution and warms compilations. | A forked immutable `Solution`: `WithDocumentText`, `AddDocument`, `RemoveDocument`. Unchanged trees and compilations are shared; an edit recompiles its project and dependents, lazily. | A `roslyn-language-server` per view on its own checkout, as today; `--daemon-mode` sessions instead if gate A shows they save memory, since they share only the runtime and metadata. |
 | **Go** | One Crosscut-owned `gopls serve -listen=127.0.0.1:<port>` per machine, with a shared `GOPLSCACHE`. | One session per worktree, rooted at the base checkout, with the overlay sent as open documents (`didOpen`, including files absent from the base; a deleted file becomes a one-line `package` clause). Package keys hash URI and content, so unchanged packages hit the same memo and file cache in every session. | One session per worktree rooted at the worktree itself. |
 | **TypeScript ≥ 7** | `tsc --lsp`, rooted at the base. | One process per worktree, overlay as open documents. Starting is cheap. | — |
 | **TypeScript < 7** | `typescript-language-server` with the workspace's TypeScript, rooted at the base. | One process per worktree, overlay as open documents, `node_modules` from the base. | One process per worktree rooted at the worktree. |
@@ -38,17 +38,19 @@ Each row's sharing is a hypothesis until its gate passes (section 5). The contra
 - **Scheduling.** Workers run in their job at below-normal priority with Windows efficiency mode (EcoQoS) while loading or idle, and at normal priority while an interactive request is in flight. Thread counts are capped per worker (`DOTNET_PROCESSOR_COUNT`, `GOMAXPROCS`) from plugin data. A job CPU weight keeps one repository's load from starving another's queries.
 - **Coalescing.** Identical requests (same view revision, operation and arguments) share one backend call, and answers are cached under that key, since a revision never changes.
 
-### 4. Contract changes
+### 4. Contracts
 
-All within `crates/contracts`, expressed as data the plugin returns; nothing outside `plugins/` names a language.
+In `crates/contracts`, free of transport and operating-system types:
 
-1. **Bases.** `ViewSpec` carries the snapshot's `BaseMapKey` and whether the overlay touches a semantic input. `SemanticBackend::place` returns `Placement { worker: SharingKey, base: BaseRequirement, estimated_bytes }`, where `BaseRequirement` is `SharedBase { tree, inputs }` or `OwnCheckout` (the worktree itself).
-2. **Base checkouts.** A `BaseCheckouts` service trait: `acquire(cx, repository, tree, spec) -> Arc<dyn BaseCheckout>` with `root()`, reference-counted, created once per key with coalescing. `BaseCheckoutSpec` comes from the plugin: sparse patterns, and preparation steps as `ProcessSpec`s.
-3. **Overlays.** `SemanticWorker::open_view` and `sync_view` receive the overlay as changes against the base, plus the path map. `PathMap` (workspace path ↔ server path) lives in contracts; the service translates every `ResolvedLocation` through it.
-4. **LSP backends as data.** `crates/lsp` gets a generic worker that implements `SemanticWorker` for any server described by an `LspProfile`: program and arguments, environment, initialization options, `workspace/configuration` answers, the readiness rule (a notification name, the end of a progress title, or none), project-open messages to send (Roslyn's `solution/open`), the diagnostics model (pull or push), how a deleted file is represented, the position encoding to request, and a sessions mode (one process per view, or one listening daemon with one session per view). Server-initiated requests are answered by the client; `workspace/applyEdit` is always refused, since edits go through the edit service.
-5. **Worker policy.** `WorkerPolicy { idle_stop, max_views, max_concurrent_requests, threads }` from the plugin. `ProcessSpec` gains a `CpuClass` (`Interactive`, `Background`) and `ManagedProcess` gains `set_cpu_class`, implemented in `crates/host` with priority class and EcoQoS.
-6. **Worker lifecycle.** `SemanticWorker::exited()` resolves when the worker's process ends, so the service can mark its views `Failed`, then restart and reopen them. `Readiness` stays per view.
-7. **Fair queueing in a shared worker.** The service queues requests per worker, interactive first and fairly by `cx.origin`, up to the worker's `max_concurrent_requests`. No backend needs to know.
+- `Snapshot::base` returns a `SnapshotBase`: the base map and the Git tree (`TreeId`) it was built from, when it was built from one.
+- `ViewSpec::base` carries a `ViewBase`: the tree, and whether any of the view's differences is a semantic input.
+- `SemanticBackend::place` returns a `Placement` with a `CheckoutChoice` (`Own`, or `SharedBase` with a `BaseCheckoutSpec` of sparse patterns and `PrepareStep`s) and two claims: `first_view_bytes` for a view whose checkout the worker has not loaded, `later_view_bytes` for a further view on one it has.
+- `host::BaseCheckouts::acquire` makes one immutable checkout per (repository, tree, spec), coalescing concurrent requests, and keeps it for a grace period after the last `BaseCheckout` reference drops.
+- `SemanticWorker::open_view` receives a `ViewSource`: `Own`, or `Base` holding the checkout. The worker translates every location it returns with a `PathMap` rooted where it pointed its backend, and drops locations in files the view deleted. `sync_view` stays on one base; a change of base or inputs is a close and reopen.
+- `SemanticWorker::policy` returns a `WorkerPolicy` (views, concurrent requests, idle stop) that the service enforces with a fair queue per worker. `SemanticWorker::stopped` resolves when the worker can serve nothing more, so the service restarts it and reopens its views.
+- `ProcessSpec::cpu` sets a `CpuClass` (`Interactive`, `Background`) and `ManagedProcess::set_cpu_class` moves the whole tree. Workers run `Background` and are raised only while they serve an interactive request.
+
+In `crates/lsp`, which plugins may use: the `LspServer` trait a plugin implements to describe its server as data (launch arguments built from `ArgPart`s, `Sessions::ProcessPerView` or `Sessions::ListeningDaemon`, policy, position encoding, initialization options, notifications after `initialized`, `workspace/configuration` answers, `ReadyWhen`, pull or push `Diagnostics`, and how a `DeletedFile` is shown), `validate` for a description's consistency, and `file_uri`. The generic worker that runs any description is milestone 2 work. The C#, Go and TypeScript plugins each describe their first server in `server.rs`: a dedicated `roslyn-language-server` (the gate A comparison and the fallback for changed inputs), a `gopls serve` daemon with a session per view, and `typescript-language-server` per view.
 
 ### 5. Gates, moved earlier
 

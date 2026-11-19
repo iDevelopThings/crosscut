@@ -2,6 +2,8 @@
 //!
 //! Use the selected checkout's TypeScript SDK and project configuration.
 
+pub mod server;
+
 use crosscut_contracts::capability::CapabilitySet;
 use crosscut_contracts::graph::StructuralRules;
 use crosscut_contracts::plugin::{LanguageId, LanguagePlugin};

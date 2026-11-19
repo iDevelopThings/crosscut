@@ -1,20 +1,30 @@
 //! Compiler-backed providers.
 //!
-//! A backend decides how its views share workers. The service starts one worker per sharing key
-//! and enforces the memory budget. A backend that runs one process per checkout returns a key
-//! unique to the view. A backend that hosts many checkouts in one worker returns the same key.
+//! A backend decides how its views share workers and what each worker reads. The service starts
+//! one worker per sharing key, prepares the checkouts workers read, and enforces the memory
+//! budget. A backend that runs one process per checkout returns a key unique to the view. A
+//! backend that hosts many checkouts in one worker returns the same key.
+//!
+//! A view whose semantic inputs equal its base's can be served from a **base checkout**: an
+//! immutable, sparse checkout of the base tree that Crosscut owns, with the view's differences
+//! from the base applied as in-memory documents. Every unchanged file then has the same path in
+//! every view on that base, so whatever a backend caches by path is shared between them, and no
+//! backend has a changing directory to watch. A view whose inputs differ, or whose base cannot
+//! be checked out again, is served from its own checkout. ADR 0003 records why.
 
-use std::path::PathBuf;
+use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
 use crate::BoxFuture;
 use crate::edit::FileOperation;
 use crate::error::DomainError;
 use crate::evidence::{Answer, Page, PageRequest, ProviderInfo};
+use crate::host::BaseCheckout;
 use crate::plugin::LanguageId;
 use crate::project::{InputFingerprint, ProjectCandidate};
 use crate::resource::{ProcessHost, RequestContext};
-use crate::revision::{RevisionDelta, Snapshot};
+use crate::revision::{RevisionDelta, Snapshot, TreeId};
 use crate::scope::{ProjectContextId, RepositoryId, WorkspaceId};
 use crate::source::{ByteRange, SourcePosition, WorkspacePath};
 
@@ -27,6 +37,58 @@ pub struct ViewSpec {
     pub project_id: ProjectContextId,
     pub project: ProjectCandidate,
     pub inputs: InputFingerprint,
+    /// The base the view could be served from. `None` when its snapshot has no base or the
+    /// base was not built from a Git tree.
+    pub base: Option<ViewBase>,
+}
+
+/// What a backend needs to decide whether a view can share a base checkout.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ViewBase {
+    pub tree: TreeId,
+    /// Whether any file in which the view differs from its base is one of the project's
+    /// semantic inputs ([`SemanticInputs`](crate::project::SemanticInputs) files, or a file
+    /// beneath one of its generated roots). When it is, a base checkout would load the wrong
+    /// configuration, so the view needs a checkout of its own.
+    pub inputs_changed: bool,
+}
+
+/// A step that prepares a new base checkout before any worker reads it, such as a package
+/// restore, or a build whose output the backend loads.
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+pub struct PrepareStep {
+    /// Shown in resource reports and errors.
+    pub label: String,
+    pub program: PathBuf,
+    /// Relative paths in arguments resolve against `directory`.
+    pub args: Vec<String>,
+    /// Where the step runs, relative to the checkout root. `None` is the root.
+    pub directory: Option<WorkspacePath>,
+    pub environment: Vec<(String, String)>,
+    /// Private commit the step's process tree is expected to reach.
+    pub expected_bytes: u64,
+}
+
+/// How a base checkout is made. Two views get the same checkout only when their tree and
+/// their spec are equal, so the spec is part of the checkout's identity.
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+pub struct BaseCheckoutSpec {
+    /// Which files of the tree to check out, as non-cone sparse-checkout patterns in
+    /// gitignore syntax. Must cover every file the backend reads: sources, project files and
+    /// every semantic input. A file left out is invisible to the backend, so answers about
+    /// it are wrong, not partial.
+    pub include: Vec<String>,
+    /// Run once, in order, after the files are written. A failed step fails the checkout.
+    pub prepare: Vec<PrepareStep>,
+}
+
+/// Where a backend wants a view's worker to read its files.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum CheckoutChoice {
+    /// The view's own checkout, read as it is on disk.
+    Own,
+    /// A base checkout of [`ViewSpec::base`], made to this spec.
+    SharedBase(BaseCheckoutSpec),
 }
 
 /// Views of one backend with equal keys may live in one worker. The key means nothing
@@ -45,8 +107,104 @@ pub struct WorkerKey {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Placement {
     pub sharing_key: SharingKey,
-    /// Expected private commit this view adds to its worker, for budgeting before it starts.
-    pub estimated_bytes: u64,
+    pub checkout: CheckoutChoice,
+    /// Expected private commit the view adds to a running worker that has not yet loaded the
+    /// checkout the view reads: a full project load. Every view on its own checkout costs
+    /// this. Starting the worker's processes is claimed separately, by their
+    /// [`ProcessSpec`](crate::resource::ProcessSpec).
+    pub first_view_bytes: u64,
+    /// Expected private commit of a further view on a base checkout the worker has already
+    /// loaded: its overlay and what the overlay invalidates.
+    pub later_view_bytes: u64,
+}
+
+/// What the service holds a worker to. The service never sends a worker more views or more
+/// concurrent requests than this, and queues the rest, interactive first and fairly by
+/// repository, so one repository's burst cannot take a shared worker from another.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct WorkerPolicy {
+    /// One for a worker that runs one process per view.
+    pub max_views: u32,
+    pub max_concurrent_requests: u32,
+    /// The service stops the worker once it has held no view, or served no request, for this
+    /// long. Its base checkouts stay prepared, so a restart loads without preparing again.
+    /// `None` keeps it until the memory budget needs its share.
+    pub idle_stop: Option<Duration>,
+}
+
+/// Where a worker reads a view's files, as the service hands it to [`SemanticWorker::open_view`].
+#[derive(Clone)]
+pub enum ViewSource {
+    /// The snapshot's root, as it is on disk.
+    Own,
+    /// A prepared base checkout of the snapshot's base. The worker reads unchanged files from
+    /// it and applies the snapshot's [`Snapshot::differences`] as in-memory documents.
+    /// Holding the reference keeps the checkout on disk.
+    Base(Arc<dyn BaseCheckout>),
+}
+
+impl std::fmt::Debug for ViewSource {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Own => f.write_str("Own"),
+            Self::Base(checkout) => f.debug_tuple("Base").field(&checkout.root()).finish(),
+        }
+    }
+}
+
+/// Maps the paths a backend reports to the view's paths. A backend reading a base checkout
+/// sees the checkout's paths; the view's own files, overlay documents included, are opened at
+/// the same relative path beneath that root, so one map serves both.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PathMap {
+    server_root: PathBuf,
+}
+
+impl PathMap {
+    /// `server_root` is the directory the backend was pointed at: the view's own root or the
+    /// base checkout's.
+    pub fn new(server_root: PathBuf) -> Self {
+        Self { server_root }
+    }
+
+    pub fn server_root(&self) -> &Path {
+        &self.server_root
+    }
+
+    /// Where the backend sees a view file.
+    pub fn server_path(&self, path: &WorkspacePath) -> PathBuf {
+        let mut out = self.server_root.clone();
+        out.extend(path.as_str().split('/'));
+        out
+    }
+
+    /// The view file a backend path names, or an external file when the path lies outside the
+    /// root, such as an SDK or a package. A drive or UNC prefix compares without regard to
+    /// ASCII case, since servers report drive letters in either case; every other component
+    /// compares exactly.
+    pub fn resolve(&self, path: &Path) -> ResolvedFile {
+        let mut rest = path.components();
+        for expected in self.server_root.components() {
+            let same = match (expected, rest.next()) {
+                (Component::Prefix(a), Some(Component::Prefix(b))) => a
+                    .as_os_str()
+                    .to_string_lossy()
+                    .eq_ignore_ascii_case(&b.as_os_str().to_string_lossy()),
+                (a, Some(b)) => a == b,
+                (_, None) => false,
+            };
+            if !same {
+                return ResolvedFile::External(path.to_path_buf());
+            }
+        }
+        let relative: Vec<String> = rest
+            .map(|c| c.as_os_str().to_string_lossy().into_owned())
+            .collect();
+        match WorkspacePath::new(&relative.join("/")) {
+            Ok(inside) => ResolvedFile::Workspace(inside),
+            Err(_) => ResolvedFile::External(path.to_path_buf()),
+        }
+    }
 }
 
 /// A view inside one worker.
@@ -120,7 +278,10 @@ pub type SemanticResult<T> = Result<Answer<T>, DomainError>;
 pub trait SemanticBackend: Send + Sync {
     fn provider(&self) -> ProviderInfo;
 
-    /// Where a view should live. Called before any process starts.
+    /// Where a view should live and what its worker reads. Called before any process starts
+    /// or any checkout is made. Returns [`CheckoutChoice::SharedBase`] only for a view whose
+    /// [`ViewSpec::base`] is present with `inputs_changed` false; the service refuses it for
+    /// any other view.
     fn place(&self, view: &ViewSpec) -> Placement;
 
     /// Starts a worker for one sharing key. All of its processes come from `host`.
@@ -133,14 +294,25 @@ pub trait SemanticBackend: Send + Sync {
 }
 
 pub trait SemanticWorker: Send + Sync {
+    /// Fixed for the worker's lifetime.
+    fn policy(&self) -> WorkerPolicy;
+
+    /// Opens a view reading `source`. Every location the worker returns is translated with a
+    /// [`PathMap`] rooted where it pointed its backend, and a location in a file the view has
+    /// deleted from its base is dropped.
     fn open_view<'a>(
         &'a self,
         cx: &'a RequestContext,
         spec: ViewSpec,
         snapshot: Arc<dyn Snapshot>,
+        source: ViewSource,
     ) -> BoxFuture<'a, Result<ViewId, DomainError>>;
 
-    /// Moves a view to a newer revision. The worker answers for `snapshot` afterwards.
+    /// Moves a view to a newer revision on the same base. The worker answers for `snapshot`
+    /// afterwards. `delta` lists what changed since the view's previous revision; a worker
+    /// reading a base checkout reconciles its documents with `snapshot.differences()`, which
+    /// also covers a file changed back to its base bytes. When the base or the view's inputs
+    /// change, the service closes the view and opens it again instead.
     fn sync_view<'a>(
         &'a self,
         cx: &'a RequestContext,
@@ -184,6 +356,11 @@ pub trait SemanticWorker: Send + Sync {
         at: SourcePosition,
         new_name: String,
     ) -> BoxFuture<'a, SemanticResult<RenamePreview>>;
+
+    /// Resolves, with the reason, once the worker can serve nothing more: its process ended
+    /// or its connection broke. The service then marks its views failed, starts a new worker
+    /// for the key and opens them again.
+    fn stopped(&self) -> BoxFuture<'_, String>;
 
     /// Stops the worker and every process it started.
     fn shutdown(&self) -> BoxFuture<'_, ()>;

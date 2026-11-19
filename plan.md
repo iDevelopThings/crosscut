@@ -6,7 +6,7 @@ Support Claude Code CLI/Desktop and Codex CLI/Desktop. The initial language plug
 
 ## Handoff and first assignment
 
-**Current state.** Milestone 1 part A is implemented and checked on branch `milestone-1`, after three independent reviews. Each rejected the version it saw; the findings and what was done about them are in the open list below. After part A the fact, hash-cache, view and name-lookup stores were built in SQLite ahead of the baseline, because paper review of their design had not converged; see **Store built** below. Part B, the baseline, is measured; see **Checked — milestone 1, part B** below. Milestone 2 is the next assignment. The daemon, pipe, bridge, MCP, indexer and language backends are still planned: nothing calls the new stores yet. The CLI and daemon entry points exit with a scaffold message until milestone 2.
+**Current state.** Milestone 1 part A is implemented and checked on branch `milestone-1`, after three independent reviews. Each rejected the version it saw; the findings and what was done about them are in the open list below. After part A the fact, hash-cache, view and name-lookup stores were built in SQLite ahead of the baseline, because paper review of their design had not converged; see **Store built** below. Part B, the baseline, is measured; see **Checked — milestone 1, part B** below. [ADR 0003](docs/decisions/0003-semantic-workers.md) then settled how semantic workers share bases, and its contracts are in place; see **Semantic worker contracts** below. Milestone 2 is the next assignment. The daemon, pipe, bridge, MCP, indexer and language backends are still planned: nothing calls the new stores yet. The CLI and daemon entry points exit with a scaffold message until milestone 2.
 
 Read [AGENTS.md](AGENTS.md), [the review checklist](docs/review.md), [ADR 0001](docs/decisions/0001-service-boundaries.md) and [ADR 0002](docs/decisions/0002-identity-transport-and-backends.md). Run `.\scripts\check.ps1` from the checkout root.
 
@@ -79,6 +79,16 @@ Open after part B:
 - The machine had only 6.8 to 7.2 GiB available during the runs and other work was active. The numbers are one machine's, under that load.
 
 The C# compiler oracle and the synthetic fixtures do not depend on these repositories.
+
+**Semantic worker contracts (2026-11-19).** [ADR 0003](docs/decisions/0003-semantic-workers.md), accepted: a worker loads an immutable, Crosscut-owned sparse checkout of a base tree, and a worktree whose semantic inputs match is served as an overlay of its differences. The contracts it lists are in `crates/contracts` and `crates/lsp`, and each plugin describes its first server in `server.rs`. Evidence: `views_on_one_base_share_a_checkout_and_a_view_whose_inputs_changed_reads_its_own` drives own-checkout, shared-base and changed-inputs views through one router; `a_path_map_returns_view_paths_beneath_its_root_and_external_files_elsewhere`; `tests::validate_accepts_both_session_shapes_and_rejects_each_inconsistency` with four negative cases; each plugin's `server::tests::*`. All are required in `scripts/check.ps1`. These prove the shapes fit, not that any server behaves this way: the fakes are test doubles and no server has been started through them.
+
+Obligations the contracts create, each for milestone 2:
+
+- The store records the Git tree a base map was built from, so `Snapshot::base` can return it; until then no view has a tree and every view reads its own checkout. Closing test: a snapshot built from a Git tree reports that tree.
+- `crates/host` implements `BaseCheckouts` (sparse detached checkout, preparation steps through accounted processes, coalescing, grace-period deletion) and a long-lived `ProcessHost` whose `set_cpu_class` sets priority and efficiency mode on the job. Closing tests: two concurrent acquisitions of one key prepare once; a cancelled waiter leaves the other's preparation running; the checkout is gone after the grace period.
+- `crates/lsp` implements the generic worker for any `LspServer`, tested against a scripted fake language server for framing, server requests, readiness, overlays (added, changed, deleted, reverted files) and path translation, then against the real servers on the overload fixture.
+- The service routes by `Placement`, refuses `SharedBase` for a view without an unchanged base, enforces `WorkerPolicy` with a fair queue per worker, stops idle workers and restarts stopped ones.
+- Gates A, B and C from ADR 0003, with the baseline harness extended.
 
 **Next assignment — milestone 2: routing and isolation end to end.** Deliver the daemon, the pipe, the byte-proxy bridge, MCP through `rmcp`, one Tree-sitter query and one C# semantic query, as section 5 describes. Run gate A before building the C# query, against the Roslyn numbers above. Close the open items owned by milestone 2 in the lists above, including driving the stores and draining retired workspaces. Gate the milestone on registration, structural query and definition through the shared MCP connection, using the public multi-worktree and multi-repository fixtures.
 

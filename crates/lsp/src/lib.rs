@@ -1,3 +1,360 @@
 //! Language-server client shared by the language plugins.
 //!
-//! Own framing, request correlation, server-initiated requests, readiness and UTF-16 position translation.
+//! A plugin describes its server with [`LspServer`]: how to launch it, how views map onto
+//! processes or sessions, what to answer when the server asks, when a view is ready, and how
+//! the view's overlay is shown to it. The generic worker built on this description (milestone
+//! 2) owns framing, request correlation, server-initiated requests, readiness, cancellation,
+//! UTF-16 position translation through [`LineIndex`](crosscut_contracts::source::LineIndex),
+//! and path translation through [`PathMap`](crosscut_contracts::semantic::PathMap). Nothing in
+//! this crate names a language; every difference between servers is a value a plugin returns.
+//!
+//! Rules every server gets from the worker, whatever the plugin says:
+//!
+//! - The client advertises `workspace/didChangeWatchedFiles` with dynamic registration and
+//!   watches nothing itself. Change reaches the server as document edits from the view's
+//!   revisions, so no server starts a watcher of its own.
+//! - `workspace/applyEdit` is refused. Every source mutation goes through the edit service.
+//! - A view reading a base checkout opens each of its differences from the base as a document
+//!   at the same relative path beneath the checkout root, including files the base lacks.
+
+use std::path::PathBuf;
+use std::time::Duration;
+
+use crosscut_contracts::plugin::LanguageId;
+use crosscut_contracts::semantic::{ViewSpec, WorkerPolicy};
+use crosscut_contracts::source::{PositionEncoding, WorkspacePath};
+use serde_json::Value;
+
+/// One piece of a command-line argument. Arguments are lists of pieces so a value the worker
+/// learns at launch, such as the port it chose, can sit inside a larger argument.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum ArgPart {
+    Text(String),
+    /// A loopback TCP port the worker reserved for a listening server.
+    Port,
+    /// A named pipe the worker chose for a listening server.
+    PipeName,
+    /// A directory the worker created for this process's logs.
+    LogDirectory,
+    /// The directory the server is pointed at: the view's root for a process per view, or
+    /// the base checkout's root.
+    ServerRoot,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Arg(pub Vec<ArgPart>);
+
+impl Arg {
+    pub fn text(value: &str) -> Self {
+        Self(vec![ArgPart::Text(value.to_owned())])
+    }
+}
+
+/// How to start a server process.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Launch {
+    pub program: PathBuf,
+    pub args: Vec<Arg>,
+    pub environment: Vec<(String, String)>,
+    /// Private commit the process tree reaches before it loads anything, claimed at start.
+    pub expected_bytes: u64,
+    /// The most threads the server should schedule work on, passed through its own setting
+    /// (an environment variable or argument above). Recorded so reports can show it.
+    pub threads: Option<u32>,
+}
+
+/// How a listening server is reached.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Listen {
+    /// The launch arguments contain [`ArgPart::Port`].
+    LoopbackTcp,
+    /// The launch arguments contain [`ArgPart::PipeName`].
+    NamedPipe,
+}
+
+/// How views map onto server processes.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Sessions {
+    /// One process per view, spoken to over its standard streams. The worker's policy then
+    /// allows one view.
+    ProcessPerView,
+    /// One listening process per worker and one connection, a full LSP session, per view.
+    /// Sessions share whatever the server shares across them.
+    ListeningDaemon(Listen),
+}
+
+/// When a view's answers stop being partial.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum ReadyWhen {
+    /// After the server sends this notification. A server that sends it once per load batch
+    /// is ready again after each; a progress report beginning in between marks it reloading.
+    Notification(String),
+    /// When a work-done progress whose title starts with this text ends.
+    ProgressEnds(String),
+    /// When the initialize response arrives, for a server that reports no loading.
+    Initialized,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum Diagnostics {
+    /// `textDocument/diagnostic`, with dynamic registration answered by the client.
+    Pull,
+    /// `textDocument/publishDiagnostics`. Diagnostics for a file are current once the server
+    /// has published for the document version the view's revision opened.
+    Push,
+}
+
+/// How the server is told that a view lacks a file its base checkout has.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum DeletedFile {
+    /// A `workspace/didChangeWatchedFiles` deletion of the base path. Only for a server that
+    /// honours it without looking at the disk.
+    WatchedFileDeleted,
+    /// An open document with no text.
+    EmptyDocument,
+    /// An open document keeping only the base file's lines that match this regular
+    /// expression, for a language in which an empty file is an error (a package clause).
+    KeepLinesMatching(String),
+}
+
+/// A message the worker sends after `initialized`, for a server that must be told what to load.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Notification {
+    pub method: String,
+    pub params: Value,
+}
+
+/// What the worker knows about a view when it asks the plugin for per-view values.
+pub struct ViewContext<'a> {
+    pub spec: &'a ViewSpec,
+    /// The directory the server reads: the view's root or the base checkout's.
+    pub server_root: &'a std::path::Path,
+}
+
+/// A plugin's description of one language server. All of it is data or pure functions of the
+/// view, so the generic worker treats every server alike.
+pub trait LspServer: Send + Sync {
+    fn language(&self) -> LanguageId;
+
+    fn launch(&self) -> Launch;
+
+    fn sessions(&self) -> Sessions;
+
+    fn policy(&self) -> WorkerPolicy;
+
+    /// The encoding the client asks for. A server that cannot negotiate uses UTF-16, so a
+    /// plugin returns `Utf8` only for a server that accepts it.
+    fn position_encoding(&self) -> PositionEncoding;
+
+    /// The `initializationOptions` of a view's session.
+    fn initialization_options(&self, view: &ViewContext<'_>) -> Value;
+
+    /// Sent after `initialized`, in order.
+    fn after_initialized(&self, view: &ViewContext<'_>) -> Vec<Notification>;
+
+    /// The answer to one `workspace/configuration` item. `None` answers `null`.
+    fn configuration(&self, section: &str) -> Option<Value>;
+
+    fn ready_when(&self) -> ReadyWhen;
+
+    fn diagnostics(&self) -> Diagnostics;
+
+    fn deleted_file(&self) -> DeletedFile;
+
+    /// The LSP language identifier of a document the plugin recognizes.
+    fn language_id(&self, path: &WorkspacePath) -> String;
+
+    /// How long a shutdown request may take before the process tree is ended.
+    fn shutdown_grace(&self) -> Duration {
+        Duration::from_secs(5)
+    }
+}
+
+/// A `file:` URI for an absolute Windows or Unix path, percent-encoding what a URI path may
+/// not hold. Servers receive the checkout root and project files this way.
+pub fn file_uri(path: &std::path::Path) -> String {
+    let text = path.to_string_lossy().replace('\\', "/");
+    let mut out = String::from("file://");
+    if !text.starts_with('/') {
+        out.push('/');
+    }
+    for byte in text.bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'/' | b'-' | b'.' | b'_' | b'~' | b':' => {
+                out.push(byte as char)
+            }
+            other => out.push_str(&format!("%{other:02X}")),
+        }
+    }
+    out
+}
+
+/// Checks that a description is consistent with itself, so a plugin mistake fails its own
+/// tests instead of a worker at run time.
+pub fn validate(server: &dyn LspServer) -> Result<(), String> {
+    let launch = server.launch();
+    let parts = || launch.args.iter().flat_map(|arg| arg.0.iter());
+    let has = |wanted: &ArgPart| parts().any(|part| part == wanted);
+    let policy = server.policy();
+    match server.sessions() {
+        Sessions::ProcessPerView => {
+            if policy.max_views != 1 {
+                return Err(format!(
+                    "a process per view allows one view, not {}",
+                    policy.max_views
+                ));
+            }
+            if has(&ArgPart::Port) || has(&ArgPart::PipeName) {
+                return Err(
+                    "a process per view is spoken to over its streams, not a listener".into(),
+                );
+            }
+        }
+        Sessions::ListeningDaemon(Listen::LoopbackTcp) if !has(&ArgPart::Port) => {
+            return Err("a TCP daemon needs the port among its arguments".into());
+        }
+        Sessions::ListeningDaemon(Listen::NamedPipe) if !has(&ArgPart::PipeName) => {
+            return Err("a pipe daemon needs the pipe name among its arguments".into());
+        }
+        Sessions::ListeningDaemon(_) => {}
+    }
+    if policy.max_views == 0 || policy.max_concurrent_requests == 0 {
+        return Err("a worker must accept at least one view and one request".into());
+    }
+    if let ReadyWhen::Notification(method) | ReadyWhen::ProgressEnds(method) = server.ready_when()
+        && method.is_empty()
+    {
+        return Err("a readiness signal needs a name".into());
+    }
+    if launch.expected_bytes == 0 {
+        return Err("a server process is never free; give its expected commit".into());
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crosscut_contracts::semantic::WorkerPolicy;
+
+    struct Described {
+        sessions: Sessions,
+        args: Vec<Arg>,
+        max_views: u32,
+    }
+
+    impl LspServer for Described {
+        fn language(&self) -> LanguageId {
+            LanguageId("toy".into())
+        }
+        fn launch(&self) -> Launch {
+            Launch {
+                program: PathBuf::from("toy-server"),
+                args: self.args.clone(),
+                environment: Vec::new(),
+                expected_bytes: 1,
+                threads: None,
+            }
+        }
+        fn sessions(&self) -> Sessions {
+            self.sessions
+        }
+        fn policy(&self) -> WorkerPolicy {
+            WorkerPolicy {
+                max_views: self.max_views,
+                max_concurrent_requests: 1,
+                idle_stop: None,
+            }
+        }
+        fn position_encoding(&self) -> PositionEncoding {
+            PositionEncoding::Utf16
+        }
+        fn initialization_options(&self, _: &ViewContext<'_>) -> Value {
+            Value::Null
+        }
+        fn after_initialized(&self, _: &ViewContext<'_>) -> Vec<Notification> {
+            Vec::new()
+        }
+        fn configuration(&self, _: &str) -> Option<Value> {
+            None
+        }
+        fn ready_when(&self) -> ReadyWhen {
+            ReadyWhen::Initialized
+        }
+        fn diagnostics(&self) -> Diagnostics {
+            Diagnostics::Push
+        }
+        fn deleted_file(&self) -> DeletedFile {
+            DeletedFile::EmptyDocument
+        }
+        fn language_id(&self, _: &WorkspacePath) -> String {
+            "toy".into()
+        }
+    }
+
+    fn port_arg() -> Arg {
+        Arg(vec![
+            ArgPart::Text("-listen=127.0.0.1:".into()),
+            ArgPart::Port,
+        ])
+    }
+
+    #[test]
+    fn validate_accepts_both_session_shapes_and_rejects_each_inconsistency() {
+        let ok_per_view = Described {
+            sessions: Sessions::ProcessPerView,
+            args: vec![],
+            max_views: 1,
+        };
+        let ok_daemon = Described {
+            sessions: Sessions::ListeningDaemon(Listen::LoopbackTcp),
+            args: vec![port_arg()],
+            max_views: 8,
+        };
+        assert_eq!(validate(&ok_per_view), Ok(()));
+        assert_eq!(validate(&ok_daemon), Ok(()));
+
+        let many_views_per_process = Described {
+            sessions: Sessions::ProcessPerView,
+            args: vec![],
+            max_views: 2,
+        };
+        let listener_per_view = Described {
+            sessions: Sessions::ProcessPerView,
+            args: vec![port_arg()],
+            max_views: 1,
+        };
+        let daemon_without_port = Described {
+            sessions: Sessions::ListeningDaemon(Listen::LoopbackTcp),
+            args: vec![Arg::text("serve")],
+            max_views: 8,
+        };
+        let pipe_without_name = Described {
+            sessions: Sessions::ListeningDaemon(Listen::NamedPipe),
+            args: vec![port_arg()],
+            max_views: 8,
+        };
+        for bad in [
+            many_views_per_process,
+            listener_per_view,
+            daemon_without_port,
+            pipe_without_name,
+        ] {
+            assert!(validate(&bad).is_err());
+        }
+    }
+
+    #[test]
+    fn file_uris_encode_drive_paths_spaces_and_unicode() {
+        assert_eq!(
+            file_uri(std::path::Path::new(
+                r"F:\Game Dev\Engine\.lsp\workspace.toyproj"
+            )),
+            "file:///F:/Game%20Dev/Engine/.lsp/workspace.toyproj"
+        );
+        assert_eq!(
+            file_uri(std::path::Path::new("/srv/é")),
+            "file:///srv/%C3%A9"
+        );
+    }
+}

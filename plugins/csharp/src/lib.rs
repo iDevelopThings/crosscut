@@ -2,6 +2,8 @@
 //!
 //! Use the selected checkout and solution when configuring the semantic backend.
 
+pub mod server;
+
 use crosscut_contracts::capability::CapabilitySet;
 use crosscut_contracts::graph::StructuralRules;
 use crosscut_contracts::plugin::{LanguageId, LanguagePlugin};

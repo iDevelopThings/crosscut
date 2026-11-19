@@ -2,6 +2,8 @@
 //!
 //! Include module, workspace and build flags in semantic project selection.
 
+pub mod server;
+
 use crosscut_contracts::capability::CapabilitySet;
 use crosscut_contracts::graph::StructuralRules;
 use crosscut_contracts::plugin::{LanguageId, LanguagePlugin};

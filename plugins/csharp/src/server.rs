@@ -1,0 +1,172 @@
+//! A dedicated `roslyn-language-server`, described for the shared language-server worker.
+//!
+//! One process per view. This is what gate A in ADR 0003 compares the Crosscut Roslyn worker
+//! against, and how a view whose project inputs differ from every base is served until the
+//! worker exists. The command line, environment and settings follow the GameEngine
+//! `cclsp.json` the baseline measured. One dedicated server cannot keep two checkouts apart:
+//! opening a second solution adds to the first.
+
+use std::path::PathBuf;
+use std::time::Duration;
+
+use crosscut_contracts::plugin::LanguageId;
+use crosscut_contracts::semantic::WorkerPolicy;
+use crosscut_contracts::source::{PositionEncoding, WorkspacePath};
+use crosscut_lsp::{
+    Arg, ArgPart, DeletedFile, Diagnostics, Launch, LspServer, Notification, ReadyWhen, Sessions,
+    ViewContext, file_uri,
+};
+use serde_json::{Value, json};
+
+const THREADS: u32 = 4;
+
+pub struct RoslynLanguageServer;
+
+impl LspServer for RoslynLanguageServer {
+    fn language(&self) -> LanguageId {
+        LanguageId("csharp".into())
+    }
+
+    fn launch(&self) -> Launch {
+        Launch {
+            program: PathBuf::from("roslyn-language-server"),
+            args: vec![
+                Arg::text("--stdio"),
+                Arg::text("--logLevel"),
+                Arg::text("Warning"),
+                Arg::text("--telemetryLevel"),
+                Arg::text("off"),
+                Arg::text("--extensionLogDirectory"),
+                Arg(vec![ArgPart::LogDirectory]),
+            ],
+            environment: vec![
+                ("MSBUILDDISABLENODEREUSE".into(), "1".into()),
+                ("DOTNET_gcServer".into(), "0".into()),
+                ("DOTNET_GCConserveMemory".into(), "7".into()),
+                ("UseSharedCompilation".into(), "false".into()),
+                ("DOTNET_PROCESSOR_COUNT".into(), THREADS.to_string()),
+            ],
+            // The runtime and build host before any project loads.
+            expected_bytes: 256 << 20,
+            threads: Some(THREADS),
+        }
+    }
+
+    fn sessions(&self) -> Sessions {
+        Sessions::ProcessPerView
+    }
+
+    fn policy(&self) -> WorkerPolicy {
+        WorkerPolicy {
+            max_views: 1,
+            max_concurrent_requests: 2,
+            idle_stop: Some(Duration::from_secs(10 * 60)),
+        }
+    }
+
+    fn position_encoding(&self) -> PositionEncoding {
+        PositionEncoding::Utf16
+    }
+
+    fn initialization_options(&self, _: &ViewContext<'_>) -> Value {
+        json!({})
+    }
+
+    /// Opens the project file the view was discovered from: a solution loads every project
+    /// it lists, a project file loads that project.
+    fn after_initialized(&self, view: &ViewContext<'_>) -> Vec<Notification> {
+        let Some(anchor) = &view.spec.project.anchor else {
+            return Vec::new();
+        };
+        let uri = file_uri(&view.server_root.join(anchor.as_str()));
+        let key = anchor.comparison_key();
+        if key.ends_with(".sln") || key.ends_with(".slnx") || key.ends_with(".slnf") {
+            vec![Notification {
+                method: "solution/open".into(),
+                params: json!({ "solution": uri }),
+            }]
+        } else {
+            vec![Notification {
+                method: "project/open".into(),
+                params: json!({ "projects": [uri] }),
+            }]
+        }
+    }
+
+    fn configuration(&self, section: &str) -> Option<Value> {
+        match section {
+            // Analysis runs only for documents a request opened.
+            "csharp|background_analysis.dotnet_analyzer_diagnostics_scope"
+            | "csharp|background_analysis.dotnet_compiler_diagnostics_scope" => {
+                Some(json!("openFiles"))
+            }
+            _ => None,
+        }
+    }
+
+    fn ready_when(&self) -> ReadyWhen {
+        ReadyWhen::Notification("workspace/projectInitializationComplete".into())
+    }
+
+    fn diagnostics(&self) -> Diagnostics {
+        Diagnostics::Pull
+    }
+
+    fn deleted_file(&self) -> DeletedFile {
+        DeletedFile::EmptyDocument
+    }
+
+    fn language_id(&self, _: &WorkspacePath) -> String {
+        "csharp".into()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crosscut_contracts::project::{InputFingerprint, ProjectCandidate};
+    use crosscut_contracts::scope::{ProjectContextId, RepositoryId, WorkspaceId};
+    use crosscut_contracts::semantic::ViewSpec;
+    use std::path::Path;
+
+    fn view(anchor: &str) -> ViewSpec {
+        ViewSpec {
+            repository: RepositoryId(1),
+            workspace: WorkspaceId(1),
+            root: PathBuf::from(r"F:\checkouts\a"),
+            project_id: ProjectContextId(1),
+            project: ProjectCandidate {
+                key: anchor.into(),
+                kind_label: "solution".into(),
+                display_name: "All".into(),
+                anchor: Some(WorkspacePath::new(anchor).unwrap()),
+            },
+            inputs: InputFingerprint([0; 32]),
+            base: None,
+        }
+    }
+
+    #[test]
+    fn the_roslyn_description_is_consistent_and_opens_the_views_anchor_under_the_server_root() {
+        assert_eq!(crosscut_lsp::validate(&RoslynLanguageServer), Ok(()));
+        let spec = view(".lsp/Kiln.All.slnx");
+        let server_root = Path::new(r"C:\crosscut\bases\b1");
+        let sent = RoslynLanguageServer.after_initialized(&ViewContext {
+            spec: &spec,
+            server_root,
+        });
+        assert_eq!(
+            sent,
+            vec![Notification {
+                method: "solution/open".into(),
+                params: json!({ "solution": "file:///C:/crosscut/bases/b1/.lsp/Kiln.All.slnx" }),
+            }]
+        );
+        let project = view("src/App/App.csproj");
+        let sent = RoslynLanguageServer.after_initialized(&ViewContext {
+            spec: &project,
+            server_root,
+        });
+        assert_eq!(sent[0].method, "project/open");
+    }
+}

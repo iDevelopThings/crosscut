@@ -84,13 +84,7 @@ Contracts stay free of operating-system, database, transport and compiler types.
 
 ## 5. Semantic sharing strategy
 
-A language server per worktree does not fit the 4 GiB target for a large C# solution. Each plugin therefore chooses a placement, and the service only enforces the budget.
-
-| Language | Strategy | Gate |
-|---|---|---|
-| **C#** | A Crosscut-owned Roslyn worker loads the solution once and represents each worktree as a forked immutable `Solution`. Unchanged syntax trees, metadata references and already-built compilations are shared between forks. Keep the base checkout's file paths inside Roslyn and translate at the worker boundary. A worktree whose project inputs differ from the base gets its own load. | **Gate A, milestone 2.** Warm the base, fork eight worktrees with realistic edits, run references and diagnostics in each. Pass if answers match a dedicated `roslyn-language-server` on the same checkout and the marginal private commit per fork is a small fraction of a full load. If it fails, use `roslyn-language-server --daemon-mode` with one session per worktree and accept the higher cost. |
-| **Go** | One Crosscut-started `gopls serve -listen` daemon on a loopback port with one session per worktree and the shared on-disk cache. Do not use `-remote=auto` on Windows. | **Gate B, milestone 4.** Measure the daemon's growth for two, four and eight sessions. If each session costs about a standalone server, evict idle sessions instead. |
-| **TypeScript** | `tsc --lsp` when the workspace's TypeScript is version 7 or later. Otherwise `typescript-language-server` with the workspace SDK. One process per worktree with idle eviction. | **Gate C, milestone 4.** Try one process serving several worktree roots. Keep it only if isolation holds and memory does not grow linearly. |
+A language server per worktree does not fit the 4 GiB target for a large C# solution, and the [baseline](../baseline/2026-11-19.md) showed a second worktree costs about as much as the first for every server. [ADR 0003](0003-semantic-workers.md) decides the strategy: a worker loads an immutable, Crosscut-owned sparse checkout of a base tree, and each worktree whose semantic inputs match is served as an overlay of its differing files. Each plugin chooses its placement and its fallback; the service prepares the checkouts and enforces the budget. Gates A, B and C are defined there and run in milestone 2.
 
 Readiness is part of every answer. Roslyn reports `workspace/projectInitializationComplete` per load batch, gopls ends its workspace-setup progress, and the TypeScript servers give little or nothing. Before readiness an answer is marked partial.
 

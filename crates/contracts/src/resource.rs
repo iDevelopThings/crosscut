@@ -143,6 +143,16 @@ pub trait MemoryBudget: Send + Sync {
     fn claimed_bytes(&self) -> u64;
 }
 
+/// How the scheduler treats a process tree.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub enum CpuClass {
+    /// Normal priority. For a process while it serves an interactive request.
+    Interactive,
+    /// Below-normal priority with the operating system's efficiency mode, so loading,
+    /// warming and idle helpers yield to interactive work and to other repositories.
+    Background,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ProcessSpec {
     /// Shown in resource reports.
@@ -154,6 +164,9 @@ pub struct ProcessSpec {
     /// Private commit the process tree is expected to reach. The host claims this from the
     /// memory budget before the process starts and corrects the claim from measurements.
     pub expected_bytes: u64,
+    /// The class the tree starts in. A long-lived helper starts `Background` and is raised
+    /// with [`ManagedProcess::set_cpu_class`] only while it serves an interactive request.
+    pub cpu: CpuClass,
 }
 
 pub struct ProcessStreams {
@@ -175,6 +188,9 @@ pub trait ManagedProcess: Send + Sync {
 
     /// The exit code once the root process has ended.
     fn try_exit_code(&self) -> Option<i32>;
+
+    /// Moves the whole tree, including processes it starts later, to `class`.
+    fn set_cpu_class(&self, class: CpuClass);
 
     /// Ends the whole tree.
     fn kill(&self);
