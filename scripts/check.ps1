@@ -14,6 +14,10 @@ try {
     $required = [System.Collections.Generic.Dictionary[string, int]]::new([StringComparer]::Ordinal)
     $required.Add('workspace_respects_architecture_boundaries', 0)
     $required.Add('scope::tests::equal_sequences_in_sibling_workspaces_remain_distinct_cache_keys', 0)
+    $required.Add('core_crates_do_not_name_a_language', 0)
+    $required.Add('one_worker_per_view_and_one_shared_worker_fit_the_same_contract', 0)
+    $required.Add('an_unknown_language_is_usable_through_the_plugin_interface_alone', 0)
+    $required.Add('source::tests::positions_after_non_ascii_text_differ_by_encoding_and_round_trip', 0)
 
     cargo test --workspace --locked -- --format pretty --color never | ForEach-Object {
         Write-Output $_

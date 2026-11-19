@@ -1,0 +1,204 @@
+//! Structural facts and the graph provider interface.
+
+use std::sync::Arc;
+
+use crate::BoxFuture;
+use crate::error::DomainError;
+use crate::evidence::{Answer, Confidence, CoverageGap, Page, PageRequest};
+use crate::plugin::LanguageId;
+use crate::resource::RequestContext;
+use crate::revision::Snapshot;
+use crate::scope::WorkspaceRevision;
+use crate::source::{ByteRange, ContentId, SourceLocation, WorkspacePath};
+
+/// Entry point of a compiled grammar, kept opaque so this crate needs no parser dependency.
+#[derive(Clone, Copy, Debug)]
+pub struct GrammarEntry(pub unsafe extern "C" fn() -> *const ());
+
+/// Extraction rules a plugin supplies as data for one dialect of its language.
+#[derive(Clone, Debug)]
+pub struct StructuralRules {
+    /// Plugin-declared dialect name. Part of the fact cache key.
+    pub dialect: String,
+    /// File extensions without the dot, lower case.
+    pub extensions: Vec<String>,
+    pub grammar: GrammarEntry,
+    /// Query that captures definitions and references.
+    pub tags_query: String,
+    /// Bump when the query or its interpretation changes.
+    pub rules_version: u32,
+}
+
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+pub enum SymbolKind {
+    Namespace,
+    Module,
+    Type,
+    Interface,
+    Function,
+    Method,
+    Field,
+    Property,
+    Variable,
+    Constant,
+    /// A plugin-declared kind outside the common set.
+    Other(String),
+}
+
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub enum EdgeKind {
+    Calls,
+    References,
+    Imports,
+    Inherits,
+    Implements,
+    Contains,
+}
+
+/// Key of immutable extraction results. Covers every input that determines them.
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+pub struct FactKey {
+    pub content: ContentId,
+    pub dialect: String,
+    pub rules_version: u32,
+    pub extractor_version: u32,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct DefinitionFact {
+    pub name: String,
+    pub kind: SymbolKind,
+    pub name_range: ByteRange,
+    pub body_range: ByteRange,
+    /// Index of the enclosing definition in the same file.
+    pub container: Option<u32>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ReferenceFact {
+    pub name: String,
+    pub kind: EdgeKind,
+    pub range: ByteRange,
+    /// Index of the definition the reference occurs in.
+    pub enclosing: Option<u32>,
+}
+
+/// What one file's bytes yield. Path-free so identical bytes share one record.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct FileFacts {
+    pub definitions: Vec<DefinitionFact>,
+    pub references: Vec<ReferenceFact>,
+    /// Ranges the parser could not make sense of.
+    pub error_ranges: Vec<ByteRange>,
+}
+
+/// Identifies a symbol inside the revision that returned it.
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+pub struct SymbolHandle {
+    pub revision: WorkspaceRevision,
+    pub path: WorkspacePath,
+    pub name_range: ByteRange,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Symbol {
+    pub handle: SymbolHandle,
+    pub name: String,
+    pub qualified_name: Option<String>,
+    pub kind: SymbolKind,
+    pub language: LanguageId,
+    pub body: ByteRange,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum EdgeTarget {
+    Symbol(SymbolHandle),
+    /// A name with no candidate in the workspace view.
+    Unresolved(String),
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Edge {
+    pub from: SymbolHandle,
+    pub to: EdgeTarget,
+    pub kind: EdgeKind,
+    pub confidence: Confidence,
+    pub site: SourceLocation,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Direction {
+    Incoming,
+    Outgoing,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SymbolQuery {
+    pub text: String,
+    pub kinds: Vec<SymbolKind>,
+    pub under: Option<WorkspacePath>,
+    pub page: PageRequest,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct NeighborQuery {
+    pub symbol: SymbolHandle,
+    pub direction: Direction,
+    pub kinds: Vec<EdgeKind>,
+    pub page: PageRequest,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct TraceQuery {
+    pub from: SymbolHandle,
+    pub to: SymbolHandle,
+    pub max_depth: u32,
+    pub max_paths: u32,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct CoverageReport {
+    pub files_indexed: u64,
+    pub files_skipped: u64,
+    pub gaps: Vec<CoverageGap>,
+}
+
+pub type GraphResult<T> = Result<Answer<T>, DomainError>;
+
+/// Structural queries over one workspace revision. Results are candidates unless marked resolved.
+pub trait GraphProvider: Send + Sync {
+    fn search_symbols<'a>(
+        &'a self,
+        cx: &'a RequestContext,
+        snapshot: Arc<dyn Snapshot>,
+        query: SymbolQuery,
+    ) -> BoxFuture<'a, GraphResult<Page<Symbol>>>;
+
+    fn file_outline<'a>(
+        &'a self,
+        cx: &'a RequestContext,
+        snapshot: Arc<dyn Snapshot>,
+        path: WorkspacePath,
+    ) -> BoxFuture<'a, GraphResult<Vec<Symbol>>>;
+
+    fn neighbors<'a>(
+        &'a self,
+        cx: &'a RequestContext,
+        snapshot: Arc<dyn Snapshot>,
+        query: NeighborQuery,
+    ) -> BoxFuture<'a, GraphResult<Page<Edge>>>;
+
+    fn trace_paths<'a>(
+        &'a self,
+        cx: &'a RequestContext,
+        snapshot: Arc<dyn Snapshot>,
+        query: TraceQuery,
+    ) -> BoxFuture<'a, GraphResult<Vec<Vec<Edge>>>>;
+
+    fn coverage<'a>(
+        &'a self,
+        cx: &'a RequestContext,
+        snapshot: Arc<dyn Snapshot>,
+        under: Option<WorkspacePath>,
+    ) -> BoxFuture<'a, GraphResult<CoverageReport>>;
+}

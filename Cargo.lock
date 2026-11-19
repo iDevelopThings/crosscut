@@ -21,14 +21,23 @@ version = "0.1.0"
 [[package]]
 name = "crosscut-lang-csharp"
 version = "0.1.0"
+dependencies = [
+ "crosscut-contracts",
+]
 
 [[package]]
 name = "crosscut-lang-go"
 version = "0.1.0"
+dependencies = [
+ "crosscut-contracts",
+]
 
 [[package]]
 name = "crosscut-lang-typescript"
 version = "0.1.0"
+dependencies = [
+ "crosscut-contracts",
+]
 
 [[package]]
 name = "crosscut-lsp"

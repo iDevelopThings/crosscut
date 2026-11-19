@@ -1,6 +1,8 @@
 //! Domain identity values. Allocation belongs to the workspace registry.
 
-/// A local Git repository shared by its linked checkouts.
+use crate::source::WorkspacePath;
+
+/// A local repository shared by its linked checkouts.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub struct RepositoryId(pub u128);
 
@@ -16,11 +18,60 @@ pub struct AttachmentId(pub u128);
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub struct ProjectContextId(pub u128);
 
+/// One transport connection. It owns the attachments acquired through it.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub struct ConnectionId(pub u64);
+
 /// A published sequence is meaningful only inside its workspace.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub struct WorkspaceRevision {
     pub workspace_id: WorkspaceId,
     pub sequence: u64,
+}
+
+/// Source of fresh 128-bit identifiers. Production uses random values.
+pub trait IdSource: Send + Sync {
+    fn next_id(&self) -> u128;
+}
+
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub enum RepositoryKind {
+    /// Identified by the Git common directory.
+    Git,
+    /// A directory tree without Git. It has exactly one workspace.
+    Plain,
+}
+
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub enum CheckoutKind {
+    Primary,
+    LinkedWorktree,
+    Submodule,
+    Plain,
+}
+
+/// Filesystem identity of a directory. Equal values mean the same directory incarnation.
+///
+/// `file_id` is the full 128-bit identifier. The 64-bit file index cannot represent ReFS IDs.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub struct RootIdentity {
+    pub volume_serial: u64,
+    pub file_id: u128,
+    /// Creation time in 100 ns ticks. The only signal on filesystems without stable IDs.
+    pub created_ticks: u64,
+}
+
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub enum NestedKind {
+    Submodule,
+    Repository,
+}
+
+/// A checkout that lives beneath a workspace root and is part of its view.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct NestedCheckout {
+    pub relative_root: WorkspacePath,
+    pub kind: NestedKind,
 }
 
 #[cfg(test)]
