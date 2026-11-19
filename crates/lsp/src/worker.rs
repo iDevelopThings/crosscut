@@ -1,19 +1,22 @@
 //! The generic worker: runs any [`LspServer`] description as a [`SemanticWorker`].
 //!
-//! Futures it returns must be polled inside a Tokio runtime with time enabled.
+//! Futures it returns must be polled inside a Tokio runtime with time and I/O enabled. On a
+//! multi-threaded runtime the snapshot and file reads it makes run under
+//! [`tokio::task::block_in_place`], so they do not stall other tasks on the worker thread; on
+//! a current-thread runtime they run inline.
 
-use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, VecDeque};
+use std::future::Future;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::Read;
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use crosscut_contracts::BoxFuture;
 use crosscut_contracts::capability::Operation;
-use crosscut_contracts::edit::{FileOperation, TextEdit};
 use crosscut_contracts::error::DomainError;
 use crosscut_contracts::evidence::{
     Answer, Coverage, CoverageGap, Cursor, GapReason, Page, PageRequest, Provenance, ProviderInfo,
@@ -24,19 +27,19 @@ use crosscut_contracts::resource::{
 use crosscut_contracts::revision::{FileChange, RevisionDelta, Snapshot, SnapshotError};
 use crosscut_contracts::semantic::{
     Diagnostic, DiagnosticReport, DiagnosticScope, PathMap, Readiness, RenamePreview, ResolvedFile,
-    ResolvedLocation, SemanticResult, SemanticWorker, Severity, ViewId, ViewSource, ViewSpec,
-    WorkerPolicy,
+    ResolvedLocation, SemanticResult, SemanticWorker, ViewId, ViewSource, ViewSpec, WorkerPolicy,
 };
-use crosscut_contracts::source::{ContentId, SourcePosition, WorkspacePath};
+use crosscut_contracts::source::{SourcePosition, WorkspacePath};
 use crosscut_contracts::store::BATCH_LIMIT;
 use regex::Regex;
 use serde_json::{Value, json};
-use tokio::sync::{RwLock, watch};
+use tokio::runtime::RuntimeFlavor;
+use tokio::sync::watch;
 
 use crate::jsonrpc::{CallError, Connection, interruption};
-use crate::session::{Session, SessionState};
+use crate::session::{Published, Session, SessionState};
 use crate::text::Text;
-use crate::uri::uri_path;
+use crate::view::{DocAction, Lookup, Shared, Started, View, ViewState};
 use crate::{ArgPart, DeletedFile, Diagnostics, Listen, LspServer, Sessions};
 
 /// How a worker runs its processes. The daemon supplies these.
@@ -71,8 +74,11 @@ const DOCUMENT_SEARCH: u32 = 8 * 512;
 /// Stderr kept for failure reasons.
 const STDERR_TAIL: usize = 4096;
 
+/// How many states a request computes from before it answers from one a sync replaced.
+const STATE_ATTEMPTS: u32 = 3;
+
 /// A server process the worker started.
-struct Proc {
+pub(crate) struct Proc {
     process: Arc<dyn ManagedProcess>,
     /// Interactive requests in flight. The tree runs `Interactive` while any is.
     interactive: Mutex<usize>,
@@ -82,7 +88,7 @@ struct Proc {
 }
 
 impl Proc {
-    fn describe(&self, reason: &str) -> String {
+    pub(crate) fn describe(&self, reason: &str) -> String {
         let code = self.process.try_exit_code().map_or_else(
             || "still running".to_owned(),
             |code| format!("exit code {code}"),
@@ -111,6 +117,7 @@ impl Proc {
     }
 
     /// Waits briefly for the exit code and the last of stderr, then describes the stop.
+    /// Blocks the calling thread.
     fn describe_exit(&self, reason: &str) -> String {
         for _ in 0..50 {
             if self.process.try_exit_code().is_some() && self.stderr_done.load(Ordering::SeqCst) {
@@ -140,43 +147,6 @@ impl Drop for Raised {
     }
 }
 
-/// A document the session has open.
-struct Doc {
-    version: i64,
-    text: Arc<Text>,
-    /// Open for the view's lifetime: an overlay file, a deleted file shown as a document, or
-    /// the document opened so the server loads the project.
-    persistent: bool,
-    /// Requests holding a temporary document open.
-    holders: usize,
-}
-
-struct ViewState {
-    snapshot: Arc<dyn Snapshot>,
-    /// For a view reading a base checkout: every file in which it differs from the base.
-    differences: HashMap<WorkspacePath, FileChange>,
-    /// Base files the server was told are deleted with a watched-file event.
-    deleted_by_event: HashSet<WorkspacePath>,
-    /// Overlay files that could not be shown to the server, with why.
-    unsent: Vec<CoverageGap>,
-}
-
-struct View {
-    id: ViewId,
-    spec: ViewSpec,
-    source: ViewSource,
-    session: Session,
-    /// The process this view's session runs in: its own, or the worker's daemon.
-    proc: Arc<Proc>,
-    /// Set for a daemon session, to end the socket on close.
-    socket: Option<TcpStream>,
-    owns_process: bool,
-    closing: Arc<AtomicBool>,
-    state: RwLock<ViewState>,
-    docs: Mutex<HashMap<WorkspacePath, Doc>>,
-    next_version: AtomicI64,
-}
-
 struct Daemon {
     proc: Arc<Proc>,
     port: u16,
@@ -185,11 +155,92 @@ struct Daemon {
     served: Arc<AtomicBool>,
 }
 
+#[derive(Default)]
+struct Views {
+    open: HashMap<ViewId, Arc<View>>,
+    /// Views being opened, which count against the policy's limit.
+    opening: usize,
+}
+
+/// A place among the worker's views, held while one opens.
+struct Slot<'a> {
+    views: &'a Mutex<Views>,
+    filled: bool,
+}
+
+impl Slot<'_> {
+    fn fill(mut self, view: Arc<View>) {
+        let mut views = self.views.lock().unwrap();
+        views.opening -= 1;
+        views.open.insert(view.id, view);
+        self.filled = true;
+    }
+}
+
+impl Drop for Slot<'_> {
+    fn drop(&mut self) {
+        if !self.filled {
+            self.views.lock().unwrap().opening -= 1;
+        }
+    }
+}
+
+/// Ends what an open started if the open is abandoned midway, as when its caller drops it.
+struct Abandon {
+    proc: Option<Arc<Proc>>,
+    socket: Option<TcpStream>,
+}
+
+impl Abandon {
+    fn disarm(mut self) {
+        self.proc = None;
+        self.socket = None;
+    }
+}
+
+impl Drop for Abandon {
+    fn drop(&mut self) {
+        if let Some(socket) = &self.socket {
+            let _ = socket.shutdown(std::net::Shutdown::Both);
+        }
+        if let Some(proc) = &self.proc {
+            proc.process.kill();
+        }
+    }
+}
+
+/// A result shared by identical calls on one state.
+struct Computed<T> {
+    value: T,
+    gaps: Vec<CoverageGap>,
+    /// Whether later calls on the same state may reuse it. One computed while the server was
+    /// loading, or one that depends on when it was asked, is shared only with calls already
+    /// waiting for it.
+    keep: bool,
+}
+
+/// One file's diagnostics, and what qualifies them.
+struct FileReport {
+    items: Vec<Value>,
+    gap: Option<CoverageGap>,
+    /// The result depends on when it was asked rather than only on the state.
+    volatile: bool,
+}
+
+/// What a difference from the base shows the server.
+enum Shown {
+    Text(Text),
+    /// A file whose text cannot be sent: the server reads the base's version.
+    Unsent(CoverageGap),
+    /// A deleted base file the server is told about with a watched-file event.
+    DeletedByEvent,
+}
+
 pub struct LspWorker {
     server: Arc<dyn LspServer>,
     host: Arc<dyn ProcessHost>,
     config: WorkerConfig,
-    views: Mutex<HashMap<ViewId, Arc<View>>>,
+    views: Mutex<Views>,
     next_view: AtomicU64,
     next_log: AtomicU64,
     daemon: tokio::sync::Mutex<Option<Arc<Daemon>>>,
@@ -218,8 +269,29 @@ impl LspWorker {
     }
 
     fn view(&self, id: ViewId) -> Result<Arc<View>, DomainError> {
-        self.views.lock().unwrap().get(&id).cloned().ok_or_else(|| {
-            DomainError::InvalidArgument(format!("this worker has no view {}", id.0))
+        self.views
+            .lock()
+            .unwrap()
+            .open
+            .get(&id)
+            .cloned()
+            .ok_or_else(|| {
+                DomainError::InvalidArgument(format!("this worker has no view {}", id.0))
+            })
+    }
+
+    fn reserve(&self) -> Result<Slot<'_>, DomainError> {
+        let max = self.server.policy().max_views as usize;
+        let mut views = self.views.lock().unwrap();
+        if views.open.len() + views.opening >= max {
+            return Err(DomainError::Internal(format!(
+                "the worker already holds its {max} views"
+            )));
+        }
+        views.opening += 1;
+        Ok(Slot {
+            views: &self.views,
+            filled: false,
         })
     }
 
@@ -252,7 +324,7 @@ impl LspWorker {
                             .config
                             .log_root
                             .join(format!("{language}-{}-{n}", std::process::id()));
-                        std::fs::create_dir_all(&dir)
+                        blocking(|| std::fs::create_dir_all(&dir))
                             .map_err(|error| DomainError::Io(error.to_string()))?;
                         text.push_str(&dir.to_string_lossy());
                     }
@@ -272,6 +344,7 @@ impl LspWorker {
         };
         let process = self.host.spawn(cx, spec).await?;
         let streams = process.take_streams().ok_or_else(|| {
+            process.kill();
             DomainError::Internal("the host gave the language server no streams".into())
         })?;
         let ProcessStreams {
@@ -332,7 +405,10 @@ impl LspWorker {
                     });
                 }
             })
-            .map_err(|error| DomainError::Internal(error.to_string()))?;
+            .map_err(|error| {
+                proc.process.kill();
+                DomainError::Internal(error.to_string())
+            })?;
         drop(streams.stdin);
         let daemon = Arc::new(Daemon { proc, port, served });
         *slot = Some(daemon.clone());
@@ -345,7 +421,7 @@ impl LspWorker {
         &self,
         cx: &RequestContext,
         state: &Arc<SessionState>,
-    ) -> Result<(Session, Arc<Proc>, TcpStream), DomainError> {
+    ) -> Result<Started, DomainError> {
         let mut last = String::new();
         for _ in 0..DAEMON_ATTEMPTS {
             let daemon = self.daemon(cx).await?;
@@ -366,7 +442,13 @@ impl LspWorker {
                     ));
                 }
                 let address = SocketAddr::from((Ipv4Addr::LOCALHOST, daemon.port));
-                if let Ok(stream) = TcpStream::connect_timeout(&address, Duration::from_millis(100))
+                let attempt = tokio::time::timeout(
+                    Duration::from_millis(100),
+                    tokio::net::TcpStream::connect(address),
+                );
+                if let Ok(Ok(stream)) = attempt.await
+                    && let Ok(stream) = stream.into_std()
+                    && stream.set_nonblocking(false).is_ok()
                 {
                     break Some(stream);
                 }
@@ -385,6 +467,12 @@ impl LspWorker {
                     return Err(DomainError::Io(error.to_string()));
                 }
             };
+            // Shuts the socket on every way out but success, including the caller dropping
+            // this future, so the connection's threads end.
+            let abandon = Abandon {
+                proc: None,
+                socket: closer.try_clone().ok(),
+            };
             let connection = Connection::start(
                 "language server session",
                 Box::new(reader),
@@ -397,14 +485,16 @@ impl LspWorker {
                 session = initialized => match session {
                     Ok(session) => {
                         daemon.served.store(true, Ordering::SeqCst);
-                        return Ok((session, daemon.proc.clone(), closer));
+                        abandon.disarm();
+                        return Ok(Started {
+                            session,
+                            proc: daemon.proc.clone(),
+                            socket: Some(closer),
+                            owns_process: false,
+                        });
                     }
-                    Err(CallError::Interrupted(why)) => {
-                        let _ = closer.shutdown(std::net::Shutdown::Both);
-                        return Err(why.into());
-                    }
+                    Err(CallError::Interrupted(why)) => return Err(why.into()),
                     Err(error) => {
-                        let _ = closer.shutdown(std::net::Shutdown::Both);
                         if daemon.proc.process.try_exit_code().is_none() {
                             return Err(DomainError::Internal(daemon.proc.describe(&describe(&error))));
                         }
@@ -413,7 +503,6 @@ impl LspWorker {
                 },
                 () = daemon.proc.exited() => {
                     // Whatever answered the connection was not the server, which has exited.
-                    let _ = closer.shutdown(std::net::Shutdown::Both);
                     last = daemon.proc.describe("the listening server exited before serving");
                 }
             }
@@ -433,13 +522,7 @@ impl LspWorker {
         if let Some(reason) = self.stopped.borrow().clone() {
             return Err(DomainError::Internal(reason));
         }
-        let policy = self.server.policy();
-        if self.views.lock().unwrap().len() >= policy.max_views as usize {
-            return Err(DomainError::Internal(format!(
-                "the worker already holds its {} views",
-                policy.max_views
-            )));
-        }
+        check_snapshot(&spec, snapshot.as_ref())?;
         let server_root = match &source {
             ViewSource::Own => spec.root.clone(),
             ViewSource::Base(checkout) => {
@@ -452,13 +535,18 @@ impl LspWorker {
                 checkout.root().to_path_buf()
             }
         };
+        let slot = self.reserve()?;
         let paths = PathMap::new(server_root.clone());
         let state = SessionState::new(self.server.clone(), spec.clone(), paths);
-        let (session, proc, socket, owns_process) = match self.server.sessions() {
+        let (started, abandon) = match self.server.sessions() {
             Sessions::ProcessPerView => {
                 let (proc, streams) = self
                     .spawn(cx, &server_root, None, Some(server_root.clone()))
                     .await?;
+                let abandon = Abandon {
+                    proc: Some(proc.clone()),
+                    socket: None,
+                };
                 let connection = Connection::start(
                     "language server",
                     streams.stdout,
@@ -466,46 +554,40 @@ impl LspWorker {
                     state.clone(),
                 )
                 .map_err(|error| DomainError::Internal(error.to_string()))?;
-                match Session::initialize(cx, connection, state.clone()).await {
-                    Ok(session) => (session, proc, None, true),
-                    Err(error) => {
-                        proc.process.kill();
-                        return Err(match error {
-                            CallError::Interrupted(why) => why.into(),
-                            other => DomainError::Internal(proc.describe(&describe(&other))),
-                        });
-                    }
-                }
+                let session = Session::initialize(cx, connection, state.clone())
+                    .await
+                    .map_err(|error| match error {
+                        CallError::Interrupted(why) => why.into(),
+                        other => DomainError::Internal(proc.describe(&describe(&other))),
+                    })?;
+                let started = Started {
+                    session,
+                    proc,
+                    socket: None,
+                    owns_process: true,
+                };
+                (started, abandon)
             }
             Sessions::ListeningDaemon(Listen::LoopbackTcp) => {
-                let (session, proc, socket) = self.connect_daemon(cx, &state).await?;
-                (session, proc, Some(socket), false)
+                let started = self.connect_daemon(cx, &state).await?;
+                let abandon = Abandon {
+                    proc: None,
+                    socket: started.socket.as_ref().and_then(|s| s.try_clone().ok()),
+                };
+                (started, abandon)
             }
         };
         let id = ViewId(self.next_view.fetch_add(1, Ordering::Relaxed));
-        let view = Arc::new(View {
-            id,
-            spec,
-            source,
-            session,
-            proc,
-            socket,
-            owns_process,
-            closing: Arc::new(AtomicBool::new(false)),
-            state: RwLock::new(ViewState {
-                snapshot,
-                differences: HashMap::new(),
-                deleted_by_event: HashSet::new(),
-                unsent: Vec::new(),
-            }),
-            docs: Mutex::default(),
-            next_version: AtomicI64::new(1),
-        });
-        if let Err(error) = self.load_documents(cx, &view).await {
-            self.end_view(&view).await;
-            return Err(error);
+        let view = Arc::new(View::new(id, spec, source, started, snapshot.clone()));
+        let empty = ViewState::empty(snapshot.clone());
+        match blocking(|| self.plan(cx, &view, &empty, snapshot, None)) {
+            Ok((state, actions)) => view.install(state, actions),
+            Err(error) => {
+                end_view(view, self.server.shutdown_grace()).await;
+                return Err(error);
+            }
         }
-        if owns_process {
+        if view.owns_process {
             let stopped = self.stopped.clone();
             let shutting_down = self.shutting_down.clone();
             let closing = view.closing.clone();
@@ -524,99 +606,163 @@ impl LspWorker {
                 });
             });
         }
-        self.views.lock().unwrap().insert(id, view);
+        slot.fill(view);
+        abandon.disarm();
         Ok(id)
     }
 
-    /// Shows a new view's documents to the server: its differences from a base checkout,
-    /// and in any case one document, so a server that loads only on an open does.
-    async fn load_documents(
-        &self,
-        cx: &RequestContext,
-        view: &Arc<View>,
-    ) -> Result<(), DomainError> {
-        let mut state = view.state.write().await;
-        if let ViewSource::Base(_) = view.source {
-            let differences = all_differences(cx, state.snapshot.as_ref())?;
-            let mut unsent = Vec::new();
-            for change in in_path_order(&differences) {
-                if let Some(gap) = self.show_difference(cx, view, &state, change, None)? {
-                    unsent.push(gap);
-                }
-            }
-            state.differences = differences;
-            state.unsent = unsent;
-            state.deleted_by_event = self.deleted_by_event(view, &state);
-        }
-        if view.docs.lock().unwrap().is_empty()
-            && let Some((path, text)) = self.first_document(cx, view, &state)?
-        {
-            view.open_doc(&path, text, true);
-        }
-        Ok(())
-    }
-
-    fn deleted_by_event(&self, _view: &View, state: &ViewState) -> HashSet<WorkspacePath> {
-        if self.server.deleted_file() != DeletedFile::WatchedFileDeleted {
-            return HashSet::new();
-        }
-        state
-            .differences
-            .values()
-            .filter_map(|change| match change {
-                FileChange::Remove(path) => Some(path.clone()),
-                FileChange::Upsert(_) => None,
-            })
-            .collect()
-    }
-
-    /// Shows one difference from the base: opens or updates its document, or tells the server
-    /// a base file is deleted. `previous` is how the view differed before. Returns a gap for
-    /// a file that cannot be shown.
-    fn show_difference(
+    /// The state a view moves to at `snapshot` from `previous`, and what the server must be
+    /// shown for it. It reads all it needs and changes nothing, so a failure leaves the view
+    /// as it was.
+    fn plan(
         &self,
         cx: &RequestContext,
         view: &View,
-        state: &ViewState,
-        change: &FileChange,
-        previous: Option<&FileChange>,
-    ) -> Result<Option<CoverageGap>, DomainError> {
-        let path = match change {
-            FileChange::Upsert(entry) => &entry.path,
-            FileChange::Remove(path) => path,
-        };
-        if previous == Some(change) {
-            return Ok(None);
-        }
-        if self.server.language_id(path).is_none() {
-            return Ok(None);
-        }
-        let text = match change {
-            FileChange::Upsert(_) => match state.snapshot.read(cx, path) {
-                Ok(bytes) => match Text::new(&bytes) {
-                    Some(text) => text,
-                    None => {
-                        return Ok(Some(gap(
-                            GapReason::FileUnreadable,
-                            path,
-                            "the file is not UTF-8 text, so the server reads the base's version",
-                        )));
+        previous: &ViewState,
+        snapshot: Arc<dyn Snapshot>,
+        delta: Option<&RevisionDelta>,
+    ) -> Result<(ViewState, Vec<DocAction>), DomainError> {
+        let mut next = ViewState::empty(snapshot.clone());
+        let mut actions = Vec::new();
+        match &view.source {
+            ViewSource::Base(_) => {
+                let differences = all_differences(cx, snapshot.as_ref())?;
+                for change in in_path_order(&differences) {
+                    let path = changed_path(change);
+                    if self.server.language_id(path).is_none() {
+                        continue;
                     }
-                },
-                Err(error) => return Err(snapshot_error(error)),
-            },
-            FileChange::Remove(_) => match self.server.deleted_file() {
-                DeletedFile::WatchedFileDeleted => {
-                    if view.docs.lock().unwrap().contains_key(path) {
-                        view.close_doc(path);
+                    if previous.differences.get(path) == Some(change) {
+                        carry(previous, &mut next, path);
+                        continue;
                     }
-                    view.session.connection.notify(
-                        "workspace/didChangeWatchedFiles",
-                        json!({"changes": [{"uri": view.session.uri(path), "type": 3}]}),
-                    );
-                    return Ok(None);
+                    match self.difference_text(cx, view, snapshot.as_ref(), change)? {
+                        Shown::Text(text) => {
+                            let text = Arc::new(text);
+                            next.texts.insert(path.clone(), text.clone());
+                            actions.push(DocAction::Show(path.clone(), text));
+                        }
+                        Shown::Unsent(gap) => {
+                            next.unsent.insert(path.clone(), gap);
+                        }
+                        Shown::DeletedByEvent => {
+                            next.deleted_by_event.insert(path.clone());
+                            if !previous.deleted_by_event.contains(path) {
+                                actions.push(DocAction::Event(path.clone(), 3));
+                            }
+                        }
+                    }
                 }
-                DeletedFile::EmptyDocument => Text::new(b"").expect("empty text"),
+                next.differences = differences;
+                // A document the view has not changed from its base, the anchor, stays.
+                for (path, text) in &previous.texts {
+                    if !previous.differences.contains_key(path)
+                        && !next.differences.contains_key(path)
+                    {
+                        next.texts.insert(path.clone(), text.clone());
+                    }
+                }
+                // Files changed back to their base bytes: the server reads the base again.
+                for path in &previous.deleted_by_event {
+                    if !next.deleted_by_event.contains(path) {
+                        actions.push(DocAction::Event(path.clone(), 1));
+                    }
+                }
+            }
+            ViewSource::Own => {
+                let changes: HashMap<&WorkspacePath, &FileChange> = delta
+                    .map(|delta| {
+                        delta
+                            .changes
+                            .iter()
+                            .map(|change| (changed_path(change), change))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                for (path, text) in &previous.texts {
+                    match changes.get(path) {
+                        None => {
+                            next.texts.insert(path.clone(), text.clone());
+                        }
+                        Some(FileChange::Upsert(_)) => {
+                            let bytes = snapshot.read(cx, path).map_err(snapshot_error)?;
+                            if let Some(text) = Text::new(&bytes) {
+                                let text = Arc::new(text);
+                                next.texts.insert(path.clone(), text.clone());
+                                actions.push(DocAction::Show(path.clone(), text));
+                            }
+                        }
+                        Some(FileChange::Remove(_)) => {}
+                    }
+                }
+                let watched = view.session.state.watched();
+                for change in delta.iter().flat_map(|delta| &delta.changes) {
+                    let path = changed_path(change);
+                    if !watched
+                        .as_ref()
+                        .is_some_and(|set| set.is_match(path.as_str()))
+                    {
+                        continue;
+                    }
+                    let kind = match change {
+                        FileChange::Upsert(_) => {
+                            let existed = previous
+                                .snapshot
+                                .entry(cx, path)
+                                .map_err(snapshot_error)?
+                                .is_some();
+                            if existed { 2 } else { 1 }
+                        }
+                        FileChange::Remove(_) => 3,
+                    };
+                    actions.push(DocAction::Event(path.clone(), kind));
+                }
+            }
+        }
+        next.anchor = previous
+            .anchor
+            .clone()
+            .filter(|anchor| next.texts.contains_key(anchor));
+        // A server that loads only on an open gets one document.
+        if next.texts.is_empty()
+            && let Some((path, text)) = self.first_document(cx, view, &next)?
+        {
+            next.texts.insert(path.clone(), text.clone());
+            actions.push(DocAction::Show(path.clone(), text));
+            next.anchor = Some(path);
+        }
+        for path in previous.texts.keys() {
+            if !next.texts.contains_key(path) {
+                actions.push(DocAction::Close(path.clone()));
+            }
+        }
+        Ok((next, actions))
+    }
+
+    /// What one difference from the base shows the server.
+    fn difference_text(
+        &self,
+        cx: &RequestContext,
+        view: &View,
+        snapshot: &dyn Snapshot,
+        change: &FileChange,
+    ) -> Result<Shown, DomainError> {
+        let path = changed_path(change);
+        match change {
+            FileChange::Upsert(_) => {
+                let bytes = snapshot.read(cx, path).map_err(snapshot_error)?;
+                Ok(match Text::new(&bytes) {
+                    Some(text) => Shown::Text(text),
+                    None => Shown::Unsent(gap(
+                        GapReason::FileUnreadable,
+                        path,
+                        "the file is not UTF-8 text, so the server reads the base's version",
+                    )),
+                })
+            }
+            FileChange::Remove(_) => match self.server.deleted_file() {
+                DeletedFile::WatchedFileDeleted => Ok(Shown::DeletedByEvent),
+                DeletedFile::EmptyDocument => Ok(Shown::Text(Text::new(b"").expect("empty text"))),
                 DeletedFile::KeepLinesMatching(pattern) => {
                     let regex = Regex::new(&pattern).map_err(|error| {
                         DomainError::Internal(format!("the plugin's deleted-file pattern: {error}"))
@@ -633,17 +779,10 @@ impl LspWorker {
                                 .join("\n")
                         })
                         .unwrap_or_default();
-                    Text::new(kept.as_bytes()).expect("UTF-8 text")
+                    Ok(Shown::Text(Text::new(kept.as_bytes()).expect("UTF-8 text")))
                 }
             },
-        };
-        let exists = view.docs.lock().unwrap().contains_key(path);
-        if exists {
-            view.change_doc(path, text);
-        } else {
-            view.open_doc(path, text, true);
         }
-        Ok(None)
     }
 
     /// The document opened in a view that has none: the project anchor when the plugin takes
@@ -653,7 +792,7 @@ impl LspWorker {
         cx: &RequestContext,
         view: &View,
         state: &ViewState,
-    ) -> Result<Option<(WorkspacePath, Text)>, DomainError> {
+    ) -> Result<Option<(WorkspacePath, Arc<Text>)>, DomainError> {
         let mut candidates = Vec::new();
         if let Some(anchor) = &view.spec.project.anchor
             && self.server.language_id(anchor).is_some()
@@ -683,37 +822,10 @@ impl LspWorker {
         }
         for path in candidates {
             if let Lookup::Text(text) = view.lookup(cx, state, &path)? {
-                return Ok(Some((path, (*text).clone())));
+                return Ok(Some((path, text)));
             }
         }
         Ok(None)
-    }
-
-    async fn end_view(&self, view: &View) {
-        view.closing.store(true, Ordering::SeqCst);
-        let grace = self.server.shutdown_grace();
-        let cx = RequestContext {
-            deadline: Some(Instant::now() + grace),
-            ..RequestContext::background()
-        };
-        if view.session.connection.closed_reason().is_none() {
-            let _ = view
-                .session
-                .connection
-                .request(&cx, "shutdown", Value::Null)
-                .await;
-            view.session.connection.notify("exit", Value::Null);
-            // The server ends the session on `exit`; the socket is closed only after, or
-            // when it takes longer than the grace period, so `exit` is not lost unsent.
-            let _ = tokio::time::timeout(grace, view.session.connection.closed()).await;
-        }
-        if let Some(socket) = &view.socket {
-            let _ = socket.shutdown(std::net::Shutdown::Both);
-        }
-        if view.owns_process {
-            let _ = tokio::time::timeout(grace, view.proc.exited()).await;
-            view.proc.process.kill();
-        }
     }
 
     async fn sync(
@@ -724,8 +836,9 @@ impl LspWorker {
         snapshot: Arc<dyn Snapshot>,
     ) -> Result<(), DomainError> {
         let view = self.view(id)?;
-        let mut state = view.state.write().await;
-        let current = state.snapshot.revision();
+        let _syncing = view.sync_lock.lock().await;
+        let previous = view.current();
+        let current = previous.snapshot.revision();
         if delta.from != current || delta.to != snapshot.revision() {
             return Err(DomainError::Internal(format!(
                 "a delta from {:?} to {:?} for a view at {current:?} and a snapshot at {:?}",
@@ -734,95 +847,20 @@ impl LspWorker {
                 snapshot.revision()
             )));
         }
-        match &view.source {
-            ViewSource::Base(checkout) => {
-                let same_base = snapshot.base().is_some_and(|base| {
-                    base.tree.as_ref() == Some(checkout.tree())
-                        && base.conversion == checkout.conversion()
-                });
-                if !same_base {
-                    return Err(DomainError::Internal(
-                        "the view's base changed; close the view and open it again".into(),
-                    ));
-                }
-                let next = all_differences(cx, snapshot.as_ref())?;
-                let previous = std::mem::take(&mut state.differences);
-                state.snapshot = snapshot;
-                let mut unsent = Vec::new();
-                for change in in_path_order(&next) {
-                    let path = changed_path(change);
-                    if let Some(gap) =
-                        self.show_difference(cx, &view, &state, change, previous.get(path))?
-                    {
-                        unsent.push(gap);
-                    }
-                }
-                // Files changed back to their base bytes: the server reads the base again.
-                for path in previous.keys().filter(|path| !next.contains_key(*path)) {
-                    if view.docs.lock().unwrap().contains_key(path) {
-                        view.close_doc(path);
-                    }
-                    if state.deleted_by_event.contains(path) {
-                        view.session.connection.notify(
-                            "workspace/didChangeWatchedFiles",
-                            json!({"changes": [{"uri": view.session.uri(path), "type": 1}]}),
-                        );
-                    }
-                }
-                state.differences = next;
-                state.unsent = unsent;
-                state.deleted_by_event = self.deleted_by_event(&view, &state);
-            }
-            ViewSource::Own => {
-                let watched = view.session.state.watched();
-                let mut events = Vec::new();
-                for change in &delta.changes {
-                    let (path, kind) = match change {
-                        FileChange::Upsert(entry) => {
-                            let existed = state
-                                .snapshot
-                                .entry(cx, &entry.path)
-                                .map_err(snapshot_error)?
-                                .is_some();
-                            (&entry.path, if existed { 2 } else { 1 })
-                        }
-                        FileChange::Remove(path) => (path, 3),
-                    };
-                    if watched
-                        .as_ref()
-                        .is_some_and(|set| set.is_match(path.as_str()))
-                    {
-                        events.push(json!({"uri": view.session.uri(path), "type": kind}));
-                    }
-                    let open = view
-                        .docs
-                        .lock()
-                        .unwrap()
-                        .get(path)
-                        .is_some_and(|doc| doc.persistent);
-                    if open {
-                        match change {
-                            FileChange::Upsert(_) => {
-                                let bytes = snapshot.read(cx, path).map_err(snapshot_error)?;
-                                if let Some(text) = Text::new(&bytes) {
-                                    view.change_doc(path, text);
-                                } else {
-                                    view.close_doc(path);
-                                }
-                            }
-                            FileChange::Remove(_) => view.close_doc(path),
-                        }
-                    }
-                }
-                if !events.is_empty() {
-                    view.session.connection.notify(
-                        "workspace/didChangeWatchedFiles",
-                        json!({"changes": events}),
-                    );
-                }
-                state.snapshot = snapshot;
+        check_snapshot(&view.spec, snapshot.as_ref())?;
+        if let ViewSource::Base(checkout) = &view.source {
+            let same_base = snapshot.base().is_some_and(|base| {
+                base.tree.as_ref() == Some(checkout.tree())
+                    && base.conversion == checkout.conversion()
+            });
+            if !same_base {
+                return Err(DomainError::Internal(
+                    "the view's base changed; close the view and open it again".into(),
+                ));
             }
         }
+        let (next, actions) = blocking(|| self.plan(cx, &view, &previous, snapshot, Some(&delta)))?;
+        view.install(next, actions);
         Ok(())
     }
 
@@ -841,15 +879,7 @@ impl LspWorker {
         mut gaps: Vec<CoverageGap>,
         value: T,
     ) -> Answer<T> {
-        match view.session.readiness() {
-            Readiness::Ready => {}
-            other => gaps.push(CoverageGap {
-                reason: GapReason::BackendLoading,
-                path: None,
-                detail: format!("the language server is {other:?}"),
-            }),
-        }
-        gaps.extend(state.unsent.iter().cloned());
+        gaps.extend(state.unsent.values().cloned());
         Answer {
             revision: state.snapshot.revision(),
             provenance: self.provenance(view),
@@ -869,23 +899,19 @@ impl LspWorker {
         at: SourcePosition,
     ) -> SemanticResult<Vec<ResolvedLocation>> {
         let view = self.view(id)?;
-        let state = view.state.read().await;
         let _raised = view.proc.raise(cx);
-        let (text, position) = view.position(cx, &state, &at)?;
-        let _open = view.hold(&at.path, &text, false);
-        let result = view
-            .call(
-                cx,
-                Operation::Definition,
-                "textDocument/definition",
-                json!({"textDocument": {"uri": view.session.uri(&at.path)}, "position": position}),
-            )
-            .await?;
-        let mut gaps = Vec::new();
-        let mut locations = view.locations(cx, &state, &result, &mut gaps)?;
-        locations.sort_by(location_order);
-        locations.dedup();
-        Ok(self.answer(&view, &state, gaps, locations))
+        let key = call_key(&("definition", &at.path, at.offset));
+        let mut state = view.current();
+        let mut attempt = 0;
+        loop {
+            let found = shared(&view, &state, key, find_definition(cx, &view, &state, &at)).await?;
+            let mut gaps = found.gaps.clone();
+            if let Some(next) = moved(&view, &state, &mut attempt, &mut gaps) {
+                state = next;
+                continue;
+            }
+            return Ok(self.answer(&view, &state, gaps, found.value.clone()));
+        }
     }
 
     async fn references_of(
@@ -897,30 +923,27 @@ impl LspWorker {
         page: PageRequest,
     ) -> SemanticResult<Page<ResolvedLocation>> {
         let view = self.view(id)?;
-        let state = view.state.read().await;
-        let call = call_key(&("references", id.0, &at.path, at.offset, include_declaration));
-        let start = start_of(&view, &state, call, &page)?;
         let _raised = view.proc.raise(cx);
-        let (text, position) = view.position(cx, &state, &at)?;
-        let _open = view.hold(&at.path, &text, false);
-        let result = view
-            .call(
-                cx,
-                Operation::References,
-                "textDocument/references",
-                json!({
-                    "textDocument": {"uri": view.session.uri(&at.path)},
-                    "position": position,
-                    "context": {"includeDeclaration": include_declaration},
-                }),
+        let key = call_key(&("references", &at.path, at.offset, include_declaration));
+        let mut state = view.current();
+        let mut attempt = 0;
+        loop {
+            let start = start_of(&view, &state, key, &page)?;
+            let found = shared(
+                &view,
+                &state,
+                key,
+                find_references(cx, &view, &state, &at, include_declaration),
             )
             .await?;
-        let mut gaps = Vec::new();
-        let mut locations = view.locations(cx, &state, &result, &mut gaps)?;
-        locations.sort_by(location_order);
-        locations.dedup();
-        let page = paged(&view, &state, call, locations, start, page.limit);
-        Ok(self.answer(&view, &state, gaps, page))
+            let mut gaps = found.gaps.clone();
+            if let Some(next) = moved(&view, &state, &mut attempt, &mut gaps) {
+                state = next;
+                continue;
+            }
+            let items = paged(&view, &state, key, &found.value, start, page.limit);
+            return Ok(self.answer(&view, &state, gaps, items));
+        }
     }
 
     async fn diagnostics_of(
@@ -931,18 +954,49 @@ impl LspWorker {
         page: PageRequest,
     ) -> SemanticResult<DiagnosticReport> {
         let view = self.view(id)?;
-        let state = view.state.read().await;
-        let call = call_key(&("diagnostics", id.0, format!("{scope:?}")));
-        let start = start_of(&view, &state, call, &page)?;
         let _raised = view.proc.raise(cx);
+        let key = call_key(&("diagnostics", format!("{scope:?}")));
+        let mut state = view.current();
+        let mut attempt = 0;
+        loop {
+            let start = start_of(&view, &state, key, &page)?;
+            let found = shared(
+                &view,
+                &state,
+                key,
+                self.find_diagnostics(cx, &view, &state, &scope),
+            )
+            .await?;
+            let mut gaps = found.gaps.clone();
+            if let Some(next) = moved(&view, &state, &mut attempt, &mut gaps) {
+                state = next;
+                continue;
+            }
+            let report = DiagnosticReport {
+                analyzed: scope,
+                diagnostics: paged(&view, &state, key, &found.value, start, page.limit),
+            };
+            return Ok(self.answer(&view, &state, gaps, report));
+        }
+    }
+
+    async fn find_diagnostics(
+        &self,
+        cx: &RequestContext,
+        view: &View,
+        state: &ViewState,
+        scope: &DiagnosticScope,
+    ) -> Result<Computed<Vec<Diagnostic>>, DomainError> {
         let mut gaps = Vec::new();
         let mut found = Vec::new();
-        match &scope {
+        let mut volatile = false;
+        match scope {
             DiagnosticScope::File(path) => {
-                let (text, items) = self
-                    .file_diagnostics(cx, &view, &state, path, &mut gaps)
-                    .await?;
-                found.extend(view.diagnostics(path, &text, &items));
+                let text = blocking(|| view.requested_text(cx, state, path))?;
+                let report = self.file_diagnostics(cx, view, state, path, &text).await?;
+                found.extend(view.diagnostics(path, &text, &report.items));
+                gaps.extend(report.gap);
+                volatile |= report.volatile;
             }
             DiagnosticScope::Project => {
                 gaps.push(CoverageGap {
@@ -952,127 +1006,153 @@ impl LspWorker {
                         .into(),
                 });
                 if self.server.diagnostics() == Diagnostics::Pull {
-                    let open: Vec<WorkspacePath> = view
-                        .docs
-                        .lock()
-                        .unwrap()
-                        .iter()
-                        .filter(|(_, doc)| doc.persistent)
-                        .map(|(path, _)| path.clone())
-                        .collect();
-                    for path in open {
-                        let (text, items) = self
-                            .file_diagnostics(cx, &view, &state, &path, &mut gaps)
-                            .await?;
-                        found.extend(view.diagnostics(&path, &text, &items));
+                    let mut open: Vec<(&WorkspacePath, &Arc<Text>)> = state.texts.iter().collect();
+                    open.sort_by(|a, b| a.0.as_str().cmp(b.0.as_str()));
+                    for (path, text) in open {
+                        let report = self.file_diagnostics(cx, view, state, path, text).await?;
+                        found.extend(view.diagnostics(path, text, &report.items));
+                        gaps.extend(report.gap);
+                        volatile |= report.volatile;
                     }
                 } else {
-                    // What the server has published, as it stands: nothing is opened or
-                    // waited for, since the result is partial whatever happens.
-                    for path in view.session.state.published_paths() {
-                        let Lookup::Text(text) = view.lookup(cx, &state, &path)? else {
+                    // What the server has published since the state was installed, as it
+                    // stands: nothing is opened or waited for, since the result is partial
+                    // whatever happens.
+                    volatile = true;
+                    let mut paths = view.session.state.published_paths();
+                    paths.sort_by(|a, b| a.as_str().cmp(b.as_str()));
+                    for path in paths {
+                        let Some(published) = view.session.state.published(&path) else {
                             continue;
                         };
-                        let items = view
-                            .session
-                            .state
-                            .published(&path)
-                            .map(|published| published.items)
-                            .unwrap_or_default();
-                        found.extend(view.diagnostics(&path, &text, &items));
+                        let Lookup::Text(text) = blocking(|| view.lookup(cx, state, &path))? else {
+                            continue;
+                        };
+                        let fresh = published.sequence > state.published_at
+                            && (published.version.is_none()
+                                || published.version == view.version_of(&path));
+                        if fresh {
+                            found.extend(view.diagnostics(&path, &text, &published.items));
+                        } else {
+                            gaps.push(gap(
+                                GapReason::Other,
+                                &path,
+                                "the server's last diagnostics for this file may describe another revision, so they are left out",
+                            ));
+                        }
                     }
                 }
             }
         }
         found.sort_by(|a, b| location_order(&a.location, &b.location));
-        let page = paged(&view, &state, call, found, start, page.limit);
-        let report = DiagnosticReport {
-            analyzed: scope,
-            diagnostics: page,
-        };
-        Ok(self.answer(&view, &state, gaps, report))
+        Ok(computed(view, found, gaps, volatile))
     }
 
-    /// One file's diagnostics as of the view's revision, by the server's mode.
+    /// One file's diagnostics as of `state`, by the server's mode.
     async fn file_diagnostics(
         &self,
         cx: &RequestContext,
         view: &View,
         state: &ViewState,
         path: &WorkspacePath,
-        gaps: &mut Vec<CoverageGap>,
-    ) -> Result<(Arc<Text>, Vec<Value>), DomainError> {
-        let text = match view.lookup(cx, state, path)? {
-            Lookup::Text(text) => text,
-            Lookup::Absent => {
-                return Err(DomainError::InvalidArgument(format!(
-                    "{} is not in the view's revision",
-                    path.as_str()
-                )));
-            }
-            Lookup::Superseded => return Err(superseded(path)),
-            Lookup::Unreadable(why) => return Err(DomainError::Io(why)),
-        };
-        let _open = view.hold(path, &text, true);
-        let version = view.docs.lock().unwrap().get(path).map(|doc| doc.version);
+        text: &Arc<Text>,
+    ) -> Result<FileReport, DomainError> {
+        let _open = view.hold(path, text, true);
+        let version = view.version_of(path);
         let uri = view.session.uri(path);
         let session = &view.session.state;
-        let wait = self.config.diagnostics_wait;
-        let missing = |gaps: &mut Vec<CoverageGap>, detail: &str| {
-            gaps.push(gap(GapReason::Other, path, detail));
-        };
-        let items = match self.server.diagnostics() {
+        match self.server.diagnostics() {
             Diagnostics::Pull => {
-                if !session.registered("textDocument/diagnostic") {
+                let registrations = session.registrations_of("textDocument/diagnostic");
+                if registrations.is_empty() {
                     return Err(DomainError::Unavailable {
                         operation: Operation::Diagnostics,
                         reason: "the server offers no pull diagnostics".into(),
                     });
                 }
-                let report = view
-                    .call(
-                        cx,
-                        Operation::Diagnostics,
-                        "textDocument/diagnostic",
-                        json!({"textDocument": {"uri": uri}}),
-                    )
-                    .await?;
-                report
-                    .get("items")
-                    .and_then(Value::as_array)
-                    .cloned()
-                    .unwrap_or_default()
+                // A server may register several providers, each answering for its own
+                // identifier.
+                let mut identifiers: Vec<Option<String>> = registrations
+                    .iter()
+                    .map(|options| {
+                        options
+                            .get("identifier")
+                            .and_then(Value::as_str)
+                            .map(str::to_owned)
+                    })
+                    .collect();
+                identifiers.sort();
+                identifiers.dedup();
+                let mut items = Vec::new();
+                for identifier in identifiers {
+                    let mut params = json!({"textDocument": {"uri": uri}});
+                    if let Some(identifier) = identifier {
+                        params["identifier"] = json!(identifier);
+                    }
+                    let report = view
+                        .call(
+                            cx,
+                            Operation::Diagnostics,
+                            "textDocument/diagnostic",
+                            params,
+                        )
+                        .await?;
+                    items.extend(
+                        report
+                            .get("items")
+                            .and_then(Value::as_array)
+                            .cloned()
+                            .unwrap_or_default(),
+                    );
+                }
+                Ok(FileReport {
+                    items,
+                    gap: None,
+                    volatile: false,
+                })
             }
             Diagnostics::PushAfterChange | Diagnostics::PushAfterSave => {
+                let after_save = self.server.diagnostics() == Diagnostics::PushAfterSave;
                 let seen = session.publication_count();
-                if self.server.diagnostics() == Diagnostics::PushAfterSave {
+                if after_save {
                     view.session.connection.notify(
                         "textDocument/didSave",
                         json!({"textDocument": {"uri": uri}}),
                     );
                 }
-                let after_save = self.server.diagnostics() == Diagnostics::PushAfterSave;
-                let current = |published: &crate::session::Published| {
+                // A publication for the open version, received after the state was installed:
+                // one from before may describe the previous revision at an unchanged version.
+                let fresh = |published: &Published| {
                     published.version.is_some()
                         && published.version == version
+                        && published.sequence > state.published_at
                         && (!after_save || published.sequence > seen)
                 };
-                let deadline = Instant::now() + wait;
+                let deadline = Instant::now() + self.config.diagnostics_wait;
                 loop {
-                    if let Some(published) = session.published(path)
-                        && current(&published)
-                    {
-                        break published.items;
-                    }
                     let count = session.publication_count();
-                    let next = session.next_publication(count);
-                    let late = tokio::time::sleep_until(deadline.into());
+                    if let Some(published) = session.published(path)
+                        && fresh(&published)
+                    {
+                        return Ok(FileReport {
+                            items: published.items,
+                            gap: None,
+                            volatile: false,
+                        });
+                    }
                     tokio::select! {
-                        () = next => {}
+                        () = session.next_publication(count) => {}
                         why = interruption(cx) => return Err(why.into()),
-                        () = late => {
-                            missing(gaps, "the server published no diagnostics for this version in time");
-                            break session.published(path).filter(|p| current(p)).map(|p| p.items).unwrap_or_default();
+                        () = tokio::time::sleep_until(deadline.into()) => {
+                            return Ok(FileReport {
+                                items: Vec::new(),
+                                gap: Some(gap(
+                                    GapReason::Other,
+                                    path,
+                                    "the server published no diagnostics for this version in time",
+                                )),
+                                volatile: true,
+                            });
                         }
                     }
                 }
@@ -1084,17 +1164,20 @@ impl LspWorker {
                     () = tokio::time::sleep_until(until.into()) => {}
                     why = interruption(cx) => return Err(why.into()),
                 }
-                missing(
-                    gaps,
-                    "the server publishes diagnostics without a version: these are the last it published",
-                );
-                session
-                    .published(path)
-                    .map(|published| published.items)
-                    .unwrap_or_default()
+                Ok(FileReport {
+                    items: session
+                        .published(path)
+                        .map(|published| published.items)
+                        .unwrap_or_default(),
+                    gap: Some(gap(
+                        GapReason::Other,
+                        path,
+                        "the server publishes diagnostics without a version: these are the last it published",
+                    )),
+                    volatile: true,
+                })
             }
-        };
-        Ok((text, items))
+        }
     }
 
     async fn rename_of(
@@ -1105,499 +1188,216 @@ impl LspWorker {
         new_name: String,
     ) -> SemanticResult<RenamePreview> {
         let view = self.view(id)?;
-        let state = view.state.read().await;
         let _raised = view.proc.raise(cx);
-        let (text, position) = view.position(cx, &state, &at)?;
-        let _open = view.hold(&at.path, &text, false);
-        let edit = view
-            .call(
-                cx,
-                Operation::PrepareRename,
-                "textDocument/rename",
-                json!({
-                    "textDocument": {"uri": view.session.uri(&at.path)},
-                    "position": position,
-                    "newName": new_name,
-                }),
-            )
-            .await?;
-        if edit.is_null() {
-            return Err(DomainError::InvalidArgument(
-                "the server found nothing to rename at that position".into(),
-            ));
+        let mut state = view.current();
+        let mut attempt = 0;
+        loop {
+            let found = find_rename(cx, &view, &state, &at, &new_name).await?;
+            let mut gaps = found.gaps;
+            if let Some(next) = moved(&view, &state, &mut attempt, &mut gaps) {
+                state = next;
+                continue;
+            }
+            return Ok(self.answer(&view, &state, gaps, found.value));
         }
-        let operations = view.operations(cx, &state, &edit)?;
-        Ok(self.answer(&view, &state, Vec::new(), RenamePreview { operations }))
     }
 }
 
-/// What a file of the view holds, as of its revision.
-enum Lookup {
-    Text(Arc<Text>),
-    /// Not in the view's revision, or deleted from its base.
-    Absent,
-    /// The view's own checkout has newer bytes than the revision.
-    Superseded,
-    Unreadable(String),
+async fn find_definition(
+    cx: &RequestContext,
+    view: &View,
+    state: &ViewState,
+    at: &SourcePosition,
+) -> Result<Computed<Vec<ResolvedLocation>>, DomainError> {
+    let (text, position) = blocking(|| view.position(cx, state, at))?;
+    let _open = view.hold(&at.path, &text, false);
+    let result = view
+        .call(
+            cx,
+            Operation::Definition,
+            "textDocument/definition",
+            json!({"textDocument": {"uri": view.session.uri(&at.path)}, "position": position}),
+        )
+        .await?;
+    let mut gaps = Vec::new();
+    let mut locations = blocking(|| view.locations(cx, state, &result, &mut gaps))?;
+    locations.sort_by(location_order);
+    locations.dedup();
+    Ok(computed(view, locations, gaps, false))
 }
 
-impl View {
-    fn open_doc(&self, path: &WorkspacePath, text: Text, persistent: bool) -> Arc<Text> {
-        let version = self.next_version.fetch_add(1, Ordering::Relaxed);
-        let language = self.session.state.language_id(path).unwrap_or_default();
-        self.session.connection.notify(
-            "textDocument/didOpen",
-            json!({"textDocument": {
-                "uri": self.session.uri(path),
-                "languageId": language,
-                "version": version,
-                "text": text.body(),
-            }}),
-        );
-        self.session.touched(path);
-        let text = Arc::new(text);
-        self.docs.lock().unwrap().insert(
-            path.clone(),
-            Doc {
-                version,
-                text: text.clone(),
-                persistent,
-                holders: usize::from(!persistent),
-            },
-        );
-        text
-    }
-
-    fn change_doc(&self, path: &WorkspacePath, text: Text) {
-        let version = self.next_version.fetch_add(1, Ordering::Relaxed);
-        self.session.connection.notify(
-            "textDocument/didChange",
+async fn find_references(
+    cx: &RequestContext,
+    view: &View,
+    state: &ViewState,
+    at: &SourcePosition,
+    include_declaration: bool,
+) -> Result<Computed<Vec<ResolvedLocation>>, DomainError> {
+    let (text, position) = blocking(|| view.position(cx, state, at))?;
+    let _open = view.hold(&at.path, &text, false);
+    let result = view
+        .call(
+            cx,
+            Operation::References,
+            "textDocument/references",
             json!({
-                "textDocument": {"uri": self.session.uri(path), "version": version},
-                "contentChanges": [{"text": text.body()}],
+                "textDocument": {"uri": view.session.uri(&at.path)},
+                "position": position,
+                "context": {"includeDeclaration": include_declaration},
             }),
-        );
-        self.session.touched(path);
-        if let Some(doc) = self.docs.lock().unwrap().get_mut(path) {
-            doc.version = version;
-            doc.text = Arc::new(text);
-            doc.persistent = true;
-        }
-    }
+        )
+        .await?;
+    let mut gaps = Vec::new();
+    let mut locations = blocking(|| view.locations(cx, state, &result, &mut gaps))?;
+    locations.sort_by(location_order);
+    locations.dedup();
+    Ok(computed(view, locations, gaps, false))
+}
 
-    fn close_doc(&self, path: &WorkspacePath) {
-        if self.docs.lock().unwrap().remove(path).is_some() {
-            self.session.connection.notify(
-                "textDocument/didClose",
-                json!({"textDocument": {"uri": self.session.uri(path)}}),
-            );
-        }
-    }
-
-    /// Holds `path` open as a document with the revision's text while a request runs, when
-    /// the server could otherwise read newer bytes from disk, or when `always`. Dropping the
-    /// guard closes a document the request opened.
-    fn hold(&self, path: &WorkspacePath, text: &Arc<Text>, always: bool) -> Option<Held<'_>> {
-        // A file the server takes no document for is read from disk.
-        self.session.state.language_id(path)?;
-        let mut docs = self.docs.lock().unwrap();
-        if let Some(doc) = docs.get_mut(path) {
-            if doc.persistent {
-                return None;
-            }
-            doc.holders += 1;
-            return Some(Held {
-                view: self,
-                path: path.clone(),
-            });
-        }
-        // A base checkout holds the revision's bytes for every file the view has not changed.
-        let base_is_exact = matches!(self.source, ViewSource::Base(_));
-        if base_is_exact && !always {
-            return None;
-        }
-        drop(docs);
-        self.open_doc(path, (**text).clone(), false);
-        Some(Held {
-            view: self,
-            path: path.clone(),
-        })
-    }
-
-    fn lookup(
-        &self,
-        cx: &RequestContext,
-        state: &ViewState,
-        path: &WorkspacePath,
-    ) -> Result<Lookup, DomainError> {
-        if let Some(doc) = self.docs.lock().unwrap().get(path)
-            && !matches!(state.differences.get(path), Some(FileChange::Remove(_)))
-        {
-            return Ok(Lookup::Text(doc.text.clone()));
-        }
-        let from_snapshot = |snapshot: &dyn Snapshot| match snapshot.read(cx, path) {
-            Ok(bytes) => Ok(match Text::new(&bytes) {
-                Some(text) => Lookup::Text(Arc::new(text)),
-                None => Lookup::Unreadable(format!("{} is not UTF-8 text", path.as_str())),
+async fn find_rename(
+    cx: &RequestContext,
+    view: &View,
+    state: &ViewState,
+    at: &SourcePosition,
+    new_name: &str,
+) -> Result<Computed<RenamePreview>, DomainError> {
+    let (text, position) = blocking(|| view.position(cx, state, at))?;
+    let _open = view.hold(&at.path, &text, false);
+    let edit = view
+        .call(
+            cx,
+            Operation::PrepareRename,
+            "textDocument/rename",
+            json!({
+                "textDocument": {"uri": view.session.uri(&at.path)},
+                "position": position,
+                "newName": new_name,
             }),
-            Err(SnapshotError::NotInRevision(_)) => Ok(Lookup::Absent),
-            Err(SnapshotError::Superseded(_)) => Ok(Lookup::Superseded),
-            Err(other) => Err(snapshot_error(other)),
-        };
-        match &self.source {
-            ViewSource::Own => from_snapshot(state.snapshot.as_ref()),
-            ViewSource::Base(checkout) => match state.differences.get(path) {
-                Some(FileChange::Remove(_)) => Ok(Lookup::Absent),
-                Some(FileChange::Upsert(_)) => from_snapshot(state.snapshot.as_ref()),
-                None => {
-                    let file = PathMap::new(checkout.root().to_path_buf()).server_path(path);
-                    match std::fs::read(&file) {
-                        Ok(bytes) => Ok(match Text::new(&bytes) {
-                            Some(text) => Lookup::Text(Arc::new(text)),
-                            None => {
-                                Lookup::Unreadable(format!("{} is not UTF-8 text", path.as_str()))
-                            }
-                        }),
-                        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                            // Not in the base, and not added by the view.
-                            Ok(Lookup::Absent)
-                        }
-                        Err(error) => Ok(Lookup::Unreadable(format!(
-                            "{} could not be read from the base checkout: {error}",
-                            path.as_str()
-                        ))),
-                    }
-                }
-            },
+        )
+        .await?;
+    if edit.is_null() {
+        return Err(DomainError::InvalidArgument(
+            "the server found nothing to rename at that position".into(),
+        ));
+    }
+    let operations = blocking(|| view.operations(cx, state, &edit))?;
+    Ok(computed(
+        view,
+        RenamePreview { operations },
+        Vec::new(),
+        true,
+    ))
+}
+
+/// A computed result, with a gap when the server was still loading.
+fn computed<T>(view: &View, value: T, mut gaps: Vec<CoverageGap>, volatile: bool) -> Computed<T> {
+    let loading = match view.session.readiness() {
+        Readiness::Ready => None,
+        other => Some(CoverageGap {
+            reason: GapReason::BackendLoading,
+            path: None,
+            detail: format!("the language server is {other:?}"),
+        }),
+    };
+    let keep = loading.is_none() && !volatile;
+    gaps.extend(loading);
+    Computed { value, gaps, keep }
+}
+
+/// The result of the call `key` on `state`: one already computed or being computed, or
+/// `compute`. Concurrent identical calls make one server request, and later pages reuse it.
+/// A failed or abandoned computation is not shared: the next waiter computes again.
+async fn shared<T: Send + Sync + 'static>(
+    view: &View,
+    state: &Arc<ViewState>,
+    key: u64,
+    compute: impl Future<Output = Result<Computed<T>, DomainError>>,
+) -> Result<Arc<Computed<T>>, DomainError> {
+    let cell = view.cell(key, state);
+    let value = cell
+        .get_or_try_init(|| async move { compute.await.map(|c| Arc::new(c) as Shared) })
+        .await?
+        .clone();
+    let value = value
+        .downcast::<Computed<T>>()
+        .map_err(|_| DomainError::Internal("two kinds of call share a cache key".into()))?;
+    if !value.keep {
+        view.forget(key, &cell);
+    }
+    Ok(value)
+}
+
+/// The state to compute again from, when a sync replaced `state` while an answer was
+/// computed from it. After the last attempt the answer stands, with a gap.
+fn moved(
+    view: &View,
+    state: &Arc<ViewState>,
+    attempt: &mut u32,
+    gaps: &mut Vec<CoverageGap>,
+) -> Option<Arc<ViewState>> {
+    if view.is_current(state) {
+        return None;
+    }
+    *attempt += 1;
+    if *attempt < STATE_ATTEMPTS {
+        return Some(view.current());
+    }
+    gaps.push(CoverageGap {
+        reason: GapReason::Other,
+        path: None,
+        detail: "the view moved to newer revisions while this was computed, so the server may have answered from newer text".into(),
+    });
+    None
+}
+
+/// Runs blocking work without stalling the runtime's other tasks where the runtime allows.
+fn blocking<T>(work: impl FnOnce() -> T) -> T {
+    match tokio::runtime::Handle::try_current() {
+        Ok(handle) if handle.runtime_flavor() == RuntimeFlavor::MultiThread => {
+            tokio::task::block_in_place(work)
         }
+        _ => work(),
     }
+}
 
-    /// The text of the requested file and the position in it, in the server's encoding.
-    fn position(
-        &self,
-        cx: &RequestContext,
-        state: &ViewState,
-        at: &SourcePosition,
-    ) -> Result<(Arc<Text>, Value), DomainError> {
-        let text = match self.lookup(cx, state, &at.path)? {
-            Lookup::Text(text) => text,
-            Lookup::Absent => {
-                return Err(DomainError::InvalidArgument(format!(
-                    "{} is not in the view's revision",
-                    at.path.as_str()
-                )));
-            }
-            Lookup::Superseded => return Err(superseded(&at.path)),
-            Lookup::Unreadable(why) => return Err(DomainError::Io(why)),
-        };
-        let position = text
-            .position(at.offset, self.session.encoding)
-            .ok_or_else(|| {
-                DomainError::InvalidArgument(format!(
-                    "offset {} is not a character boundary in {}",
-                    at.offset,
-                    at.path.as_str()
-                ))
-            })?;
-        Ok((text, position))
+/// Keeps what the view showed for an unchanged difference.
+fn carry(previous: &ViewState, next: &mut ViewState, path: &WorkspacePath) {
+    if let Some(text) = previous.texts.get(path) {
+        next.texts.insert(path.clone(), text.clone());
     }
+    if let Some(gap) = previous.unsent.get(path) {
+        next.unsent.insert(path.clone(), gap.clone());
+    }
+    if previous.deleted_by_event.contains(path) {
+        next.deleted_by_event.insert(path.clone());
+    }
+}
 
-    async fn call(
-        &self,
-        cx: &RequestContext,
-        operation: Operation,
-        method: &str,
-        params: Value,
-    ) -> Result<Value, DomainError> {
-        self.session
+/// Ends a view's session: a polite shutdown within the server's grace, then the socket or
+/// the process.
+async fn end_view(view: Arc<View>, grace: Duration) {
+    view.closing.store(true, Ordering::SeqCst);
+    let cx = RequestContext {
+        deadline: Some(Instant::now() + grace),
+        ..RequestContext::background()
+    };
+    if view.session.connection.closed_reason().is_none() {
+        let _ = view
+            .session
             .connection
-            .request(cx, method, params)
-            .await
-            .map_err(|error| match error {
-                CallError::Interrupted(why) => why.into(),
-                other => DomainError::Unavailable {
-                    operation,
-                    reason: self.proc.describe(&describe(&other)),
-                },
-            })
+            .request(&cx, "shutdown", Value::Null)
+            .await;
+        view.session.connection.notify("exit", Value::Null);
+        // The server ends the session on `exit`; the socket is closed only after, or
+        // when it takes longer than the grace period, so `exit` is not lost unsent.
+        let _ = tokio::time::timeout(grace, view.session.connection.closed()).await;
     }
-
-    /// Locations in any of the forms a server returns, in the view's files. A location in a
-    /// file the view lacks is dropped; one whose text cannot be read as of the revision is
-    /// dropped with a gap.
-    fn locations(
-        &self,
-        cx: &RequestContext,
-        state: &ViewState,
-        result: &Value,
-        gaps: &mut Vec<CoverageGap>,
-    ) -> Result<Vec<ResolvedLocation>, DomainError> {
-        let items: Vec<&Value> = match result {
-            Value::Null => Vec::new(),
-            Value::Array(items) => items.iter().collect(),
-            single => vec![single],
-        };
-        let mut texts: HashMap<PathBuf, Option<Arc<Text>>> = HashMap::new();
-        let mut out = Vec::new();
-        for item in items {
-            let uri = item
-                .get("targetUri")
-                .or_else(|| item.get("uri"))
-                .and_then(Value::as_str);
-            let range = item
-                .get("targetSelectionRange")
-                .or_else(|| item.get("range"));
-            let (Some(uri), Some(range)) = (uri, range) else {
-                continue;
-            };
-            let Some(path) = uri_path(uri) else {
-                gaps.push(CoverageGap {
-                    reason: GapReason::Other,
-                    path: None,
-                    detail: format!("the server returned a location that is not a file: {uri}"),
-                });
-                continue;
-            };
-            let file = self.session.paths().resolve(&path);
-            let text = match texts.get(&path) {
-                Some(text) => text.clone(),
-                None => {
-                    let text = match &file {
-                        ResolvedFile::Workspace(inside) => match self.lookup(cx, state, inside)? {
-                            Lookup::Text(text) => Some(text),
-                            Lookup::Absent => None,
-                            Lookup::Superseded => {
-                                gaps.push(gap(
-                                    GapReason::Other,
-                                    inside,
-                                    "the file changed on disk after the revision, so the server may have read newer text",
-                                ));
-                                None
-                            }
-                            Lookup::Unreadable(why) => {
-                                gaps.push(gap(GapReason::FileUnreadable, inside, &why));
-                                None
-                            }
-                        },
-                        ResolvedFile::External(outside) => {
-                            match std::fs::read(outside).ok().and_then(|b| Text::new(&b)) {
-                                Some(text) => Some(Arc::new(text)),
-                                None => {
-                                    gaps.push(CoverageGap {
-                                        reason: GapReason::FileUnreadable,
-                                        path: None,
-                                        detail: format!("{} could not be read", outside.display()),
-                                    });
-                                    None
-                                }
-                            }
-                        }
-                    };
-                    texts.insert(path.clone(), text.clone());
-                    text
-                }
-            };
-            let Some(text) = text else { continue };
-            match text.range(range, self.session.encoding) {
-                Some(range) => out.push(ResolvedLocation { file, range }),
-                None => gaps.push(CoverageGap {
-                    reason: GapReason::Other,
-                    path: match &file {
-                        ResolvedFile::Workspace(inside) => Some(inside.clone()),
-                        ResolvedFile::External(_) => None,
-                    },
-                    detail: format!("the server returned a range outside the file: {range}"),
-                }),
-            }
-        }
-        Ok(out)
+    if let Some(socket) = &view.socket {
+        let _ = socket.shutdown(std::net::Shutdown::Both);
     }
-
-    fn diagnostics(&self, path: &WorkspacePath, text: &Text, items: &[Value]) -> Vec<Diagnostic> {
-        items
-            .iter()
-            .filter_map(|item| {
-                let range = text.range(item.get("range")?, self.session.encoding)?;
-                let severity = match item.get("severity").and_then(Value::as_u64) {
-                    Some(2) => Severity::Warning,
-                    Some(3) => Severity::Information,
-                    Some(4) => Severity::Hint,
-                    _ => Severity::Error,
-                };
-                let code = match item.get("code") {
-                    Some(Value::String(code)) => Some(code.clone()),
-                    Some(Value::Number(code)) => Some(code.to_string()),
-                    _ => None,
-                };
-                Some(Diagnostic {
-                    location: ResolvedLocation {
-                        file: ResolvedFile::Workspace(path.clone()),
-                        range,
-                    },
-                    severity,
-                    code,
-                    message: item.get("message")?.as_str()?.to_owned(),
-                })
-            })
-            .collect()
-    }
-
-    /// A rename's workspace edit as file operations bound to the revision's content.
-    fn operations(
-        &self,
-        cx: &RequestContext,
-        state: &ViewState,
-        edit: &Value,
-    ) -> Result<Vec<FileOperation>, DomainError> {
-        let inside = |uri: &str| -> Result<WorkspacePath, DomainError> {
-            let path = uri_path(uri).ok_or_else(|| {
-                DomainError::InvalidArgument(format!("the rename names a non-file URI {uri}"))
-            })?;
-            match self.session.paths().resolve(&path) {
-                ResolvedFile::Workspace(inside) => Ok(inside),
-                ResolvedFile::External(outside) => Err(DomainError::InvalidArgument(format!(
-                    "the rename would edit {}, outside the workspace",
-                    outside.display()
-                ))),
-            }
-        };
-        let expected = |path: &WorkspacePath| -> Result<ContentId, DomainError> {
-            state
-                .snapshot
-                .entry(cx, path)
-                .map_err(snapshot_error)?
-                .map(|entry| entry.content)
-                .ok_or_else(|| {
-                    DomainError::InvalidArgument(format!(
-                        "the rename edits {}, which is not in the view's revision",
-                        path.as_str()
-                    ))
-                })
-        };
-        let mut edits: BTreeMap<WorkspacePath, Vec<Value>> = BTreeMap::new();
-        let mut operations = Vec::new();
-        if let Some(changes) = edit.get("changes").and_then(Value::as_object) {
-            for (uri, list) in changes {
-                edits
-                    .entry(inside(uri)?)
-                    .or_default()
-                    .extend(list.as_array().cloned().unwrap_or_default());
-            }
-        }
-        for change in edit
-            .get("documentChanges")
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-        {
-            match change.get("kind").and_then(Value::as_str) {
-                Some("create") => operations.push(FileOperation::Create {
-                    path: inside(change["uri"].as_str().unwrap_or_default())?,
-                    text: String::new(),
-                }),
-                Some("rename") => {
-                    let from = inside(change["oldUri"].as_str().unwrap_or_default())?;
-                    operations.push(FileOperation::Rename {
-                        expected: expected(&from)?,
-                        from,
-                        to: inside(change["newUri"].as_str().unwrap_or_default())?,
-                    });
-                }
-                Some("delete") => {
-                    let path = inside(change["uri"].as_str().unwrap_or_default())?;
-                    operations.push(FileOperation::Delete {
-                        expected: expected(&path)?,
-                        path,
-                    });
-                }
-                _ => {
-                    let uri = change
-                        .get("textDocument")
-                        .and_then(|doc| doc.get("uri"))
-                        .and_then(Value::as_str)
-                        .unwrap_or_default();
-                    edits.entry(inside(uri)?).or_default().extend(
-                        change
-                            .get("edits")
-                            .and_then(Value::as_array)
-                            .cloned()
-                            .unwrap_or_default(),
-                    );
-                }
-            }
-        }
-        let mut modified = Vec::new();
-        for (path, list) in edits {
-            let text = match self.lookup(cx, state, &path)? {
-                Lookup::Text(text) => text,
-                Lookup::Superseded => return Err(superseded(&path)),
-                Lookup::Absent | Lookup::Unreadable(_) => {
-                    return Err(DomainError::InvalidArgument(format!(
-                        "the rename edits {}, which cannot be read as of the revision",
-                        path.as_str()
-                    )));
-                }
-            };
-            let mut text_edits = Vec::new();
-            for item in list {
-                let range = item
-                    .get("range")
-                    .and_then(|range| text.range(range, self.session.encoding))
-                    .ok_or_else(|| {
-                        DomainError::InvalidArgument(format!(
-                            "the rename's edit range in {} is outside the file",
-                            path.as_str()
-                        ))
-                    })?;
-                text_edits.push(TextEdit {
-                    range,
-                    new_text: item
-                        .get("newText")
-                        .and_then(Value::as_str)
-                        .unwrap_or_default()
-                        .to_owned(),
-                });
-            }
-            text_edits.sort_by_key(|edit| (edit.range.start, edit.range.end));
-            modified.push(FileOperation::Modify {
-                expected: expected(&path)?,
-                path,
-                edits: text_edits,
-            });
-        }
-        modified.extend(operations);
-        Ok(modified)
-    }
-}
-
-/// A document a request holds open. Dropping it closes the document when no other request
-/// holds it and the view has not made it persistent since.
-struct Held<'a> {
-    view: &'a View,
-    path: WorkspacePath,
-}
-
-impl Drop for Held<'_> {
-    fn drop(&mut self) {
-        let close = {
-            let mut docs = self.view.docs.lock().unwrap();
-            match docs.get_mut(&self.path) {
-                Some(doc) if !doc.persistent => {
-                    doc.holders -= 1;
-                    doc.holders == 0
-                }
-                _ => false,
-            }
-        };
-        if close {
-            self.view.close_doc(&self.path);
-        }
-    }
-}
-
-impl SessionState {
-    fn language_id(&self, path: &WorkspacePath) -> Option<String> {
-        self.server().language_id(path)
+    if view.owns_process {
+        let _ = tokio::time::timeout(grace, view.proc.exited()).await;
+        view.proc.process.kill();
     }
 }
 
@@ -1606,6 +1406,21 @@ fn base_root(view: &View) -> Option<PathBuf> {
         ViewSource::Base(checkout) => Some(checkout.root().to_path_buf()),
         ViewSource::Own => None,
     }
+}
+
+/// Refuses a snapshot of another workspace or checkout than the view's.
+fn check_snapshot(spec: &ViewSpec, snapshot: &dyn Snapshot) -> Result<(), DomainError> {
+    let revision = snapshot.revision();
+    if revision.workspace_id != spec.workspace || snapshot.root() != spec.root {
+        return Err(DomainError::Internal(format!(
+            "a snapshot of workspace {:?} at {} for a view of workspace {:?} at {}",
+            revision.workspace_id,
+            snapshot.root().display(),
+            spec.workspace,
+            spec.root.display()
+        )));
+    }
+    Ok(())
 }
 
 fn check_base(
@@ -1656,16 +1471,9 @@ fn all_differences(
             .differences(cx, after.as_ref(), BATCH_LIMIT as u32)
             .map_err(snapshot_error)?;
         let Some(last) = page.last() else { break };
-        after = Some(match last {
-            FileChange::Upsert(entry) => entry.path.clone(),
-            FileChange::Remove(path) => path.clone(),
-        });
+        after = Some(changed_path(last).clone());
         for change in page {
-            let path = match &change {
-                FileChange::Upsert(entry) => entry.path.clone(),
-                FileChange::Remove(path) => path.clone(),
-            };
-            out.insert(path, change);
+            out.insert(changed_path(&change).clone(), change);
         }
     }
     Ok(out)
@@ -1685,7 +1493,7 @@ fn changed_path(change: &FileChange) -> &WorkspacePath {
     }
 }
 
-fn snapshot_error(error: SnapshotError) -> DomainError {
+pub(crate) fn snapshot_error(error: SnapshotError) -> DomainError {
     match error {
         SnapshotError::Interrupted(why) => why.into(),
         SnapshotError::Store(error) => error.into(),
@@ -1699,11 +1507,11 @@ fn snapshot_error(error: SnapshotError) -> DomainError {
 
 /// The revision's bytes of a file are gone from its checkout. A newer revision is on its way,
 /// and retrying on it succeeds.
-fn superseded(_path: &WorkspacePath) -> DomainError {
+pub(crate) fn superseded(_path: &WorkspacePath) -> DomainError {
     DomainError::Busy
 }
 
-fn gap(reason: GapReason, path: &WorkspacePath, detail: &str) -> CoverageGap {
+pub(crate) fn gap(reason: GapReason, path: &WorkspacePath, detail: &str) -> CoverageGap {
     CoverageGap {
         reason,
         path: Some(path.clone()),
@@ -1711,7 +1519,7 @@ fn gap(reason: GapReason, path: &WorkspacePath, detail: &str) -> CoverageGap {
     }
 }
 
-fn describe(error: &CallError) -> String {
+pub(crate) fn describe(error: &CallError) -> String {
     match error {
         CallError::Interrupted(why) => format!("{why:?}"),
         CallError::Closed(reason) => reason.clone(),
@@ -1772,21 +1580,20 @@ fn start_of(
         .map_err(|_| DomainError::InvalidArgument("a malformed cursor".into()))
 }
 
-fn paged<T>(
+fn paged<T: Clone>(
     view: &View,
     state: &ViewState,
     call: u64,
-    items: Vec<T>,
+    items: &[T],
     start: usize,
     limit: u32,
 ) -> Page<T> {
     let limit = (limit as usize).max(1);
-    let total = items.len();
-    let items: Vec<T> = items.into_iter().skip(start).take(limit).collect();
-    let end = start + items.len();
+    let page: Vec<T> = items.iter().skip(start).take(limit).cloned().collect();
+    let end = start + page.len();
     Page {
-        items,
-        next: (end < total).then(|| Cursor {
+        items: page,
+        next: (end < items.len()).then(|| Cursor {
             revision: state.snapshot.revision(),
             token: format!("{}:{call:016x}:{end}", view.id.0),
         }),
@@ -1855,9 +1662,9 @@ impl SemanticWorker for LspWorker {
 
     fn close_view(&self, view: ViewId) -> BoxFuture<'_, ()> {
         Box::pin(async move {
-            let removed = self.views.lock().unwrap().remove(&view);
+            let removed = self.views.lock().unwrap().open.remove(&view);
             if let Some(view) = removed {
-                self.end_view(&view).await;
+                end_view(view, self.server.shutdown_grace()).await;
             }
         })
     }
@@ -1921,14 +1728,24 @@ impl SemanticWorker for LspWorker {
         })
     }
 
+    /// Ends every view at once, each within the server's grace, then the daemon.
     fn shutdown(&self) -> BoxFuture<'_, ()> {
         Box::pin(async move {
             self.shutting_down.store(true, Ordering::SeqCst);
-            let views: Vec<Arc<View>> =
-                self.views.lock().unwrap().drain().map(|(_, v)| v).collect();
+            let views: Vec<Arc<View>> = self
+                .views
+                .lock()
+                .unwrap()
+                .open
+                .drain()
+                .map(|(_, v)| v)
+                .collect();
+            let grace = self.server.shutdown_grace();
+            let mut ending = tokio::task::JoinSet::new();
             for view in views {
-                self.end_view(&view).await;
+                ending.spawn(end_view(view, grace));
             }
+            while ending.join_next().await.is_some() {}
             if let Some(daemon) = self.daemon.lock().await.take() {
                 daemon.proc.process.kill();
             }

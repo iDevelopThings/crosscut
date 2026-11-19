@@ -68,6 +68,8 @@ pub struct Fake {
     squat: Mutex<Vec<()>>,
     squatters: Mutex<Vec<TcpListener>>,
     processes: Mutex<Vec<Arc<FakeProcess>>>,
+    /// Requests the fake never answers, built-in ones included.
+    pub hang: Mutex<HashSet<String>>,
 }
 
 impl Fake {
@@ -86,6 +88,7 @@ impl Fake {
             squat: Mutex::default(),
             squatters: Mutex::default(),
             processes: Mutex::default(),
+            hang: Mutex::default(),
         })
     }
 
@@ -191,6 +194,7 @@ impl Fake {
                     return;
                 };
                 let reply = match method.as_str() {
+                    _ if self.hang.lock().unwrap().contains(&method) => Reply::Never,
                     "initialize" => Reply::Result(self.initialize.lock().unwrap().clone()),
                     "shutdown" => Reply::Result(Value::Null),
                     _ => (self.script)(session, &method, &params),
@@ -635,6 +639,8 @@ pub struct FakeSnapshot {
     pub base: Option<SnapshotBase>,
     pub differences: Vec<FileChange>,
     pub superseded: HashSet<WorkspacePath>,
+    /// Files whose reads fail with an I/O error.
+    pub failing: HashSet<WorkspacePath>,
 }
 
 impl FakeSnapshot {
@@ -652,6 +658,7 @@ impl FakeSnapshot {
             base: None,
             differences: Vec::new(),
             superseded: HashSet::new(),
+            failing: HashSet::new(),
         }
     }
 
@@ -741,6 +748,12 @@ impl Snapshot for FakeSnapshot {
     fn read(&self, _: &RequestContext, path: &WorkspacePath) -> Result<Arc<[u8]>, SnapshotError> {
         if self.superseded.contains(path) {
             return Err(SnapshotError::Superseded(path.clone()));
+        }
+        if self.failing.contains(path) {
+            return Err(SnapshotError::Io(format!(
+                "{} could not be read",
+                path.as_str()
+            )));
         }
         self.files
             .get(path)

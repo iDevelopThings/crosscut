@@ -31,6 +31,7 @@ mod jsonrpc;
 mod session;
 mod text;
 mod uri;
+mod view;
 mod worker;
 
 use std::path::PathBuf;

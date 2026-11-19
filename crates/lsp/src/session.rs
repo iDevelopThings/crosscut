@@ -100,13 +100,19 @@ impl SessionState {
         let _ = receiver.wait_for(|count| *count > seen).await;
     }
 
-    /// Whether the server registered for a method, statically or not.
-    pub(crate) fn registered(&self, method: &str) -> bool {
-        self.registrations
-            .lock()
-            .unwrap()
-            .values()
-            .any(|(registered, _)| registered == method)
+    /// The options of every registration for a method, in a stable order.
+    pub(crate) fn registrations_of(&self, method: &str) -> Vec<Value> {
+        let registrations = self.registrations.lock().unwrap();
+        let mut found: Vec<(&String, &Value)> = registrations
+            .iter()
+            .filter(|(_, (registered, _))| registered == method)
+            .map(|(id, (_, options))| (id, options))
+            .collect();
+        found.sort_by(|a, b| a.0.cmp(b.0));
+        found
+            .into_iter()
+            .map(|(_, options)| options.clone())
+            .collect()
     }
 
     /// The patterns the server asked to watch, relative to the server root.

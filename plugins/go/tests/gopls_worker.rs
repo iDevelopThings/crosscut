@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 
 use crosscut_contracts::BoxFuture;
 use crosscut_contracts::error::DomainError;
-use crosscut_contracts::evidence::PageRequest;
+use crosscut_contracts::evidence::{Coverage, PageRequest};
 use crosscut_contracts::project::{InputFingerprint, ProjectCandidate};
 use crosscut_contracts::resource::{
     CpuClass, ManagedProcess, ProcessHost, ProcessSpec, ProcessStreams, RequestContext,
@@ -103,12 +103,13 @@ impl ProcessHost for StdHost {
 
 /// A view of a directory as it is on disk.
 struct DiskSnapshot {
+    workspace: WorkspaceId,
     root: PathBuf,
     files: BTreeMap<WorkspacePath, Vec<u8>>,
 }
 
 impl DiskSnapshot {
-    fn new(root: &Path) -> Self {
+    fn new(root: &Path, workspace: u128) -> Self {
         let mut files = BTreeMap::new();
         for entry in std::fs::read_dir(root).unwrap() {
             let entry = entry.unwrap();
@@ -119,6 +120,7 @@ impl DiskSnapshot {
             );
         }
         Self {
+            workspace: WorkspaceId(workspace),
             root: root.to_path_buf(),
             files,
         }
@@ -137,7 +139,7 @@ impl DiskSnapshot {
 impl Snapshot for DiskSnapshot {
     fn revision(&self) -> WorkspaceRevision {
         WorkspaceRevision {
-            workspace_id: WorkspaceId(1),
+            workspace_id: self.workspace,
             sequence: 1,
         }
     }
@@ -266,7 +268,7 @@ async fn one_gopls_daemon_resolves_the_same_call_differently_in_two_checkouts() 
         .open_view(
             &cx,
             spec(&a, 1),
-            Arc::new(DiskSnapshot::new(&a)),
+            Arc::new(DiskSnapshot::new(&a, 1)),
             ViewSource::Own,
         )
         .await
@@ -275,7 +277,7 @@ async fn one_gopls_daemon_resolves_the_same_call_differently_in_two_checkouts() 
         .open_view(
             &cx,
             spec(&b, 2),
-            Arc::new(DiskSnapshot::new(&b)),
+            Arc::new(DiskSnapshot::new(&b, 2)),
             ViewSource::Own,
         )
         .await
@@ -285,11 +287,8 @@ async fn one_gopls_daemon_resolves_the_same_call_differently_in_two_checkouts() 
         1,
         "one daemon serves both views"
     );
-    eprintln!(
-        "readiness: A {:?}, B {:?}",
-        ready(&worker, va).await,
-        ready(&worker, vb).await
-    );
+    assert_eq!(ready(&worker, va).await, Readiness::Ready);
+    assert_eq!(ready(&worker, vb).await, Readiness::Ready);
 
     let call = SourcePosition {
         path: WorkspacePath::new("main.go").unwrap(),
@@ -297,8 +296,8 @@ async fn one_gopls_daemon_resolves_the_same_call_differently_in_two_checkouts() 
     };
     let in_a = worker.definition(&cx, va, call.clone()).await.unwrap();
     let in_b = worker.definition(&cx, vb, call).await.unwrap();
-    eprintln!("A: {:?} {:?}", in_a.value, in_a.coverage);
-    eprintln!("B: {:?} {:?}", in_b.value, in_b.coverage);
+    assert_eq!(in_a.coverage, Coverage::Complete, "{:?}", in_a.coverage);
+    assert_eq!(in_b.coverage, Coverage::Complete, "{:?}", in_b.coverage);
     assert_eq!(
         in_a.value[0].file,
         ResolvedFile::Workspace(WorkspacePath::new("helper.go").unwrap())
