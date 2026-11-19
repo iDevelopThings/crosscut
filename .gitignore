@@ -1,0 +1,5 @@
+/target/
+/.idea/
+**/bin/Debug/
+**/bin/Release/
+**/obj/

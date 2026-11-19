@@ -1,0 +1,6 @@
+[package]
+name = "crosscutd"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+description = "Per-user Windows daemon and composition root for Crosscut"
