@@ -10,8 +10,10 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 
 use crosscut_contracts::scope::{
-    CheckoutKind, RepositoryId, RepositoryKind, RootIdentity, WorkspaceId,
+    CheckoutKind, NestedCheckout, NestedKind, RepositoryId, RepositoryKind, RootIdentity,
+    WorkspaceId,
 };
+use crosscut_contracts::source::WorkspacePath;
 use crosscut_contracts::store::{
     RegistryState, RegistryStore, RepositoryRecord, StoreError, StoreResult, WorkspaceRecord,
 };
@@ -39,7 +41,13 @@ const MIGRATIONS: &[&str] = &[
         created_ticks BLOB NOT NULL CHECK (length(created_ticks) = 8),
         retired INTEGER NOT NULL CHECK (retired IN (0, 1))
     );
-    CREATE INDEX workspaces_by_repository ON workspaces(repository);",
+    CREATE INDEX workspaces_by_repository ON workspaces(repository);
+    CREATE TABLE workspace_nested (
+        workspace BLOB NOT NULL REFERENCES workspaces(id),
+        relative_root TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        PRIMARY KEY (workspace, relative_root)
+    ) WITHOUT ROWID;",
 ];
 
 fn err(e: impl std::fmt::Display) -> StoreError {
@@ -145,6 +153,21 @@ fn checkout_kind_parse(text: &str) -> StoreResult<CheckoutKind> {
     }
 }
 
+fn nested_kind_text(kind: NestedKind) -> &'static str {
+    match kind {
+        NestedKind::Submodule => "submodule",
+        NestedKind::Repository => "repository",
+    }
+}
+
+fn nested_kind_parse(text: &str) -> StoreResult<NestedKind> {
+    match text {
+        "submodule" => Ok(NestedKind::Submodule),
+        "repository" => Ok(NestedKind::Repository),
+        other => Err(err(format!("unknown nested checkout kind {other:?}"))),
+    }
+}
+
 fn blob<const N: usize>(bytes: &[u8]) -> StoreResult<[u8; N]> {
     <[u8; N]>::try_from(bytes)
         .map_err(|_| err(format!("expected a {N}-byte value, found {}", bytes.len())))
@@ -194,6 +217,7 @@ fn workspace_from_row(row: &Row<'_>) -> StoreResult<WorkspaceRecord> {
         root: PathBuf::from(root),
         identity: get_identity(row, 4)?,
         retired: retired != 0,
+        nested: Vec::new(),
     })
 }
 
@@ -222,6 +246,27 @@ impl RegistryStore for SqliteStore {
         let mut rows = stmt.query([]).map_err(err)?;
         while let Some(row) = rows.next().map_err(err)? {
             workspaces.push(workspace_from_row(row)?);
+        }
+        // Primary-key order: stable, and sorted by path within each workspace.
+        let mut stmt = conn
+            .prepare("SELECT workspace, relative_root, kind FROM workspace_nested ORDER BY 1, 2")
+            .map_err(err)?;
+        let mut rows = stmt.query([]).map_err(err)?;
+        while let Some(row) = rows.next().map_err(err)? {
+            let owner = WorkspaceId(get_u128(row, 0)?);
+            let relative_root: String = row.get(1).map_err(err)?;
+            let kind: String = row.get(2).map_err(err)?;
+            let nested = NestedCheckout {
+                relative_root: WorkspacePath::new(&relative_root)
+                    .map_err(|e| err(format!("stored nested path {relative_root:?}: {e:?}")))?,
+                kind: nested_kind_parse(&kind)?,
+            };
+            workspaces
+                .iter_mut()
+                .find(|w| w.id == owner)
+                .ok_or_else(|| err(format!("nested checkout names missing workspace {owner:?}")))?
+                .nested
+                .push(nested);
         }
         Ok(RegistryState {
             repositories,
@@ -262,9 +307,11 @@ impl RegistryStore for SqliteStore {
     fn put_workspace(&self, record: &WorkspaceRecord) -> StoreResult<()> {
         let root = path_text(&record.root)?;
         let identity = &record.identity;
-        self.conn()?
-            .execute(
-                "INSERT INTO workspaces
+        let id = record.id.0.to_be_bytes();
+        let mut conn = self.conn()?;
+        let tx = conn.transaction().map_err(err)?;
+        tx.execute(
+            "INSERT INTO workspaces
                    (id, repository, kind, root, volume_serial, file_id, created_ticks, retired)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
                  ON CONFLICT(id) DO UPDATE SET
@@ -272,19 +319,36 @@ impl RegistryStore for SqliteStore {
                    root = excluded.root, volume_serial = excluded.volume_serial,
                    file_id = excluded.file_id, created_ticks = excluded.created_ticks,
                    retired = excluded.retired",
+            params![
+                id.as_slice(),
+                record.repository.0.to_be_bytes().as_slice(),
+                checkout_kind_text(record.kind),
+                root,
+                identity.volume_serial.to_be_bytes().as_slice(),
+                identity.file_id.to_be_bytes().as_slice(),
+                identity.created_ticks.to_be_bytes().as_slice(),
+                record.retired as i64,
+            ],
+        )
+        .map_err(err)?;
+        // Replace semantics: the record's list is the whole list.
+        tx.execute(
+            "DELETE FROM workspace_nested WHERE workspace = ?1",
+            [id.as_slice()],
+        )
+        .map_err(err)?;
+        for nested in &record.nested {
+            tx.execute(
+                "INSERT INTO workspace_nested (workspace, relative_root, kind) VALUES (?1, ?2, ?3)",
                 params![
-                    record.id.0.to_be_bytes().as_slice(),
-                    record.repository.0.to_be_bytes().as_slice(),
-                    checkout_kind_text(record.kind),
-                    root,
-                    identity.volume_serial.to_be_bytes().as_slice(),
-                    identity.file_id.to_be_bytes().as_slice(),
-                    identity.created_ticks.to_be_bytes().as_slice(),
-                    record.retired as i64,
+                    id.as_slice(),
+                    nested.relative_root.as_str(),
+                    nested_kind_text(nested.kind),
                 ],
             )
             .map_err(err)?;
-        Ok(())
+        }
+        tx.commit().map_err(err)
     }
 }
 
@@ -346,6 +410,14 @@ mod tests {
             root: PathBuf::from(format!("C:\\src\\repo{repository}")),
             identity: identity((id as u64).wrapping_add(100)),
             retired: false,
+            nested: Vec::new(),
+        }
+    }
+
+    fn nested(relative_root: &str, kind: NestedKind) -> NestedCheckout {
+        NestedCheckout {
+            relative_root: WorkspacePath::new(relative_root).unwrap(),
+            kind,
         }
     }
 
@@ -357,7 +429,13 @@ mod tests {
         let mut linked = workspace(u128::MAX, big);
         linked.kind = CheckoutKind::LinkedWorktree;
         linked.retired = true;
-        let spaces = vec![workspace(1 << 127, big), linked];
+        let mut primary = workspace(1 << 127, big);
+        // Inserted out of order; `load` returns them sorted by path.
+        primary.nested = vec![
+            nested("vendor/inner", NestedKind::Repository),
+            nested("libs/a", NestedKind::Submodule),
+        ];
+        let spaces = vec![primary, linked];
         {
             let store = SqliteStore::open(&dir.db()).unwrap();
             for r in &repos {
@@ -368,8 +446,10 @@ mod tests {
             }
         }
         let state = SqliteStore::open(&dir.db()).unwrap().load().unwrap();
+        let mut expected = spaces;
+        expected[0].nested.reverse();
         assert_eq!(state.repositories, repos);
-        assert_eq!(state.workspaces, spaces);
+        assert_eq!(state.workspaces, expected);
         assert!(state.workspaces[0].identity.volume_serial > i64::MAX as u64);
         assert!(state.workspaces[0].identity.created_ticks > i64::MAX as u64);
     }
@@ -378,11 +458,22 @@ mod tests {
     fn put_with_existing_id_replaces_the_record() {
         let store = SqliteStore::open_in_memory().unwrap();
         store.put_repository(&repo(1, None)).unwrap();
-        store.put_workspace(&workspace(10, 1)).unwrap();
+        let mut with_nested = workspace(10, 1);
+        with_nested.nested = vec![
+            nested("a", NestedKind::Submodule),
+            nested("b", NestedKind::Submodule),
+        ];
+        store.put_workspace(&with_nested).unwrap();
+        assert_eq!(store.load().unwrap().workspaces, vec![with_nested]);
 
+        // A shorter list replaces the stored one; an empty list clears it.
         let mut moved = workspace(10, 1);
         moved.root = PathBuf::from("D:\\elsewhere");
         moved.retired = true;
+        moved.nested = vec![nested("b", NestedKind::Submodule)];
+        store.put_workspace(&moved).unwrap();
+        assert_eq!(store.load().unwrap().workspaces, vec![moved.clone()]);
+        moved.nested.clear();
         store.put_workspace(&moved).unwrap();
 
         let mut recloned = repo(1, None);

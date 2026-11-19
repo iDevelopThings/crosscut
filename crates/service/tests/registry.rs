@@ -385,6 +385,55 @@ fn a_restarted_registry_keeps_ids_and_forgets_attachments() {
 }
 
 #[test]
+fn a_restarted_registry_reports_nested_checkouts_without_reopening() {
+    let f = Fixture::new();
+    let lib = NestedCheckout {
+        relative_root: WorkspacePath::new("vendor/lib").unwrap(),
+        kind: NestedKind::Submodule,
+    };
+    f.probe.primary("/super");
+    f.probe
+        .submodule("/super", "/super/vendor/lib", lib.clone());
+    let before = f.registry(Vec::new());
+    let opened = open(&before, A, "/super").description;
+    assert_eq!(opened.nested, vec![lib.clone()]);
+    drop(before);
+
+    let after = f.registry(Vec::new());
+    assert_eq!(after.resolve(opened.workspace), Ok(opened.clone()));
+    assert_eq!(
+        after.status(opened.workspace).unwrap().description.nested,
+        vec![lib.clone()]
+    );
+}
+
+#[test]
+fn reopening_after_the_nested_list_changed_updates_and_persists_it() {
+    let f = Fixture::new();
+    let nested = |path: &str| NestedCheckout {
+        relative_root: WorkspacePath::new(path).unwrap(),
+        kind: NestedKind::Submodule,
+    };
+    f.probe.primary("/super");
+    f.probe.set_nested("/super", vec![nested("a"), nested("b")]);
+    let registry = f.registry(Vec::new());
+    let workspace = open(&registry, A, "/super").description.workspace;
+
+    f.probe.set_nested("/super", vec![nested("b")]);
+    let reopened = open(&registry, A, "/super/src").description;
+    assert_eq!(reopened.workspace, workspace);
+    assert_eq!(reopened.nested, vec![nested("b")]);
+    assert_eq!(
+        registry.resolve(workspace).unwrap().nested,
+        vec![nested("b")]
+    );
+    assert_eq!(f.store.snapshot().workspaces[0].nested, vec![nested("b")]);
+
+    let restarted = f.registry(Vec::new());
+    assert_eq!(restarted.resolve(workspace), Ok(reopened));
+}
+
+#[test]
 fn concurrent_opens_of_one_new_root_create_one_workspace() {
     const THREADS: usize = 8;
     let f = Fixture::new();

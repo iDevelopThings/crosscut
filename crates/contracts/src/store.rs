@@ -9,7 +9,8 @@ use crate::edit::{EditPlanId, JournalRecord};
 use crate::graph::{FactKey, FileFacts};
 use crate::revision::{FileEntry, RevisionDelta};
 use crate::scope::{
-    CheckoutKind, RepositoryId, RepositoryKind, RootIdentity, WorkspaceId, WorkspaceRevision,
+    CheckoutKind, NestedCheckout, RepositoryId, RepositoryKind, RootIdentity, WorkspaceId,
+    WorkspaceRevision,
 };
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -40,6 +41,8 @@ pub struct WorkspaceRecord {
     pub identity: RootIdentity,
     /// Set once the checkout was found replaced or gone. Kept so an old ID gets a precise error.
     pub retired: bool,
+    /// Checkouts beneath the root from the latest probe, so status survives a restart.
+    pub nested: Vec<NestedCheckout>,
 }
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
@@ -55,7 +58,7 @@ pub trait RegistryStore: Send + Sync {
     /// Inserts or replaces by ID.
     fn put_repository(&self, record: &RepositoryRecord) -> StoreResult<()>;
 
-    /// Inserts or replaces by ID.
+    /// Inserts or replaces by ID, including the whole nested list.
     fn put_workspace(&self, record: &WorkspaceRecord) -> StoreResult<()>;
 }
 

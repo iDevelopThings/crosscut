@@ -9,7 +9,7 @@ use crosscut_contracts::error::DomainError;
 use crosscut_contracts::host::{CheckoutProbe, ProbeError, ProbedCheckout};
 use crosscut_contracts::plugin::LanguagePlugin;
 use crosscut_contracts::scope::{
-    AttachmentId, CheckoutKind, ConnectionId, IdSource, NestedCheckout, RepositoryId, WorkspaceId,
+    AttachmentId, CheckoutKind, ConnectionId, IdSource, RepositoryId, WorkspaceId,
 };
 use crosscut_contracts::store::{RegistryStore, RepositoryRecord, StoreError, WorkspaceRecord};
 use crosscut_contracts::workspace::{
@@ -36,8 +36,6 @@ pub struct Registry {
 struct State {
     repositories: Vec<RepositoryRecord>,
     workspaces: Vec<WorkspaceRecord>,
-    /// Nested checkouts from the latest probe of each workspace. Not durable.
-    nested: HashMap<WorkspaceId, Vec<NestedCheckout>>,
     attachments: HashMap<AttachmentId, Attachment>,
 }
 
@@ -268,7 +266,7 @@ impl State {
             workspace: id,
             checkout_kind: record.kind,
             root: record.root.clone(),
-            nested: self.nested.get(&id).cloned().unwrap_or_default(),
+            nested: record.nested.clone(),
         })
     }
 
@@ -333,6 +331,7 @@ impl State {
             root: probed.root.clone(),
             identity: probed.root_identity,
             retired: false,
+            nested: probed.nested.clone(),
         };
         let id = wanted.id;
         if existing != Some(&wanted) {
@@ -348,7 +347,6 @@ impl State {
         for old in stale {
             self.retire(store, old)?;
         }
-        self.nested.insert(id, probed.nested.clone());
         Ok(id)
     }
 

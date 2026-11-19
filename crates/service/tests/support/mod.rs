@@ -126,6 +126,17 @@ impl FakeProbe {
         );
     }
 
+    /// The checkout at `root` now declares exactly these nested checkouts.
+    pub fn set_nested(&self, root: &str, nested: Vec<NestedCheckout>) {
+        self.world
+            .lock()
+            .unwrap()
+            .checkouts
+            .get_mut(Path::new(root))
+            .unwrap()
+            .nested = nested;
+    }
+
     /// A directory tree without Git.
     pub fn plain(&self, root: &str) {
         let root = PathBuf::from(root);
