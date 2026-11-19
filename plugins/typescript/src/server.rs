@@ -62,7 +62,7 @@ impl LspServer for TypeScriptLanguageServer {
         Vec::new()
     }
 
-    fn configuration(&self, _: &str) -> Option<Value> {
+    fn configuration(&self, _: &ViewContext<'_>, _: &str) -> Option<Value> {
         None
     }
 
@@ -71,25 +71,25 @@ impl LspServer for TypeScriptLanguageServer {
     }
 
     fn diagnostics(&self) -> Diagnostics {
-        Diagnostics::Push
+        Diagnostics::PushAfterChange
     }
 
     fn deleted_file(&self) -> DeletedFile {
         DeletedFile::EmptyDocument
     }
 
-    fn language_id(&self, path: &WorkspacePath) -> String {
+    fn language_id(&self, path: &WorkspacePath) -> Option<String> {
         let key = path.comparison_key();
-        let id = if key.ends_with(".tsx") {
-            "typescriptreact"
-        } else if key.ends_with(".jsx") {
-            "javascriptreact"
-        } else if key.ends_with(".js") || key.ends_with(".mjs") || key.ends_with(".cjs") {
-            "javascript"
-        } else {
-            "typescript"
+        let extension = key.rsplit_once('.').map(|(_, e)| e)?;
+        let id = match extension {
+            "ts" | "mts" | "cts" => "typescript",
+            "tsx" => "typescriptreact",
+            "js" | "mjs" | "cjs" => "javascript",
+            "jsx" => "javascriptreact",
+            // tsconfig, package.json and JSON modules are semantic inputs, read from disk.
+            _ => return None,
         };
-        id.into()
+        Some(id.into())
     }
 }
 
@@ -101,8 +101,11 @@ mod tests {
     fn the_typescript_language_server_description_is_consistent() {
         assert_eq!(crosscut_lsp::validate(&TypeScriptLanguageServer), Ok(()));
         let id = |p: &str| TypeScriptLanguageServer.language_id(&WorkspacePath::new(p).unwrap());
-        assert_eq!(id("src/App.TSX"), "typescriptreact");
-        assert_eq!(id("src/host.ts"), "typescript");
-        assert_eq!(id("scripts/run.mjs"), "javascript");
+        assert_eq!(id("src/App.TSX"), Some("typescriptreact".into()));
+        assert_eq!(id("src/host.ts"), Some("typescript".into()));
+        assert_eq!(id("scripts/run.mjs"), Some("javascript".into()));
+        assert_eq!(id("tsconfig.json"), None);
+        assert_eq!(id("README.md"), None);
+        assert_eq!(id("Makefile"), None);
     }
 }

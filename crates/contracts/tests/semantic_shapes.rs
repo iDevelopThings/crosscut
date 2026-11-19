@@ -249,7 +249,18 @@ impl SemanticWorker for FakeWorker {
             }
             let server_root = match &source {
                 ViewSource::Own => snapshot.root().to_path_buf(),
-                ViewSource::Base(checkout) => checkout.root().to_path_buf(),
+                ViewSource::Base(checkout) => {
+                    let base = snapshot.base();
+                    let matches = checkout.repository() == spec.repository
+                        && base.as_ref().is_some_and(|base| {
+                            base.tree.as_ref() == Some(checkout.tree())
+                                && base.conversion == checkout.conversion()
+                        });
+                    if !matches {
+                        return Err(DomainError::Internal("another base checkout".into()));
+                    }
+                    checkout.root().to_path_buf()
+                }
             };
             let id = ViewId(self.next_view.fetch_add(1, Ordering::SeqCst));
             views.insert(id, (spec, snapshot, Readiness::Loading, server_root));
@@ -387,33 +398,50 @@ impl SemanticWorker for FakeWorker {
 
 struct FakeCheckout {
     root: PathBuf,
+    repository: RepositoryId,
     tree: TreeId,
+    conversion: [u8; 32],
 }
 
 impl BaseCheckout for FakeCheckout {
     fn root(&self) -> &Path {
         &self.root
     }
+    fn repository(&self) -> RepositoryId {
+        self.repository
+    }
     fn tree(&self) -> &TreeId {
         &self.tree
     }
+    fn conversion(&self) -> [u8; 32] {
+        self.conversion
+    }
 }
 
-/// Base checkouts keyed as the contract requires: one per (repository, tree, spec).
+type CheckoutKey = (RepositoryId, TreeId, [u8; 32], BaseCheckoutSpec);
+
+/// Base checkouts keyed as the contract requires: one per (repository, tree, conversion, spec).
 #[derive(Default)]
 struct FakeCheckouts {
-    made: HashMap<(RepositoryId, TreeId, BaseCheckoutSpec), Arc<FakeCheckout>>,
+    made: HashMap<CheckoutKey, Arc<FakeCheckout>>,
 }
 
 impl FakeCheckouts {
     fn acquire(&mut self, request: BaseCheckoutRequest) -> Arc<dyn BaseCheckout> {
         let next = self.made.len();
         self.made
-            .entry((request.repository, request.tree.clone(), request.spec))
+            .entry((
+                request.repository,
+                request.tree.clone(),
+                request.conversion,
+                request.spec,
+            ))
             .or_insert_with(|| {
                 Arc::new(FakeCheckout {
                     root: PathBuf::from(format!("/crosscut/bases/{next}")),
+                    repository: request.repository,
                     tree: request.tree,
+                    conversion: request.conversion,
                 })
             })
             .clone()
@@ -453,6 +481,7 @@ impl Router {
                     repository: spec.repository,
                     source: spec.root.clone(),
                     tree: base.tree.clone(),
+                    conversion: base.conversion,
                     spec: base_spec,
                 }))
             }
@@ -476,6 +505,7 @@ impl Router {
             base: spec.base.as_ref().map(|base| SnapshotBase {
                 map: BaseMapKey([7; 32]),
                 tree: Some(base.tree.clone()),
+                conversion: base.conversion,
             }),
         });
         let view = block_on(worker.open_view(&cx, spec, snapshot, source)).unwrap();
@@ -500,10 +530,22 @@ fn view(workspace: u128, root: &str) -> ViewSpec {
     }
 }
 
+const TREE: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
+
 fn on_base(workspace: u128, root: &str, inputs_changed: bool) -> ViewSpec {
+    on_converted_base(workspace, root, inputs_changed, [0; 32])
+}
+
+fn on_converted_base(
+    workspace: u128,
+    root: &str,
+    inputs_changed: bool,
+    conversion: [u8; 32],
+) -> ViewSpec {
     ViewSpec {
         base: Some(ViewBase {
-            tree: TreeId("4b825dc642cb6eb9a060e54bf8d69288fbee4904".into()),
+            tree: TreeId(TREE.into()),
+            conversion,
             inputs_changed,
         }),
         ..view(workspace, root)
@@ -700,16 +742,71 @@ fn views_on_one_base_share_a_checkout_and_a_view_whose_inputs_changed_reads_its_
         ResolvedFile::External(PathBuf::from("/checkouts/d"))
     );
 
+    // The same tree checked out with other line-ending settings has other bytes, so it is
+    // another checkout.
+    let (_, e) = router.open(
+        "toy",
+        &backend,
+        on_converted_base(5, "/checkouts/e", false, [1; 32]),
+    );
+    assert_eq!(router.checkouts.made.len(), 2);
+    assert_eq!(
+        read_from(e),
+        ResolvedFile::External(PathBuf::from("/crosscut/bases/1"))
+    );
+
     // Another spec, such as different sparse patterns or preparation, is another checkout.
     let mut other = base_spec();
     other.include.push("*.extra".into());
     router.checkouts.acquire(BaseCheckoutRequest {
         repository: RepositoryId(9),
         source: PathBuf::from("/checkouts/a"),
-        tree: TreeId("4b825dc642cb6eb9a060e54bf8d69288fbee4904".into()),
+        tree: TreeId(TREE.into()),
+        conversion: [0; 32],
         spec: other,
     });
-    assert_eq!(router.checkouts.made.len(), 2);
+    assert_eq!(router.checkouts.made.len(), 3);
+}
+
+#[test]
+fn a_worker_refuses_a_base_checkout_of_another_repository_tree_or_conversion() {
+    let backend = FakeBackend::new(Shape::SharedBase);
+    let cx = RequestContext::interactive();
+    let worker =
+        block_on(backend.start_worker(&cx, SharingKey("9".into()), Arc::new(NoProcesses))).unwrap();
+    let spec = on_base(1, "/checkouts/a", false);
+    let snapshot = || -> Arc<dyn Snapshot> {
+        Arc::new(FixedSnapshot {
+            revision: WorkspaceRevision {
+                workspace_id: WorkspaceId(1),
+                sequence: 1,
+            },
+            root: PathBuf::from("/checkouts/a"),
+            base: Some(SnapshotBase {
+                map: BaseMapKey([7; 32]),
+                tree: Some(TreeId(TREE.into())),
+                conversion: [0; 32],
+            }),
+        })
+    };
+    let checkout = |repository, tree: &str, conversion| -> ViewSource {
+        ViewSource::Base(Arc::new(FakeCheckout {
+            root: PathBuf::from("/crosscut/bases/x"),
+            repository: RepositoryId(repository),
+            tree: TreeId(tree.into()),
+            conversion,
+        }))
+    };
+    for wrong in [
+        checkout(8, TREE, [0; 32]),
+        checkout(9, "0000000000000000000000000000000000000000", [0; 32]),
+        checkout(9, TREE, [1; 32]),
+    ] {
+        let opened = block_on(worker.open_view(&cx, spec.clone(), snapshot(), wrong));
+        assert!(matches!(opened, Err(DomainError::Internal(_))));
+    }
+    let right = block_on(worker.open_view(&cx, spec, snapshot(), checkout(9, TREE, [0; 32])));
+    assert!(right.is_ok());
 }
 
 #[test]

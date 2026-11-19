@@ -99,25 +99,35 @@ pub trait ChangeWatcher: Send + Sync {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct BaseCheckoutRequest {
     pub repository: RepositoryId,
-    /// A live checkout of the repository, to read Git objects through.
+    /// A live checkout of the repository to read Git objects and conversion settings through.
+    /// Its conversion settings hash to `conversion`, so the files are written with the bytes
+    /// the views' base maps describe.
     pub source: PathBuf,
     pub tree: TreeId,
+    pub conversion: [u8; 32],
     pub spec: BaseCheckoutSpec,
 }
 
-/// An immutable checkout of one tree, owned by Crosscut. Nothing writes to it after its
-/// preparation steps finish. Dropping the last reference lets the host delete it.
+/// A checkout of one tree, owned by Crosscut. Its source files never change after its
+/// preparation steps finish; a backend may still write build state beneath it, as a design-time
+/// build writes `obj` files. Dropping the last reference lets the host delete it.
 pub trait BaseCheckout: Send + Sync {
     fn root(&self) -> &Path;
 
+    fn repository(&self) -> RepositoryId;
+
     fn tree(&self) -> &TreeId;
+
+    fn conversion(&self) -> [u8; 32];
 }
 
-/// Makes and keeps base checkouts. One per (repository, tree, spec): concurrent requests for
+/// Makes and keeps base checkouts. One per (repository, tree, conversion settings, spec),
+/// which together determine its bytes and preparation: concurrent requests for
 /// the same one wait for a single preparation, and an interrupted waiter leaves without
 /// abandoning it for the others. The files and preparation steps run through the host's
-/// accounted processes. A checkout no view holds is deleted after a grace period, so a worker
-/// restarted after an idle stop finds it prepared.
+/// accounted processes. A checkout no view holds is deleted after a grace period at least as
+/// long as the longest worker [`idle_stop`](crate::semantic::WorkerPolicy::idle_stop), so a
+/// worker restarted after an idle stop finds it prepared.
 pub trait BaseCheckouts: Send + Sync {
     fn acquire<'a>(
         &'a self,

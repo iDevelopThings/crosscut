@@ -47,6 +47,10 @@ pub struct SnapshotBase {
     /// The Git tree the base map describes, when it was built from one. A base built from
     /// the listing of a directory without Git cannot be checked out again and has none.
     pub tree: Option<TreeId>,
+    /// Hash of the checkout's conversion settings (line endings and filters), the value
+    /// [`BlobKey::conversion`](crate::store::BlobKey) carries. With the tree it determines
+    /// the bytes of every file in the base.
+    pub conversion: [u8; 32],
 }
 
 /// Everything that differs between two revisions of one workspace.

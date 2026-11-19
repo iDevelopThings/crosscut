@@ -73,8 +73,9 @@ impl LspServer for Gopls {
         Vec::new()
     }
 
-    fn configuration(&self, section: &str) -> Option<Value> {
-        // Diagnostics are computed when asked, not after every edit.
+    fn configuration(&self, _: &ViewContext<'_>, section: &str) -> Option<Value> {
+        // Diagnostics follow a save, which the worker sends only when they are asked for, so
+        // edits are not analysed in the background. The initial workspace load still is.
         (section == "gopls").then(|| json!({ "diagnosticsTrigger": "Save" }))
     }
 
@@ -84,7 +85,7 @@ impl LspServer for Gopls {
 
     fn diagnostics(&self) -> Diagnostics {
         // Pull diagnostics are opt-in and described by gopls as not yet robust.
-        Diagnostics::Push
+        Diagnostics::PushAfterSave
     }
 
     fn deleted_file(&self) -> DeletedFile {
@@ -92,8 +93,9 @@ impl LspServer for Gopls {
         DeletedFile::KeepLinesMatching(r"^\s*package\s".into())
     }
 
-    fn language_id(&self, _: &WorkspacePath) -> String {
-        "go".into()
+    fn language_id(&self, path: &WorkspacePath) -> Option<String> {
+        // go.mod, go.sum and go.work are semantic inputs, read from disk.
+        path.comparison_key().ends_with(".go").then(|| "go".into())
     }
 }
 
@@ -104,5 +106,9 @@ mod tests {
     #[test]
     fn the_gopls_description_is_consistent() {
         assert_eq!(crosscut_lsp::validate(&Gopls), Ok(()));
+        let id = |p: &str| Gopls.language_id(&WorkspacePath::new(p).unwrap());
+        assert_eq!(id("internal/app/batch.go"), Some("go".into()));
+        assert_eq!(id("go.mod"), None);
+        assert_eq!(id("README.md"), None);
     }
 }

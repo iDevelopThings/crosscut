@@ -1,8 +1,9 @@
 //! A dedicated `roslyn-language-server`, described for the shared language-server worker.
 //!
-//! One process per view. This is what gate A in ADR 0003 compares the Crosscut Roslyn worker
-//! against, and how a view whose project inputs differ from every base is served until the
-//! worker exists. The command line, environment and settings follow the GameEngine
+//! One process per view, on the view's own checkout only: an added file opened as a document
+//! would land in Roslyn's miscellaneous files rather than its project. This is what gate A in
+//! ADR 0003 compares the Crosscut Roslyn worker against, and how a view whose project inputs
+//! differ from every base is served. The command line, environment and settings follow the GameEngine
 //! `cclsp.json` the baseline measured. One dedicated server cannot keep two checkouts apart:
 //! opening a second solution adds to the first.
 
@@ -78,7 +79,7 @@ impl LspServer for RoslynLanguageServer {
         let Some(anchor) = &view.spec.project.anchor else {
             return Vec::new();
         };
-        let uri = file_uri(&view.server_root.join(anchor.as_str()));
+        let uri = file_uri(&view.paths.server_path(anchor));
         let key = anchor.comparison_key();
         if key.ends_with(".sln") || key.ends_with(".slnx") || key.ends_with(".slnf") {
             vec![Notification {
@@ -93,7 +94,7 @@ impl LspServer for RoslynLanguageServer {
         }
     }
 
-    fn configuration(&self, section: &str) -> Option<Value> {
+    fn configuration(&self, _: &ViewContext<'_>, section: &str) -> Option<Value> {
         match section {
             // Analysis runs only for documents a request opened.
             "csharp|background_analysis.dotnet_analyzer_diagnostics_scope"
@@ -116,8 +117,11 @@ impl LspServer for RoslynLanguageServer {
         DeletedFile::EmptyDocument
     }
 
-    fn language_id(&self, _: &WorkspacePath) -> String {
-        "csharp".into()
+    fn language_id(&self, path: &WorkspacePath) -> Option<String> {
+        // Project and solution files are semantic inputs, read from disk.
+        path.comparison_key()
+            .ends_with(".cs")
+            .then(|| "csharp".into())
     }
 }
 
@@ -126,8 +130,7 @@ mod tests {
     use super::*;
     use crosscut_contracts::project::{InputFingerprint, ProjectCandidate};
     use crosscut_contracts::scope::{ProjectContextId, RepositoryId, WorkspaceId};
-    use crosscut_contracts::semantic::ViewSpec;
-    use std::path::Path;
+    use crosscut_contracts::semantic::{PathMap, ViewSpec};
 
     fn view(anchor: &str) -> ViewSpec {
         ViewSpec {
@@ -150,10 +153,10 @@ mod tests {
     fn the_roslyn_description_is_consistent_and_opens_the_views_anchor_under_the_server_root() {
         assert_eq!(crosscut_lsp::validate(&RoslynLanguageServer), Ok(()));
         let spec = view(".lsp/Kiln.All.slnx");
-        let server_root = Path::new(r"C:\crosscut\bases\b1");
+        let paths = PathMap::new(PathBuf::from(r"C:\crosscut\bases\b1"));
         let sent = RoslynLanguageServer.after_initialized(&ViewContext {
             spec: &spec,
-            server_root,
+            paths: &paths,
         });
         assert_eq!(
             sent,
@@ -165,8 +168,12 @@ mod tests {
         let project = view("src/App/App.csproj");
         let sent = RoslynLanguageServer.after_initialized(&ViewContext {
             spec: &project,
-            server_root,
+            paths: &paths,
         });
         assert_eq!(sent[0].method, "project/open");
+        let id = |p: &str| RoslynLanguageServer.language_id(&WorkspacePath::new(p).unwrap());
+        assert_eq!(id("src/Kiln.Foundation/StableId.cs"), Some("csharp".into()));
+        assert_eq!(id("src/App/App.csproj"), None);
+        assert_eq!(id("README.md"), None);
     }
 }

@@ -11,17 +11,26 @@
 //! Rules every server gets from the worker, whatever the plugin says:
 //!
 //! - The client advertises `workspace/didChangeWatchedFiles` with dynamic registration and
-//!   watches nothing itself. Change reaches the server as document edits from the view's
-//!   revisions, so no server starts a watcher of its own.
+//!   watches no directory itself. Change reaches the server from the view's revisions: as
+//!   edits of the documents it has open, and as watched-file events, for the patterns the
+//!   server registered, for every other changed file. A server that honours the capability
+//!   starts no watcher of its own; one that does not keeps its own, which the plugin's gate
+//!   measures.
 //! - `workspace/applyEdit` is refused. Every source mutation goes through the edit service.
-//! - A view reading a base checkout opens each of its differences from the base as a document
-//!   at the same relative path beneath the checkout root, including files the base lacks.
+//! - A view reading a base checkout opens each of its differences from the base that the
+//!   plugin gives a language identifier as a document, at the same relative path beneath the
+//!   checkout root, including files the base lacks. A difference the plugin gives none, such
+//!   as a README or an image, is not sent. A file the server reads from disk but cannot take
+//!   as a document (a project file, a JSON module, an embedded file) must be one of the
+//!   project's semantic inputs, so a view that changes it reads its own checkout.
+//! - Opening a view opens at least one of its documents, the project anchor when the plugin
+//!   recognizes it, because some servers start loading only when a document opens.
 
 use std::path::PathBuf;
 use std::time::Duration;
 
 use crosscut_contracts::plugin::LanguageId;
-use crosscut_contracts::semantic::{ViewSpec, WorkerPolicy};
+use crosscut_contracts::semantic::{PathMap, ViewSpec, WorkerPolicy};
 use crosscut_contracts::source::{PositionEncoding, WorkspacePath};
 use serde_json::Value;
 
@@ -95,13 +104,19 @@ pub enum ReadyWhen {
     Initialized,
 }
 
+/// How diagnostics are obtained. In every mode a file's diagnostics belong to the document
+/// version the view's revision opened, and are reported as of that revision only.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Diagnostics {
     /// `textDocument/diagnostic`, with dynamic registration answered by the client.
     Pull,
-    /// `textDocument/publishDiagnostics`. Diagnostics for a file are current once the server
-    /// has published for the document version the view's revision opened.
-    Push,
+    /// `textDocument/publishDiagnostics`, which the server sends by itself after a change.
+    /// Current once the server has published for the opened document version.
+    PushAfterChange,
+    /// `textDocument/publishDiagnostics`, which the server sends only after `didSave`. The
+    /// worker sends `didSave` for the requested documents when diagnostics are asked for, so
+    /// nothing is analysed until then, and waits for the publication at that version.
+    PushAfterSave,
 }
 
 /// How the server is told that a view lacks a file its base checkout has.
@@ -127,8 +142,9 @@ pub struct Notification {
 /// What the worker knows about a view when it asks the plugin for per-view values.
 pub struct ViewContext<'a> {
     pub spec: &'a ViewSpec,
-    /// The directory the server reads: the view's root or the base checkout's.
-    pub server_root: &'a std::path::Path,
+    /// Rooted at the directory the server reads: the view's root or the base checkout's.
+    /// Plugins build every server path with it.
+    pub paths: &'a PathMap,
 }
 
 /// A plugin's description of one language server. All of it is data or pure functions of the
@@ -152,8 +168,9 @@ pub trait LspServer: Send + Sync {
     /// Sent after `initialized`, in order.
     fn after_initialized(&self, view: &ViewContext<'_>) -> Vec<Notification>;
 
-    /// The answer to one `workspace/configuration` item. `None` answers `null`.
-    fn configuration(&self, section: &str) -> Option<Value>;
+    /// The answer to one `workspace/configuration` item for a view's session. `None` answers
+    /// `null`.
+    fn configuration(&self, view: &ViewContext<'_>, section: &str) -> Option<Value>;
 
     fn ready_when(&self) -> ReadyWhen;
 
@@ -161,8 +178,9 @@ pub trait LspServer: Send + Sync {
 
     fn deleted_file(&self) -> DeletedFile;
 
-    /// The LSP language identifier of a document the plugin recognizes.
-    fn language_id(&self, path: &WorkspacePath) -> String;
+    /// The LSP language identifier the server takes this file as a document with, or `None`
+    /// for a file it does not take as one, which is then never sent.
+    fn language_id(&self, path: &WorkspacePath) -> Option<String>;
 
     /// How long a shutdown request may take before the process tree is ended.
     fn shutdown_grace(&self) -> Duration {
@@ -237,10 +255,34 @@ mod tests {
     use super::*;
     use crosscut_contracts::semantic::WorkerPolicy;
 
+    #[derive(Clone)]
     struct Described {
         sessions: Sessions,
         args: Vec<Arg>,
         max_views: u32,
+        max_concurrent_requests: u32,
+        ready: ReadyWhen,
+        expected_bytes: u64,
+    }
+
+    fn per_view() -> Described {
+        Described {
+            sessions: Sessions::ProcessPerView,
+            args: vec![],
+            max_views: 1,
+            max_concurrent_requests: 1,
+            ready: ReadyWhen::Initialized,
+            expected_bytes: 1,
+        }
+    }
+
+    fn daemon() -> Described {
+        Described {
+            sessions: Sessions::ListeningDaemon(Listen::LoopbackTcp),
+            args: vec![port_arg()],
+            max_views: 8,
+            ..per_view()
+        }
     }
 
     impl LspServer for Described {
@@ -252,7 +294,7 @@ mod tests {
                 program: PathBuf::from("toy-server"),
                 args: self.args.clone(),
                 environment: Vec::new(),
-                expected_bytes: 1,
+                expected_bytes: self.expected_bytes,
                 threads: None,
             }
         }
@@ -262,7 +304,7 @@ mod tests {
         fn policy(&self) -> WorkerPolicy {
             WorkerPolicy {
                 max_views: self.max_views,
-                max_concurrent_requests: 1,
+                max_concurrent_requests: self.max_concurrent_requests,
                 idle_stop: None,
             }
         }
@@ -275,20 +317,20 @@ mod tests {
         fn after_initialized(&self, _: &ViewContext<'_>) -> Vec<Notification> {
             Vec::new()
         }
-        fn configuration(&self, _: &str) -> Option<Value> {
+        fn configuration(&self, _: &ViewContext<'_>, _: &str) -> Option<Value> {
             None
         }
         fn ready_when(&self) -> ReadyWhen {
-            ReadyWhen::Initialized
+            self.ready.clone()
         }
         fn diagnostics(&self) -> Diagnostics {
-            Diagnostics::Push
+            Diagnostics::PushAfterChange
         }
         fn deleted_file(&self) -> DeletedFile {
             DeletedFile::EmptyDocument
         }
-        fn language_id(&self, _: &WorkspacePath) -> String {
-            "toy".into()
+        fn language_id(&self, _: &WorkspacePath) -> Option<String> {
+            Some("toy".into())
         }
     }
 
@@ -301,46 +343,81 @@ mod tests {
 
     #[test]
     fn validate_accepts_both_session_shapes_and_rejects_each_inconsistency() {
-        let ok_per_view = Described {
-            sessions: Sessions::ProcessPerView,
-            args: vec![],
-            max_views: 1,
+        assert_eq!(validate(&per_view()), Ok(()));
+        assert_eq!(validate(&daemon()), Ok(()));
+        let progress = Described {
+            ready: ReadyWhen::ProgressEnds("Loading".into()),
+            ..daemon()
         };
-        let ok_daemon = Described {
-            sessions: Sessions::ListeningDaemon(Listen::LoopbackTcp),
-            args: vec![port_arg()],
-            max_views: 8,
-        };
-        assert_eq!(validate(&ok_per_view), Ok(()));
-        assert_eq!(validate(&ok_daemon), Ok(()));
+        assert_eq!(validate(&progress), Ok(()));
 
-        let many_views_per_process = Described {
-            sessions: Sessions::ProcessPerView,
-            args: vec![],
-            max_views: 2,
-        };
-        let listener_per_view = Described {
-            sessions: Sessions::ProcessPerView,
-            args: vec![port_arg()],
-            max_views: 1,
-        };
-        let daemon_without_port = Described {
-            sessions: Sessions::ListeningDaemon(Listen::LoopbackTcp),
-            args: vec![Arg::text("serve")],
-            max_views: 8,
-        };
-        let pipe_without_name = Described {
-            sessions: Sessions::ListeningDaemon(Listen::NamedPipe),
-            args: vec![port_arg()],
-            max_views: 8,
-        };
-        for bad in [
-            many_views_per_process,
-            listener_per_view,
-            daemon_without_port,
-            pipe_without_name,
-        ] {
-            assert!(validate(&bad).is_err());
+        let bad = [
+            (
+                "many views per process",
+                Described {
+                    max_views: 2,
+                    ..per_view()
+                },
+            ),
+            (
+                "a listener per view",
+                Described {
+                    args: vec![port_arg()],
+                    ..per_view()
+                },
+            ),
+            (
+                "a daemon without its port",
+                Described {
+                    args: vec![Arg::text("serve")],
+                    ..daemon()
+                },
+            ),
+            (
+                "a pipe daemon without its name",
+                Described {
+                    sessions: Sessions::ListeningDaemon(Listen::NamedPipe),
+                    ..daemon()
+                },
+            ),
+            (
+                "no views",
+                Described {
+                    max_views: 0,
+                    ..daemon()
+                },
+            ),
+            (
+                "no requests",
+                Described {
+                    max_concurrent_requests: 0,
+                    ..daemon()
+                },
+            ),
+            (
+                "an unnamed notification",
+                Described {
+                    ready: ReadyWhen::Notification(String::new()),
+                    ..daemon()
+                },
+            ),
+            (
+                "an unnamed progress",
+                Described {
+                    ready: ReadyWhen::ProgressEnds(String::new()),
+                    ..daemon()
+                },
+            ),
+            (
+                "a free process",
+                Described {
+                    expected_bytes: 0,
+                    ..daemon()
+                },
+            ),
+        ];
+        for (case, description) in bad {
+            assert!(validate(&description).is_err(), "accepted {case}");
         }
     }
 

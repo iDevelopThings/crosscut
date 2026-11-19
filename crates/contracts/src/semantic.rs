@@ -46,6 +46,8 @@ pub struct ViewSpec {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ViewBase {
     pub tree: TreeId,
+    /// The base's conversion settings hash, from [`SnapshotBase`](crate::revision::SnapshotBase).
+    pub conversion: [u8; 32],
     /// Whether any file in which the view differs from its base is one of the project's
     /// semantic inputs ([`SemanticInputs`](crate::project::SemanticInputs) files, or a file
     /// beneath one of its generated roots). When it is, a base checkout would load the wrong
@@ -69,8 +71,8 @@ pub struct PrepareStep {
     pub expected_bytes: u64,
 }
 
-/// How a base checkout is made. Two views get the same checkout only when their tree and
-/// their spec are equal, so the spec is part of the checkout's identity.
+/// How a base checkout is made. Two views get the same checkout only when their repository,
+/// tree, conversion settings and spec are all equal, so the spec is part of its identity.
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub struct BaseCheckoutSpec {
     /// Which files of the tree to check out, as non-cone sparse-checkout patterns in
@@ -135,7 +137,10 @@ pub struct WorkerPolicy {
 /// Where a worker reads a view's files, as the service hands it to [`SemanticWorker::open_view`].
 #[derive(Clone)]
 pub enum ViewSource {
-    /// The snapshot's root, as it is on disk.
+    /// The snapshot's root, as it is on disk. A backend reads files it has not been given as
+    /// documents from disk, which can be ahead of the snapshot until the service publishes
+    /// and syncs the next revision. Such a view's answers are therefore exact only for the
+    /// files the worker has open; this is why a view with a shareable base reads the base.
     Own,
     /// A prepared base checkout of the snapshot's base. The worker reads unchanged files from
     /// it and applies the snapshot's [`Snapshot::differences`] as in-memory documents.
@@ -297,7 +302,9 @@ pub trait SemanticWorker: Send + Sync {
     /// Fixed for the worker's lifetime.
     fn policy(&self) -> WorkerPolicy;
 
-    /// Opens a view reading `source`. Every location the worker returns is translated with a
+    /// Opens a view reading `source`. A `Base` checkout must be of the view's repository,
+    /// tree and conversion settings; any other is refused before anything is loaded, with
+    /// [`DomainError::Internal`], since only a defect in the service can present one. Every location the worker returns is translated with a
     /// [`PathMap`] rooted where it pointed its backend, and a location in a file the view has
     /// deleted from its base is dropped.
     fn open_view<'a>(
