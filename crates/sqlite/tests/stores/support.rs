@@ -1,6 +1,6 @@
 //! What every suite of this binary shares: a store on its own scratch file with a clock the
-//! test sets, request contexts that are already interrupted, registry setup, and the raw
-//! connection that stands in for the view store when a test needs `entries` rows.
+//! test sets, request contexts that are already interrupted, registry setup, file and
+//! revision values, publication shorthands, and a raw connection for injected faults.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -9,16 +9,21 @@ use std::time::Instant;
 
 use crosscut_contracts::BoxFuture;
 use crosscut_contracts::graph::ExtractionProfile;
+use crosscut_contracts::plugin::LanguageId;
 use crosscut_contracts::resource::{CancelSignal, RequestContext};
+use crosscut_contracts::revision::{FileChange, FileEntry};
 use crosscut_contracts::scope::{
     CheckoutKind, Clock, RepositoryId, RepositoryKind, RootIdentity, Timestamp, WorkspaceId,
+    WorkspaceRevision,
 };
+use crosscut_contracts::source::{ContentId, WorkspacePath};
 use crosscut_contracts::store::{
-    FactStore, HashCacheStore, RegistryJob, RegistryRead, RegistryStore, RepositoryRecord,
-    StoreResult, WorkspaceRecord,
+    BATCH_LIMIT, BaseMapKey, FactStore, HashCacheStore, IndexTarget, Overlay, Publication,
+    RegistryJob, RegistryRead, RegistryStore, RepositoryRecord, StoreResult, SymbolIndex,
+    ViewStore, WorkspaceRecord,
 };
 use crosscut_sqlite::{DatabaseOptions, SqliteStore};
-use rusqlite::{Connection, params};
+use rusqlite::Connection;
 
 /// A clock that reads what the test last set.
 pub struct ManualClock(AtomicU64);
@@ -81,13 +86,21 @@ impl Scratch {
         self.store()
     }
 
+    pub fn views(&self) -> &dyn ViewStore {
+        self.store()
+    }
+
+    pub fn index(&self) -> &dyn SymbolIndex {
+        self.store()
+    }
+
     /// Sets the time the store stamps on what it writes from now on.
     pub fn set_time(&self, ms: u64) {
         self.clock.0.store(ms, Ordering::SeqCst);
     }
 
-    /// A second connection to the same file, for rows of tables whose store does not exist
-    /// yet and for faults a test injects.
+    /// A second connection to the same file, for faults a test injects and for the sizes
+    /// the scale run reports.
     pub fn raw(&self) -> Connection {
         let conn = Connection::open(self.dir.join("store.db")).unwrap();
         conn.busy_timeout(std::time::Duration::from_secs(5))
@@ -182,42 +195,115 @@ pub fn register(scratch: &Scratch, id: u128, retired_at: Option<u64>) {
         .unwrap();
 }
 
-/// Adds an `entries` row of one base map naming `content` under `profile`, which must have
-/// been stored, or under no profile. Returns its ID, for [`remove_entry`].
-pub fn add_entry(raw: &Connection, content: [u8; 32], profile: Option<&ExtractionProfile>) -> i64 {
-    raw.execute(
-        "INSERT OR IGNORE INTO maps (id, base_key, state, created_at) \
-         VALUES (1, zeroblob(32), 1, 0)",
-        [],
-    )
-    .unwrap();
-    let profile_id: Option<i64> = profile.map(|p| {
-        raw.query_row(
-            "SELECT id FROM profiles WHERE language = ?1 AND dialect = ?2 \
-             AND grammar_version = ?3 AND rules_version = ?4 AND extractor_version = ?5",
-            params![
-                p.language.0,
-                p.dialect,
-                p.grammar_version,
-                p.rules_version,
-                p.extractor_version
-            ],
-            |row| row.get(0),
-        )
-        .unwrap()
-    });
-    raw.query_row(
-        "INSERT INTO entries (map, path, added_seq, removed_seq, tombstone, content, size, \
-         profile, state) \
-         VALUES (1, 'p/' || hex(randomblob(8)), 0, 9223372036854775807, 0, ?1, 1, ?2, 0) \
-         RETURNING id",
-        params![content.as_slice(), profile_id],
-        |row| row.get(0),
-    )
-    .unwrap()
+/// Marks workspace `id`, registered by [`register`], retired at `retired_at`, or live again.
+pub fn set_retired(scratch: &Scratch, id: u128, retired_at: Option<u64>) {
+    scratch
+        .registry()
+        .update(&cx(), move |tx| {
+            let mut record = tx.workspace(WorkspaceId(id))?.expect("registered");
+            record.retired_at = retired_at.map(Timestamp);
+            tx.put_workspace(&record)
+        })
+        .unwrap();
 }
 
-pub fn remove_entry(raw: &Connection, id: i64) {
-    raw.execute("DELETE FROM entries WHERE id = ?1", [id])
-        .unwrap();
+pub fn path(text: &str) -> WorkspacePath {
+    WorkspacePath::new(text).unwrap()
+}
+
+/// A profile of the one test plugin, told apart by its dialect.
+pub fn profile(dialect: &str) -> ExtractionProfile {
+    ExtractionProfile {
+        language: LanguageId("lang-a".into()),
+        dialect: dialect.into(),
+        grammar_version: "2.0".into(),
+        rules_version: 3,
+        extractor_version: 4,
+    }
+}
+
+/// Content `n`: distinct `n`, distinct bytes.
+pub fn content(n: u32) -> ContentId {
+    let mut bytes = [0xc0; 32];
+    bytes[..4].copy_from_slice(&n.to_be_bytes());
+    ContentId(bytes)
+}
+
+/// A file at `at` with content `n` and size `n`, extracted under `profile` if any.
+pub fn file(at: &str, n: u32, profile: Option<ExtractionProfile>) -> FileEntry {
+    FileEntry {
+        path: path(at),
+        content: content(n),
+        size: u64::from(n),
+        extraction: profile,
+    }
+}
+
+pub fn rev(workspace: u128, sequence: u64) -> WorkspaceRevision {
+    WorkspaceRevision {
+        workspace_id: WorkspaceId(workspace),
+        sequence,
+    }
+}
+
+pub fn base_key(n: u8) -> BaseMapKey {
+    BaseMapKey([n; 32])
+}
+
+pub fn replace(
+    views: &dyn ViewStore,
+    workspace: u128,
+    sequence: u64,
+    base: Option<BaseMapKey>,
+    changes: Vec<FileChange>,
+) -> StoreResult<()> {
+    views.publish(
+        &cx(),
+        Publication {
+            revision: rev(workspace, sequence),
+            overlay: Overlay::Replace { base, changes },
+        },
+    )
+}
+
+pub fn amend(
+    views: &dyn ViewStore,
+    workspace: u128,
+    from: u64,
+    sequence: u64,
+    changes: Vec<FileChange>,
+) -> StoreResult<()> {
+    views.publish(
+        &cx(),
+        Publication {
+            revision: rev(workspace, sequence),
+            overlay: Overlay::Amend { from, changes },
+        },
+    )
+}
+
+/// Builds and seals base `key` from `files`, in batches.
+pub fn sealed_base(views: &dyn ViewStore, key: BaseMapKey, files: &[FileEntry]) {
+    for batch in files.chunks(BATCH_LIMIT) {
+        views.extend_base(&cx(), key, batch.to_vec()).unwrap();
+    }
+    if files.is_empty() {
+        views.extend_base(&cx(), key, Vec::new()).unwrap();
+    }
+    views.seal_base(&cx(), key).unwrap();
+}
+
+/// Runs whole passes of `index_names` until one posts nothing. Returns the files posted.
+pub fn index_all(views: &dyn ViewStore, target: IndexTarget) -> u32 {
+    let mut total = 0;
+    let mut after = None;
+    for _ in 0..100_000 {
+        let progress = views.index_names(&cx(), target, after).unwrap();
+        total += progress.posted;
+        after = progress.next;
+        if after.is_none() {
+            return total;
+        }
+    }
+    panic!("index_names never ended a pass");
 }

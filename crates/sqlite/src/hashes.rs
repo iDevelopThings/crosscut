@@ -24,7 +24,7 @@ use crosscut_contracts::store::{
 use crate::codec::{Bits64, Hash32, Id, Millis, RelativePath};
 use crate::db::check_batch;
 use crate::rows::{self, Columns, Record, Shape, execute, query_one, query_value, select, upsert};
-use crate::{SqliteStore, sweep};
+use crate::{SqliteStore, registry, sweep};
 
 /// A blob record, as written.
 struct BlobRow {
@@ -154,8 +154,6 @@ static STAT_LOOKUP: LazyLock<String> =
     LazyLock::new(|| select::<StatRecord>("WHERE workspace = ?1 AND path = ?2"));
 static STAT_UPSERT: LazyLock<String> = LazyLock::new(upsert::<StatRow>);
 const STAT_DELETE: &str = "DELETE FROM stats WHERE workspace = ?1 AND path = ?2";
-/// `Some(true)` for a live workspace, `Some(false)` for a retired one, no row for neither.
-const WORKSPACE_LIVE: &str = "SELECT retired_at IS NULL FROM workspaces WHERE id = ?1";
 /// Deletes the first `?2` stat rows of a workspace in path order, which `stats` primary key
 /// serves without a sort.
 const STATS_FORGET: &str = "DELETE FROM stats WHERE workspace = ?1 AND path IN \
@@ -173,7 +171,6 @@ pub(crate) fn statements() -> Vec<(&'static str, String)> {
         ("stat_lookup", STAT_LOOKUP.clone()),
         ("stat_upsert", STAT_UPSERT.clone()),
         ("stat_delete", STAT_DELETE.to_owned()),
-        ("workspace_live", WORKSPACE_LIVE.to_owned()),
         ("stats_forget", STATS_FORGET.to_owned()),
         ("stats_left", STATS_LEFT.to_owned()),
     ]
@@ -287,7 +284,6 @@ impl HashCacheStore for SqliteStore {
         workspace: WorkspaceId,
         limit: u32,
     ) -> StoreResult<bool> {
-        let workspace = Id::from(workspace);
         let limit = i64::try_from(
             usize::try_from(limit)
                 .unwrap_or(BATCH_LIMIT)
@@ -295,16 +291,10 @@ impl HashCacheStore for SqliteStore {
         )
         .map_err(|_| StoreError::Internal("batch limit".into()))?;
         self.db.write(cx, move |tx| {
-            match query_value::<bool>(tx, WORKSPACE_LIVE, [workspace])? {
-                None => return Ok(true),
-                Some(true) => {
-                    return Err(StoreError::Constraint(format!(
-                        "workspace {:032x} is live; only a retired workspace is forgotten",
-                        workspace.get()
-                    )));
-                }
-                Some(false) => {}
+            if !registry::forgettable(tx, workspace)? {
+                return Ok(true);
             }
+            let workspace = Id::from(workspace);
             execute(tx, STATS_FORGET, (workspace, limit))?;
             Ok(query_value::<i64>(tx, STATS_LEFT, [workspace])?.is_none())
         })

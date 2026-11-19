@@ -140,10 +140,6 @@ pub(crate) fn statements() -> Vec<(&'static str, String)> {
 
 /// The metadata of the record for `content` under the interned profile `profile`, if one is
 /// stored. One probe on `UNIQUE (content, profile)`.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "for the view store, which follows")
-)]
 pub(crate) fn fact_meta(
     conn: &Connection,
     content: ContentId,
@@ -154,10 +150,6 @@ pub(crate) fn fact_meta(
 
 /// The decoded facts of record `id`, if it is stored. One primary-key probe and a decode of
 /// at most [`FACT_ROW_LIMIT`] rows; a body that does not decode is `Corrupt`.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "for the view store, which follows")
-)]
 pub(crate) fn fact_body(conn: &Connection, id: i64) -> StoreResult<Option<FileFacts>> {
     query_value::<Vec<u8>>(conn, BODY_BY_ID, [id])?
         .map(|body| fact_body::decode(&body))
@@ -299,16 +291,9 @@ impl FactStore for SqliteStore {
     fn put_many(&self, cx: &RequestContext, facts: Vec<(FactKey, FileFacts)>) -> StoreResult<()> {
         let rows = prepare(facts, self.now())?;
         self.db.write(cx, move |tx| {
-            let mut ids: HashMap<ExtractionProfile, i64> = HashMap::new();
+            let mut ids = profiles::Interner::default();
             for (profile, mut row) in rows {
-                row.profile = match ids.get(&profile) {
-                    Some(id) => *id,
-                    None => {
-                        let id = profiles::intern(tx, &profile)?;
-                        ids.insert(profile, id);
-                        id
-                    }
-                };
+                row.profile = ids.id(tx, &profile)?;
                 rows::write(tx, &INSERT, &row)?;
             }
             Ok(())

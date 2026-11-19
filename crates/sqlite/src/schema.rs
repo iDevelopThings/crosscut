@@ -19,15 +19,32 @@
 //!
 //! The view of revision `s` of a workspace is its base's entries, with each path the overlay
 //! holds at `s` replaced or removed. Every read merges the two by path: a base row is dropped
-//! when the overlay holds its path at `s`, which is one seek on `(map, path, added_seq)`.
+//! when the overlay holds its path at `s`, which is one seek on `(map, path, added_seq)` for
+//! the path's newest entry added at or before `s`. The versions of one path never overlap,
+//! so that entry is the only one that can hold `s`.
+//!
+//! `entries_closed` lists the overlay entries a later revision closed (`removed_seq` below
+//! [`CURRENT`]), oldest closing first, so collecting history after the revisions that saw it
+//! are gone is a range seek that never reads the current overlay or a base.
+//!
+//! `maps.last_sequence` is, for an overlay map, the highest sequence ever published to it. It
+//! outlives the revisions themselves: a workspace whose revisions were all deleted by
+//! `forget_workspace` and that was revived before its entries went still has entries
+//! stamped with those sequences, so a new publication must use a higher one or it would
+//! collide with them. It is `NULL` for a base, and for an overlay before its first revision.
+//!
+//! `bases_deleting` lists the base being collected, so the next collection call finds it
+//! with one seek.
 //!
 //! # Postings
 //!
-//! `defs` and `refs` hold one row per definition and reference of a posted entry, keyed by
-//! `(map, name, file, idx)` where `file` is the entry's ID. A name lookup is therefore one
-//! range seek per map, in key order, with no sort, and never touches another map's rows.
-//! `defs.fold` is the name lower-cased in Rust (never by SQL, whose `lower` is ASCII only),
-//! which serves prefix matching without regard to case; `refs.name` is exact.
+//! `defs` and `refs` hold one row per definition and reference of a posted entry, where
+//! `file` is the entry's ID. `refs` is keyed by `(map, name, file, idx)`; `defs` by
+//! `(map, fold, name, file, idx)`, where `fold` is the name lower-cased in Rust (never by
+//! SQL, whose `lower` is ASCII only). A prefix lookup without regard to case is one range
+//! of the fold; an exact lookup is one (fold, name), so it reads no name that differs only
+//! by case. Either is one range seek per map, in key order, with no sort, and never touches
+//! another map's rows.
 //!
 //! Postings are derived from the entry's facts, so deleting an entry's postings needs no
 //! index by file: decode the facts and delete each row by its primary key. `defs_by_file`
@@ -109,9 +126,11 @@ CREATE TABLE maps (
     files INTEGER NOT NULL DEFAULT 0,
     indexed INTEGER NOT NULL DEFAULT 0,
     with_errors INTEGER NOT NULL DEFAULT 0,
+    last_sequence INTEGER,
     CHECK ((base_key IS NULL) <> (workspace IS NULL))
 ) STRICT;
 CREATE INDEX base_maps_by_created ON maps (created_at, id) WHERE base_key IS NOT NULL;
+CREATE INDEX bases_deleting ON maps (state) WHERE state = 2;
 
 CREATE TABLE revisions (
     map INTEGER NOT NULL REFERENCES maps (id),
@@ -140,6 +159,7 @@ CREATE TABLE entries (
 CREATE INDEX entries_unposted ON entries (map, id) WHERE state = 0;
 CREATE INDEX entries_gaps ON entries (map, path, added_seq) WHERE state <> 1 AND tombstone = 0;
 CREATE INDEX entries_by_content ON entries (content, profile) WHERE content IS NOT NULL;
+CREATE INDEX entries_closed ON entries (map, removed_seq) WHERE removed_seq < 9223372036854775807;
 
 CREATE TABLE defs (
     map INTEGER NOT NULL,
@@ -153,7 +173,7 @@ CREATE TABLE defs (
     body_start INTEGER NOT NULL,
     body_end INTEGER NOT NULL,
     container INTEGER,
-    PRIMARY KEY (map, fold, file, idx)
+    PRIMARY KEY (map, fold, name, file, idx)
 ) STRICT, WITHOUT ROWID;
 CREATE INDEX defs_by_file ON defs (file, idx);
 

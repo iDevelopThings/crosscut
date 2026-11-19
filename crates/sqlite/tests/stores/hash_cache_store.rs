@@ -10,7 +10,21 @@ use crosscut_contracts::store::{
     SweepCursor,
 };
 
-use crate::support::{START, Scratch, add_entry, cx, interrupted, register, remove_entry};
+use crosscut_contracts::revision::{FileChange, FileEntry};
+
+use crate::support::{
+    START, Scratch, amend, base_key, cx, interrupted, register, replace, sealed_base,
+};
+
+/// A file with no extraction profile whose bytes are content `n`.
+fn file_of(at: &str, n: u32) -> FileEntry {
+    FileEntry {
+        path: path(at),
+        content: ContentId(content(n)),
+        size: 1,
+        extraction: None,
+    }
+}
 
 fn blob(n: u32, len: usize) -> BlobKey {
     let mut id = vec![0xb0; len];
@@ -210,13 +224,21 @@ fn blob_key_lists_and_batches_are_answered_at_their_limits_and_refused_one_past(
 fn a_blob_sweep_deletes_only_unreferenced_records_recorded_before_the_cutoff() {
     let scratch = Scratch::new("blobs-sweep-rule");
     let store = scratch.hashes();
-    let raw = scratch.raw();
+    let views = scratch.views();
     // At START: 1 unreferenced; 2 referenced by an entry with no profile; 3 recorded at
     // START and recorded again at the cutoff; 4 recorded at the cutoff; 5 after it.
     store
         .record_blobs(&cx(), (1..=3).map(|n| (blob(n, 20), known(n, 1))).collect())
         .unwrap();
-    let entry = add_entry(&raw, content(2), None);
+    register(&scratch, 7, None);
+    replace(
+        views,
+        7,
+        1,
+        None,
+        vec![FileChange::Upsert(file_of("o/2", 2))],
+    )
+    .unwrap();
     let cutoff = START + 100;
     scratch.set_time(cutoff);
     store
@@ -236,8 +258,14 @@ fn a_blob_sweep_deletes_only_unreferenced_records_recorded_before_the_cutoff() {
     let left: Vec<bool> = lookup(store, &keys).iter().map(Option::is_some).collect();
     assert_eq!(left, [false, true, true, true, true]);
 
-    // Unreferenced and old, record 2 goes with its entry.
-    remove_entry(&raw, entry);
+    // Unreferenced and old, record 2 goes with its entry, once the revision that held it
+    // is collected.
+    amend(views, 7, 1, 2, vec![FileChange::Remove(path("o/2"))]).unwrap();
+    assert!(
+        views
+            .collect_revisions(&cx(), WorkspaceId(7), 2, 10)
+            .unwrap()
+    );
     let later = cutoff + 10;
     assert_eq!(sweep_all(store, later, 100)[0].deleted, 4);
     assert!(lookup(store, &keys).iter().all(Option::is_none));
@@ -248,13 +276,11 @@ fn a_blob_sweep_over_records_all_in_use_examines_limit_deletes_none_and_ends_in_
  {
     let scratch = Scratch::new("blobs-sweep-in-use");
     let store = scratch.hashes();
-    let raw = scratch.raw();
     store
         .record_blobs(&cx(), (0..10).map(|n| (blob(n, 20), known(n, 1))).collect())
         .unwrap();
-    for n in 0..10 {
-        add_entry(&raw, content(n), None);
-    }
+    let files: Vec<FileEntry> = (0..10).map(|n| file_of(&format!("p/{n}"), n)).collect();
+    sealed_base(scratch.views(), base_key(1), &files);
     for (limit, calls) in [(3, 4), (5, 2), (10, 1), (1, 10)] {
         let steps = sweep_all(store, START + 1, limit);
         assert_eq!(steps.len(), calls, "limit {limit}: {steps:?}");

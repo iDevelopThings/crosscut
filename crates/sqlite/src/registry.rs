@@ -21,6 +21,7 @@
 //! | `put_repository`, `put_workspace` | primary keys |
 //! | `retired_workspaces_before` | `retired_workspaces` (retired at, id), partial over retired rows; the statement `prune_retired` selects with |
 //! | `prune_retired` | `retired_workspaces` (retired at, id), partial over retired rows; primary keys to delete; `workspaces_by_identity` and `repositories_by_parent` for the emptiness checks |
+//! | [`workspace_liveness`], for the stores keyed by a workspace | `workspaces` primary key |
 
 use std::collections::{BTreeSet, HashMap};
 use std::marker::PhantomData;
@@ -34,7 +35,7 @@ use crosscut_contracts::scope::{
 };
 use crosscut_contracts::store::{
     OpenedCursor, PAGE_LIMIT, RegistryJob, RegistryRead, RegistryStore, RegistryTransaction,
-    RepositoryRecord, StoreResult, WorkspaceRecord, root_key,
+    RepositoryRecord, StoreError, StoreResult, WorkspaceRecord, root_key,
 };
 use rusqlite::{Connection, Transaction};
 
@@ -42,7 +43,8 @@ use crate::SqliteStore;
 use crate::codec::{After, Bits64, Code, Id, IdList, Millis, PathText, RelativePath, StoredPath};
 use crate::db::{check_batch, page_limit};
 use crate::rows::{
-    self, Columns, Record, Shape, execute, insert, query_many, query_one, returning, select, upsert,
+    self, Columns, Record, Shape, execute, insert, query_many, query_one, query_value, returning,
+    select, upsert,
 };
 
 /// The registry tables, the first part of schema version 1. Workspaces keep their nested checkouts in a child table, written with
@@ -344,6 +346,8 @@ static RETIRED_PAGE: LazyLock<String> = LazyLock::new(|| {
     )
 });
 const DELETE_WORKSPACE: &str = "DELETE FROM workspaces WHERE id = ?1";
+/// `Some(true)` for a live workspace, `Some(false)` for a retired one, no row for neither.
+const WORKSPACE_LIVE: &str = "SELECT retired_at IS NULL FROM workspaces WHERE id = ?1";
 /// Deletes the repository only if nothing refers to it, returning its parent when it did.
 static DELETE_UNUSED_REPOSITORY: LazyLock<String> = LazyLock::new(|| {
     format!(
@@ -377,7 +381,28 @@ pub(crate) fn statements() -> Vec<(&'static str, String)> {
         ("retired_page", RETIRED_PAGE.clone()),
         ("delete_workspace", DELETE_WORKSPACE.to_owned()),
         ("delete_unused_repository", DELETE_UNUSED_REPOSITORY.clone()),
+        ("workspace_live", WORKSPACE_LIVE.to_owned()),
     ]
+}
+
+/// Whether a workspace is registered and live, for the stores keyed by a workspace:
+/// `Some(true)` live, `Some(false)` retired, `None` unknown. One primary-key probe.
+pub(crate) fn workspace_liveness(conn: &Connection, id: WorkspaceId) -> StoreResult<Option<bool>> {
+    query_value(conn, WORKSPACE_LIVE, [Id::from(id)])
+}
+
+/// The check before deleting what a store keeps for a workspace: `true` for a retired
+/// workspace, `false` for an unknown one (nothing can be stored for it, since every such
+/// row refers to its record), and [`StoreError::Constraint`] for a live one.
+pub(crate) fn forgettable(conn: &Connection, id: WorkspaceId) -> StoreResult<bool> {
+    match workspace_liveness(conn, id)? {
+        None => Ok(false),
+        Some(false) => Ok(true),
+        Some(true) => Err(StoreError::Constraint(format!(
+            "workspace {:032x} is live; only a retired workspace is forgotten",
+            id.0
+        ))),
+    }
 }
 
 /// Fills the nested list of every record of a page with one statement for the whole page.

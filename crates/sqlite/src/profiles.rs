@@ -6,7 +6,11 @@
 //! |---|---|
 //! | [`find`], and the probe inside [`intern`] | the `UNIQUE` index over every column |
 //! | [`load`] | primary key |
+//!
+//! [`Interner`] and [`Loaded`] cache them for the length of one transaction or read, so a
+//! batch or a page resolves each distinct profile once.
 
+use std::collections::HashMap;
 use std::sync::LazyLock;
 
 use crosscut_contracts::graph::ExtractionProfile;
@@ -58,10 +62,6 @@ const FIND: &str = "SELECT id FROM profiles WHERE language = ?1 AND dialect = ?2
      AND grammar_version = ?3 AND rules_version = ?4 AND extractor_version = ?5";
 static INSERT: LazyLock<String> =
     LazyLock::new(|| format!("{} RETURNING id", insert::<ExtractionProfile>()));
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "for the view store, which follows")
-)]
 static LOAD: LazyLock<String> = LazyLock::new(|| select::<ExtractionProfile>("WHERE id = ?1"));
 
 /// Every statement of this module, for the query-plan test.
@@ -91,13 +91,39 @@ pub(crate) fn intern(tx: &Transaction<'_>, profile: &ExtractionProfile) -> Store
 
 /// The profile with this ID. A missing one is `Corrupt`: every stored ID comes from a row
 /// that refers to it by foreign key.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "for the view store, which follows")
-)]
 pub(crate) fn load(conn: &Connection, id: i64) -> StoreResult<ExtractionProfile> {
     query_one(conn, &LOAD, [id])?
         .ok_or_else(|| StoreError::Corrupt(format!("extraction profile {id} is missing")))
+}
+
+/// Interned IDs of the profiles one write transaction meets, each interned once.
+#[derive(Default)]
+pub(crate) struct Interner(HashMap<ExtractionProfile, i64>);
+
+impl Interner {
+    pub fn id(&mut self, tx: &Transaction<'_>, profile: &ExtractionProfile) -> StoreResult<i64> {
+        if let Some(id) = self.0.get(profile) {
+            return Ok(*id);
+        }
+        let id = intern(tx, profile)?;
+        self.0.insert(profile.clone(), id);
+        Ok(id)
+    }
+}
+
+/// The profiles one read meets, each loaded once: a page of entries names a handful.
+#[derive(Default)]
+pub(crate) struct Loaded(HashMap<i64, ExtractionProfile>);
+
+impl Loaded {
+    pub fn get(&mut self, conn: &Connection, id: i64) -> StoreResult<ExtractionProfile> {
+        if let Some(profile) = self.0.get(&id) {
+            return Ok(profile.clone());
+        }
+        let profile = load(conn, id)?;
+        self.0.insert(id, profile.clone());
+        Ok(profile)
+    }
 }
 
 #[cfg(test)]

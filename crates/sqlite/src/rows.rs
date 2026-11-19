@@ -3,10 +3,11 @@
 //! binds to them too. Statement text is generated from the column list, so no query repeats
 //! it, and [`query_one`] / [`query_many`] own the decode loop. A query that reads only some
 //! columns, or reads what a `DELETE ... RETURNING` removed, declares a [`Shape`] for them;
-//! one that reads a single column uses [`query_value`] / [`query_values`].
+//! one that reads a single column uses [`query_value`] / [`query_values`]. A read that merges
+//! ordered streams and stops part way reads each through a [`Lazy`].
 
 use rusqlite::types::FromSql;
-use rusqlite::{Connection, OptionalExtension, Params, Row};
+use rusqlite::{Connection, OptionalExtension, Params, Row, Rows, Statement};
 
 use crosscut_contracts::store::StoreResult;
 
@@ -153,4 +154,55 @@ pub(crate) fn write<T: Record>(conn: &Connection, sql: &str, record: &T) -> Stor
 /// Runs a statement that returns no rows. Returns how many rows it changed.
 pub(crate) fn execute(conn: &Connection, sql: &str, params: impl Params) -> StoreResult<usize> {
     conn.prepare_cached(sql).store()?.execute(params).store()
+}
+
+/// The rows of one statement, read one at a time with one row of lookahead, so a caller that
+/// merges two ordered streams reads each only as far as it consumes it. Nothing is read
+/// until the first [`Lazy::peek`] or [`Lazy::take`].
+///
+/// The statement is borrowed for as long as the stream lives. Two streams open at once need
+/// two different statements: [`Connection::prepare_cached`] hands a statement out to one
+/// borrower at a time and prepares a fresh copy for a second.
+pub(crate) struct Lazy<'s, T> {
+    /// `None` for a stream that has no statement, such as the base of a view without one.
+    rows: Option<Rows<'s>>,
+    head: Option<T>,
+    /// Whether `head` holds the next row (or the end) already.
+    read: bool,
+}
+
+impl<'s, T: Shape> Lazy<'s, T> {
+    pub fn open(statement: &'s mut Statement<'_>, params: impl Params) -> StoreResult<Self> {
+        Ok(Self {
+            rows: Some(statement.query(params).store()?),
+            head: None,
+            read: false,
+        })
+    }
+
+    /// A stream with no rows.
+    pub fn empty() -> Self {
+        Self {
+            rows: None,
+            head: None,
+            read: true,
+        }
+    }
+
+    pub fn peek(&mut self) -> StoreResult<Option<&T>> {
+        if !self.read {
+            self.head = match &mut self.rows {
+                Some(rows) => rows.next().store()?.map(decode::<T>).transpose().store()?,
+                None => None,
+            };
+            self.read = true;
+        }
+        Ok(self.head.as_ref())
+    }
+
+    pub fn take(&mut self) -> StoreResult<Option<T>> {
+        self.peek()?;
+        self.read = false;
+        Ok(self.head.take())
+    }
 }

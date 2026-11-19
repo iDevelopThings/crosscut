@@ -4,32 +4,38 @@
 //! queues ([`db`], [`fair`]), with schema migration ([`migrate`]), column codecs ([`codec`])
 //! and row mapping ([`rows`]) shared by every store. Each store declares only its tables and
 //! queries on top of them, as further `impl`s on [`SqliteStore`]: the registry
-//! ([`registry`], which owns its tables); extraction facts ([`facts`]) and the hash caches
-//! ([`hashes`]) over the tables of [`mod@schema`], which also holds the file maps and
-//! postings of the view store. Schema version 1 is both sets of tables, applied as one step.
+//! ([`registry`], which owns its tables); extraction facts ([`facts`]), the hash caches
+//! ([`hashes`]), the view store ([`views`], over [`entries`], [`postings`] and [`collect`])
+//! and the name lookups ([`lookup`]), all over the tables of [`mod@schema`]. Schema version
+//! 1 is both sets of tables, applied as one step.
 
 mod codec;
+mod collect;
+mod coverage;
 mod db;
+mod entries;
 mod error;
 mod fact_body;
 mod facts;
 mod fair;
 mod hashes;
+mod hit_cursor;
+mod lookup;
 mod migrate;
+mod postings;
 mod profiles;
 mod registry;
 mod rows;
-#[expect(
-    dead_code,
-    reason = "the view store, which follows, uses its constants"
-)]
 mod schema;
 mod sweep;
+mod views;
 
 #[cfg(test)]
 mod testing;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod view_tests;
 
 use std::path::Path;
 use std::sync::{Arc, LazyLock};

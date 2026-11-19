@@ -21,7 +21,9 @@ use rusqlite::Connection;
 
 use crate::error::SqlResultExt;
 use crate::testing::{PATIENCE, Scratch};
-use crate::{SqliteStore, facts, hashes, profiles, registry};
+use crate::{
+    SqliteStore, collect, entries, facts, hashes, lookup, postings, profiles, registry, views,
+};
 
 fn cx() -> RequestContext {
     RequestContext::interactive()
@@ -349,6 +351,11 @@ fn all_statements() -> Vec<(&'static str, String)> {
         profiles::statements(),
         facts::statements(),
         hashes::statements(),
+        entries::statements(),
+        views::statements(),
+        postings::statements(),
+        collect::statements(),
+        lookup::statements(),
     ]
     .concat()
 }
@@ -400,10 +407,38 @@ fn negative_controls() -> Vec<(&'static str, String)> {
             "negative control (blob by conversion alone)",
             "SELECT content FROM blobs WHERE conversion = ?1".into(),
         ),
+        (
+            "negative control (postings by name across every map)",
+            "SELECT file, idx FROM defs WHERE fold = ?1".into(),
+        ),
+        (
+            "negative control (postings in an order the key does not give)",
+            "SELECT file, idx FROM defs WHERE map = ?1 AND fold >= ?2 ORDER BY name".into(),
+        ),
+        (
+            "negative control (base gaps without entries_gaps)",
+            "SELECT id FROM entries NOT INDEXED WHERE map = ?1 AND path >= ?2 AND path < ?3 \
+             AND state <> 1 AND tombstone = 0 ORDER BY path"
+                .into(),
+        ),
+        (
+            "negative control (closed entries of every map)",
+            "SELECT id FROM entries WHERE removed_seq <= ?1 AND removed_seq < 9223372036854775807"
+                .into(),
+        ),
+        (
+            // `+` keeps the term from using an index; `NOT INDEXED` does not stop the
+            // planner choosing `revisions_by_base` for a table without a rowid.
+            "negative control (bases referenced without revisions_by_base)",
+            "SELECT id FROM maps WHERE base_key IS NOT NULL AND created_at < ?1 \
+             AND NOT EXISTS (SELECT 1 FROM revisions WHERE +revisions.base = maps.id)"
+                .into(),
+        ),
     ]
 }
 
-/// No step scans a table, unless that step of that statement is on [`JUSTIFIED_SCANS`];
+/// No step scans a table or skip-scans an index, unless that step of that statement is on
+/// [`JUSTIFIED_SCANS`];
 /// nothing is sorted;
 /// and a statement that reads rows reaches them by an index search. The one scan allowed
 /// everywhere is of `rarray`, which is the statement's own parameter list.
@@ -413,8 +448,11 @@ fn served_by_index(name: &str, sql: &str, steps: &[String]) -> bool {
             .iter()
             .any(|(statement, allowed, _)| *statement == name && *allowed == step)
     };
+    // A skip-scan (`ANY(column)`) is a search per distinct value of the column it skips,
+    // which with statistics the planner chooses for a query that has no index of its own:
+    // a scan of that column's values.
     let scans = steps.iter().any(|step| {
-        step.starts_with("SCAN ")
+        (step.starts_with("SCAN ") || step.contains("(ANY("))
             && step != "SCAN CONSTANT ROW"
             && !step.starts_with("SCAN rarray VIRTUAL TABLE")
             && !justified(step)
@@ -453,6 +491,27 @@ fn populate_and_analyze(tx: &Connection) {
                 coalesce((SELECT content FROM facts WHERE id = i AND i % 2 = 0),
                          randomblob(32)),
                 i, 1 + i % 6, i % 4 FROM n;
+         WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 40)
+         INSERT INTO maps (workspace, state, created_at, last_sequence)
+         SELECT CAST(printf('w%015d', i) AS BLOB), 1, i, 9 FROM n;
+         WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < 399)
+         INSERT INTO revisions (map, sequence, base, files, overlay_len)
+         SELECT 5 + i % 40, i / 40, 1 + i % 4, 1500, 20 FROM n;
+         WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < 3999)
+         INSERT INTO entries (map, path, added_seq, removed_seq, tombstone, content, size,
+                              profile, state)
+         SELECT 5 + i % 40, 'o/' || (i / 40 % 20), i / 800,
+                CASE WHEN i / 800 < 4 THEN i / 800 + 1 ELSE 9223372036854775807 END,
+                i % 7 = 0, CASE WHEN i % 7 = 0 THEN NULL ELSE randomblob(32) END, i,
+                CASE WHEN i % 7 = 0 THEN NULL ELSE 1 + i % 6 END,
+                CASE WHEN i % 7 = 0 THEN 3 ELSE i % 4 END FROM n;
+         WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 20000)
+         INSERT INTO defs
+         SELECT 1 + i % 44, 'n' || (i % 500), 1 + i % 10000, i, 'N' || (i % 500), 'function',
+                1, 2, 0, 9, NULL FROM n;
+         WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 20000)
+         INSERT INTO refs
+         SELECT 1 + i % 44, 'N' || (i % 500), 1 + i % 10000, i, 'calls', 3, 4, NULL FROM n;
          WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 4000)
          INSERT INTO blobs (blob, conversion, content, size, recorded_at)
          SELECT randomblob(20), zeroblob(32), randomblob(32), i, i FROM n;
@@ -465,8 +524,32 @@ fn populate_and_analyze(tx: &Connection) {
     .unwrap();
 }
 
-/// Plans every statement and every negative control, on an empty store or on one with rows
-/// and statistics.
+/// Statements an index serves, but not by the bound the design requires, each with the
+/// plan step its real counterpart must show and this one must not. They show that the
+/// assertions on the real statements' steps reject a seek that bounds less and filters the
+/// rest.
+fn bound_controls() -> Vec<(&'static str, String, &'static str)> {
+    let exact = lookup::statements()
+        .into_iter()
+        .find(|(name, _)| *name == "defs_exact_base_stream")
+        .map(|(_, sql)| sql)
+        .unwrap();
+    vec![(
+        "bound control (exact name filtered after a fold seek)",
+        exact
+            .replace("x.name = ?3", "+x.name = ?3")
+            .replace("ORDER BY x.file", "ORDER BY x.name, x.file"),
+        EXACT_DEF_SEEK,
+    )]
+}
+
+/// The plan step of an exact definition lookup: the primary key bounds map, fold and name,
+/// so no case variant of the name is read.
+const EXACT_DEF_SEEK: &str =
+    "SEARCH x USING PRIMARY KEY (map=? AND fold=? AND name=? AND (file,idx)>(?,?))";
+
+/// Plans every statement, every negative control and every bound control, on an empty
+/// store or on one with rows and statistics.
 fn plans(populated: bool) -> Vec<(&'static str, String, Vec<String>)> {
     let scratch = Scratch::new(if populated {
         "plans-analyzed"
@@ -483,6 +566,11 @@ fn plans(populated: bool) -> Vec<(&'static str, String, Vec<String>)> {
             Ok(all_statements()
                 .into_iter()
                 .chain(negative_controls())
+                .chain(
+                    bound_controls()
+                        .into_iter()
+                        .map(|(name, sql, _)| (name, sql)),
+                )
                 .map(|(name, sql)| {
                     let steps = plan(tx, &sql);
                     (name, sql, steps)
@@ -500,13 +588,17 @@ fn every_statement_of_every_store_is_served_by_an_index_with_and_without_statist
         for (name, sql, steps) in &plans {
             println!("{name} (populated: {populated}): {steps:?}");
             let ok = served_by_index(name, sql, steps);
-            if ok == name.starts_with("negative control") {
+            if name.starts_with("bound control") {
+                if !ok {
+                    failures.push(format!("{name} is not even served: {sql}\n  {steps:?}"));
+                }
+            } else if ok == name.starts_with("negative control") {
                 failures.push(format!("{name}: {sql}\n  {steps:?}"));
             }
         }
         assert_eq!(
             plans.len(),
-            all_statements().len() + negative_controls().len()
+            all_statements().len() + negative_controls().len() + bound_controls().len()
         );
         assert!(
             failures.is_empty(),
@@ -540,12 +632,122 @@ fn every_statement_of_every_store_is_served_by_an_index_with_and_without_statist
                 "{sweep}: {steps:?}"
             );
         }
+        // The view store and the lookups, each by the index the design names.
+        let expected: &[(&str, &[&str])] = &[
+            // The postings seeks: the primary key, the row-value cursor as the lower
+            // bound and the key bound as the upper, then the entry and profile by key.
+            (
+                "defs_exact_base_stream",
+                &[
+                    EXACT_DEF_SEEK,
+                    "SEARCH e USING INTEGER PRIMARY KEY (rowid=?)",
+                    "SEARCH p USING INTEGER PRIMARY KEY (rowid=?)",
+                ],
+            ),
+            ("defs_exact_overlay_stream", &[EXACT_DEF_SEEK]),
+            (
+                "defs_prefix_base_stream",
+                &[
+                    "SEARCH x USING PRIMARY KEY (map=? AND (fold,name,file,idx)>(?,?,?,?) AND fold<?)",
+                    "SEARCH e USING INTEGER PRIMARY KEY (rowid=?)",
+                    "SEARCH p USING INTEGER PRIMARY KEY (rowid=?)",
+                ],
+            ),
+            (
+                "defs_prefix_overlay_stream",
+                &["USING PRIMARY KEY (map=? AND (fold,name,file,idx)>(?,?,?,?) AND fold<?)"],
+            ),
+            (
+                "refs_base_stream",
+                &["SEARCH x USING PRIMARY KEY (map=? AND name=? AND (file,idx)>(?,?))"],
+            ),
+            (
+                "refs_overlay_stream",
+                &["SEARCH x USING PRIMARY KEY (map=? AND name=? AND (file,idx)>(?,?))"],
+            ),
+            (
+                "entry_newest_at",
+                &["INDEX sqlite_autoindex_entries_1 (map=? AND path=? AND added_seq<?)"],
+            ),
+            (
+                "entry_base",
+                &["INDEX sqlite_autoindex_entries_1 (map=? AND path=? AND added_seq=?)"],
+            ),
+            (
+                "entries_base_range",
+                &["INDEX sqlite_autoindex_entries_1 (map=? AND path>? AND path<?)"],
+            ),
+            (
+                "entries_overlay_at",
+                &["INDEX sqlite_autoindex_entries_1 (map=? AND path>? AND path<?)"],
+            ),
+            (
+                "entries_base_gaps",
+                &["INDEX entries_gaps (map=? AND path>? AND path<?)"],
+            ),
+            (
+                "unposted_page",
+                &["INDEX entries_unposted (map=? AND id>?)"],
+            ),
+            (
+                "dead_entries",
+                &["INDEX entries_closed (map=? AND removed_seq<?)"],
+            ),
+            ("deleting_base", &["INDEX bases_deleting (state=?)"]),
+            (
+                "unreferenced_old_base",
+                &[
+                    "INDEX base_maps_by_created (created_at<?)",
+                    "INDEX revisions_by_base (base=?)",
+                ],
+            ),
+            (
+                "defs_chunk_through",
+                &["USING PRIMARY KEY (map=? AND (fold,name,file,idx)<(?,?,?,?))"],
+            ),
+            (
+                "refs_chunk_through",
+                &["USING PRIMARY KEY (map=? AND (name,file,idx)<(?,?,?))"],
+            ),
+            (
+                "enclosing_definition",
+                &["INDEX defs_by_file (file=? AND idx=?)"],
+            ),
+            (
+                "view",
+                &[
+                    "sqlite_autoindex_maps_2 (workspace=?)",
+                    "PRIMARY KEY (map=? AND sequence=?)",
+                ],
+            ),
+        ];
+        for (statement, wanted) in expected {
+            let steps = steps_of(statement);
+            for step in *wanted {
+                assert!(
+                    steps.iter().any(|s| s.contains(step)),
+                    "{statement} (populated: {populated}) lacks {step:?}: {steps:?}"
+                );
+            }
+        }
+        for (control, _, step) in bound_controls() {
+            let steps = steps_of(control);
+            assert!(
+                !steps.iter().any(|s| s.contains(step)),
+                "{control} (populated: {populated}) passes the check for {step:?}: {steps:?}"
+            );
+        }
     }
     // Every store contributes its whole list.
-    assert!(registry::statements().len() >= 16);
+    assert!(registry::statements().len() >= 17);
     assert_eq!(profiles::statements().len(), 3);
     assert_eq!(facts::statements().len(), 6);
-    assert_eq!(hashes::statements().len(), 10);
+    assert_eq!(hashes::statements().len(), 9);
+    assert_eq!(entries::statements().len(), 6);
+    assert_eq!(views::statements().len(), 14);
+    assert_eq!(postings::statements().len(), 8);
+    assert_eq!(collect::statements().len(), 19);
+    assert_eq!(lookup::statements().len(), 7);
 }
 
 /// Backs the [`JUSTIFIED_SCANS`] entries: the scans planned for an insert into `profiles`

@@ -55,6 +55,14 @@ pub const BATCH_LIMIT: usize = 1024;
 /// coverage gap instead of indexing it.
 pub const FACT_ROW_LIMIT: usize = 65_536;
 
+/// Most posting rows one call writes or deletes ([`ViewStore::index_names`] and the
+/// collection calls), in whole files. Smaller than [`FACT_ROW_LIMIT`] because a posting row
+/// costs two index insertions at scattered keys where a fact row costs none of its own: on
+/// the plan's workload, 65,536 posting rows held the single writer for 1.6 seconds, which
+/// every other repository's write then waits behind. One file with more rows than this is
+/// still written alone in one call, so that worst case remains for a generated file.
+pub const POSTING_ROW_BATCH: usize = 8_192;
+
 /// Why a store call failed. Callers retry, report or refuse to start depending on the case.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum StoreError {
@@ -386,6 +394,10 @@ pub enum BaseMapState {
     /// Entries are still being added. No revision may refer to it yet.
     Building,
     Sealed,
+    /// Being deleted by [`ViewStore::collect_bases`], because nothing referred to it. It
+    /// can no longer be extended, sealed, indexed or published against. A caller that needs
+    /// this base calls `collect_bases` until the state is `None`, then builds it again.
+    Deleting,
 }
 
 /// A new revision of one workspace: a base, plus the workspace's differences from it.
@@ -474,8 +486,10 @@ pub trait ViewStore: Send + Sync {
     /// Makes the base immutable and usable by revisions.
     fn seal_base(&self, cx: &RequestContext, key: BaseMapKey) -> StoreResult<()>;
 
-    /// Publishes a revision atomically. Its sequence must be greater than the workspace's
-    /// latest, and its base, if any, sealed. The workspace must be registered.
+    /// Publishes a revision atomically. Its sequence must be greater than every sequence
+    /// ever published for the workspace, including revisions since collected, and its base,
+    /// if any, sealed. The workspace must be registered and live. Refused with
+    /// [`StoreError::Constraint`] when a path is changed twice in one publication.
     ///
     /// The store keeps the overlay minimal, so the caller need not know what the base
     /// holds: an upsert equal to the base's entry for that path, or a removal of a path the
@@ -496,7 +510,11 @@ pub trait ViewStore: Send + Sync {
     ) -> StoreResult<Option<FileEntry>>;
 
     /// One page of a revision's files in path order, starting after `after`, optionally only
-    /// those beneath the directory `under`. Base and overlay are merged by the store.
+    /// those beneath the directory `under`. Base and overlay are merged by the store. Costs
+    /// the page plus the overlay's files in the range, including versions superseded in
+    /// revisions [`ViewStore::collect_revisions`] has not yet removed; [`SymbolIndex::gaps`]
+    /// and [`SymbolIndex::counts`] pay the same. The indexer therefore collects after it
+    /// publishes, not on a timer.
     fn entries(
         &self,
         cx: &RequestContext,
@@ -509,7 +527,7 @@ pub trait ViewStore: Send + Sync {
     /// Makes findable, through [`SymbolIndex`], the names of files whose entry and facts are
     /// both stored but whose postings are not yet written. One call examines at most
     /// [`PAGE_LIMIT`] entries of the target's stored list of unposted files, continuing
-    /// after `after`, and writes whole files up to [`FACT_ROW_LIMIT`] posting rows. A pass
+    /// after `after`, and writes whole files up to [`POSTING_ROW_BATCH`] posting rows. A pass
     /// is the calls from `after: None` until `next` is `None`. The indexer runs a pass
     /// after storing facts and entries, in either order; lookups meanwhile answer from
     /// what is posted and report the rest as gaps.
@@ -546,10 +564,11 @@ pub trait ViewStore: Send + Sync {
     /// Drops revisions of the workspace with a sequence below `keep_from`, oldest first and
     /// each one whole, together with the overlay postings no remaining revision contains.
     /// The caller owns the snapshots handed to readers and passes the oldest sequence any
-    /// of them still holds, so nothing a reader can see is dropped. One call deletes at
-    /// most `limit` revisions and at most [`FACT_ROW_LIMIT`] posting rows, and returns
-    /// `true` when nothing below `keep_from` is left. This is what keeps a long-lived
-    /// worktree's edit history out of its lookups and off the disk.
+    /// of them still holds, so nothing a reader can see is dropped. The latest revision is
+    /// kept whatever `keep_from` says. One call deletes at most `limit` revisions, at most
+    /// [`PAGE_LIMIT`] overlay files and at most [`POSTING_ROW_BATCH`] posting rows, and
+    /// returns `true` when nothing below `keep_from` is left. This is what keeps a
+    /// long-lived worktree's edit history out of its reads and lookups and off the disk.
     fn collect_revisions(
         &self,
         cx: &RequestContext,
@@ -558,13 +577,15 @@ pub trait ViewStore: Send + Sync {
         limit: u32,
     ) -> StoreResult<bool>;
 
-    /// Deletes what is stored for a retired workspace: first its revisions, newest first,
+    /// Deletes what is stored for a retired workspace: first its revisions, oldest first,
     /// then the overlay files and postings they leave behind. One call deletes at most
-    /// `limit` revisions or overlay files and at most [`FACT_ROW_LIMIT`] posting rows, and
-    /// returns `true` when nothing is left, after which its record can be pruned. Refused
-    /// with [`StoreError::Constraint`] for a live workspace. A revision keeps every overlay
-    /// file until it is itself deleted, so a workspace revived between two calls has whole
-    /// revisions or none; if it has none, its next publication must be a `Replace`.
+    /// `limit` revisions and overlay files together and at most [`POSTING_ROW_BATCH`]
+    /// posting rows, and returns `true` when nothing is left, after which its record can be
+    /// pruned. Refused with [`StoreError::Constraint`] for a live workspace.
+    ///
+    /// No overlay file is deleted while a revision is left, and the newest revisions go
+    /// last, so a workspace revived between two calls has its newest revisions whole, and
+    /// can amend the latest, or has none, and its next publication must be a `Replace`.
     fn forget_workspace(
         &self,
         cx: &RequestContext,
@@ -573,8 +594,10 @@ pub trait ViewStore: Send + Sync {
     ) -> StoreResult<bool>;
 
     /// Deletes base maps no revision refers to that were created before `created_before`,
-    /// with their postings, working through at most `limit` entries and at most
-    /// [`FACT_ROW_LIMIT`] posting rows per call. Returns `true` when none are left.
+    /// with their postings, one base at a time: at most `limit` entries and at most
+    /// [`POSTING_ROW_BATCH`] posting rows per call. Returns `true` when none are left. A
+    /// base it has started on is [`BaseMapState::Deleting`] until it is gone, and is
+    /// finished whatever cutoff later calls pass.
     fn collect_bases(
         &self,
         cx: &RequestContext,
@@ -668,7 +691,10 @@ pub struct IndexCounts {
 /// **What it answers for.** The files whose postings [`ViewStore::index_names`] has written.
 /// [`SymbolIndex::counts`] and [`SymbolIndex::gaps`] report the rest.
 pub trait SymbolIndex: Send + Sync {
-    /// Definitions in the view whose name matches. Empty `kinds` means every kind.
+    /// Definitions in the view whose name matches. Empty `kinds` means every kind. An
+    /// exact match seeks the name itself, so names that differ from it only by case are
+    /// never read. A limit of zero is treated as one. A cursor belongs to the list and the
+    /// revision that returned it and is refused, as [`StoreError::Constraint`], for another.
     #[allow(clippy::too_many_arguments)]
     fn definitions(
         &self,
@@ -685,7 +711,9 @@ pub trait SymbolIndex: Send + Sync {
     /// per name in order. What resolving the outgoing references of one symbol needs, in one
     /// call instead of one per reference. Per name it costs two seeks and the candidates
     /// examined, which stop at `limit_each` hits or four times that many candidates,
-    /// whichever comes first. At most [`BATCH_LIMIT`] rows in all
+    /// whichever comes first; candidates are definitions with exactly that name, so only
+    /// files the overlay replaces and superseded overlay versions are examined without
+    /// being hits. At most [`PAGE_LIMIT`] names and [`BATCH_LIMIT`] rows in all
     /// (`names.len() * limit_each`), refused beyond. A list may be incomplete.
     fn definitions_named(
         &self,

@@ -15,6 +15,7 @@
 //! - [`symbol_kind_code`] / [`symbol_kind_from_code`] ([`SymbolCode`] binds them): a
 //!   [`SymbolKind`] as TEXT. It cannot be a [`TextCode`], since `Other` carries a string.
 //! - [`Hash32`]: a 32-byte hash, such as a [`ContentId`], as a 32-byte BLOB.
+//! - [`Below`]: the exclusive upper bound of a TEXT range, or no bound.
 
 use std::borrow::Cow;
 use std::fmt::Debug;
@@ -272,13 +273,6 @@ impl TextCode for EdgeKind {
 }
 
 /// Every symbol kind but `Other`, which [`symbol_kind_from_code`] searches.
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "for the posting columns of the view store, which follows"
-    )
-)]
 pub(crate) const BUILT_IN_SYMBOL_KINDS: [SymbolKind; 10] = [
     SymbolKind::Namespace,
     SymbolKind::Module,
@@ -294,25 +288,11 @@ pub(crate) const BUILT_IN_SYMBOL_KINDS: [SymbolKind; 10] = [
 
 /// Starts the code of [`SymbolKind::Other`], followed by its text verbatim, so any text
 /// round-trips and none collides with a built-in code, none of which starts with it.
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "for the posting columns of the view store, which follows"
-    )
-)]
 const OTHER_KIND_PREFIX: char = '+';
 
 /// The stored TEXT code of a symbol kind: the one mapping, checked exhaustively by the
 /// compiler. Equal kinds have equal codes and different kinds different codes, so a column
 /// of them can be filtered with `=`.
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "for the posting columns of the view store, which follows"
-    )
-)]
 pub(crate) fn symbol_kind_code(kind: &SymbolKind) -> Cow<'_, str> {
     Cow::Borrowed(match kind {
         SymbolKind::Namespace => "namespace",
@@ -330,13 +310,6 @@ pub(crate) fn symbol_kind_code(kind: &SymbolKind) -> Cow<'_, str> {
 }
 
 /// The inverse of [`symbol_kind_code`]; `None` for a code it never produces.
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "for the posting columns of the view store, which follows"
-    )
-)]
 pub(crate) fn symbol_kind_from_code(code: &str) -> Option<SymbolKind> {
     if let Some(text) = code.strip_prefix(OTHER_KIND_PREFIX) {
         return Some(SymbolKind::Other(text.to_owned()));
@@ -347,13 +320,6 @@ pub(crate) fn symbol_kind_from_code(code: &str) -> Option<SymbolKind> {
 }
 
 /// Binds or reads a [`SymbolKind`] through [`symbol_kind_code`].
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "for the posting columns of the view store, which follows"
-    )
-)]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct SymbolCode(pub SymbolKind);
 
@@ -372,6 +338,21 @@ impl FromSql for SymbolCode {
         symbol_kind_from_code(text)
             .map(Self)
             .ok_or_else(|| undecodable(format!("unknown symbol kind {text:?}")))
+    }
+}
+
+/// The exclusive upper bound of a range over a TEXT column: `column < ?` with this bound.
+/// `None` binds an empty BLOB, which sorts after every TEXT value, so one statement serves a
+/// bounded range and an unbounded one through the same index search.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct Below(pub Option<String>);
+
+impl ToSql for Below {
+    fn to_sql(&self) -> rusqlite::Result<ToSqlOutput<'_>> {
+        Ok(match &self.0 {
+            Some(text) => ToSqlOutput::Borrowed(ValueRef::Text(text.as_bytes())),
+            None => ToSqlOutput::Borrowed(ValueRef::Blob(&[])),
+        })
     }
 }
 
@@ -513,6 +494,34 @@ mod tests {
         let escaping: rusqlite::Result<RelativePath> =
             conn.query_row("SELECT '../x'", [], |row| row.get(0));
         assert!(escaping.is_err());
+    }
+
+    #[test]
+    fn the_absent_upper_bound_sorts_after_every_text_and_a_present_one_bounds_it() {
+        let scratch = Scratch::new("codec-below");
+        let conn = Connection::open(scratch.file("codec.db")).unwrap();
+        conn.execute_batch("CREATE TABLE t (s TEXT NOT NULL) STRICT;")
+            .unwrap();
+        let below = |text: &str, bound: Below| -> bool {
+            conn.query_row("SELECT ?1 < ?2", (text, bound), |row| row.get(0))
+                .unwrap()
+        };
+        for text in ["", "a", "\u{10FFFF}\u{10FFFF}", "zzzz"] {
+            assert!(below(text, Below(None)), "{text:?}");
+        }
+        assert!(below("a\u{10FFFF}", Below(Some("b".into()))));
+        assert!(!below("b", Below(Some("b".into()))));
+        // The same comparison against a column of a strict table.
+        conn.execute("INSERT INTO t VALUES ('\u{10FFFF}')", [])
+            .unwrap();
+        let rows: i64 = conn
+            .query_row(
+                "SELECT count(*) FROM t WHERE s < ?1",
+                [Below(None)],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(rows, 1);
     }
 
     #[test]

@@ -3,36 +3,24 @@
 use std::time::Instant;
 
 use crosscut_contracts::graph::{
-    DefinitionFact, EdgeKind, ExtractionProfile, FactKey, FileFacts, ReferenceFact, SymbolKind,
+    DefinitionFact, EdgeKind, FactKey, FileFacts, ReferenceFact, SymbolKind,
 };
 use crosscut_contracts::plugin::LanguageId;
-use crosscut_contracts::scope::Timestamp;
-use crosscut_contracts::source::{ByteRange, ContentId};
+use crosscut_contracts::revision::{FileChange, FileEntry};
+use crosscut_contracts::scope::{Timestamp, WorkspaceId};
+use crosscut_contracts::source::ByteRange;
 use crosscut_contracts::store::{
     BATCH_LIMIT, FACT_ROW_LIMIT, FactStore, PAGE_LIMIT, StoreError, Sweep, SweepCursor,
 };
 
-use crate::support::{START, Scratch, add_entry, cx, interrupted, remove_entry};
-
-fn profile(dialect: &str) -> ExtractionProfile {
-    ExtractionProfile {
-        language: LanguageId("lang-a".into()),
-        dialect: dialect.into(),
-        grammar_version: "2.0".into(),
-        rules_version: 3,
-        extractor_version: 4,
-    }
-}
-
-fn content(n: u32) -> [u8; 32] {
-    let mut bytes = [0xc0; 32];
-    bytes[..4].copy_from_slice(&n.to_be_bytes());
-    bytes
-}
+use crate::support::{
+    START, Scratch, amend, base_key, content, cx, file, interrupted, path, profile, register,
+    replace, sealed_base,
+};
 
 fn key(n: u32, dialect: &str) -> FactKey {
     FactKey {
-        content: ContentId(content(n)),
+        content: content(n),
         profile: profile(dialect),
     }
 }
@@ -440,14 +428,14 @@ fn a_sweep_over_records_all_in_use_examines_limit_deletes_none_and_ends_in_ceil_
 {
     let scratch = Scratch::new("facts-sweep-in-use");
     let store = scratch.facts();
-    let raw = scratch.raw();
     let records: Vec<(FactKey, FileFacts)> = (0..10)
         .map(|n| (key(n, "x"), FileFacts::default()))
         .collect();
     put(store, records).unwrap();
-    for n in 0..10 {
-        add_entry(&raw, content(n), Some(&profile("x")));
-    }
+    let files: Vec<FileEntry> = (0..10)
+        .map(|n| file(&format!("p/{n}"), n, Some(profile("x"))))
+        .collect();
+    sealed_base(scratch.views(), base_key(1), &files);
     let after = START + 1;
     for (limit, calls) in [(3, 4), (5, 2), (10, 1), (11, 1), (1, 10)] {
         let steps = sweep_all(store, after, limit);
@@ -461,7 +449,7 @@ fn a_sweep_over_records_all_in_use_examines_limit_deletes_none_and_ends_in_ceil_
 fn a_sweep_deletes_only_unreferenced_records_stored_before_the_cutoff() {
     let scratch = Scratch::new("facts-sweep-rule");
     let store = scratch.facts();
-    let raw = scratch.raw();
+    let views = scratch.views();
     // At START: 1 unreferenced; 2 referenced; 3 referenced by an entry under another
     // profile only; 4 referenced by an entry with no profile only.
     put(
@@ -470,9 +458,12 @@ fn a_sweep_deletes_only_unreferenced_records_stored_before_the_cutoff() {
     )
     .unwrap();
     put(store, vec![(key(99, "other"), facts("o", 0, 0))]).unwrap();
-    add_entry(&raw, content(2), Some(&profile("x")));
-    add_entry(&raw, content(3), Some(&profile("other")));
-    add_entry(&raw, content(4), None);
+    let files = [
+        file("b/2", 2, Some(profile("x"))),
+        file("b/3", 3, Some(profile("other"))),
+        file("b/4", 4, None),
+    ];
+    sealed_base(views, base_key(1), &files);
     // 5 is stored exactly at the cutoff and 6 after it, both unreferenced.
     let cutoff = START + 100;
     scratch.set_time(cutoff);
@@ -489,13 +480,26 @@ fn a_sweep_deletes_only_unreferenced_records_stored_before_the_cutoff() {
     // Record 99 is unreferenced and old too.
     assert_eq!(deleted, 4);
 
-    // Once its last entry goes, a record is collected by the next sweep.
-    let entry = add_entry(&raw, content(5), Some(&profile("x")));
-    let second = add_entry(&raw, content(5), Some(&profile("x")));
-    remove_entry(&raw, entry);
+    // Once its last entry goes, a record is collected by the next sweep. Two overlay files
+    // name record 5; each goes once the revisions that held it are collected.
+    register(&scratch, 7, None);
+    let two = vec![
+        FileChange::Upsert(file("o/a", 5, Some(profile("x")))),
+        FileChange::Upsert(file("o/b", 5, Some(profile("x")))),
+    ];
+    replace(views, 7, 1, None, two).unwrap();
+    let remove = |from: u64, at: &str| {
+        amend(views, 7, from, from + 1, vec![FileChange::Remove(path(at))]).unwrap();
+        assert!(
+            views
+                .collect_revisions(&cx(), WorkspaceId(7), from + 1, 10)
+                .unwrap()
+        );
+    };
+    remove(1, "o/a");
     let later = cutoff + 10;
     assert_eq!(sweep_all(store, later, 100)[0].deleted, 1, "only record 6");
-    remove_entry(&raw, second);
+    remove(2, "o/b");
     assert_eq!(sweep_all(store, later, 100)[0].deleted, 1, "now record 5");
     assert_eq!(
         present(store, &keys),
