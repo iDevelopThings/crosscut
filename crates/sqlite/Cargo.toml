@@ -6,4 +6,4 @@ publish.workspace = true
 
 [dependencies]
 crosscut-contracts = { path = "../contracts" }
-rusqlite = { version = "0.43.0", features = ["bundled"] }
+rusqlite = { version = "0.43.0", features = ["array", "bundled"] }
