@@ -1,160 +1,713 @@
-//! The workspace registry. Repository and workspace identity is durable through the injected
-//! store; attachments live in memory and end with their connection or the process.
+//! The workspace registry. Repository and workspace identity is durable in the injected store,
+//! which is the only copy: every lookup is one of its indexed reads. Memory holds only the
+//! live connections and their attachments, which end with their connection or the process.
+//!
+//! **No registry lock around I/O.** Registration is serialized by the store's single writer
+//! alone: a find-or-create is one [`RegistryStore::transact`] job that reads and writes, so
+//! one repository's `open` never waits for another's except for its turn at the writer, which
+//! the request context bounds. Git and filesystem queries run with nothing held.
+//!
+//! The two mutexes below guard in-memory maps only and are never held across a store, probe
+//! or clock call:
+//!
+//! - `connections` guards connected connections, their attachments and the per-workspace
+//!   counts. Checking that a connection is still connected and recording its attachment
+//!   happen under one acquisition, so an `open` that finishes after `disconnect` acquires
+//!   nothing.
+//! - `maintenance_cursor` guards where the next maintenance pass continues.
 
-use std::collections::HashMap;
-use std::path::Path;
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
 
 use crosscut_contracts::error::DomainError;
 use crosscut_contracts::host::{CheckoutProbe, ProbeError, ProbedCheckout};
 use crosscut_contracts::plugin::LanguagePlugin;
+use crosscut_contracts::resource::RequestContext;
 use crosscut_contracts::scope::{
-    AttachmentId, CheckoutKind, ConnectionId, IdSource, RepositoryId, WorkspaceId,
+    AttachmentId, CheckoutKind, Clock, ConnectionId, IdSource, RepositoryId, RepositoryKind,
+    RootIdentity, Timestamp, WorkspaceId,
 };
-use crosscut_contracts::store::{RegistryStore, RepositoryRecord, StoreError, WorkspaceRecord};
+use crosscut_contracts::store::{
+    BATCH_LIMIT, OpenedCursor, PAGE_LIMIT, RegistryRead, RegistryStore, RegistryTransaction,
+    RepositoryRecord, StoreError, StoreResult, WorkspaceRecord, root_key,
+};
 use crosscut_contracts::workspace::{
-    LanguageStatus, OpenedWorkspace, WorkspaceDescription, WorkspaceLifecycle, WorkspaceStatus,
+    LanguageStatus, MaintenanceReport, OpenedWorkspace, WorkspaceDescription, WorkspaceLifecycle,
+    WorkspaceStatus,
 };
 
 /// A probe that reports an endless superproject chain is broken; stop instead of looping.
 const MAX_SUPERPROJECT_DEPTH: usize = 32;
 
-/// Implements [`WorkspaceLifecycle`] over injected host, store and ID interfaces.
-///
-/// One mutex guards the in-memory mirror of the store plus the attachments. Probe calls are
-/// made outside it; store writes are made under it so the mirror only ever holds records the
-/// store accepted.
+/// Most probes one `open` makes of a checkout whose directory keeps changing under it before
+/// it gives up with [`DomainError::Busy`].
+const MAX_PROBES: usize = 3;
+
+#[derive(Clone, Debug)]
+pub struct RegistryOptions {
+    /// How long a live workspace whose checkout is gone may go unopened before maintenance
+    /// retires it, and how long a retired record is then kept so its old ID gets a precise
+    /// error. After that the ID is unknown.
+    pub retention: Duration,
+    /// Most live workspaces one maintenance pass checks on disk. Clamped to
+    /// `1..PAGE_LIMIT`.
+    pub maintenance_checks: u32,
+    /// Most retired workspaces one maintenance pass deletes. Clamped to `1..=PAGE_LIMIT`,
+    /// and lowered further in a pass whose retirements leave less of the transaction's
+    /// [`BATCH_LIMIT`] writes.
+    pub maintenance_prunes: u32,
+}
+
+impl Default for RegistryOptions {
+    fn default() -> Self {
+        Self {
+            retention: Duration::from_secs(30 * 24 * 60 * 60),
+            maintenance_checks: 64,
+            maintenance_prunes: 256,
+        }
+    }
+}
+
+/// Implements [`WorkspaceLifecycle`] over injected host, store, ID and clock interfaces.
 pub struct Registry {
     probe: Arc<dyn CheckoutProbe>,
     store: Arc<dyn RegistryStore>,
     ids: Arc<dyn IdSource>,
+    clock: Arc<dyn Clock>,
     plugins: Vec<Arc<dyn LanguagePlugin>>,
-    state: Mutex<State>,
+    options: RegistryOptions,
+    connections: Mutex<Connections>,
+    /// Where the next maintenance pass continues in the order of
+    /// [`RegistryRead::live_workspaces_opened_before`], so checkouts that are present but
+    /// long unopened cannot keep a pass from ever reaching the ones after them.
+    maintenance_cursor: Mutex<Option<OpenedCursor>>,
 }
 
+/// Connected connections and their attachments, indexed so connect, release, disconnect and
+/// the per-workspace count touch only what they name. Bounded by live connections and their
+/// attachments: `disconnect` forgets the connection.
 #[derive(Default)]
-struct State {
-    repositories: Vec<RepositoryRecord>,
-    workspaces: Vec<WorkspaceRecord>,
+struct Connections {
+    /// Distinguishes two connections that reuse one ID, so an `open` started by the first
+    /// cannot attach to the second.
+    next_epoch: u64,
+    live: HashMap<ConnectionId, Connection>,
     attachments: HashMap<AttachmentId, Attachment>,
+    per_workspace: HashMap<WorkspaceId, u32>,
 }
 
+struct Connection {
+    epoch: u64,
+    owned: HashSet<AttachmentId>,
+}
+
+#[derive(Clone, Copy)]
 struct Attachment {
     workspace: WorkspaceId,
     connection: ConnectionId,
 }
 
+impl Connections {
+    fn connect(&mut self, connection: ConnectionId) {
+        if self.live.contains_key(&connection) {
+            return;
+        }
+        self.next_epoch += 1;
+        self.live.insert(
+            connection,
+            Connection {
+                epoch: self.next_epoch,
+                owned: HashSet::new(),
+            },
+        );
+    }
+
+    fn epoch(&self, connection: ConnectionId) -> Option<u64> {
+        self.live.get(&connection).map(|live| live.epoch)
+    }
+
+    /// Records the attachment if the connection that started the `open` is still connected.
+    fn attach(
+        &mut self,
+        connection: ConnectionId,
+        epoch: u64,
+        id: AttachmentId,
+        workspace: WorkspaceId,
+    ) -> bool {
+        match self.live.get_mut(&connection) {
+            Some(live) if live.epoch == epoch => {
+                live.owned.insert(id);
+            }
+            _ => return false,
+        }
+        self.attachments.insert(
+            id,
+            Attachment {
+                workspace,
+                connection,
+            },
+        );
+        *self.per_workspace.entry(workspace).or_default() += 1;
+        true
+    }
+
+    fn release(&mut self, id: AttachmentId) -> bool {
+        let Some(attachment) = self.attachments.remove(&id) else {
+            return false;
+        };
+        if let Some(live) = self.live.get_mut(&attachment.connection) {
+            live.owned.remove(&id);
+        }
+        self.uncount(attachment.workspace);
+        true
+    }
+
+    fn disconnect(&mut self, connection: ConnectionId) -> u32 {
+        let Some(live) = self.live.remove(&connection) else {
+            return 0;
+        };
+        let mut released = 0u32;
+        for id in live.owned {
+            if let Some(attachment) = self.attachments.remove(&id) {
+                self.uncount(attachment.workspace);
+                released = released.saturating_add(1);
+            }
+        }
+        released
+    }
+
+    fn uncount(&mut self, workspace: WorkspaceId) {
+        if let Some(count) = self.per_workspace.get_mut(&workspace) {
+            *count -= 1;
+            if *count == 0 {
+                self.per_workspace.remove(&workspace);
+            }
+        }
+    }
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    // Neither guarded value is left half-updated by a panic: each update is a few map
+    // operations that complete before anything that could panic.
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn earlier(at: Timestamp, by: Duration) -> Timestamp {
+    let by = u64::try_from(by.as_millis()).unwrap_or(u64::MAX);
+    Timestamp(at.0.saturating_sub(by))
+}
+
+fn describe(record: &WorkspaceRecord, repository_kind: RepositoryKind) -> WorkspaceDescription {
+    WorkspaceDescription {
+        repository: record.repository,
+        repository_kind,
+        workspace: record.id,
+        checkout_kind: record.kind,
+        root: record.root.clone(),
+        nested: record.nested.clone(),
+    }
+}
+
+/// The kind of the repository a stored workspace belongs to. The store's foreign key makes a
+/// missing repository damage, not a race.
+fn repository_kind(
+    registry: &(impl RegistryRead + ?Sized),
+    record: &WorkspaceRecord,
+) -> StoreResult<RepositoryKind> {
+    registry
+        .repository(record.repository)?
+        .map(|repository| repository.kind)
+        .ok_or_else(|| {
+            StoreError::Corrupt(format!(
+                "workspace {:?} names a missing repository",
+                record.id
+            ))
+        })
+}
+
+/// The live workspace registered at `root`, other than `except`.
+fn live_other_at(
+    registry: &(impl RegistryRead + ?Sized),
+    root: &Path,
+    except: WorkspaceId,
+) -> StoreResult<Option<WorkspaceId>> {
+    Ok(registry
+        .live_workspaces_at(root)?
+        .into_iter()
+        .map(|record| record.id)
+        .find(|id| *id != except))
+}
+
+/// A registered plain root above the opened path, verified on disk before the transaction.
+struct PlainReuse {
+    workspace: WorkspaceId,
+    repository: RepositoryId,
+    root: PathBuf,
+    identity: RootIdentity,
+}
+
+/// What `open` reads in its one snapshot before it registers a probed checkout.
+struct Known {
+    /// Live plain records at the checkout's ancestors, nearest first, for a plain checkout.
+    plain_ancestors: Vec<WorkspaceRecord>,
+    /// The registered repository of the probed checkout, if any.
+    repository: Option<RepositoryId>,
+    /// Live records at the checkout's root when the snapshot was taken.
+    occupants: Vec<WorkspaceId>,
+}
+
+impl Known {
+    fn read(registry: &dyn RegistryRead, checkout: &ProbedCheckout) -> StoreResult<Self> {
+        let mut plain_ancestors = Vec::new();
+        if checkout.checkout_kind == CheckoutKind::Plain {
+            for ancestor in checkout.root.ancestors().skip(1) {
+                plain_ancestors.extend(
+                    registry
+                        .live_workspaces_at(ancestor)?
+                        .into_iter()
+                        .filter(|record| record.kind == CheckoutKind::Plain),
+                );
+            }
+        }
+        let repository = registry
+            .repository_by_anchor(
+                checkout.repository_kind,
+                &checkout.repository_anchor_identity,
+            )?
+            .map(|record| record.id);
+        let occupants = registry
+            .live_workspaces_at(&checkout.root)?
+            .into_iter()
+            .map(|record| record.id)
+            .collect();
+        Ok(Self {
+            plain_ancestors,
+            repository,
+            occupants,
+        })
+    }
+}
+
+/// What a registration transaction did.
+enum Registered {
+    Workspace(WorkspaceRecord, RepositoryKind),
+    /// A different directory was registered at the root after the snapshot, so the probe's
+    /// answer may be older than it. Nothing was written; the caller probes again.
+    Stale,
+}
+
+/// Everything one `open` writes, decided inside one store transaction. Built outside it with
+/// every value the job needs, so the job touches only the transaction.
+struct Registration {
+    /// The probed checkout followed by its superproject chain, outermost last. Not empty.
+    chain: Vec<ProbedCheckout>,
+    reuse: Option<PlainReuse>,
+    /// One fresh ID per link of the chain, in the chain's order, used for a repository that
+    /// is not registered yet.
+    repository_ids: Vec<RepositoryId>,
+    /// Used if the checkout's directory has no record yet.
+    workspace_id: WorkspaceId,
+    /// Live records at the root in the snapshot `open` read before it re-checked the
+    /// directory on disk.
+    occupants: Vec<WorkspaceId>,
+    now: Timestamp,
+}
+
+impl Registration {
+    fn run(self, registry: &mut dyn RegistryTransaction) -> StoreResult<Registered> {
+        if let Some(reuse) = &self.reuse
+            && let Some((record, kind)) = Self::reuse(registry, reuse, self.now)?
+        {
+            return Ok(Registered::Workspace(record, kind));
+        }
+        let Some(checkout) = self.chain.first() else {
+            return Err(StoreError::Internal("an empty checkout chain".into()));
+        };
+
+        // `open` saw this directory on disk after its snapshot. A record for another
+        // directory at the root that is not in that snapshot was registered since, possibly
+        // after the check: the probe's answer can no longer be trusted to be the newer one.
+        // Checked before any write, so a stale attempt writes nothing.
+        let occupants = registry.live_workspaces_at(&checkout.root)?;
+        if occupants.iter().any(|record| {
+            record.identity != checkout.root_identity && !self.occupants.contains(&record.id)
+        }) {
+            return Ok(Registered::Stale);
+        }
+
+        let mut parent = None;
+        for (link, spare) in self.chain.iter().zip(&self.repository_ids).rev() {
+            parent = Some(Self::repository(registry, link, parent, *spare, self.now)?);
+        }
+        let Some(repository) = parent else {
+            return Err(StoreError::Internal("an empty checkout chain".into()));
+        };
+
+        // One record per directory incarnation: live, or the most recently retired one,
+        // which is revived (a moved checkout, or one that was gone and is back).
+        let existing = registry
+            .workspaces_by_identity(repository, &checkout.root_identity)?
+            .into_iter()
+            .next();
+        let workspace = WorkspaceRecord {
+            id: existing.as_ref().map_or(self.workspace_id, |w| w.id),
+            repository,
+            kind: checkout.checkout_kind,
+            root: checkout.root.clone(),
+            identity: checkout.root_identity,
+            nested: checkout.nested.clone(),
+            created_at: existing.as_ref().map_or(self.now, |w| w.created_at),
+            last_opened_at: self.now,
+            retired_at: None,
+        };
+        // Another directory now occupies this path: its record is replaced.
+        for stale in occupants {
+            if stale.id != workspace.id {
+                registry.put_workspace(&WorkspaceRecord {
+                    retired_at: Some(self.now),
+                    ..stale
+                })?;
+            }
+        }
+        registry.put_workspace(&workspace)?;
+        Ok(Registered::Workspace(workspace, checkout.repository_kind))
+    }
+
+    /// The plain ancestor verified on disk, if its record is still live with the identity
+    /// that was verified. Otherwise the caller registers the path normally.
+    fn reuse(
+        registry: &mut dyn RegistryTransaction,
+        reuse: &PlainReuse,
+        now: Timestamp,
+    ) -> StoreResult<Option<(WorkspaceRecord, RepositoryKind)>> {
+        let Some(record) = registry.workspace(reuse.workspace)? else {
+            return Ok(None);
+        };
+        let unchanged = record.is_live()
+            && record.kind == CheckoutKind::Plain
+            && record.repository == reuse.repository
+            && record.identity == reuse.identity
+            && root_key(&record.root) == root_key(&reuse.root);
+        if !unchanged {
+            return Ok(None);
+        }
+        let kind = repository_kind(registry, &record)?;
+        let record = WorkspaceRecord {
+            last_opened_at: now,
+            ..record
+        };
+        registry.put_workspace(&record)?;
+        Ok(Some((record, kind)))
+    }
+
+    fn repository(
+        registry: &mut dyn RegistryTransaction,
+        link: &ProbedCheckout,
+        parent: Option<RepositoryId>,
+        spare: RepositoryId,
+        now: Timestamp,
+    ) -> StoreResult<RepositoryId> {
+        let existing = registry
+            .repository_by_anchor(link.repository_kind, &link.repository_anchor_identity)?;
+        let record = match existing {
+            Some(r) if r.anchor == link.repository_anchor && r.parent == parent => {
+                return Ok(r.id);
+            }
+            Some(r) => RepositoryRecord {
+                anchor: link.repository_anchor.clone(),
+                parent,
+                ..r
+            },
+            None => RepositoryRecord {
+                id: spare,
+                kind: link.repository_kind,
+                anchor: link.repository_anchor.clone(),
+                anchor_identity: link.repository_anchor_identity,
+                parent,
+                created_at: now,
+            },
+        };
+        registry.put_repository(&record)?;
+        Ok(record.id)
+    }
+}
+
+/// What `resolve`'s retirement transaction found.
+enum Retirement {
+    /// Retired now or already: replaced by this live workspace at the root, if any.
+    Replaced(Option<WorkspaceId>),
+    /// Reopened at another path after `resolve` read it; that `open` verified its identity.
+    Moved(WorkspaceRecord, RepositoryKind),
+    /// Pruned after `resolve` read it.
+    Pruned,
+}
+
+/// A live workspace maintenance found gone or replaced, as it was when checked.
+struct Doomed {
+    id: WorkspaceId,
+    root: PathBuf,
+    identity: RootIdentity,
+    last_opened_at: Timestamp,
+}
+
 impl Registry {
-    /// Loads the durable registry state. `plugins` is the registration order `status` reports.
+    /// Serves from the store. Does no I/O: construction neither reads nor prunes, so a
+    /// damaged or busy store cannot stop the daemon from starting. `plugins` is the
+    /// registration order `status` reports.
     pub fn new(
         probe: Arc<dyn CheckoutProbe>,
         store: Arc<dyn RegistryStore>,
         ids: Arc<dyn IdSource>,
+        clock: Arc<dyn Clock>,
         plugins: Vec<Arc<dyn LanguagePlugin>>,
-    ) -> Result<Self, DomainError> {
-        let durable = store.load().map_err(store_error)?;
-        Ok(Self {
+        options: RegistryOptions,
+    ) -> Self {
+        Self {
             probe,
             store,
             ids,
+            clock,
             plugins,
-            state: Mutex::new(State {
-                repositories: durable.repositories,
-                workspaces: durable.workspaces,
-                ..State::default()
-            }),
-        })
+            options,
+            connections: Mutex::new(Connections::default()),
+            maintenance_cursor: Mutex::new(None),
+        }
     }
 
-    fn lock(&self) -> MutexGuard<'_, State> {
-        self.state.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
-    /// The nearest registered plain root strictly above `probed.root` that still resolves.
-    fn enclosing_plain(&self, probed: &ProbedCheckout) -> Option<WorkspaceId> {
-        let mut candidates: Vec<(usize, WorkspaceId)> = {
-            let state = self.lock();
-            state
-                .workspaces
-                .iter()
-                .filter(|w| !w.retired && w.kind == CheckoutKind::Plain)
-                .filter(|w| is_strict_ancestor(&w.root, &probed.root))
-                .map(|w| (fold(&w.root).len(), w.id))
-                .collect()
-        };
-        candidates.sort_by_key(|c| std::cmp::Reverse(c.0));
-        candidates
-            .into_iter()
-            .map(|(_, id)| id)
-            .find(|id| self.resolve(*id).is_ok())
-    }
-}
-
-impl WorkspaceLifecycle for Registry {
-    fn open(&self, connection: ConnectionId, path: &Path) -> Result<OpenedWorkspace, DomainError> {
-        // Probe the checkout and its superproject chain without holding the lock.
-        let mut chain = vec![self.probe.probe(path).map_err(DomainError::InvalidRoot)?];
+    /// The probed checkout followed by its superproject chain, outermost last. One Git probe
+    /// per link, each bounded by `cx`, which is also checked between links.
+    fn probe_chain(
+        &self,
+        cx: &RequestContext,
+        path: &Path,
+    ) -> Result<Vec<ProbedCheckout>, DomainError> {
+        let mut chain = vec![self.probe.probe(cx, path)?];
         while let Some(superproject) = chain.last().and_then(|c| c.superproject_root.clone()) {
             if chain.len() > MAX_SUPERPROJECT_DEPTH {
                 return Err(DomainError::InvalidRoot(ProbeError::Git(
                     "superproject chain does not end".into(),
                 )));
             }
-            chain.push(
-                self.probe
-                    .probe(&superproject)
-                    .map_err(DomainError::InvalidRoot)?,
-            );
+            cx.check()?;
+            chain.push(self.probe.probe(cx, &superproject)?);
         }
-        let checkout = &chain[0];
-        let reuse = if checkout.checkout_kind == CheckoutKind::Plain {
-            self.enclosing_plain(checkout)
-        } else {
-            None
-        };
+        Ok(chain)
+    }
 
-        let mut state = self.lock();
-        let store = &*self.store;
-        let reuse = reuse.filter(|id| state.workspace(*id).is_some_and(|w| !w.retired));
-        let workspace = match reuse {
-            Some(id) => id,
-            None => {
-                let mut parent = None;
-                for link in chain.iter().rev() {
-                    parent =
-                        Some(state.find_or_create_repository(store, &*self.ids, link, parent)?);
-                }
-                let repository = parent.expect("the chain holds the opened checkout");
-                state.register_workspace(store, &*self.ids, repository, checkout)?
+    /// Current identity of a registered root. `None` when it is gone, including when the
+    /// path is now a file. A refusal by the filesystem is [`DomainError::Io`]: it says
+    /// nothing about the path being a usable root, so it is never `InvalidRoot`.
+    fn identity_of(&self, root: &Path) -> Result<Option<RootIdentity>, DomainError> {
+        match self.probe.identity(root) {
+            Ok(identity) => Ok(identity),
+            Err(ProbeError::NotFound | ProbeError::NotADirectory) => Ok(None),
+            Err(ProbeError::Io(detail)) => Err(DomainError::Io(detail)),
+            Err(ProbeError::Interrupted(why)) => Err(why.into()),
+            Err(other) => Err(DomainError::Io(format!("{other:?}"))),
+        }
+    }
+
+    /// For a plain checkout: the nearest registered live plain root strictly above it whose
+    /// directory is still the same incarnation. One filesystem query per candidate read in
+    /// [`Known`], nearest first; usually none or one.
+    fn enclosing_plain(
+        &self,
+        candidates: Vec<WorkspaceRecord>,
+    ) -> Result<Option<PlainReuse>, DomainError> {
+        for record in candidates {
+            if self.identity_of(&record.root)? == Some(record.identity) {
+                return Ok(Some(PlainReuse {
+                    workspace: record.id,
+                    repository: record.repository,
+                    root: record.root,
+                    identity: record.identity,
+                }));
             }
+        }
+        Ok(None)
+    }
+
+    /// One probe-and-register attempt: the Git probes of the path and its superproject
+    /// chain, one store snapshot, the filesystem queries of any plain ancestors, one more of
+    /// the checkout's root, then one store transaction. `None` when the probe's answer
+    /// turned out to be out of date, before the transaction or inside it; nothing was
+    /// written and the caller may probe again.
+    fn register(
+        &self,
+        cx: &RequestContext,
+        path: &Path,
+    ) -> Result<Option<(WorkspaceRecord, RepositoryKind)>, DomainError> {
+        let chain = self.probe_chain(cx, path)?;
+        let Some(checkout) = chain.first() else {
+            return Err(DomainError::Internal("an empty checkout chain".into()));
+        };
+        cx.check()?;
+        // The first read of the operation, before the repository is known: machine-wide.
+        let known = self
+            .store
+            .view(cx, |registry| Known::read(registry, checkout))?;
+        let reuse = self.enclosing_plain(known.plain_ancestors)?;
+        // The probe took tens of milliseconds; the worktree may have been removed and added
+        // again meanwhile. A directory that is no longer the one the probe described makes
+        // the whole answer stale. Checked after the snapshot, so a registration of the new
+        // directory that the snapshot missed is caught inside the transaction instead.
+        if self.identity_of(&checkout.root)? != Some(checkout.root_identity) {
+            return Ok(None);
+        }
+
+        // Spare IDs are cheap; minting them here keeps the job free of anything but the store.
+        let repository_ids: Vec<RepositoryId> = chain
+            .iter()
+            .map(|_| RepositoryId(self.ids.next_id()))
+            .collect();
+        // The write queues under the repository it registers into: the reused plain root's,
+        // the registered one's, or the ID it will be created with.
+        let origin = match (&reuse, known.repository) {
+            (Some(reuse), _) => reuse.repository,
+            (None, Some(repository)) => repository,
+            (None, None) => repository_ids[0],
+        };
+        let registration = Registration {
+            workspace_id: WorkspaceId(self.ids.next_id()),
+            now: self.clock.now(),
+            occupants: known.occupants,
+            repository_ids,
+            reuse,
+            chain,
         };
 
+        // The last point at which stopping leaves no trace.
+        cx.check()?;
+        let registered = self
+            .store
+            .update(&cx.for_repository(origin), move |registry| {
+                registration.run(registry)
+            })?;
+        Ok(match registered {
+            Registered::Workspace(record, kind) => Some((record, kind)),
+            Registered::Stale => None,
+        })
+    }
+
+    /// Retires a live workspace whose root now holds another directory, in one transaction
+    /// that re-reads the record and retires it only if it is still live at the root and
+    /// with the identity that was compared.
+    fn retire_replaced(
+        &self,
+        cx: &RequestContext,
+        record: WorkspaceRecord,
+    ) -> Result<WorkspaceDescription, DomainError> {
+        let (id, root, identity) = (record.id, record.root, record.identity);
+        let now = self.clock.now();
+        let outcome =
+            self.store
+                .update(&cx.for_repository(record.repository), move |registry| {
+                    let Some(current) = registry.workspace(id)? else {
+                        return Ok(Retirement::Pruned);
+                    };
+                    if current.is_live() {
+                        // A record's identity never changes; its root changes only when an
+                        // `open` found the same directory at another path.
+                        if current.identity != identity
+                            || root_key(&current.root) != root_key(&root)
+                        {
+                            let kind = repository_kind(registry, &current)?;
+                            return Ok(Retirement::Moved(current, kind));
+                        }
+                        registry.put_workspace(&WorkspaceRecord {
+                            retired_at: Some(now),
+                            ..current
+                        })?;
+                    }
+                    Ok(Retirement::Replaced(live_other_at(registry, &root, id)?))
+                })?;
+        match outcome {
+            Retirement::Replaced(current) => Err(DomainError::WorkspaceReplaced {
+                requested: id,
+                current,
+            }),
+            Retirement::Moved(record, kind) => Ok(describe(&record, kind)),
+            Retirement::Pruned => Err(DomainError::UnknownWorkspace(id)),
+        }
+    }
+}
+
+impl WorkspaceLifecycle for Registry {
+    /// Map operations only; never waits. Connecting again while connected changes nothing.
+    fn connect(&self, connection: ConnectionId) {
+        lock(&self.connections).connect(connection);
+    }
+
+    /// Cost: the Git probes of the path and its superproject chain (one or more processes);
+    /// one store snapshot; one filesystem query per registered plain ancestor of a plain
+    /// directory; one filesystem query of the checkout's root; then exactly one store
+    /// transaction, queued under the checkout's repository. No lock is held across any of
+    /// them.
+    ///
+    /// When the checkout's directory was replaced after the probe described it, the answer
+    /// is discarded and the whole attempt repeats, at most [`MAX_PROBES`] attempts in all;
+    /// a checkout replaced faster than that is [`DomainError::Busy`].
+    ///
+    /// `cx` bounds the probes and the wait for the store's writer, and is checked on entry,
+    /// between superproject probes, before the snapshot, before the write, between attempts
+    /// and before the attachment is recorded. A connection that is not connected is refused
+    /// as `Cancelled` before any work, and one that disconnects while the `open` runs gets
+    /// `Cancelled` and no attachment; the durable record written meanwhile stays, as a later
+    /// `open` would write it too.
+    fn open(
+        &self,
+        cx: &RequestContext,
+        connection: ConnectionId,
+        path: &Path,
+    ) -> Result<OpenedWorkspace, DomainError> {
+        cx.check()?;
+        let epoch = lock(&self.connections)
+            .epoch(connection)
+            .ok_or(DomainError::Cancelled)?;
+
+        let mut registered = None;
+        for attempt in 0..MAX_PROBES {
+            if attempt > 0 {
+                cx.check()?;
+            }
+            registered = self.register(cx, path)?;
+            if registered.is_some() {
+                break;
+            }
+        }
+        let Some((workspace, repository_kind)) = registered else {
+            return Err(DomainError::Busy);
+        };
+
+        // The caller will not receive an attachment it gave up on, so record none.
+        cx.check()?;
         let attachment = AttachmentId(self.ids.next_id());
-        let description = state.describe(workspace)?;
-        state.attachments.insert(
-            attachment,
-            Attachment {
-                workspace,
-                connection,
-            },
-        );
+        if !lock(&self.connections).attach(connection, epoch, attachment, workspace.id) {
+            return Err(DomainError::Cancelled);
+        }
         Ok(OpenedWorkspace {
-            description,
+            description: describe(&workspace, repository_kind),
             attachment,
         })
     }
 
-    fn status(&self, workspace: WorkspaceId) -> Result<WorkspaceStatus, DomainError> {
-        let description = self.resolve(workspace)?;
-        let attachments = self
-            .lock()
-            .attachments
-            .values()
-            .filter(|a| a.workspace == workspace)
-            .count();
+    /// [`WorkspaceLifecycle::resolve`] plus a map lookup for the attachment count.
+    fn status(
+        &self,
+        cx: &RequestContext,
+        workspace: WorkspaceId,
+    ) -> Result<WorkspaceStatus, DomainError> {
+        let description = self.resolve(cx, workspace)?;
+        let attachments = lock(&self.connections)
+            .per_workspace
+            .get(&workspace)
+            .copied()
+            .unwrap_or(0);
         Ok(WorkspaceStatus {
             description,
-            attachments: u32::try_from(attachments).unwrap_or(u32::MAX),
+            attachments,
             languages: self
                 .plugins
                 .iter()
@@ -167,229 +720,154 @@ impl WorkspaceLifecycle for Registry {
         })
     }
 
+    /// Map operations only; never touches the store or the checkout.
     fn release(
         &self,
         workspace: WorkspaceId,
         attachment: AttachmentId,
     ) -> Result<bool, DomainError> {
-        let mut state = self.lock();
-        match state.attachments.get(&attachment) {
+        let mut connections = lock(&self.connections);
+        match connections.attachments.get(&attachment) {
             Some(live) if live.workspace != workspace => Err(DomainError::WrongScope {
                 expected: live.workspace,
                 actual: workspace,
             }),
-            Some(_) => Ok(state.attachments.remove(&attachment).is_some()),
-            None if state.workspace(workspace).is_none() => {
-                Err(DomainError::UnknownWorkspace(workspace))
-            }
+            Some(_) => Ok(connections.release(attachment)),
             None => Ok(false),
         }
     }
 
+    /// Map operations only. Forgets the connection, so memory is bounded by live ones.
     fn disconnect(&self, connection: ConnectionId) -> u32 {
-        let mut state = self.lock();
-        let before = state.attachments.len();
-        state.attachments.retain(|_, a| a.connection != connection);
-        u32::try_from(before - state.attachments.len()).unwrap_or(u32::MAX)
+        lock(&self.connections).disconnect(connection)
     }
 
-    fn resolve(&self, workspace: WorkspaceId) -> Result<WorkspaceDescription, DomainError> {
-        loop {
-            let expected = self.lock().live(workspace)?.clone();
-            let current = self
-                .probe
-                .identity(&expected.root)
-                .map_err(DomainError::InvalidRoot)?;
-
-            let mut state = self.lock();
-            let record = state.live(workspace)?;
-            if record.root != expected.root || record.identity != expected.identity {
-                // Reopened at a new path while the probe ran. Check the new path instead.
-                continue;
-            }
-            return match current {
-                None => Err(DomainError::WorkspaceGone(workspace)),
-                Some(identity) if identity == expected.identity => state.describe(workspace),
-                Some(_) => {
-                    state.retire(&*self.store, workspace)?;
-                    Err(DomainError::WorkspaceReplaced {
-                        requested: workspace,
-                        current: state.live_at(&expected.root, workspace),
-                    })
-                }
+    /// Cost: one store snapshot (the record, its repository and, for a retired record, the
+    /// live workspace at its root) plus one filesystem query. Only when the root now holds
+    /// another directory does it add one store transaction, which retires the record. `cx`
+    /// bounds the waits for a store reader and for the writer. Takes no registry lock.
+    fn resolve(
+        &self,
+        cx: &RequestContext,
+        workspace: WorkspaceId,
+    ) -> Result<WorkspaceDescription, DomainError> {
+        let seen = self.store.view(cx, |registry| {
+            let Some(record) = registry.workspace(workspace)? else {
+                return Ok(None);
             };
-        }
-    }
-}
+            let kind = repository_kind(registry, &record)?;
+            let current = if record.is_live() {
+                None
+            } else {
+                live_other_at(registry, &record.root, record.id)?
+            };
+            Ok(Some((record, kind, current)))
+        })?;
+        let Some((record, kind, current)) = seen else {
+            return Err(DomainError::UnknownWorkspace(workspace));
+        };
 
-impl State {
-    fn workspace(&self, id: WorkspaceId) -> Option<&WorkspaceRecord> {
-        self.workspaces.iter().find(|w| w.id == id)
-    }
-
-    /// The record, unless it was never issued or has been retired.
-    fn live(&self, id: WorkspaceId) -> Result<&WorkspaceRecord, DomainError> {
-        let record = self
-            .workspace(id)
-            .ok_or(DomainError::UnknownWorkspace(id))?;
-        if record.retired {
-            return Err(DomainError::WorkspaceReplaced {
-                requested: id,
-                current: self.live_at(&record.root, id),
+        let on_disk = self.identity_of(&record.root)?;
+        if !record.is_live() {
+            // Retired as replaced, or as gone by maintenance. Reopening the same directory
+            // revives the record with this ID.
+            // The record's own directory back at its root (restored, or a remounted drive) is
+            // the same checkout, not a replacement.
+            return Err(match on_disk {
+                None => DomainError::WorkspaceGone(workspace),
+                Some(identity) if identity == record.identity => {
+                    DomainError::WorkspaceGone(workspace)
+                }
+                Some(_) => DomainError::WorkspaceReplaced {
+                    requested: workspace,
+                    current,
+                },
             });
         }
-        Ok(record)
+        match on_disk {
+            Some(identity) if identity == record.identity => Ok(describe(&record, kind)),
+            // Gone does not retire here: maintenance does, once it has been unused for the
+            // retention period, and a move is revived by reopening at the new path.
+            None => Err(DomainError::WorkspaceGone(workspace)),
+            Some(_) => self.retire_replaced(cx, record),
+        }
     }
 
-    /// The live workspace registered at `root`, other than `except`.
-    fn live_at(&self, root: &Path, except: WorkspaceId) -> Option<WorkspaceId> {
-        self.workspaces
-            .iter()
-            .find(|w| !w.retired && w.id != except && same_path(&w.root, root))
-            .map(|w| w.id)
-    }
+    /// Cost: one store snapshot reading at most `maintenance_checks + 1` records, one
+    /// filesystem query per checked record (with `cx` checked before each), and one store
+    /// transaction that retires what was found gone or replaced and prunes at most
+    /// `maintenance_prunes` retired records. `cx` bounds every store wait. A root the
+    /// filesystem refuses to describe is left for a later pass.
+    fn maintain(&self, cx: &RequestContext) -> Result<MaintenanceReport, DomainError> {
+        let now = self.clock.now();
+        let cutoff = earlier(now, self.options.retention);
+        let checks = self.options.maintenance_checks.clamp(1, PAGE_LIMIT - 1);
+        let prunes = self.options.maintenance_prunes.clamp(1, PAGE_LIMIT);
 
-    fn describe(&self, id: WorkspaceId) -> Result<WorkspaceDescription, DomainError> {
-        let record = self
-            .workspace(id)
-            .ok_or(DomainError::UnknownWorkspace(id))?;
-        let repository = self
-            .repositories
-            .iter()
-            .find(|r| r.id == record.repository)
-            .ok_or_else(|| {
-                DomainError::Internal(format!("workspace {id:?} names a missing repository"))
-            })?;
-        Ok(WorkspaceDescription {
-            repository: repository.id,
-            repository_kind: repository.kind,
-            workspace: id,
-            checkout_kind: record.kind,
-            root: record.root.clone(),
-            nested: record.nested.clone(),
+        let start = *lock(&self.maintenance_cursor);
+        let mut page = self.store.view(cx, |registry| {
+            registry.live_workspaces_opened_before(cutoff, start, checks + 1)
+        })?;
+        let more_live = page.len() > checks as usize;
+        page.truncate(checks as usize);
+
+        let mut doomed = Vec::new();
+        for record in &page {
+            cx.check()?;
+            match self.identity_of(&record.root) {
+                Ok(Some(identity)) if identity == record.identity => {}
+                Ok(_) => doomed.push(Doomed {
+                    id: record.id,
+                    root: record.root.clone(),
+                    identity: record.identity,
+                    last_opened_at: record.last_opened_at,
+                }),
+                Err(DomainError::Io(_)) => {}
+                Err(other) => return Err(other),
+            }
+        }
+
+        let (retired, pruned, prune_limit) = self.store.update(cx, move |registry| {
+            let mut retired = 0u32;
+            for doomed in doomed {
+                // Opened, moved or retired since it was checked: leave it.
+                let Some(record) = registry.workspace(doomed.id)? else {
+                    continue;
+                };
+                if record.is_live()
+                    && record.last_opened_at == doomed.last_opened_at
+                    && record.identity == doomed.identity
+                    && root_key(&record.root) == root_key(&doomed.root)
+                {
+                    registry.put_workspace(&WorkspaceRecord {
+                        retired_at: Some(now),
+                        ..record
+                    })?;
+                    retired += 1;
+                }
+            }
+            // Retirements and deletions share the transaction's batch of `BATCH_LIMIT` writes.
+            // `retired` is below `PAGE_LIMIT` by the clamp on checks, so at least one remains.
+            let room = u32::try_from(BATCH_LIMIT)
+                .unwrap_or(u32::MAX)
+                .saturating_sub(retired);
+            let prune_limit = prunes.min(room).max(1);
+            let pruned = registry.prune_retired(cutoff, prune_limit)?;
+            Ok((retired, pruned, prune_limit))
+        })?;
+
+        *lock(&self.maintenance_cursor) = if more_live {
+            page.last().map(|record| OpenedCursor {
+                last_opened_at: record.last_opened_at,
+                workspace: record.id,
+            })
+        } else {
+            None
+        };
+        Ok(MaintenanceReport {
+            retired,
+            more: more_live || pruned.len() >= prune_limit as usize,
+            pruned,
         })
     }
-
-    fn find_or_create_repository(
-        &mut self,
-        store: &dyn RegistryStore,
-        ids: &dyn IdSource,
-        probed: &ProbedCheckout,
-        parent: Option<RepositoryId>,
-    ) -> Result<RepositoryId, DomainError> {
-        let existing = self.repositories.iter().find(|r| {
-            r.kind == probed.repository_kind
-                && r.anchor_identity == probed.repository_anchor_identity
-        });
-        let record = match existing {
-            Some(r) if r.anchor == probed.repository_anchor && r.parent == parent => {
-                return Ok(r.id);
-            }
-            Some(r) => RepositoryRecord {
-                anchor: probed.repository_anchor.clone(),
-                parent,
-                ..r.clone()
-            },
-            None => RepositoryRecord {
-                id: RepositoryId(ids.next_id()),
-                kind: probed.repository_kind,
-                anchor: probed.repository_anchor.clone(),
-                anchor_identity: probed.repository_anchor_identity,
-                parent,
-            },
-        };
-        store.put_repository(&record).map_err(store_error)?;
-        let id = record.id;
-        match self.repositories.iter_mut().find(|r| r.id == id) {
-            Some(slot) => *slot = record,
-            None => self.repositories.push(record),
-        }
-        Ok(id)
-    }
-
-    /// Finds the workspace by root identity (reviving a record retired only because its old
-    /// path was reused), updates its path, then retires any other live record at that path.
-    fn register_workspace(
-        &mut self,
-        store: &dyn RegistryStore,
-        ids: &dyn IdSource,
-        repository: RepositoryId,
-        probed: &ProbedCheckout,
-    ) -> Result<WorkspaceId, DomainError> {
-        let same_incarnation =
-            |w: &&WorkspaceRecord| w.repository == repository && w.identity == probed.root_identity;
-        let existing = self
-            .workspaces
-            .iter()
-            .filter(same_incarnation)
-            .find(|w| !w.retired)
-            .or_else(|| self.workspaces.iter().find(same_incarnation));
-        let wanted = WorkspaceRecord {
-            id: existing.map_or_else(|| WorkspaceId(ids.next_id()), |w| w.id),
-            repository,
-            kind: probed.checkout_kind,
-            root: probed.root.clone(),
-            identity: probed.root_identity,
-            retired: false,
-            nested: probed.nested.clone(),
-        };
-        let id = wanted.id;
-        if existing != Some(&wanted) {
-            self.put_workspace(store, wanted)?;
-        }
-
-        let stale: Vec<WorkspaceId> = self
-            .workspaces
-            .iter()
-            .filter(|w| !w.retired && w.id != id && same_path(&w.root, &probed.root))
-            .map(|w| w.id)
-            .collect();
-        for old in stale {
-            self.retire(store, old)?;
-        }
-        Ok(id)
-    }
-
-    fn retire(&mut self, store: &dyn RegistryStore, id: WorkspaceId) -> Result<(), DomainError> {
-        let mut record = self
-            .workspace(id)
-            .cloned()
-            .ok_or(DomainError::UnknownWorkspace(id))?;
-        record.retired = true;
-        self.put_workspace(store, record)
-    }
-
-    /// Writes through the store first, so the mirror never holds a record the store refused.
-    fn put_workspace(
-        &mut self,
-        store: &dyn RegistryStore,
-        record: WorkspaceRecord,
-    ) -> Result<(), DomainError> {
-        store.put_workspace(&record).map_err(store_error)?;
-        match self.workspaces.iter_mut().find(|w| w.id == record.id) {
-            Some(slot) => *slot = record,
-            None => self.workspaces.push(record),
-        }
-        Ok(())
-    }
-}
-
-fn store_error(error: StoreError) -> DomainError {
-    DomainError::Store(error.0)
-}
-
-/// Path components folded for comparison. Checkout roots are compared case-insensitively.
-fn fold(path: &Path) -> Vec<String> {
-    path.components()
-        .map(|c| c.as_os_str().to_string_lossy().to_lowercase())
-        .collect()
-}
-
-fn same_path(a: &Path, b: &Path) -> bool {
-    fold(a) == fold(b)
-}
-
-fn is_strict_ancestor(ancestor: &Path, path: &Path) -> bool {
-    let (ancestor, path) = (fold(ancestor), fold(path));
-    ancestor.len() < path.len() && path.starts_with(&ancestor)
 }
