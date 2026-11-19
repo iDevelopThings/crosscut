@@ -47,6 +47,7 @@ macro_rules! registry_store_conformance {
             a_put_replaces_the_record_by_id_including_its_whole_nested_list_in_order,
             a_page_limit_of_zero_returns_nothing_and_a_larger_limit_is_clamped,
             prune_takes_at_most_limit_oldest_retirement_first_and_a_short_result_means_none_are_left,
+            retired_workspaces_before_lists_exactly_what_prune_then_deletes_in_order,
             prune_deletes_repositories_left_unused_and_keeps_one_with_a_child_or_a_workspace,
             prune_with_a_limit_above_the_batch_limit_is_refused_and_deletes_nothing,
             a_transaction_past_the_batch_limit_is_refused_and_rolled_back,
@@ -615,6 +616,84 @@ pub fn prune_takes_at_most_limit_oldest_retirement_first_and_a_short_result_mean
     assert!(workspace_of(store, 6).is_some());
     assert!(repository(store, 20).is_some());
     assert_eq!(prune(store, 901, 2), Ok(vec![5]));
+}
+
+pub fn retired_workspaces_before_lists_exactly_what_prune_then_deletes_in_order(make: Make<'_>) {
+    let store = make();
+    let store = &*store;
+    let list = |before: u64, limit: u32| -> Vec<u128> {
+        view(store, |r| {
+            r.retired_workspaces_before(Timestamp(before), limit)
+        })
+        .iter()
+        .map(|id| id.0)
+        .collect()
+    };
+    let mut puts = vec![Put::Repo(repo(1))];
+    // IDs chosen so that ID order is not the expected order.
+    for (id, at) in [
+        (1, 300),
+        (u128::MAX, 100),
+        (3, 200),
+        (0, 100),
+        (5, 900),
+        (8, 950),
+    ] {
+        puts.push(Put::Ws(retired(
+            workspace(id, 1, &format!(r"C:\r\{id}")),
+            at,
+        )));
+    }
+    // Live and opened long before the cutoff: not retired, so never listed.
+    puts.push(Put::Ws(opened(workspace(6, 1, r"C:\r\live"), 1)));
+    apply(store, puts).unwrap();
+
+    // Oldest retirement first, then ID; retired at or after the cutoff and live excluded.
+    assert_eq!(list(900, 10), [0, u128::MAX, 3, 1]);
+    assert_eq!(list(900, 0), Vec::<u128>::new());
+    assert_eq!(list(0, 10), Vec::<u128>::new());
+    assert_eq!(list(901, 10), [0, u128::MAX, 3, 1, 5]);
+
+    // In one transaction the listing is exactly what the prune with the same arguments
+    // deletes, in the same order.
+    assert_eq!(list(900, 2), [0, u128::MAX]);
+    let (listed, pruned) = store
+        .update(&cx(), |tx| {
+            let listed = tx.retired_workspaces_before(Timestamp(900), 2)?;
+            let pruned = tx.prune_retired(Timestamp(900), 2)?;
+            Ok((listed, pruned))
+        })
+        .unwrap();
+    assert_eq!(listed, pruned);
+    assert_eq!(
+        pruned.iter().map(|id| id.0).collect::<Vec<_>>(),
+        [0, u128::MAX]
+    );
+    assert_eq!(list(900, 10), [3, 1]);
+    assert_eq!(prune(store, 900, 10), Ok(vec![3, 1]));
+    assert_eq!(list(900, 10), Vec::<u128>::new());
+    assert!(workspace_of(store, 5).is_some());
+    assert!(workspace_of(store, 6).is_some());
+
+    // A limit above `PAGE_LIMIT` is clamped, and the clamped page is still what a prune of
+    // that many deletes.
+    let extra = 5;
+    let crowd = u128::from(PAGE_LIMIT + extra);
+    apply_batched(
+        store,
+        (1..=crowd)
+            .map(|n| {
+                Put::Ws(retired(
+                    workspace(10_000 + n, 1, &format!(r"C:\crowd\{n}")),
+                    1,
+                ))
+            })
+            .collect(),
+    );
+    let first = list(2, u32::MAX);
+    assert_eq!(first.len(), usize::try_from(PAGE_LIMIT).unwrap());
+    assert_eq!(prune(store, 2, PAGE_LIMIT.min(batch())), Ok(first));
+    assert_eq!(list(2, u32::MAX).len(), usize::try_from(extra).unwrap());
 }
 
 pub fn prune_deletes_repositories_left_unused_and_keeps_one_with_a_child_or_a_workspace(

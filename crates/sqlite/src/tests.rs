@@ -400,6 +400,18 @@ fn every_registry_statement_is_served_by_an_index() {
     assert_eq!(plans.len(), registry::statements().len() + 2);
     assert!(registry::statements().len() >= 16);
     assert!(failures.is_empty(), "{}", failures.join("\n"));
+    // `retired_workspaces_before` and `prune_retired` both page retired rows with this one
+    // statement; it must walk the partial index in order, not search another and sort.
+    let (_, _, retired) = plans
+        .iter()
+        .find(|(name, _, _)| *name == "retired_page")
+        .unwrap();
+    assert!(
+        retired
+            .iter()
+            .any(|step| step.contains("INDEX retired_workspaces ")),
+        "{retired:?}"
+    );
 }
 
 #[test]

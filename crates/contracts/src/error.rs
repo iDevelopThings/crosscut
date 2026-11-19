@@ -13,15 +13,16 @@ use crate::store::StoreError;
 pub enum DomainError {
     /// The ID was never issued by this registry.
     UnknownWorkspace(WorkspaceId),
-    /// The checkout was removed and another now occupies its path.
+    /// Another checkout now occupies the path: a different directory, or the same directory
+    /// registered under another repository. `current` names it once it has been opened.
     WorkspaceReplaced {
         requested: WorkspaceId,
         /// The workspace now registered at that path, if it has been opened.
         current: Option<WorkspaceId>,
     },
     /// The checkout no longer exists at its last known path, or its record was retired and
-    /// its own directory is there again. Opening the checkout where it now is returns the
-    /// same workspace ID.
+    /// its own directory is there again with no other workspace registered for it. Opening
+    /// the checkout where it now is returns the same workspace ID.
     WorkspaceGone(WorkspaceId),
     RevisionExpired {
         requested: WorkspaceRevision,

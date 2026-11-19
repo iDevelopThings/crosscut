@@ -649,6 +649,63 @@ fn a_retired_workspace_whose_own_directory_is_back_is_gone_and_reopening_revives
     assert!(!f.workspace_record(newcomer).is_live());
 }
 
+/// The same directory registered under another repository (`git init` in a plain tree, or
+/// `.git` deleted from a checkout) keeps its root identity. The record it retired is replaced
+/// by the one now live there, not gone: reopening returns the live one, never the old ID.
+#[test]
+fn a_directory_that_changes_repository_replaces_its_old_record_in_both_directions() {
+    let f = Fixture::new();
+    f.probe.plain("/proj");
+    let registry = f.registry(Vec::new());
+    let plain = open(&registry, A, "/proj").description;
+    assert_eq!(plain.repository_kind, RepositoryKind::Plain);
+
+    f.probe.git_init("/proj");
+    let git = open(&registry, A, "/proj").description;
+    assert_eq!(git.repository_kind, RepositoryKind::Git);
+    assert_ne!(git.repository, plain.repository);
+    assert_ne!(git.workspace, plain.workspace);
+    assert_eq!(
+        f.workspace_record(git.workspace).identity,
+        f.workspace_record(plain.workspace).identity,
+        "the directory kept its identity"
+    );
+    assert!(!f.workspace_record(plain.workspace).is_live());
+    assert_eq!(
+        registry.resolve(&cx(), plain.workspace),
+        Err(DomainError::WorkspaceReplaced {
+            requested: plain.workspace,
+            current: Some(git.workspace),
+        })
+    );
+    assert_eq!(
+        open(&registry, A, "/proj").description.workspace,
+        git.workspace
+    );
+
+    // Back to plain: the plain record is revived and the Git one is replaced by it.
+    f.probe.remove_git("/proj");
+    assert_eq!(
+        open(&registry, A, "/proj").description.workspace,
+        plain.workspace
+    );
+    assert_eq!(
+        registry.resolve(&cx(), git.workspace),
+        Err(DomainError::WorkspaceReplaced {
+            requested: git.workspace,
+            current: Some(plain.workspace),
+        })
+    );
+    assert_eq!(
+        open(&registry, A, "/proj").description.workspace,
+        plain.workspace
+    );
+    assert_eq!(
+        resolve(&registry, plain.workspace),
+        Ok(PathBuf::from("/proj"))
+    );
+}
+
 #[test]
 fn a_bare_repository_is_an_invalid_root_naming_its_worktrees() {
     let f = Fixture::new();

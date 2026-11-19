@@ -243,6 +243,48 @@ impl FakeProbe {
         );
     }
 
+    /// `git init` in the existing directory `root`: it becomes a primary Git checkout with a
+    /// new `root/.git` and keeps its own identity.
+    pub fn git_init(&self, root: &str) {
+        let root = PathBuf::from(root);
+        let mut world = self.world.lock().unwrap();
+        assert!(
+            world.identities.contains_key(&root),
+            "no directory at {root:?}"
+        );
+        let anchor = root.join(".git");
+        world.mint(&anchor);
+        world.checkouts.insert(
+            root,
+            Layout {
+                repository_kind: RepositoryKind::Git,
+                checkout_kind: CheckoutKind::Primary,
+                anchor,
+                superproject_root: None,
+                nested: Vec::new(),
+            },
+        );
+    }
+
+    /// `.git` is deleted from the primary checkout at `root`: the directory, with its own
+    /// identity, is now a plain tree.
+    pub fn remove_git(&self, root: &str) {
+        let root = PathBuf::from(root);
+        let mut world = self.world.lock().unwrap();
+        let anchor = world.checkouts[&root].anchor.clone();
+        world.identities.remove(&anchor);
+        world.checkouts.insert(
+            root.clone(),
+            Layout {
+                repository_kind: RepositoryKind::Plain,
+                checkout_kind: CheckoutKind::Plain,
+                anchor: root,
+                superproject_root: None,
+                nested: Vec::new(),
+            },
+        );
+    }
+
     pub fn bare(&self, path: &str, worktrees: &[&str]) {
         self.world.lock().unwrap().bare.insert(
             PathBuf::from(path),
@@ -542,6 +584,42 @@ impl RegistryRead for Tables {
         found.truncate(limit.min(PAGE_LIMIT) as usize);
         Ok(found)
     }
+
+    fn retired_workspaces_before(
+        &self,
+        retired_before: Timestamp,
+        limit: u32,
+    ) -> StoreResult<Vec<WorkspaceId>> {
+        Ok(self
+            .retired_page(retired_before, limit.min(PAGE_LIMIT) as usize)
+            .into_iter()
+            .map(|(_, id, _)| WorkspaceId(id))
+            .collect())
+    }
+}
+
+impl Tables {
+    /// The first `limit` workspaces retired before `retired_before` as (retired at, ID,
+    /// repository), oldest retirement first, then by ID: what both the listing and the
+    /// prune select.
+    fn retired_page(
+        &self,
+        retired_before: Timestamp,
+        limit: usize,
+    ) -> Vec<(Timestamp, u128, u128)> {
+        let mut found: Vec<(Timestamp, u128, u128)> = self
+            .workspaces
+            .values()
+            .filter_map(|w| {
+                w.retired_at
+                    .filter(|at| *at < retired_before)
+                    .map(|at| (at, w.id.0, w.repository.0))
+            })
+            .collect();
+        found.sort();
+        found.truncate(limit);
+        found
+    }
 }
 
 fn after<T: Copy>(id: Option<T>, raw: impl Fn(T) -> u128) -> std::ops::Bound<u128> {
@@ -624,6 +702,14 @@ impl RegistryRead for Draft<'_> {
         self.tables
             .live_workspaces_opened_before(before, after, limit)
     }
+
+    fn retired_workspaces_before(
+        &self,
+        retired_before: Timestamp,
+        limit: u32,
+    ) -> StoreResult<Vec<WorkspaceId>> {
+        self.tables.retired_workspaces_before(retired_before, limit)
+    }
 }
 
 impl RegistryTransaction for Draft<'_> {
@@ -666,18 +752,7 @@ impl RegistryTransaction for Draft<'_> {
         if limit > BATCH_LIMIT {
             return Err(StoreError::BatchTooLarge { items: limit });
         }
-        let mut doomed: Vec<(Timestamp, u128, u128)> = self
-            .tables
-            .workspaces
-            .values()
-            .filter_map(|w| {
-                w.retired_at
-                    .filter(|at| *at < retired_before)
-                    .map(|at| (at, w.id.0, w.repository.0))
-            })
-            .collect();
-        doomed.sort();
-        doomed.truncate(limit);
+        let doomed = self.tables.retired_page(retired_before, limit);
         self.write(doomed.len())?;
         let mut candidates = BTreeSet::new();
         for (_, workspace, repository) in &doomed {

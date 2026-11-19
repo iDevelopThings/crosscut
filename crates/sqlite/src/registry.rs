@@ -19,6 +19,7 @@
 //! | `live_workspaces_opened_before` | `live_workspaces_by_opened` (last opened, id), partial over live rows |
 //! | nested lists of any page | `workspace_nested` primary key, one statement for the whole page |
 //! | `put_repository`, `put_workspace` | primary keys |
+//! | `retired_workspaces_before` | `retired_workspaces` (retired at, id), partial over retired rows; the statement `prune_retired` selects with |
 //! | `prune_retired` | `retired_workspaces` (retired at, id), partial over retired rows; primary keys to delete; `workspaces_by_identity` and `repositories_by_parent` for the emptiness checks |
 
 use std::collections::{BTreeSet, HashMap};
@@ -402,6 +403,17 @@ fn with_nested(
     Ok(records)
 }
 
+/// The first `limit` workspaces retired before `retired_before`, oldest retirement first,
+/// then by ID: the one statement both the listing and the prune select with, so the
+/// listing is exactly what the prune deletes.
+fn retired_page(
+    conn: &Connection,
+    retired_before: Timestamp,
+    limit: i64,
+) -> StoreResult<Vec<RetiredRow>> {
+    query_many(conn, &RETIRED_PAGE, (Millis(retired_before), limit))
+}
+
 /// Whether a [`Registry`] may write.
 pub(crate) enum Reading {}
 pub(crate) enum Writing {}
@@ -533,6 +545,15 @@ impl<M> RegistryRead for Registry<'_, M> {
         let found = query_many(self.conn, &LIVE_WORKSPACES_OPENED_BEFORE, params)?;
         with_nested(self.conn, found)
     }
+
+    fn retired_workspaces_before(
+        &self,
+        retired_before: Timestamp,
+        limit: u32,
+    ) -> StoreResult<Vec<WorkspaceId>> {
+        let found = retired_page(self.conn, retired_before, page_limit(limit))?;
+        Ok(found.into_iter().map(|row| row.workspace.into()).collect())
+    }
 }
 
 impl RegistryTransaction for Registry<'_, Writing> {
@@ -569,11 +590,7 @@ impl RegistryTransaction for Registry<'_, Writing> {
         limit: u32,
     ) -> StoreResult<Vec<WorkspaceId>> {
         check_batch(usize::try_from(limit).unwrap_or(usize::MAX))?;
-        let doomed = query_many::<RetiredRow>(
-            self.conn,
-            &RETIRED_PAGE,
-            (Millis(retired_before), i64::from(limit)),
-        )?;
+        let doomed = retired_page(self.conn, retired_before, i64::from(limit))?;
         self.count(doomed.len())?;
         let mut candidates = BTreeSet::new();
         for row in &doomed {

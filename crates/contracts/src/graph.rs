@@ -174,7 +174,8 @@ pub struct TraceQuery {
     pub max_paths: u32,
 }
 
-/// Totals for the whole scope asked about, plus one page of the gaps behind them.
+/// Totals for the whole view, plus one page of the gaps behind them. The totals are kept by
+/// the store, so they are never narrowed to a directory; `under` narrows only the gaps.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct CoverageReport {
     pub files_indexed: u64,
@@ -198,7 +199,8 @@ pub trait GraphProvider: Send + Sync {
         cx: &'a RequestContext,
         snapshot: Arc<dyn Snapshot>,
         path: WorkspacePath,
-    ) -> BoxFuture<'a, GraphResult<Vec<Symbol>>>;
+        page: PageRequest,
+    ) -> BoxFuture<'a, GraphResult<Page<Symbol>>>;
 
     fn neighbors<'a>(
         &'a self,

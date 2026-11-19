@@ -227,17 +227,18 @@ fn repository_kind(
         })
 }
 
-/// The live workspace registered at `root`, other than `except`.
+/// The live workspace registered at `root`, other than `except`, with the identity of the
+/// directory it was registered for.
 fn live_other_at(
     registry: &(impl RegistryRead + ?Sized),
     root: &Path,
     except: WorkspaceId,
-) -> StoreResult<Option<WorkspaceId>> {
+) -> StoreResult<Option<(WorkspaceId, RootIdentity)>> {
     Ok(registry
         .live_workspaces_at(root)?
         .into_iter()
-        .map(|record| record.id)
-        .find(|id| *id != except))
+        .find(|record| record.id != except)
+        .map(|record| (record.id, record.identity)))
 }
 
 /// A registered plain root above the opened path, verified on disk before the transaction.
@@ -621,7 +622,9 @@ impl Registry {
                             ..current
                         })?;
                     }
-                    Ok(Retirement::Replaced(live_other_at(registry, &root, id)?))
+                    Ok(Retirement::Replaced(
+                        live_other_at(registry, &root, id)?.map(|(current, _)| current),
+                    ))
                 })?;
         match outcome {
             Retirement::Replaced(current) => Err(DomainError::WorkspaceReplaced {
@@ -746,6 +749,12 @@ impl WorkspaceLifecycle for Registry {
     /// live workspace at its root) plus one filesystem query. Only when the root now holds
     /// another directory does it add one store transaction, which retires the record. `cx`
     /// bounds the waits for a store reader and for the writer. Takes no registry lock.
+    ///
+    /// A retired record is gone when its root is missing, or holds its own directory with
+    /// nothing else registered for it (reopening revives it). It is replaced when the
+    /// directory there is registered as another workspace (named as `current`, even when it
+    /// is the record's own directory now in another repository), or is a directory not yet
+    /// opened (no `current`).
     fn resolve(
         &self,
         cx: &RequestContext,
@@ -769,18 +778,27 @@ impl WorkspaceLifecycle for Registry {
 
         let on_disk = self.identity_of(&record.root)?;
         if !record.is_live() {
-            // Retired as replaced, or as gone by maintenance. Reopening the same directory
-            // revives the record with this ID.
-            // The record's own directory back at its root (restored, or a remounted drive) is
-            // the same checkout, not a replacement.
-            return Err(match on_disk {
-                None => DomainError::WorkspaceGone(workspace),
-                Some(identity) if identity == record.identity => {
+            // Retired as replaced, or as gone by maintenance.
+            return Err(match (on_disk, current) {
+                (None, _) => DomainError::WorkspaceGone(workspace),
+                // The directory there is registered as another workspace, even when it is
+                // this record's own directory (now in another repository, after `git init`
+                // or a deleted `.git`): reopening returns that workspace, never this ID.
+                (Some(identity), Some((current, registered))) if registered == identity => {
+                    DomainError::WorkspaceReplaced {
+                        requested: workspace,
+                        current: Some(current),
+                    }
+                }
+                // The record's own directory is back at its root (restored, or a remounted
+                // drive) and nothing else is registered for it: reopening revives this ID.
+                (Some(identity), _) if identity == record.identity => {
                     DomainError::WorkspaceGone(workspace)
                 }
-                Some(_) => DomainError::WorkspaceReplaced {
+                // Another directory that has not been opened yet.
+                (Some(_), _) => DomainError::WorkspaceReplaced {
                     requested: workspace,
-                    current,
+                    current: None,
                 },
             });
         }
