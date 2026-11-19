@@ -3,20 +3,19 @@
 use std::ffi::OsStr;
 use std::fs;
 use std::io;
-use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Command, ExitStatus};
+use std::time::{Duration, Instant};
 
 use crosscut_contracts::host::{CheckoutProbe, ProbeError, ProbedCheckout};
+use crosscut_contracts::resource::RequestContext;
 use crosscut_contracts::scope::{
     CheckoutKind, NestedCheckout, NestedKind, RepositoryKind, RootIdentity,
 };
 use crosscut_contracts::source::WorkspacePath;
 
 use crate::identity::{IdentityRead, read_identity};
-
-/// Keeps a console window from flashing when the daemon runs without one.
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+use crate::process::{self, RunError};
 
 /// Inherited variables that would redirect discovery away from the probed directory.
 const REDIRECTING_GIT_VARIABLES: &[&str] = &[
@@ -37,11 +36,21 @@ const REDIRECTING_GIT_VARIABLES: &[&str] = &[
 ///
 /// Every returned path is canonical: real casing, aliases such as junctions and `subst`
 /// drives resolved, and no `\\?\` prefix where a plain path can express it.
+///
+/// Each Git process runs in its own job object and is stopped, with any process it started,
+/// as soon as the request is cancelled or its deadline passes. A request without a deadline
+/// still gets one per Git process, [`GitCheckoutProbe::with_git_timeout`], so a Git hung on an
+/// unreachable share cannot block its caller indefinitely.
 #[derive(Clone, Debug)]
 pub struct GitCheckoutProbe {
     git: PathBuf,
     ceilings: Vec<PathBuf>,
+    git_timeout: Duration,
 }
+
+/// Far longer than discovery takes on a healthy local or network checkout, short enough that
+/// a caller without a deadline learns of a hang within one tool call.
+const DEFAULT_GIT_TIMEOUT: Duration = Duration::from_secs(30);
 
 impl Default for GitCheckoutProbe {
     fn default() -> Self {
@@ -55,6 +64,28 @@ impl GitCheckoutProbe {
         Self {
             git: PathBuf::from("git"),
             ceilings: Vec::new(),
+            git_timeout: DEFAULT_GIT_TIMEOUT,
+        }
+    }
+
+    /// The longest one Git process may run, 30 seconds by default. It applies when the request
+    /// has no earlier deadline; a Git stopped by it reports
+    /// `Interrupted(DeadlineExceeded)`.
+    pub fn with_git_timeout(mut self, timeout: Duration) -> Self {
+        self.git_timeout = timeout;
+        self
+    }
+
+    /// `cx` with its deadline brought forward to this process's time limit, if that is earlier.
+    fn bounded(&self, cx: &RequestContext) -> RequestContext {
+        let limit = Instant::now().checked_add(self.git_timeout);
+        let deadline = match (cx.deadline, limit) {
+            (Some(own), Some(limit)) => Some(own.min(limit)),
+            (own, limit) => own.or(limit),
+        };
+        RequestContext {
+            deadline,
+            ..cx.clone()
         }
     }
 
@@ -71,8 +102,9 @@ impl GitCheckoutProbe {
         self
     }
 
-    fn resolve(&self, dir: &Path) -> Result<ProbedCheckout, ProbeError> {
+    fn resolve(&self, cx: &RequestContext, dir: &Path) -> Result<ProbedCheckout, ProbeError> {
         let full = self.git(
+            cx,
             dir,
             [
                 "rev-parse",
@@ -85,10 +117,18 @@ impl GitCheckoutProbe {
         );
         let full = match full {
             Ok(output) => output,
-            Err(GitFailure::Missing(reason)) => return self.resolve_without_git(dir, &reason),
+            Err(GitFailure::Missing(reason)) => {
+                return self.plain_unless_marked(dir, |marker| {
+                    format!(
+                        "{} appears to be inside a Git repository at {}, but `git` could not run: {reason}",
+                        dir.display(),
+                        marker.display()
+                    )
+                });
+            }
             Err(GitFailure::Other(error)) => return Err(error),
         };
-        if full.success {
+        if full.status.success() {
             let lines: Vec<&str> = full.stdout.lines().collect();
             let [common, git_dir, top_level, rest @ ..] = lines.as_slice() else {
                 return Err(ProbeError::Git(format!(
@@ -98,15 +138,20 @@ impl GitCheckoutProbe {
                 )));
             };
             let superproject = rest.first().filter(|line| !line.is_empty());
-            return self.checkout(common, git_dir, top_level, superproject.copied());
+            return self.checkout(cx, common, git_dir, top_level, superproject.copied());
         }
-        if full.stderr.contains("not a git repository") {
+        // Git's wording never decides. Without a repository marker there is no repository to
+        // report on, whatever Git said; this also spares a plain directory a second process.
+        if self.marker(dir)?.is_none() {
             return plain(dir);
         }
 
-        // Not a working tree: a bare repository or a Git administrative directory.
+        // Marked, but not a working tree: a bare repository, a Git administrative directory, or
+        // a repository Git refuses to inspect, such as one with dubious ownership or a linked
+        // worktree whose administrative directory is gone.
         let classify = self
             .git(
+                cx,
                 dir,
                 [
                     "rev-parse",
@@ -117,28 +162,35 @@ impl GitCheckoutProbe {
                 ],
             )
             .map_err(GitFailure::into_error)?;
+        let git_refused = || {
+            format!(
+                "`git rev-parse` failed in {}: {}",
+                dir.display(),
+                full.stderr.trim()
+            )
+        };
+        if !classify.status.success() {
+            return Err(ProbeError::Git(git_refused()));
+        }
         let lines: Vec<&str> = classify.stdout.lines().collect();
-        match (classify.success, lines.as_slice()) {
-            (true, ["true", _, common]) => Err(ProbeError::NoCheckout {
-                worktrees: self.linked_worktrees(Path::new(common))?,
+        match lines.as_slice() {
+            ["true", _, common] => Err(ProbeError::NoCheckout {
+                worktrees: self.linked_worktrees(cx, Path::new(common))?,
             }),
-            (true, [_, "true", _]) => match administrative_owner(dir) {
-                Some(owner) => self.resolve(&owner),
+            [_, "true", _] => match administrative_owner(dir) {
+                Some(owner) => self.resolve(cx, &owner),
                 None => Err(ProbeError::Git(format!(
                     "{} is inside a Git directory with no enclosing checkout",
                     dir.display()
                 ))),
             },
-            _ => Err(ProbeError::Git(format!(
-                "`git rev-parse` failed in {}: {}",
-                dir.display(),
-                full.stderr.trim()
-            ))),
+            _ => Err(ProbeError::Git(git_refused())),
         }
     }
 
     fn checkout(
         &self,
+        cx: &RequestContext,
         common: &str,
         git_dir: &str,
         top_level: &str,
@@ -162,7 +214,7 @@ impl GitCheckoutProbe {
             checkout_kind,
             root_identity: existing_identity(&root)?,
             repository_anchor_identity: existing_identity(&anchor)?,
-            nested: self.submodules(&root)?,
+            nested: self.submodules(cx, &root)?,
             root,
             repository_anchor: anchor,
             superproject_root,
@@ -171,12 +223,17 @@ impl GitCheckoutProbe {
 
     /// Submodule paths registered in the root's `.gitmodules`. Entries that would leave the
     /// root are skipped.
-    fn submodules(&self, root: &Path) -> Result<Vec<NestedCheckout>, ProbeError> {
+    fn submodules(
+        &self,
+        cx: &RequestContext,
+        root: &Path,
+    ) -> Result<Vec<NestedCheckout>, ProbeError> {
         if !root.join(".gitmodules").is_file() {
             return Ok(Vec::new());
         }
         let output = self
             .git(
+                cx,
                 root,
                 [
                     "config",
@@ -188,9 +245,11 @@ impl GitCheckoutProbe {
                 ],
             )
             .map_err(GitFailure::into_error)?;
-        if !output.success {
-            // Exit status 1 with no output means no submodule declares a path.
-            if output.stderr.trim().is_empty() {
+        if !output.status.success() {
+            // Exit status 1 means no key matched, but Git also exits 1 after only warning that
+            // it could not read the file. Any diagnostic at all, whatever its wording, makes
+            // this a failure rather than an empty list.
+            if output.status.code() == Some(1) && output.stderr.trim().is_empty() {
                 return Ok(Vec::new());
             }
             return Err(ProbeError::Git(format!(
@@ -215,11 +274,15 @@ impl GitCheckoutProbe {
     }
 
     /// Working trees of a bare repository, excluding the bare entry itself.
-    fn linked_worktrees(&self, common: &Path) -> Result<Vec<PathBuf>, ProbeError> {
+    fn linked_worktrees(
+        &self,
+        cx: &RequestContext,
+        common: &Path,
+    ) -> Result<Vec<PathBuf>, ProbeError> {
         let output = self
-            .git(common, ["worktree", "list", "--porcelain", "-z"])
+            .git(cx, common, ["worktree", "list", "--porcelain", "-z"])
             .map_err(GitFailure::into_error)?;
-        if !output.success {
+        if !output.status.success() {
             return Err(ProbeError::Git(format!(
                 "`git worktree list` failed in {}: {}",
                 common.display(),
@@ -242,9 +305,28 @@ impl GitCheckoutProbe {
         Ok(worktrees)
     }
 
-    /// Without `git`, a plain tree can still be recognised. Anything that looks like Git is
-    /// refused rather than misreported as plain.
-    fn resolve_without_git(&self, dir: &Path, reason: &str) -> Result<ProbedCheckout, ProbeError> {
+    /// Decides without Git's help, for when Git is missing. A repository marker is refused with
+    /// `explain(marker)`, never misreported as plain.
+    fn plain_unless_marked(
+        &self,
+        dir: &Path,
+        explain: impl FnOnce(&Path) -> String,
+    ) -> Result<ProbedCheckout, ProbeError> {
+        match self.marker(dir)? {
+            Some(marker) => Err(ProbeError::Git(explain(&marker))),
+            None => plain(dir),
+        }
+    }
+
+    /// The nearest of `dir` and its ancestors, stopping below the ceilings as Git's discovery
+    /// does, that holds a `.git` entry of any kind (directory, file, or link, even a dangling
+    /// one) or has a bare-repository layout (`HEAD` and `objects`).
+    ///
+    /// Costs one canonicalization per ceiling, then per directory examined one metadata call,
+    /// a second when `.git` is absent, and a third only when `HEAD` exists: two per ancestor in
+    /// practice, so about twice the path depth for a plain directory. An entry that cannot be
+    /// examined is an error, not an absence.
+    fn marker(&self, dir: &Path) -> Result<Option<PathBuf>, ProbeError> {
         let ceilings: Vec<PathBuf> = self
             .ceilings
             .iter()
@@ -254,29 +336,32 @@ impl GitCheckoutProbe {
             if ancestor != dir && ceilings.iter().any(|c| same_path(c, ancestor)) {
                 break;
             }
-            let looks_bare = ancestor.join("HEAD").is_file() && ancestor.join("objects").is_dir();
-            if ancestor.join(".git").exists() || looks_bare {
-                return Err(ProbeError::Git(format!(
-                    "{} appears to be inside a Git repository at {}, but `git` could not run: {reason}",
-                    dir.display(),
-                    ancestor.display()
-                )));
+            let marked = entry_exists(&ancestor.join(".git"))?
+                || (entry_exists(&ancestor.join("HEAD"))?
+                    && entry_exists(&ancestor.join("objects"))?);
+            if marked {
+                return Ok(Some(ancestor.to_path_buf()));
             }
         }
-        plain(dir)
+        Ok(None)
     }
 
-    fn git<const N: usize>(&self, dir: &Path, args: [&str; N]) -> Result<GitOutput, GitFailure> {
+    /// Runs one Git command. It is stopped early if the request is cancelled, or when the
+    /// request's deadline or this probe's per-process time limit passes.
+    fn git<const N: usize>(
+        &self,
+        cx: &RequestContext,
+        dir: &Path,
+        args: [&str; N],
+    ) -> Result<GitOutput, GitFailure> {
         let mut command = Command::new(&self.git);
         command
             .arg("-C")
             .arg(dir)
             .args(args)
-            .stdin(Stdio::null())
             .env("LC_ALL", "C")
             .env("LANGUAGE", "C")
-            .env("GIT_OPTIONAL_LOCKS", "0")
-            .creation_flags(CREATE_NO_WINDOW);
+            .env("GIT_OPTIONAL_LOCKS", "0");
         for name in REDIRECTING_GIT_VARIABLES {
             command.env_remove(name);
         }
@@ -285,26 +370,40 @@ impl GitCheckoutProbe {
                 .map_err(|e| GitFailure::Other(ProbeError::Io(e.to_string())))?;
             command.env("GIT_CEILING_DIRECTORIES", joined);
         }
-        let output = command.output().map_err(|error| {
-            if error.kind() == io::ErrorKind::NotFound {
-                GitFailure::Missing(format!("{}: {error}", self.git.display()))
-            } else {
-                GitFailure::Other(ProbeError::Git(format!(
+        let output =
+            process::run(&self.bounded(cx), &mut command).map_err(|error| match error {
+                RunError::Spawn(error) if error.kind() == io::ErrorKind::NotFound => {
+                    GitFailure::Missing(format!("{}: {error}", self.git.display()))
+                }
+                RunError::Spawn(error) => GitFailure::Other(ProbeError::Git(format!(
                     "starting {} failed: {error}",
                     self.git.display()
-                )))
-            }
+                ))),
+                RunError::Io(error) => GitFailure::Other(ProbeError::Io(format!(
+                    "running {}: {error}",
+                    self.git.display()
+                ))),
+                RunError::Interrupted(why) => GitFailure::Other(ProbeError::Interrupted(why)),
+            })?;
+        // Paths are parsed from stdout, where a replacement character would name another
+        // directory. Stderr is only shown to people.
+        let stdout = String::from_utf8(output.stdout).map_err(|_| {
+            GitFailure::Other(ProbeError::Git(format!(
+                "`git {}` in {} printed output that is not UTF-8",
+                args.join(" "),
+                dir.display()
+            )))
         })?;
         Ok(GitOutput {
-            success: output.status.success(),
-            stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
+            status: output.status,
+            stdout,
             stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
         })
     }
 }
 
 impl CheckoutProbe for GitCheckoutProbe {
-    fn probe(&self, path: &Path) -> Result<ProbedCheckout, ProbeError> {
+    fn probe(&self, cx: &RequestContext, path: &Path) -> Result<ProbedCheckout, ProbeError> {
         if !path.is_absolute() {
             return Err(ProbeError::NotAbsolute);
         }
@@ -313,7 +412,7 @@ impl CheckoutProbe for GitCheckoutProbe {
             return Err(ProbeError::NotADirectory);
         }
         let dir = canonical(path)?;
-        self.resolve(&dir)
+        self.resolve(cx, &dir)
     }
 
     fn identity(&self, directory: &Path) -> Result<Option<RootIdentity>, ProbeError> {
@@ -329,7 +428,7 @@ impl CheckoutProbe for GitCheckoutProbe {
 }
 
 struct GitOutput {
-    success: bool,
+    status: ExitStatus,
     stdout: String,
     stderr: String,
 }
@@ -361,6 +460,15 @@ fn plain(dir: &Path) -> Result<ProbedCheckout, ProbeError> {
         superproject_root: None,
         nested: Vec::new(),
     })
+}
+
+/// Whether anything, even a dangling link, exists at `path`, without following links.
+fn entry_exists(path: &Path) -> Result<bool, ProbeError> {
+    match fs::symlink_metadata(path) {
+        Ok(_) => Ok(true),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(io_error(path, &error)),
+    }
 }
 
 /// The working tree that physically contains a path inside its `.git` directory.

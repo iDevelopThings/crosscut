@@ -1,12 +1,17 @@
-//! Windows and Git adapter: checkout discovery, root identity and identifier minting.
+//! Windows and Git adapter: checkout discovery, root identity, the wall clock and identifier
+//! minting.
 //!
 //! Implements the host interfaces from `crosscut-contracts`. Root identity is the 128-bit
-//! `FILE_ID_INFO` value, never the 64-bit file index. Walking, watching and process
-//! supervision arrive in later milestones. This crate builds for Windows only.
+//! `FILE_ID_INFO` value, never the 64-bit file index. Each Git process runs in its own job
+//! object so it can be stopped with its descendants. Walking, watching and the general process
+//! host arrive in later milestones. This crate builds for Windows only.
 
+mod clock;
 mod identity;
 mod ids;
 mod probe;
+mod process;
 
+pub use clock::SystemClock;
 pub use ids::RandomIds;
 pub use probe::GitCheckoutProbe;

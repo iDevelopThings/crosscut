@@ -1,166 +1,46 @@
-//! Probe and identity scenarios against real disposable Git repositories.
+//! Probe and identity scenarios against real disposable Git repositories, plus fake `git`
+//! executables for interruption and for failures Git's text does not explain.
 //!
 //! Every scenario runs once per scratch root. `CROSSCUT_TEST_ROOTS` lists the roots as
 //! semicolon-separated absolute directories; the default is the system temp directory.
 
-use std::env;
+#[path = "../../../tests/support/git_scratch.rs"]
+mod git_scratch;
+
 use std::fs;
+use std::future::Future;
 use std::path::{Path, PathBuf};
+use std::pin::Pin;
 use std::process::Command;
-use std::sync::atomic::{AtomicU32, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::task::{Context, Poll};
+use std::thread;
+use std::time::{Duration, Instant};
 
 use crosscut_contracts::host::{CheckoutProbe, ProbeError, ProbedCheckout};
+use crosscut_contracts::resource::{CancelSignal, Interruption, RequestContext};
 use crosscut_contracts::scope::{CheckoutKind, NestedKind, RepositoryKind};
 use crosscut_host::GitCheckoutProbe;
-
-fn scratch_roots() -> Vec<PathBuf> {
-    let roots: Vec<PathBuf> = match env::var("CROSSCUT_TEST_ROOTS") {
-        Ok(value) if !value.trim().is_empty() => value
-            .split(';')
-            .map(str::trim)
-            .filter(|part| !part.is_empty())
-            .map(PathBuf::from)
-            .collect(),
-        _ => vec![env::temp_dir()],
-    };
-    for root in &roots {
-        assert!(
-            root.is_absolute(),
-            "scratch root {} is not absolute",
-            root.display()
-        );
-        fs::create_dir_all(root).expect("create scratch root");
-    }
-    roots
-}
-
-/// A uniquely named directory removed on drop, including after a failed assertion.
-struct Scratch {
-    path: PathBuf,
-}
+use git_scratch::{
+    Scratch, add_worktree, for_each_root, git, git_path, init_repository,
+    superproject_with_submodule,
+};
 
 impl Scratch {
-    fn new(root: &Path, scenario: &str) -> Self {
-        static COUNTER: AtomicU32 = AtomicU32::new(0);
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.subsec_nanos())
-            .unwrap_or(0);
-        let name = format!(
-            "cch-{scenario}-{}-{}-{nanos:x}",
-            std::process::id(),
-            COUNTER.fetch_add(1, Ordering::Relaxed)
-        );
-        let path = root.join(name);
-        fs::create_dir_all(&path).expect("create scratch directory");
-        let path = dunce::canonicalize(&path).expect("canonical scratch directory");
-        Self { path }
-    }
-
-    fn join(&self, relative: &str) -> PathBuf {
-        self.path.join(relative)
-    }
-
     /// A probe that never discovers a repository above this scratch directory.
     fn probe(&self) -> GitCheckoutProbe {
         GitCheckoutProbe::new().with_ceiling_directories(vec![self.path.clone()])
     }
 }
 
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        if let Err(error) = remove_tree(&self.path) {
-            eprintln!("could not remove {}: {error}", self.path.display());
-        }
-    }
-}
-
-fn remove_tree(path: &Path) -> std::io::Result<()> {
-    if fs::remove_dir_all(path).is_ok() || !path.exists() {
-        return Ok(());
-    }
-    // Git writes read-only object files; clear the flag and retry.
-    clear_read_only(path);
-    fs::remove_dir_all(path)
-}
-
-fn clear_read_only(path: &Path) {
-    let Ok(metadata) = fs::symlink_metadata(path) else {
-        return;
-    };
-    if metadata.is_dir()
-        && !metadata.file_type().is_symlink()
-        && let Ok(entries) = fs::read_dir(path)
-    {
-        for entry in entries.flatten() {
-            clear_read_only(&entry.path());
-        }
-    }
-    let mut permissions = metadata.permissions();
-    if permissions.readonly() {
-        #[allow(clippy::permissions_set_readonly_false)]
-        permissions.set_readonly(false);
-        let _ = fs::set_permissions(path, permissions);
-    }
-}
-
-fn for_each_root(scenario: &str, run: impl Fn(&Scratch)) {
-    for root in scratch_roots() {
-        eprintln!("{scenario}: scratch root {}", root.display());
-        let scratch = Scratch::new(&root, scenario);
-        run(&scratch);
-    }
-}
-
-fn git(dir: &Path, args: &[&str]) -> String {
-    let mut command = Command::new("git");
-    command.arg("-C").arg(dir);
-    for setting in [
-        "user.name=Crosscut test",
-        "user.email=test@localhost",
-        "commit.gpgSign=false",
-        "init.defaultBranch=main",
-        "protocol.file.allow=always",
-        "core.autocrlf=false",
-    ] {
-        command.args(["-c", setting]);
-    }
-    for name in [
-        "GIT_DIR",
-        "GIT_WORK_TREE",
-        "GIT_COMMON_DIR",
-        "GIT_INDEX_FILE",
-    ] {
-        command.env_remove(name);
-    }
-    let output = command.args(args).output().expect("run git");
-    assert!(
-        output.status.success(),
-        "git {args:?} in {} failed: {}",
-        dir.display(),
-        String::from_utf8_lossy(&output.stderr)
-    );
-    String::from_utf8_lossy(&output.stdout).into_owned()
-}
-
-fn git_path(path: &Path) -> String {
-    path.to_string_lossy().replace('\\', "/")
-}
-
-/// A primary checkout with one commit.
-fn init_repository(path: &Path) -> PathBuf {
-    fs::create_dir_all(path).expect("create repository directory");
-    git(path, &["init", "-q"]);
-    fs::write(path.join("README.txt"), "fixture\n").expect("write file");
-    git(path, &["add", "README.txt"]);
-    git(path, &["commit", "-q", "-m", "initial"]);
-    path.to_path_buf()
+fn cx() -> RequestContext {
+    RequestContext::interactive()
 }
 
 fn probe_ok(probe: &GitCheckoutProbe, path: &Path) -> ProbedCheckout {
     probe
-        .probe(path)
+        .probe(&cx(), path)
         .unwrap_or_else(|error| panic!("probe {} failed: {error:?}", path.display()))
 }
 
@@ -225,18 +105,7 @@ fn probe_external_linked_worktree_shares_the_primary_repository_anchor() {
     for_each_root("linked", |scratch| {
         let primary = init_repository(&scratch.join("a").join("main"));
         let worktree = scratch.join("b").join("review");
-        fs::create_dir_all(scratch.join("b")).unwrap();
-        git(
-            &primary,
-            &[
-                "worktree",
-                "add",
-                "-q",
-                "-b",
-                "review",
-                &git_path(&worktree),
-            ],
-        );
+        add_worktree(&primary, &worktree, "review");
         let sub = worktree.join("nested").join("dir");
         fs::create_dir_all(&sub).unwrap();
         let probe = scratch.probe();
@@ -261,14 +130,8 @@ fn probe_external_linked_worktree_shares_the_primary_repository_anchor() {
 #[test]
 fn probe_submodule_is_its_own_repository_anchored_under_git_modules() {
     for_each_root("submodule", |scratch| {
-        let library = init_repository(&scratch.join("library"));
-        let superproject = init_repository(&scratch.join("super"));
-        git(
-            &superproject,
-            &["submodule", "add", "-q", &git_path(&library), "libs/lib"],
-        );
-        git(&superproject, &["commit", "-q", "-m", "add submodule"]);
-        let checkout = superproject.join("libs").join("lib");
+        let (superproject, checkout) = superproject_with_submodule(scratch);
+        let library = scratch.join("library");
         let inner = checkout.join("inner");
         fs::create_dir_all(&inner).unwrap();
         let probe = scratch.probe();
@@ -372,19 +235,16 @@ fn probe_bare_repository_reports_no_checkout_listing_its_linked_worktrees() {
             &["init", "-q", "--bare", &git_path(&empty_bare)],
         );
         let worktree = scratch.join("work");
-        git(
-            &bare,
-            &["worktree", "add", "-q", "-b", "work", &git_path(&worktree)],
-        );
+        add_worktree(&bare, &worktree, "work");
         let probe = scratch.probe();
 
         let expected = ProbeError::NoCheckout {
             worktrees: vec![worktree.clone()],
         };
-        assert_eq!(probe.probe(&bare), Err(expected.clone()));
-        assert_eq!(probe.probe(&bare.join("refs")), Err(expected));
+        assert_eq!(probe.probe(&cx(), &bare), Err(expected.clone()));
+        assert_eq!(probe.probe(&cx(), &bare.join("refs")), Err(expected));
         assert_eq!(
-            probe.probe(&empty_bare),
+            probe.probe(&cx(), &empty_bare),
             Err(ProbeError::NoCheckout { worktrees: vec![] })
         );
 
@@ -402,18 +262,18 @@ fn probe_rejects_relative_missing_and_file_paths() {
         let probe = scratch.probe();
 
         assert_eq!(
-            probe.probe(Path::new(r"relative\dir")),
+            probe.probe(&cx(), Path::new(r"relative\dir")),
             Err(ProbeError::NotAbsolute)
         );
         assert_eq!(
-            probe.probe(Path::new(r"\rooted\no\drive")),
+            probe.probe(&cx(), Path::new(r"\rooted\no\drive")),
             Err(ProbeError::NotAbsolute)
         );
         assert_eq!(
-            probe.probe(&scratch.join("missing")),
+            probe.probe(&cx(), &scratch.join("missing")),
             Err(ProbeError::NotFound)
         );
-        assert_eq!(probe.probe(&file), Err(ProbeError::NotADirectory));
+        assert_eq!(probe.probe(&cx(), &file), Err(ProbeError::NotADirectory));
         assert_eq!(
             probe.identity(Path::new("relative")),
             Err(ProbeError::NotAbsolute)
@@ -442,10 +302,7 @@ fn root_identity_is_unchanged_by_branch_switch_and_worktree_move() {
     for_each_root("stable", |scratch| {
         let primary = init_repository(&scratch.join("main"));
         let first = scratch.join("wt-one");
-        git(
-            &primary,
-            &["worktree", "add", "-q", "-b", "topic", &git_path(&first)],
-        );
+        add_worktree(&primary, &first, "topic");
         let probe = scratch.probe();
         let primary_before = probe_ok(&probe, &primary).root_identity;
         let before = probe_ok(&probe, &first).root_identity;
@@ -476,10 +333,7 @@ fn root_identity_changes_when_worktree_is_removed_and_added_at_the_same_path() {
     for_each_root("recreate", |scratch| {
         let primary = init_repository(&scratch.join("main"));
         let path = scratch.join("wt");
-        git(
-            &primary,
-            &["worktree", "add", "-q", "-b", "topic", &git_path(&path)],
-        );
+        add_worktree(&primary, &path, "topic");
         let probe = scratch.probe();
         let mut seen = vec![probe_ok(&probe, &path).root_identity];
 
@@ -522,7 +376,7 @@ fn identity_returns_none_for_a_removed_directory() {
         assert_ne!(identity.file_id, 0, "filesystem supplied a file ID");
         fs::remove_dir(&dir).unwrap();
         assert_eq!(probe.identity(&dir).unwrap(), None);
-        assert_eq!(probe.probe(&dir), Err(ProbeError::NotFound));
+        assert_eq!(probe.probe(&cx(), &dir), Err(ProbeError::NotFound));
     });
 }
 
@@ -614,9 +468,321 @@ fn probe_without_git_executable_handles_plain_directories_and_refuses_repositori
         let found = probe_ok(&probe, &plain);
         assert_eq!(found.checkout_kind, CheckoutKind::Plain);
         assert_eq!(found.root, plain);
-        match probe.probe(&repo) {
+        match probe.probe(&cx(), &repo) {
             Err(ProbeError::Git(message)) => assert!(message.contains("git"), "{message}"),
             other => panic!("expected a Git error, got {other:?}"),
+        }
+    });
+}
+
+// --- fake `git` executables ---
+
+/// Writes a batch file standing in for `git` into a fresh directory of its own.
+fn fake_git(scratch: &Scratch, name: &str, body: &str) -> (PathBuf, PathBuf) {
+    let dir = scratch.join(name);
+    fs::create_dir_all(&dir).unwrap();
+    let script = dir.join("git.cmd");
+    fs::write(&script, format!("@echo off\r\n{body}\r\n")).unwrap();
+    (dir, script)
+}
+
+/// A `git` that records its start, then waits in a grandchild that also holds the output pipes
+/// and records when it is running. Only a tree-wide kill stops it early.
+fn sleeping_git(scratch: &Scratch) -> (PathBuf, PathBuf) {
+    fake_git(
+        scratch,
+        "sleeping-git",
+        "echo started>\"%~dp0started.txt\"\r\n\
+         powershell.exe -NoProfile -NonInteractive -Command \
+         \"Set-Content -LiteralPath '%~dp0sleeping.txt' -Value x; Start-Sleep -Seconds 60\"",
+    )
+}
+
+/// How many processes, other than the query itself, have `dir` in their command line.
+fn processes_mentioning(dir: &Path) -> usize {
+    let query = format!(
+        "@(Get-CimInstance Win32_Process | Where-Object {{ $_.ProcessId -ne $PID -and \
+         $_.CommandLine -and $_.CommandLine.Contains('{}') }}).Count",
+        dir.display()
+    );
+    let output = Command::new("powershell.exe")
+        .args(["-NoProfile", "-NonInteractive", "-Command", &query])
+        .output()
+        .expect("run powershell");
+    String::from_utf8_lossy(&output.stdout)
+        .trim()
+        .parse()
+        .unwrap_or_else(|_| panic!("unexpected process count {output:?}"))
+}
+
+/// The fake `git` and everything it started are gone. Termination is asynchronous, so allow a
+/// moment, far less than the 60 seconds a surviving sleeper would take.
+fn assert_tree_gone(dir: &Path) {
+    let give_up = Instant::now() + Duration::from_secs(5);
+    loop {
+        let left = processes_mentioning(dir);
+        if left == 0 {
+            return;
+        }
+        assert!(
+            Instant::now() < give_up,
+            "{left} processes of the fake git survived"
+        );
+        thread::sleep(Duration::from_millis(100));
+    }
+}
+
+fn wait_for_file(path: &Path) {
+    let give_up = Instant::now() + Duration::from_secs(30);
+    while !path.exists() {
+        assert!(
+            Instant::now() < give_up,
+            "{} never appeared",
+            path.display()
+        );
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// Cancellation raised from another thread.
+#[derive(Default)]
+struct Flag(AtomicBool);
+
+impl CancelSignal for Flag {
+    fn is_cancelled(&self) -> bool {
+        self.0.load(Ordering::SeqCst)
+    }
+
+    fn cancelled(&self) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
+        Box::pin(std::future::poll_fn(|context: &mut Context<'_>| {
+            if self.is_cancelled() {
+                Poll::Ready(())
+            } else {
+                context.waker().wake_by_ref();
+                Poll::Pending
+            }
+        }))
+    }
+}
+
+fn with_deadline(deadline: Instant) -> RequestContext {
+    RequestContext {
+        deadline: Some(deadline),
+        ..RequestContext::interactive()
+    }
+}
+
+#[test]
+fn probe_refuses_a_worktree_whose_git_file_points_nowhere() {
+    for_each_root("dangling", |scratch| {
+        // A linked worktree whose administrative directory was pruned or moved. Real Git says
+        // "not a git repository" here, yet the `.git` file marks a repository, not a plain tree.
+        let worktree = scratch.join("wt");
+        let inner = worktree.join("src");
+        fs::create_dir_all(&inner).unwrap();
+        fs::write(
+            worktree.join(".git"),
+            "gitdir: C:/does/not/exist/crosscut-pruned-worktree\n",
+        )
+        .unwrap();
+        let probe = scratch.probe();
+
+        for dir in [&worktree, &inner] {
+            match probe.probe(&cx(), dir) {
+                Err(ProbeError::Git(message)) => {
+                    assert!(!message.is_empty(), "{}: empty message", dir.display());
+                }
+                other => panic!("{}: expected a Git error, got {other:?}", dir.display()),
+            }
+        }
+    });
+}
+
+#[test]
+fn probe_with_a_passed_deadline_or_raised_cancel_starts_no_git() {
+    for_each_root("expired", |scratch| {
+        let (dir, script) = sleeping_git(scratch);
+        let probe = scratch.probe().with_git_executable(&script);
+        let target = scratch.join("target");
+        fs::create_dir_all(&target).unwrap();
+
+        let started = Instant::now();
+        assert_eq!(
+            probe.probe(&with_deadline(Instant::now()), &target),
+            Err(ProbeError::Interrupted(Interruption::DeadlineExceeded))
+        );
+        let flag = Arc::new(Flag::default());
+        flag.0.store(true, Ordering::SeqCst);
+        let cancelled = RequestContext {
+            cancel: flag,
+            ..RequestContext::interactive()
+        };
+        assert_eq!(
+            probe.probe(&cancelled, &target),
+            Err(ProbeError::Interrupted(Interruption::Cancelled))
+        );
+        assert!(started.elapsed() < Duration::from_secs(1));
+        assert!(!dir.join("started.txt").exists(), "git was started");
+    });
+}
+
+#[test]
+fn probe_stops_git_and_its_descendants_when_the_deadline_passes_mid_call() {
+    for_each_root("deadline", |scratch| {
+        let (dir, script) = sleeping_git(scratch);
+        let probe = scratch.probe().with_git_executable(&script);
+        let target = scratch.join("target");
+        fs::create_dir_all(&target).unwrap();
+
+        let budget = Duration::from_millis(1500);
+        let started = Instant::now();
+        let result = probe.probe(&with_deadline(started + budget), &target);
+        let elapsed = started.elapsed();
+
+        assert_eq!(
+            result,
+            Err(ProbeError::Interrupted(Interruption::DeadlineExceeded))
+        );
+        assert!(dir.join("started.txt").exists(), "git never started");
+        assert!(
+            elapsed >= budget,
+            "returned before the deadline: {elapsed:?}"
+        );
+        assert!(
+            elapsed < budget + Duration::from_secs(2),
+            "returned late: {elapsed:?}"
+        );
+        assert_tree_gone(&dir);
+    });
+}
+
+#[test]
+fn probe_without_a_deadline_stops_git_and_its_descendants_at_its_own_time_limit() {
+    for_each_root("timeout", |scratch| {
+        let (dir, script) = sleeping_git(scratch);
+        let limit = Duration::from_millis(1500);
+        let probe = scratch
+            .probe()
+            .with_git_executable(&script)
+            .with_git_timeout(limit);
+        let target = scratch.join("target");
+        fs::create_dir_all(&target).unwrap();
+
+        let started = Instant::now();
+        // No deadline and no cancellation: only the probe's own limit can stop Git.
+        let result = probe.probe(&RequestContext::interactive(), &target);
+        let elapsed = started.elapsed();
+
+        assert_eq!(
+            result,
+            Err(ProbeError::Interrupted(Interruption::DeadlineExceeded))
+        );
+        assert!(dir.join("started.txt").exists(), "git never started");
+        assert!(elapsed >= limit, "returned before the limit: {elapsed:?}");
+        assert!(
+            elapsed < limit + Duration::from_secs(2),
+            "returned late: {elapsed:?}"
+        );
+        assert_tree_gone(&dir);
+    });
+}
+
+#[test]
+fn probe_stops_git_and_its_descendants_when_cancelled_from_another_thread() {
+    for_each_root("cancel", |scratch| {
+        let (dir, script) = sleeping_git(scratch);
+        let probe = scratch.probe().with_git_executable(&script);
+        let target = scratch.join("target");
+        fs::create_dir_all(&target).unwrap();
+        let flag = Arc::new(Flag::default());
+        let cx = RequestContext {
+            cancel: flag.clone(),
+            ..RequestContext::interactive()
+        };
+
+        let sleeping = dir.join("sleeping.txt");
+        let (result, after_cancel) = thread::scope(|scope| {
+            let canceller = scope.spawn(|| {
+                // Cancel once the grandchild holding the pipes is running.
+                wait_for_file(&sleeping);
+                flag.0.store(true, Ordering::SeqCst);
+                Instant::now()
+            });
+            let result = probe.probe(&cx, &target);
+            let returned = Instant::now();
+            let cancelled_at = canceller.join().unwrap();
+            (result, returned.saturating_duration_since(cancelled_at))
+        });
+
+        assert_eq!(
+            result,
+            Err(ProbeError::Interrupted(Interruption::Cancelled))
+        );
+        assert!(
+            after_cancel < Duration::from_secs(2),
+            "returned {after_cancel:?} after cancellation"
+        );
+        assert_tree_gone(&dir);
+    });
+}
+
+#[test]
+fn probe_drains_large_output_on_both_pipes_without_deadlock() {
+    for_each_root("flood", |scratch| {
+        // Stderr first: a reader that took stdout before stderr would wait forever.
+        let (dir, script) = fake_git(
+            scratch,
+            "flooding-git",
+            "type \"%~dp0big.txt\" 1>&2\r\ntype \"%~dp0big.txt\"\r\nexit /b 1",
+        );
+        let line = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcde\r\n";
+        fs::write(dir.join("big.txt"), line.repeat(16 * 1024)).unwrap();
+        let probe = scratch.probe().with_git_executable(&script);
+        let plain = scratch.join("plain");
+        fs::create_dir_all(&plain).unwrap();
+
+        // The deadline turns a deadlock into a failure instead of a hang.
+        let cx = with_deadline(Instant::now() + Duration::from_secs(60));
+        let found = probe
+            .probe(&cx, &plain)
+            .unwrap_or_else(|error| panic!("probe failed: {error:?}"));
+        assert_eq!(found.checkout_kind, CheckoutKind::Plain);
+    });
+}
+
+#[test]
+fn probe_decides_plain_by_markers_when_git_fails_with_unfamiliar_text() {
+    for_each_root("foreign", |scratch| {
+        let repo = init_repository(&scratch.join("app"));
+        let bare_like = scratch.join("store");
+        fs::create_dir_all(bare_like.join("objects")).unwrap();
+        fs::write(bare_like.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+        let plain = scratch.join("plain").join("sub");
+        fs::create_dir_all(&plain).unwrap();
+        // Unfamiliar wording, and the English wording that once meant "plain": neither decides.
+        for (name, refusal) in [
+            ("foreign-git", "toy-locale words for a refusal"),
+            ("english-git", "not a git repository"),
+        ] {
+            let (_, script) = fake_git(
+                scratch,
+                name,
+                &format!("echo fatal: {refusal} 1>&2\r\nexit /b 128"),
+            );
+            let probe = scratch.probe().with_git_executable(&script);
+
+            let found = probe_ok(&probe, &plain);
+            assert_eq!(found.checkout_kind, CheckoutKind::Plain);
+            assert_eq!(found.root, plain);
+
+            for marked in [repo.join("src"), bare_like.clone()] {
+                match probe.probe(&cx(), &marked) {
+                    Err(ProbeError::Git(message)) => {
+                        assert!(message.contains(refusal), "{}: {message}", marked.display())
+                    }
+                    other => panic!("{}: expected a Git error, got {other:?}", marked.display()),
+                }
+            }
         }
     });
 }
