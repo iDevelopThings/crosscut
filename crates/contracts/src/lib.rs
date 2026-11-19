@@ -17,6 +17,7 @@ pub mod scope;
 pub mod semantic;
 pub mod source;
 pub mod store;
+pub mod workspace;
 
 use std::future::Future;
 use std::pin::Pin;
