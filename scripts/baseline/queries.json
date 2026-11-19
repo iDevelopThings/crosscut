@@ -1,0 +1,59 @@
+{
+  "about": "Fixed baseline workload. Graph queries are provider-neutral operations (definition by name, one-hop callers, literal text, file outline); each graph provider maps them to its own calls in baseline.py. Semantic probes name a position by a unique snippet of the file and the text inside it to place the cursor on, so they survive unrelated edits; the resolved line and UTF-16 column are recorded with every run.",
+  "repositories": {
+    "gameengine": {
+      "language": "csharp",
+      "graph": [
+        {"op": "definition", "name": "StableId"},
+        {"op": "definition", "name": "VariantMap"},
+        {"op": "definition", "name": "InvalidParams"},
+        {"op": "callers", "name": "Derive"},
+        {"op": "callers", "name": "InvalidParams"},
+        {"op": "text", "pattern": "StableId.Derive("},
+        {"op": "outline", "file": "src/Kiln.Foundation/StableId.cs"}
+      ],
+      "semantic": [
+        {"op": "definition", "file": "src/Kiln.Editor/Documents/AssetFileDocument.cs", "find": "StableId.Derive(\"asset\"", "at": "Derive", "expect": "src/Kiln.Foundation/StableId.cs"},
+        {"op": "definition", "file": "src/Kiln.Editor/Documents/EditorDocuments.cs", "find": "OperationException.InvalidParams($\"Scene paths", "at": "InvalidParams", "expect": "src/Kiln.Editor.Contracts/Operations/Operation.cs"},
+        {"op": "references", "file": "src/Kiln.Editor.Contracts/Operations/Operation.cs", "find": "public new static OperationException InvalidParams(", "at": "InvalidParams"},
+        {"op": "references", "file": "src/Kiln.Foundation/StableId.cs", "find": "public readonly record struct StableId(", "at": "StableId"}
+      ]
+    },
+    "tracker": {
+      "language": "go",
+      "graph": [
+        {"op": "definition", "name": "ErrorReport"},
+        {"op": "definition", "name": "Repository"},
+        {"op": "definition", "name": "NewError"},
+        {"op": "callers", "name": "AddValidation"},
+        {"op": "callers", "name": "NewError"},
+        {"op": "text", "pattern": "domain.NewError("},
+        {"op": "outline", "file": "internal/domain/error_report.go"}
+      ],
+      "semantic": [
+        {"op": "definition", "file": "internal/app/commits.go", "find": "report.AddValidation(", "at": "AddValidation", "expect": "internal/domain/error_report.go"},
+        {"op": "definition", "file": "internal/app/batch.go", "find": "domain.NewError(domain.ErrInternal", "at": "NewError", "expect": "internal/domain/errors.go"},
+        {"op": "references", "file": "internal/domain/error_report.go", "find": "func (r *ErrorReport) AddValidation(", "at": "AddValidation"},
+        {"op": "references", "file": "internal/store/store.go", "find": "type Repository interface", "at": "Repository"}
+      ]
+    },
+    "coordinator": {
+      "language": "typescript",
+      "graph": [
+        {"op": "definition", "name": "ProjectRuntime"},
+        {"op": "definition", "name": "ProjectView"},
+        {"op": "definition", "name": "findRun"},
+        {"op": "callers", "name": "requireActive"},
+        {"op": "callers", "name": "findRun"},
+        {"op": "text", "pattern": "this.requireActive()"},
+        {"op": "outline", "file": "src/runtime/project-runtime.ts"}
+      ],
+      "semantic": [
+        {"op": "definition", "file": "src/runtime/external-agents.ts", "find": "return this.runtime.findRun(runId)", "at": "findRun", "expect": "src/runtime/project-runtime.ts"},
+        {"op": "definition", "file": "src/bun/host.ts", "find": "this.showChat(this.requireActive().openChat(id))", "at": "requireActive", "expect": "src/bun/host.ts"},
+        {"op": "references", "file": "src/runtime/project-runtime.ts", "find": "findRun(id: string): Run | undefined", "at": "findRun"},
+        {"op": "references", "file": "src/bun/host.ts", "find": "private requireActive(): ProjectView", "at": "requireActive"}
+      ]
+    }
+  }
+}
