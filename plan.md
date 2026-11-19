@@ -74,10 +74,9 @@ What this sets for later gates: eight dedicated Roslyn servers would need 5.6 to
 Open after part B:
 
 - Roslyn's references take about 515 ms whatever their size, which looks like a fixed delay inside the server. Owner: gate A in milestone 2, which compares against a dedicated server and must know whether that delay is configurable before setting the 50 ms overhead target against it. Closing test: the gate A run reports references latency of both with the cause named.
-- Roslyn reports "There were problems loading project Battle.Game.csproj" in every fresh worktree (restored, not built). The probes do not depend on it. Owner: gate A, whose answers must match a dedicated server on the same checkout either way.
+- Roslyn reports "There were problems loading project Battle.Game.csproj" in every fresh worktree. The run already loaded `.lsp/Kiln.All.slnx`, as `cclsp.json` does; the worktrees were restored but not built, and the project likely needs build output. The probes do not depend on it. Owner: gate A, which builds the base before loading and must match a dedicated server on the same checkout.
 - The first gopls run on this machine took 15.5 s cold and peaked at 1.16 GiB; an empty gopls cache alone does not reproduce it, so a cold Go build cache is the likely cause. Gate B measures with that cache state recorded.
 - The machine had only 6.8 to 7.2 GiB available during the runs and other work was active. The numbers are one machine's, under that load.
-- The language servers were driven directly over stdio, not through MCP. The added-overhead targets compare Crosscut's MCP answers with these direct numbers.
 
 The C# compiler oracle and the synthetic fixtures do not depend on these repositories.
 
