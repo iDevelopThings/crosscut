@@ -369,8 +369,9 @@ pub struct Publication {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Overlay {
-    /// The overlay of the previous revision `from` with these changes applied on top. The
-    /// base is unchanged. `from` must be the workspace's latest revision. Refused with
+    /// The overlay of the previous revision `from` with these changes applied on top, at
+    /// most [`BATCH_LIMIT`] of them. The base is unchanged. `from` must be the workspace's
+    /// latest revision. Refused with
     /// [`StoreError::BatchTooLarge`], carrying the size it would reach, when the resulting
     /// overlay would exceed [`BATCH_LIMIT`] files.
     Amend { from: u64, changes: Vec<FileChange> },
@@ -413,10 +414,9 @@ pub enum IndexTarget {
 pub struct IndexProgress {
     /// Files posted by this call.
     pub posted: u32,
-    /// Files whose facts are stored and whose postings are still to be written.
-    pub pending: u64,
-    /// Files with an extraction profile whose facts are not stored yet.
-    pub without_facts: u64,
+    /// Whether files that could be posted now are left. Not a count: an exact one would
+    /// need a scan, or a counter kept by every write that touches a shared file.
+    pub more: bool,
 }
 
 /// File maps of published revisions. A reader sees a whole revision or none of it.
@@ -469,13 +469,22 @@ pub trait ViewStore: Send + Sync {
     ) -> StoreResult<Vec<FileEntry>>;
 
     /// Makes findable, through [`SymbolIndex`], the names of files whose entry and facts are
-    /// both stored but whose postings are not yet written, for whole files up to
-    /// [`FACT_ROW_LIMIT`] posting rows per call. The indexer calls it after storing facts
-    /// and entries, in either order, until `pending` is zero; lookups meanwhile answer from
-    /// what is posted and report the rest as gaps. Postings of a base are shared by every
-    /// checkout on it and written once. Postings of a workspace's overlay are written per
-    /// publication's changes and kept valid for exactly the revisions that contain them,
-    /// so a revision's lookups never change except to become complete.
+    /// both stored but whose postings are not yet written. One call examines at most
+    /// [`PAGE_LIMIT`] entries of the target's stored list of unposted files and writes
+    /// whole files up to [`FACT_ROW_LIMIT`] posting rows. The indexer calls it after
+    /// storing facts and entries, in either order, until `more` is false; lookups meanwhile
+    /// answer from what is posted and report the rest as gaps.
+    ///
+    /// An entry joins the unposted list when it is added. One whose facts are not stored
+    /// is passed over at no more than one keyed probe and stays a gap; an entry with no
+    /// extraction profile never joins. A call resumes after the entries it passed over, so
+    /// files that never get facts are not examined again until the indexer stores more.
+    ///
+    /// Postings of a base are shared by every checkout on it and written once. Postings of
+    /// a workspace's overlay are keyed by file and content, so they are written once per
+    /// changed file, serve every revision whose overlay holds that file with that content,
+    /// and are deleted by [`ViewStore::collect_revisions`] when no revision does. A
+    /// revision's lookups therefore never change except to become complete.
     fn index_names(&self, cx: &RequestContext, target: IndexTarget) -> StoreResult<IndexProgress>;
 
     /// One page, in path order, of the revision's overlay: exactly the files in which the
@@ -490,19 +499,28 @@ pub trait ViewStore: Send + Sync {
         limit: u32,
     ) -> StoreResult<Vec<FileChange>>;
 
-    /// Drops the workspace's revisions with a sequence below `keep_from`. The caller owns
-    /// the snapshots handed to readers and passes the oldest sequence any of them still
-    /// holds, so nothing a reader can see is dropped.
+    /// Drops revisions of the workspace with a sequence below `keep_from`, oldest first and
+    /// each one whole, together with the overlay postings no remaining revision contains.
+    /// The caller owns the snapshots handed to readers and passes the oldest sequence any
+    /// of them still holds, so nothing a reader can see is dropped. One call deletes at
+    /// most `limit` revisions and at most [`FACT_ROW_LIMIT`] posting rows, and returns
+    /// `true` when nothing below `keep_from` is left. This is what keeps a long-lived
+    /// worktree's edit history out of its lookups and off the disk.
     fn collect_revisions(
         &self,
         cx: &RequestContext,
         workspace: WorkspaceId,
         keep_from: u64,
-    ) -> StoreResult<()>;
+        limit: u32,
+    ) -> StoreResult<bool>;
 
-    /// Deletes up to `limit` rows stored for a retired workspace: revisions, overlay entries
-    /// and overlay postings. Returns `true` when none are left, after which its record can
-    /// be pruned. Refused with [`StoreError::Constraint`] for a live workspace.
+    /// Deletes what is stored for a retired workspace: its revisions, newest first and each
+    /// one whole, then the overlay postings they leave behind. One call deletes at most
+    /// `limit` revisions and at most [`FACT_ROW_LIMIT`] posting rows, and returns `true`
+    /// when none are left, after which its record can be pruned. Refused with
+    /// [`StoreError::Constraint`] for a live workspace. If the workspace is revived between
+    /// two calls it is left with whole older revisions or none, never a partial one, and
+    /// the next indexing pass publishes afresh.
     fn forget_workspace(
         &self,
         cx: &RequestContext,
@@ -511,7 +529,8 @@ pub trait ViewStore: Send + Sync {
     ) -> StoreResult<bool>;
 
     /// Deletes base maps no revision refers to that were created before `created_before`,
-    /// working through at most `limit` entries. Returns `true` when none are left.
+    /// with their postings, working through at most `limit` entries and at most
+    /// [`FACT_ROW_LIMIT`] posting rows per call. Returns `true` when none are left.
     fn collect_bases(
         &self,
         cx: &RequestContext,
@@ -619,9 +638,10 @@ pub trait SymbolIndex: Send + Sync {
 
     /// Definitions named exactly each of `names`, at most `limit_each` per name, one list
     /// per name in order. What resolving the outgoing references of one symbol needs, in one
-    /// call instead of one per reference. Costs two seeks and `limit_each` rows per name.
-    /// At most [`BATCH_LIMIT`] rows in all (`names.len() * limit_each`), refused beyond; a
-    /// list of `limit_each` hits may be incomplete.
+    /// call instead of one per reference. Per name it costs two seeks and the candidates
+    /// examined, which stop at `limit_each` hits or four times that many candidates,
+    /// whichever comes first. At most [`BATCH_LIMIT`] rows in all
+    /// (`names.len() * limit_each`), refused beyond. A list may be incomplete.
     fn definitions_named(
         &self,
         cx: &RequestContext,
@@ -651,9 +671,11 @@ pub trait SymbolIndex: Send + Sync {
         path: &WorkspacePath,
     ) -> StoreResult<Option<(FileEntry, Option<Arc<FileFacts>>)>>;
 
-    /// Totals for the whole view, kept per base map as postings are written and adjusted by
-    /// the overlay's own totals: a keyed lookup. There are no per-directory totals, because
-    /// nothing short of reading the directory's files could answer them.
+    /// Totals for the whole view: the base map's totals, kept as its postings are written,
+    /// corrected for the files the overlay replaces or removes. That correction is at most
+    /// one keyed probe per overlay file, so the call is bounded by [`BATCH_LIMIT`] probes.
+    /// There are no per-directory totals, because nothing short of reading the directory's
+    /// files could answer them.
     fn counts(&self, cx: &RequestContext, revision: WorkspaceRevision) -> StoreResult<IndexCounts>;
 
     /// One page, in path order, of files in the view that are not indexed or whose facts
@@ -740,7 +762,8 @@ pub trait HashCacheStore: Send + Sync {
     ) -> StoreResult<Vec<Option<StatRecord>>>;
 
     /// Deletes up to `limit` stat records of a retired workspace. Returns `true` when none
-    /// are left, after which its record can be pruned.
+    /// are left, after which its record can be pruned. Refused with
+    /// [`StoreError::Constraint`] for a live workspace.
     fn forget_workspace(
         &self,
         cx: &RequestContext,

@@ -22,7 +22,8 @@ pub enum DomainError {
     },
     /// The checkout no longer exists at its last known path, or its record was retired and
     /// its own directory is there again with no other workspace registered for it. Opening
-    /// the checkout where it now is returns the same workspace ID.
+    /// the checkout where it now is returns the same workspace ID, unless the directory has
+    /// since become part of another repository.
     WorkspaceGone(WorkspaceId),
     RevisionExpired {
         requested: WorkspaceRevision,
