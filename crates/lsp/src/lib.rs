@@ -105,8 +105,9 @@ pub enum ReadyWhen {
     Initialized,
 }
 
-/// How diagnostics are obtained. In every mode a file's diagnostics belong to the document
-/// version the view's revision opened, and are reported as of that revision only. A result
+/// How diagnostics are obtained. In every mode except `PushUnversioned` a file's diagnostics
+/// belong to the document version the view's revision opened, and are reported as of that
+/// revision only. A result
 /// the worker cannot show is current is reported with partial coverage, never as a complete
 /// empty list.
 ///
