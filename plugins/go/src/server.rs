@@ -93,6 +93,11 @@ impl LspServer for Gopls {
         DeletedFile::KeepLinesMatching(r"^\s*package\s".into())
     }
 
+    fn accepts_base_checkout(&self) -> bool {
+        // gopls adds an opened file absent from disk to its package.
+        true
+    }
+
     fn language_id(&self, path: &WorkspacePath) -> Option<String> {
         // go.mod, go.sum and go.work are semantic inputs, read from disk.
         path.comparison_key().ends_with(".go").then(|| "go".into())

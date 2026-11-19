@@ -21,8 +21,9 @@
 //!   plugin gives a language identifier as a document, at the same relative path beneath the
 //!   checkout root, including files the base lacks. A difference the plugin gives none, such
 //!   as a README or an image, is not sent. A file the server reads from disk but cannot take
-//!   as a document (a project file, a JSON module, an embedded file) must be one of the
-//!   project's semantic inputs, so a view that changes it reads its own checkout.
+//!   as a document must be among the project's semantic inputs: a project file among its
+//!   files, a data module or embedded file among its `read_from_disk` patterns. A view that
+//!   changes one then reads its own checkout.
 //! - Opening a view opens at least one of its documents, the project anchor when the plugin
 //!   recognizes it, because some servers start loading only when a document opens.
 
@@ -105,18 +106,32 @@ pub enum ReadyWhen {
 }
 
 /// How diagnostics are obtained. In every mode a file's diagnostics belong to the document
-/// version the view's revision opened, and are reported as of that revision only.
+/// version the view's revision opened, and are reported as of that revision only. A result
+/// the worker cannot show is current is reported with partial coverage, never as a complete
+/// empty list.
+///
+/// For [`DiagnosticScope::Project`](crosscut_contracts::semantic::DiagnosticScope) in the push
+/// modes the worker reports what the server has published for the view's documents, with
+/// partial coverage: a server that publishes only what changed cannot show that a file it did
+/// not publish is clean.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Diagnostics {
     /// `textDocument/diagnostic`, with dynamic registration answered by the client.
     Pull,
-    /// `textDocument/publishDiagnostics`, which the server sends by itself after a change.
-    /// Current once the server has published for the opened document version.
+    /// `textDocument/publishDiagnostics` carrying the document version, which the server
+    /// sends after every change, empty lists included. Current once the server has published
+    /// for the opened version.
     PushAfterChange,
-    /// `textDocument/publishDiagnostics`, which the server sends only after `didSave`. The
-    /// worker sends `didSave` for the requested documents when diagnostics are asked for, so
-    /// nothing is analysed until then, and waits for the publication at that version.
+    /// `textDocument/publishDiagnostics` carrying the document version, which the server
+    /// sends only after `didSave`. The worker sends `didSave` for the requested documents when
+    /// diagnostics are asked for, so nothing is analysed until then, and waits for the
+    /// publication at that version.
     PushAfterSave,
+    /// `textDocument/publishDiagnostics` without a version, which the server sends only when a
+    /// file's diagnostics change. A publication that arrives after the document's last change
+    /// is reported as current; silence for `settle` after that change is reported as partial,
+    /// since a file that stayed clean and one not yet checked look the same.
+    PushUnversioned { settle: Duration },
 }
 
 /// How the server is told that a view lacks a file its base checkout has.
@@ -181,6 +196,12 @@ pub trait LspServer: Send + Sync {
     /// The LSP language identifier the server takes this file as a document with, or `None`
     /// for a file it does not take as one, which is then never sent.
     fn language_id(&self, path: &WorkspacePath) -> Option<String>;
+
+    /// Whether the server can read a view from a base checkout. A server that puts a file
+    /// opened as a document, but absent from disk, outside its project (as a miscellaneous
+    /// file) cannot, since a view's added files would be missing from its answers; the worker
+    /// then refuses a base checkout.
+    fn accepts_base_checkout(&self) -> bool;
 
     /// How long a shutdown request may take before the process tree is ended.
     fn shutdown_grace(&self) -> Duration {
@@ -247,6 +268,11 @@ pub fn validate(server: &dyn LspServer) -> Result<(), String> {
     if launch.expected_bytes == 0 {
         return Err("a server process is never free; give its expected commit".into());
     }
+    if let Diagnostics::PushUnversioned { settle } = server.diagnostics()
+        && settle.is_zero()
+    {
+        return Err("unversioned diagnostics need a settling time".into());
+    }
     Ok(())
 }
 
@@ -263,6 +289,7 @@ mod tests {
         max_concurrent_requests: u32,
         ready: ReadyWhen,
         expected_bytes: u64,
+        diagnostics: Diagnostics,
     }
 
     fn per_view() -> Described {
@@ -273,6 +300,7 @@ mod tests {
             max_concurrent_requests: 1,
             ready: ReadyWhen::Initialized,
             expected_bytes: 1,
+            diagnostics: Diagnostics::PushAfterChange,
         }
     }
 
@@ -324,13 +352,16 @@ mod tests {
             self.ready.clone()
         }
         fn diagnostics(&self) -> Diagnostics {
-            Diagnostics::PushAfterChange
+            self.diagnostics.clone()
         }
         fn deleted_file(&self) -> DeletedFile {
             DeletedFile::EmptyDocument
         }
         fn language_id(&self, _: &WorkspacePath) -> Option<String> {
             Some("toy".into())
+        }
+        fn accepts_base_checkout(&self) -> bool {
+            true
         }
     }
 
@@ -412,6 +443,15 @@ mod tests {
                 "a free process",
                 Described {
                     expected_bytes: 0,
+                    ..daemon()
+                },
+            ),
+            (
+                "unversioned diagnostics with no settling time",
+                Described {
+                    diagnostics: Diagnostics::PushUnversioned {
+                        settle: Duration::ZERO,
+                    },
                     ..daemon()
                 },
             ),

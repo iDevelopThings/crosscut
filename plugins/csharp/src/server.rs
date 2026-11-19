@@ -117,6 +117,10 @@ impl LspServer for RoslynLanguageServer {
         DeletedFile::EmptyDocument
     }
 
+    fn accepts_base_checkout(&self) -> bool {
+        false
+    }
+
     fn language_id(&self, path: &WorkspacePath) -> Option<String> {
         // Project and solution files are semantic inputs, read from disk.
         path.comparison_key()
@@ -152,8 +156,9 @@ mod tests {
     #[test]
     fn the_roslyn_description_is_consistent_and_opens_the_views_anchor_under_the_server_root() {
         assert_eq!(crosscut_lsp::validate(&RoslynLanguageServer), Ok(()));
+        assert!(!RoslynLanguageServer.accepts_base_checkout());
         let spec = view(".lsp/Kiln.All.slnx");
-        let paths = PathMap::new(PathBuf::from(r"C:\crosscut\bases\b1"));
+        let paths = PathMap::new(PathBuf::from(r"F:\checkouts\a"));
         let sent = RoslynLanguageServer.after_initialized(&ViewContext {
             spec: &spec,
             paths: &paths,
@@ -162,7 +167,7 @@ mod tests {
             sent,
             vec![Notification {
                 method: "solution/open".into(),
-                params: json!({ "solution": "file:///C:/crosscut/bases/b1/.lsp/Kiln.All.slnx" }),
+                params: json!({ "solution": "file:///F:/checkouts/a/.lsp/Kiln.All.slnx" }),
             }]
         );
         let project = view("src/App/App.csproj");

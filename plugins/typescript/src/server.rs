@@ -71,11 +71,19 @@ impl LspServer for TypeScriptLanguageServer {
     }
 
     fn diagnostics(&self) -> Diagnostics {
-        Diagnostics::PushAfterChange
+        // typescript-language-server 4.4.0 publishes without a version, only when a file's
+        // diagnostics change, and answers no pull request.
+        Diagnostics::PushUnversioned {
+            settle: Duration::from_secs(2),
+        }
     }
 
     fn deleted_file(&self) -> DeletedFile {
         DeletedFile::EmptyDocument
+    }
+
+    fn accepts_base_checkout(&self) -> bool {
+        true
     }
 
     fn language_id(&self, path: &WorkspacePath) -> Option<String> {

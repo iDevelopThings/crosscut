@@ -34,6 +34,11 @@ pub struct SemanticInputs {
     pub tools: Vec<ToolVersion>,
     /// Directories of generated sources the backend reads but the graph walk skips.
     pub generated_roots: Vec<WorkspacePath>,
+    /// Files the backend reads from disk rather than taking as documents, such as data files a
+    /// module imports, embedded files or resources, as gitignore-syntax patterns. They are not
+    /// fingerprinted: an edit to one leaves resolved facts alone, but a view that differs from
+    /// its base in one reads its own checkout, since the base would show the old bytes.
+    pub read_from_disk: Vec<String>,
 }
 
 /// Hash over `SemanticInputs` and the content of its files, computed by the service.

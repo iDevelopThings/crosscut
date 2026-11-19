@@ -49,9 +49,10 @@ pub struct ViewBase {
     /// The base's conversion settings hash, from [`SnapshotBase`](crate::revision::SnapshotBase).
     pub conversion: [u8; 32],
     /// Whether any file in which the view differs from its base is one of the project's
-    /// semantic inputs ([`SemanticInputs`](crate::project::SemanticInputs) files, or a file
-    /// beneath one of its generated roots). When it is, a base checkout would load the wrong
-    /// configuration, so the view needs a checkout of its own.
+    /// semantic inputs: a [`SemanticInputs`](crate::project::SemanticInputs) file, a file
+    /// beneath one of its generated roots, or a file matching its `read_from_disk` patterns.
+    /// When it is, a base checkout would load the wrong configuration or show the backend old
+    /// bytes, so the view needs a checkout of its own.
     pub inputs_changed: bool,
 }
 
@@ -304,9 +305,10 @@ pub trait SemanticWorker: Send + Sync {
 
     /// Opens a view reading `source`. A `Base` checkout must be of the view's repository,
     /// tree and conversion settings; any other is refused before anything is loaded, with
-    /// [`DomainError::Internal`], since only a defect in the service can present one. Every location the worker returns is translated with a
-    /// [`PathMap`] rooted where it pointed its backend, and a location in a file the view has
-    /// deleted from its base is dropped.
+    /// [`DomainError::Internal`], since only a defect in the service can present one. So is
+    /// a `Base` checkout for a backend that can only read its views' own checkouts. Every
+    /// location the worker returns is translated with a [`PathMap`] rooted where it pointed
+    /// its backend, and a location in a file the view has deleted from its base is dropped.
     fn open_view<'a>(
         &'a self,
         cx: &'a RequestContext,
