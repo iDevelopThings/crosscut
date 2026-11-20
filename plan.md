@@ -10,7 +10,7 @@ Support Claude Code CLI/Desktop and Codex CLI/Desktop. The initial language plug
 
 Read [AGENTS.md](AGENTS.md), [the review checklist](docs/review.md) and ADRs [0001](docs/decisions/0001-service-boundaries.md), [0002](docs/decisions/0002-identity-transport-and-backends.md) and [0003](docs/decisions/0003-semantic-workers.md). Open work is every `- [ ]` line in this file: deliverables in section 5, the rest under [Follow-ups](#follow-ups).
 
-**Check.** `.\scripts\check.ps1 -Harness`. To cover both filesystems, first set `CROSSCUT_TEST_ROOTS` to a semicolon-separated list of scratch directories, for example one under `target\` on the ReFS Dev Drive and the NTFS temp directory. Last run (2026-11-20): exit 0; 458 Rust tests passed and 4 were ignored; each of the 324 required tests passed once; 5 scripted-client cases and 19 TypeScript client cases passed. `scripts/check.ps1` lists the required tests by name, and a missing or ignored one fails the check.
+**Check.** `.\scripts\check.ps1 -Harness`. To cover both filesystems, first set `CROSSCUT_TEST_ROOTS` to a semicolon-separated list of scratch directories, for example one under `target\` on the ReFS Dev Drive and the NTFS temp directory. Last run (2026-11-20): exit 0; 457 Rust tests passed and 4 were ignored; each of the 323 required tests passed once; 5 scripted-client cases and 19 TypeScript client cases passed. `scripts/check.ps1` lists the required tests by name, and a missing or ignored one fails the check.
 
 ## Shipped
 

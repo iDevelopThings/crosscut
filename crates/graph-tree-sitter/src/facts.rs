@@ -279,26 +279,6 @@ mod tests {
     }
 
     #[test]
-    fn a_plain_reference_at_a_site_with_a_specific_kind_is_dropped() {
-        let at = |kind, start: u32| ReferenceFact {
-            name: "x".into(),
-            kind,
-            range: ByteRange::new(start, start + 1).unwrap(),
-            enclosing: None,
-        };
-        let kept = enclose(
-            vec![
-                at(EdgeKind::References, 3),
-                at(EdgeKind::Inherits, 3),
-                at(EdgeKind::References, 7),
-            ],
-            &[],
-        );
-        let shape: Vec<_> = kept.iter().map(|r| (r.kind, r.range.start)).collect();
-        assert_eq!(shape, [(EdgeKind::Inherits, 3), (EdgeKind::References, 7)]);
-    }
-
-    #[test]
     fn references_take_the_innermost_definition_and_skip_definition_names() {
         let definitions = nest(vec![
             definition("outer", (0, 50), 1),

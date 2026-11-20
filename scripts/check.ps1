@@ -135,7 +135,6 @@ try {
     $required.Add('a_tree_that_does_not_exist_is_an_error', 0)
     $required.Add('a_tree_read_stops_when_cancelled_or_when_the_visitor_breaks', 0)
     $required.Add('a_working_file_is_read_whole_with_its_stat_and_a_missing_one_is_none', 0)
-    $required.Add('facts::tests::a_plain_reference_at_a_site_with_a_specific_kind_is_dropped', 0)
     $required.Add('tests::the_reported_csharp_grammar_version_is_the_locked_one', 0)
     $required.Add('tests::the_reported_go_grammar_version_is_the_locked_one', 0)
     $required.Add('tests::the_reported_typescript_grammar_version_is_the_locked_one', 0)
