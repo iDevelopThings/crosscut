@@ -443,6 +443,10 @@ export class CrosscutConnection implements AsyncDisposable {
     return this.call("workspace.open", { root }, options);
   }
 
+  /**
+   * The state of one registered workspace (`workspace.status`), not of the daemon: for that,
+   * see {@link CrosscutClient.status}.
+   */
   status(workspaceId: WorkspaceIdStr, options?: CallOptions): Promise<StatusResponse> {
     return this.call("workspace.status", { workspace_id: workspaceId }, options);
   }
