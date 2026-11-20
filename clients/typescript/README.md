@@ -3,39 +3,49 @@
 The Bun client for the Crosscut daemon's named pipe. Application code such as the agent coordinator uses it both to call the operations and to manage Crosscut itself. It speaks direct mode (ADR 0002, section 2): a one-line preamble, then newline-delimited JSON-RPC 2.0. It opens the pipe with `Bun.connect`, starts a missing daemon by running `crosscut daemon start` with `Bun.spawn`, and runs only under Bun.
 
 ```ts
-import { connect, CrosscutError, daemonStatus, startDaemon, stopDaemon } from "@crosscut/client";
+import { CrosscutClient, CrosscutError } from "@crosscut/client";
 
-const crosscutExe = "C:\\tools\\crosscut.exe";
+// One client per daemon, kept for the application's lifetime. It holds no connection between
+// calls, so the daemon still exits when idle.
+const crosscut = new CrosscutClient({
+  name: "coordinator",
+  crosscut: "C:\\tools\\crosscut.exe", // lets it start the daemon
+  // stateDir: defaults to CROSSCUT_HOME, else %LOCALAPPDATA%\crosscut
+});
 
-// Managing the daemon of the default state directory (or pass `stateDir`).
-const running = await daemonStatus(); // undefined when none runs; never starts one
-const status = running ?? (await startDaemon({ crosscut: crosscutExe }));
+// Managing the daemon.
+const status = (await crosscut.status()) ?? (await crosscut.start());
 console.log(status.pid, status.version, status.connections, status.calls_running, status.calls_waiting);
+const usage = await crosscut.usage();
+console.log(usage?.total.resident_bytes, usage?.total.cpu_time_ms, usage?.processes.length);
 
 // Calling the operations.
-await using crosscut = await connect({ client: "coordinator", crosscut: crosscutExe });
-const workspace = await crosscut.open("F:\\work\\tracker");
-await crosscut.status(workspace.workspace_id);
+await using connection = await crosscut.connect();
+const workspace = await connection.open("F:\\work\\tracker");
+await connection.status(workspace.workspace_id);
 try {
-  await crosscut.open("relative\\path");
+  await connection.open("relative\\path");
 } catch (error) {
   if (error instanceof CrosscutError && error.is("invalid_root")) console.log(error.data.reason);
 }
 // Leaving the block closes the connection, which releases its attachments.
 
-await stopDaemon(); // true once the daemon has exited; false when none was running
+await crosscut.stop(); // true once the daemon has exited; false when none was running
 ```
 
 ## Managing the daemon
 
-- `daemonStatus(options?)` resolves with the daemon's protocol, version, process ID, state directory, uptime, idle setting, open connections, calls running on a thread and calls waiting for one, or `undefined` when no daemon runs. On a connection, `client.daemonStatus()` gives the same. The daemon answers it at once, even while the connection's calls hold every thread and every place.
-- `startDaemon({ crosscut, ...options })` starts the daemon unless one runs and resolves with its status. Starts are safe to race: `crosscut daemon start` ends with one daemon.
-- `stopDaemon(options?)` asks the daemon to exit and resolves `true` once its process has exited, so its binaries can be replaced, or `false` when none was running. A successor that a bridge or another client starts meanwhile is not waited for. Every connection to it closes. `client.stopDaemon()` asks without waiting for the exit.
-- More management abilities (workspaces and attachments, connections, maintenance, memory, language servers, index progress, the log, configuration, notifications) are planned as direct-mode methods. See the open item on the management surface in [plan.md](../../plan.md).
+A `CrosscutClient` names one daemon by its state directory (`stateDir`, and the `pipe` it names, resolved once by the same rules as the Rust crates). Each management call opens a short connection of its own, so the client keeps nothing open; a coordinator that polls more often than the daemon's idle period still keeps it running.
+
+- `status()` resolves with the daemon's protocol, version, process ID, state directory, uptime, idle setting, open connections, calls running on a thread and calls waiting for one, or `undefined` when no daemon runs. The daemon answers it at once, even while a connection's calls hold every thread and every place.
+- `usage()` resolves with what the daemon's process tree uses of the machine, or `undefined` when no daemon runs. The tree is every process the daemon started, directly or through others (Git runs, and later language servers and workers), as the job object the daemon runs in records them. Each live process has its ID, its parent when that still runs, its name, its cumulative CPU time in milliseconds, its working set (`resident_bytes`), its private commit (`committed_bytes`) and its I/O, which on Windows counts pipes too. `total` sums them, counting pages shared between processes more than once; `lifetime` keeps the CPU time and I/O of processes that have exited, and counts every process the tree has had, the daemon included. `cpu_count` is the number of logical processors. To show rates, take two samples and divide the growth of `lifetime` (or of one process's counters, by ID) by the growth of `uptime_ms`; requests made while a sample is being taken share the next one, so skip a pair with no growth in `uptime_ms`.
+- `start()` starts the daemon unless one runs and resolves with its status. It needs the `crosscut` executable. Starts are safe to race: `crosscut daemon start` ends with one daemon.
+- `stop()` asks the daemon to exit and resolves `true` once its process has exited, so its binaries can be replaced, or `false` when none was running. A successor that a bridge or another client starts meanwhile is not waited for. Every connection to it closes.
+- More management abilities (workspaces and attachments, connections, maintenance, the memory budget, language servers, index progress, the log, configuration, notifications) will join `CrosscutClient` as direct-mode methods. See the open item on the management surface in [plan.md](../../plan.md).
 
 ## Calling the operations
 
-- `connect` finds the daemon of `CROSSCUT_HOME` (or `%LOCALAPPDATA%\crosscut`), or of `stateDir`, by the same rules as the Rust crates. Without `crosscut` it never starts one and fails with `DaemonUnavailableError` (`notRunning` set) when none is running. A daemon of another protocol version is `CrosscutRefusedError`, carrying the daemon's sentence for the user.
+- `connect()` resolves with a `CrosscutConnection` once the daemon accepts it, starting the daemon first when none is listening and the client has `crosscut`. Without it, a missing daemon is `DaemonUnavailableError` (`notRunning` set). A daemon of another protocol version is `CrosscutRefusedError`, carrying the daemon's sentence for the user.
 - Calls on one connection run concurrently. A failure is a `CrosscutError`: branch on `error.data.code` or `error.is(code)`, never on the message.
 - Aborting a call's `signal` asks the daemon to cancel it. The call then rejects with the daemon's `cancelled` error, or resolves with its result if the daemon had already finished it.
 - An error with a null `id` means the daemon could not read a line, which this client never sends. The connection's state is then unknown, so every call fails with that error and the connection closes, releasing its attachments.

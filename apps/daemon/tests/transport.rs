@@ -784,6 +784,15 @@ fn daemon_status_reports_the_daemon_and_is_answered_while_every_thread_is_held()
             assert_eq!(data_code(&refused), "busy", "{refused}");
             let status = manager.request(4, "daemon.status", json!(null)).await;
             assert_eq!(status["result"]["calls_running"], CALLS_RUNNING, "{status}");
+            // So is the usage, which counts every held Git run under the daemon.
+            let usage = manager.request(6, "daemon.usage", json!(null)).await;
+            let helpers = usage["result"]["processes"]
+                .as_array()
+                .unwrap_or_else(|| panic!("{usage}"))
+                .iter()
+                .filter(|p| p["parent_pid"] == daemon.child.id())
+                .count();
+            assert!(helpers >= CALLS_RUNNING as usize, "{usage}");
 
             // Released, the counts return to zero once every call's work has stopped.
             git.open_gate();
@@ -797,6 +806,90 @@ fn daemon_status_reports_the_daemon_and_is_answered_while_every_thread_is_held()
                 assert!(Instant::now() < deadline, "calls never stopped: {status}");
                 tokio::time::sleep(Duration::from_millis(20)).await;
             }
+        });
+    });
+}
+
+#[test]
+fn daemon_usage_counts_the_daemon_and_every_helper_it_started() {
+    for_each_root("usage", |scratch| {
+        let held: Vec<PathBuf> = (0..3)
+            .map(|n| init_repository(&scratch.join(&format!("held-repo-{n}"))))
+            .collect();
+        let git = GatedGit::new(scratch, "held-repo");
+        let daemon = Daemon::start_with(scratch, 600, Some(&git.script()));
+        let pid = daemon.child.id();
+        block_on(async {
+            let mut client = Client::connect(&daemon, "direct").await;
+            let usage = client.request(1, "daemon.usage", json!(null)).await;
+            let usage = &usage["result"];
+            let processes = usage["processes"].as_array().unwrap();
+            assert_eq!(processes.len(), 1, "only the daemon runs: {usage}");
+            assert_eq!(processes[0]["pid"], pid, "{usage}");
+            assert_eq!(processes[0]["parent_pid"], Value::Null, "{usage}");
+            assert!(processes[0]["resident_bytes"].as_u64() > Some(0), "{usage}");
+            assert!(usage["cpu_count"].as_u64() >= Some(1), "{usage}");
+
+            // Three Git runs held, each a launcher with its own children: all are counted,
+            // each under a parent already listed, and the totals are their sums.
+            for (n, root) in held.iter().enumerate() {
+                client
+                    .send(
+                        &json!({"jsonrpc": "2.0", "id": 10 + n, "method": "workspace.open",
+                        "params": {"root": text(root)}}),
+                    )
+                    .await;
+            }
+            git.wait_held(held.len()).await;
+            let usage = client.request(2, "daemon.usage", json!(null)).await;
+            let usage = &usage["result"];
+            let processes = usage["processes"].as_array().unwrap();
+            let direct = processes.iter().filter(|p| p["parent_pid"] == pid).count();
+            assert!(direct >= held.len(), "every held run is counted: {usage}");
+            assert!(
+                processes.len() > direct + 1,
+                "the runs' own children are counted: {usage}"
+            );
+            for (i, process) in processes.iter().enumerate().skip(1) {
+                assert!(
+                    processes[..i]
+                        .iter()
+                        .any(|p| p["pid"] == process["parent_pid"]),
+                    "{process} follows its parent: {usage}"
+                );
+            }
+            for field in [
+                "cpu_time_ms",
+                "resident_bytes",
+                "committed_bytes",
+                "io_read_bytes",
+                "io_written_bytes",
+            ] {
+                let sum: u64 = processes.iter().map(|p| p[field].as_u64().unwrap()).sum();
+                assert_eq!(usage["total"][field], sum, "{field}: {usage}");
+            }
+            assert_eq!(usage["total"]["processes"], processes.len(), "{usage}");
+
+            let live = processes.len() as u64;
+
+            // Released, the helpers leave the tree once they have exited, and stay in the
+            // lifetime totals.
+            git.open_gate();
+            let deadline = Instant::now() + WAIT;
+            let usage = loop {
+                let usage = client.request(3, "daemon.usage", json!(null)).await;
+                if usage["result"]["processes"].as_array().map(Vec::len) == Some(1) {
+                    break usage;
+                }
+                assert!(Instant::now() < deadline, "helpers never left: {usage}");
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            };
+            let lifetime = &usage["result"]["lifetime"];
+            assert!(
+                lifetime["processes_started"].as_u64() >= Some(live),
+                "exited helpers are still counted: {usage}"
+            );
+            assert!(lifetime["cpu_time_ms"].as_u64() > Some(0), "{usage}");
         });
     });
 }

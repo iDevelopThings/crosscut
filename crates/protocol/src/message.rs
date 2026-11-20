@@ -45,6 +45,74 @@ pub struct DaemonStatus {
     pub calls_waiting: u32,
 }
 
+/// `daemon.usage`: what the daemon's process tree uses of the machine. The tree is every
+/// process the daemon started, directly or through others, as its job object records them.
+/// Counters are cumulative, so a client derives rates from two samples by `uptime_ms`: per
+/// process ID for `processes`, whose counters leave with an exited helper, or from
+/// `lifetime`, which keeps them.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DaemonUsage {
+    /// The daemon's uptime when the sample was taken, in milliseconds. Requests that arrive
+    /// while one sample is being taken share the next, so two answers can carry the same
+    /// value; skip a pair whose difference is zero.
+    pub uptime_ms: u64,
+    /// Logical processors: CPU time can grow this many milliseconds a millisecond.
+    pub cpu_count: u32,
+    /// The sum over `processes`. Summed working sets count shared pages more than once.
+    pub total: UsageTotals,
+    /// The daemon first, then each live process in its tree, each after the process that
+    /// started it when that one still runs.
+    pub processes: Vec<ProcessUsage>,
+    /// Every process the tree has had, exited ones included.
+    pub lifetime: LifetimeUsage,
+}
+
+/// What a process tree has used since it began, exited processes included.
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct LifetimeUsage {
+    /// Processes that have belonged to the tree, the daemon included.
+    pub processes_started: u64,
+    pub cpu_time_ms: u64,
+    pub io_read_bytes: u64,
+    pub io_written_bytes: u64,
+}
+
+/// The sum of a process tree's [`ProcessUsage`].
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct UsageTotals {
+    pub processes: u32,
+    pub cpu_time_ms: u64,
+    pub resident_bytes: u64,
+    pub committed_bytes: u64,
+    pub io_read_bytes: u64,
+    pub io_written_bytes: u64,
+}
+
+/// One live process of the daemon's tree.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ProcessUsage {
+    pub pid: u32,
+    /// The process in the tree that started it; `None` for the daemon and for a process
+    /// whose starter has exited.
+    pub parent_pid: Option<u32>,
+    /// The executable's file name.
+    pub name: String,
+    /// CPU time since the process started, across its threads, in milliseconds.
+    pub cpu_time_ms: u64,
+    /// Memory in physical RAM now (the working set), in bytes.
+    pub resident_bytes: u64,
+    /// Private memory committed for the process, resident or paged out, in bytes.
+    pub committed_bytes: u64,
+    /// Bytes read since the process started; on Windows all I/O, pipes included.
+    pub io_read_bytes: u64,
+    /// Bytes written since the process started; on Windows all I/O, pipes included.
+    pub io_written_bytes: u64,
+}
+
 /// The first newline-delimited JSON line a client sends on the pipe.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct Preamble {

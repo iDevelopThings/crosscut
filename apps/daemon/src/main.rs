@@ -8,6 +8,7 @@ mod pipe;
 mod plugins;
 mod server;
 mod turns;
+mod usage;
 
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -49,6 +50,13 @@ fn probe() -> GitCheckoutProbe {
 }
 
 fn main() -> ExitCode {
+    // First, so every process the daemon starts is in the job the usage is measured by.
+    let measurer = crosscut_host::ProcessTreeMeter::join()
+        .and_then(|meter| usage::Measurer::new(Arc::new(meter)))
+        .map_err(|e| {
+            eprintln!("crosscutd: usage will not be measured: {e}");
+            e.to_string()
+        });
     let started = (|| {
         let state = endpoint::state_dir()?;
         let idle = idle_period()?;
@@ -116,7 +124,7 @@ fn main() -> ExitCode {
             idle,
             started: std::time::Instant::now(),
         };
-        match server::run(&name, first, security, registry, about).await {
+        match server::run(&name, first, security, registry, about, measurer).await {
             Ok((exit, listening)) => {
                 if matches!(exit, Exit::Idle) {
                     eprintln!("crosscutd: idle for {idle:?}, exiting");

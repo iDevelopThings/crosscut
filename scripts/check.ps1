@@ -88,6 +88,12 @@ try {
     $required.Add('closing_an_mcp_connection_with_a_call_in_flight_releases_at_once', 0)
     $required.Add('one_connection_shares_its_calls_fairly_across_repositories_within_its_limits', 0)
     $required.Add('daemon_status_reports_the_daemon_and_is_answered_while_every_thread_is_held', 0)
+    $required.Add('daemon_usage_counts_the_daemon_and_every_helper_it_started', 0)
+    $required.Add('usage::tests::members_are_ordered_from_the_root_with_their_live_parents', 0)
+    $required.Add('usage::tests::a_parent_id_reused_by_a_later_member_is_not_taken_as_the_parent', 0)
+    $required.Add('the_meter_measures_its_job_holds_nothing_open_and_keeps_exited_processes_in_its_totals', 0)
+    $required.Add('usage::tests::concurrent_askers_share_measurements_on_the_measuring_thread', 0)
+    $required.Add('usage::tests::a_connection_past_its_allowance_is_refused_until_one_is_answered', 0)
     $required.Add('an_mcp_connection_refuses_a_call_past_its_places', 0)
     $required.Add('turns::tests::two_busy_scopes_leave_threads_for_scopes_running_nothing', 0)
     $required.Add('turns::tests::a_thread_granted_to_a_waiter_that_then_leaves_goes_to_the_next', 0)
@@ -343,9 +349,10 @@ try {
                     "a failure rejects with the typed error the protocol's fixtures define",
                     "an aborted call is cancelled by the daemon while the connection's other calls carry on",
                     "closing fails pending calls and the daemon releases the connection's attachments",
-                    "daemonStatus, startDaemon and stopDaemon manage the daemon of a state directory",
-                    "stopDaemon ends the daemon and the connection",
-                    "stopDaemon waits for the stopped process and not for a successor on the pipe",
+                    "a client checks, measures, starts and stops the daemon of its state directory",
+                    "a helper's usage is counted under the daemon while it runs",
+                    "starting needs the crosscut executable",
+                    "stop waits for the stopped process and not for a successor on the pipe",
                     "requests and results are the protocol's serialized fixtures",
                     "an error with a null id fails every call and closes the connection",
                     "a preamble answer that is not JSON is a plain unavailable error",

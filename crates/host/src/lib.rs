@@ -11,7 +11,9 @@ mod identity;
 mod ids;
 mod probe;
 mod process;
+mod usage;
 
 pub use clock::SystemClock;
 pub use ids::RandomIds;
 pub use probe::GitCheckoutProbe;
+pub use usage::ProcessTreeMeter;

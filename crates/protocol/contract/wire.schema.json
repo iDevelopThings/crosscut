@@ -72,6 +72,47 @@
       ],
       "type": "object"
     },
+    "DaemonUsage": {
+      "additionalProperties": false,
+      "description": "`daemon.usage`: what the daemon's process tree uses of the machine. The tree is every\nprocess the daemon started, directly or through others, as its job object records them.\nCounters are cumulative, so a client derives rates from two samples by `uptime_ms`: per\nprocess ID for `processes`, whose counters leave with an exited helper, or from\n`lifetime`, which keeps them.",
+      "properties": {
+        "cpu_count": {
+          "description": "Logical processors: CPU time can grow this many milliseconds a millisecond.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "lifetime": {
+          "$ref": "#/$defs/LifetimeUsage",
+          "description": "Every process the tree has had, exited ones included."
+        },
+        "processes": {
+          "description": "The daemon first, then each live process in its tree, each after the process that\nstarted it when that one still runs.",
+          "items": {
+            "$ref": "#/$defs/ProcessUsage"
+          },
+          "type": "array"
+        },
+        "total": {
+          "$ref": "#/$defs/UsageTotals",
+          "description": "The sum over `processes`. Summed working sets count shared pages more than once."
+        },
+        "uptime_ms": {
+          "description": "The daemon's uptime when the sample was taken, in milliseconds. Requests that arrive\nwhile one sample is being taken share the next, so two answers can carry the same\nvalue; skip a pair whose difference is zero.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "uptime_ms",
+        "cpu_count",
+        "total",
+        "processes",
+        "lifetime"
+      ],
+      "type": "object"
+    },
     "ErrorData": {
       "description": "The typed Crosscut error: a stable snake_case `code` and that failure's fields beside it.",
       "oneOf": [
@@ -646,6 +687,40 @@
         }
       ]
     },
+    "LifetimeUsage": {
+      "additionalProperties": false,
+      "description": "What a process tree has used since it began, exited processes included.",
+      "properties": {
+        "cpu_time_ms": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "io_read_bytes": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "io_written_bytes": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "processes_started": {
+          "description": "Processes that have belonged to the tree, the daemon included.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "processes_started",
+        "cpu_time_ms",
+        "io_read_bytes",
+        "io_written_bytes"
+      ],
+      "type": "object"
+    },
     "Mode": {
       "description": "How the connection will be used.",
       "oneOf": [
@@ -761,6 +836,70 @@
       ],
       "type": "object"
     },
+    "ProcessUsage": {
+      "additionalProperties": false,
+      "description": "One live process of the daemon's tree.",
+      "properties": {
+        "committed_bytes": {
+          "description": "Private memory committed for the process, resident or paged out, in bytes.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "cpu_time_ms": {
+          "description": "CPU time since the process started, across its threads, in milliseconds.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "io_read_bytes": {
+          "description": "Bytes read since the process started; on Windows all I/O, pipes included.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "io_written_bytes": {
+          "description": "Bytes written since the process started; on Windows all I/O, pipes included.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "name": {
+          "description": "The executable's file name.",
+          "type": "string"
+        },
+        "parent_pid": {
+          "description": "The process in the tree that started it; `None` for the daemon and for a process\nwhose starter has exited.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "pid": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "resident_bytes": {
+          "description": "Memory in physical RAM now (the working set), in bytes.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "pid",
+        "name",
+        "cpu_time_ms",
+        "resident_bytes",
+        "committed_bytes",
+        "io_read_bytes",
+        "io_written_bytes"
+      ],
+      "type": "object"
+    },
     "ReleaseRequest": {
       "description": "`workspace.release`: releasing twice is not an error.",
       "properties": {
@@ -852,6 +991,51 @@
         "nested",
         "attachments",
         "languages"
+      ],
+      "type": "object"
+    },
+    "UsageTotals": {
+      "additionalProperties": false,
+      "description": "The sum of a process tree's [`ProcessUsage`].",
+      "properties": {
+        "committed_bytes": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "cpu_time_ms": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "io_read_bytes": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "io_written_bytes": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "processes": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "resident_bytes": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "processes",
+        "cpu_time_ms",
+        "resident_bytes",
+        "committed_bytes",
+        "io_read_bytes",
+        "io_written_bytes"
       ],
       "type": "object"
     },
@@ -1041,6 +1225,9 @@
     "daemon_status": {
       "$ref": "#/$defs/DaemonStatus"
     },
+    "daemon_usage": {
+      "$ref": "#/$defs/DaemonUsage"
+    },
     "error": {
       "$ref": "#/$defs/WireError"
     },
@@ -1098,6 +1285,7 @@
   "transport_methods": {
     "cancel": "$/cancelRequest",
     "daemon_status": "daemon.status",
-    "daemon_stop": "daemon.stop"
+    "daemon_stop": "daemon.stop",
+    "daemon_usage": "daemon.usage"
   }
 }

@@ -8,6 +8,7 @@ publish.workspace = true
 crosscut-contracts = { path = "../contracts" }
 dunce = "1.0.5"
 getrandom = "0.4.3"
+sysinfo = { version = "0.40.4", default-features = false, features = ["system"] }
 windows-sys = { version = "0.61.2", features = [
     "Win32_Foundation",
     "Win32_Security",

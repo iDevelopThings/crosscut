@@ -1,9 +1,9 @@
-// A direct-mode connection to the Crosscut daemon over its named pipe (ADR 0002, section 2):
-// newline-delimited JSON-RPC 2.0 after a one-line preamble. Calls run concurrently and are
-// answered in any order; the connection's attachments are released when it closes.
-//
-// It is also how an application manages the daemon: `daemonStatus`, `startDaemon` and
-// `stopDaemon` check, start and stop the daemon of a state directory.
+// The direct client of the Crosscut daemon (ADR 0002, section 2). A `CrosscutClient` names one
+// daemon by its state directory and manages it: status, usage, start and stop. It holds no
+// connection itself, so the daemon still exits when idle. `connect()` opens a
+// `CrosscutConnection`: newline-delimited JSON-RPC 2.0 after a one-line preamble, whose calls
+// run concurrently and are answered in any order, and whose attachments are released when it
+// closes.
 
 import type { Socket } from "bun";
 
@@ -19,6 +19,7 @@ import {
   TRANSPORT_METHODS,
   type AttachmentIdStr,
   type DaemonStatus,
+  type DaemonUsage,
   type Method,
   type OpenResponse,
   type Operations,
@@ -30,25 +31,23 @@ import {
   type WorkspaceIdStr,
 } from "./wire.ts";
 
-/** Which daemon: the one serving `stateDir`. */
-export interface DaemonOptions {
+export interface ClientOptions {
+  /** Names this application in the daemon's diagnostics. */
+  name: string;
   /** The daemon's state directory. Default: `CROSSCUT_HOME`, else `%LOCALAPPDATA%\crosscut`. */
   stateDir?: string;
   /**
-   * How long to keep trying to reach the pipe, in milliseconds. Default 20 000. Starting the
-   * daemon and waiting for its answer to the preamble (10 s) are bounded separately.
-   */
-  timeoutMs?: number;
-}
-
-export interface ConnectOptions extends DaemonOptions {
-  /** Names this client in the daemon's diagnostics. */
-  client: string;
-  /**
-   * The `crosscut` executable, run as `crosscut daemon start` when no daemon is listening.
-   * Without it the client never starts a daemon and fails when none is running.
+   * The `crosscut` executable, run as `crosscut daemon start` by {@link CrosscutClient.start}
+   * and by {@link CrosscutClient.connect} when no daemon is listening. Without it the client
+   * never starts a daemon.
    */
   crosscut?: string;
+  /**
+   * How long to keep trying to reach the pipe, and to wait for a stopped daemon to exit, in
+   * milliseconds. Default 20 000. Starting the daemon and waiting for its answer to the
+   * preamble (10 s) are bounded separately.
+   */
+  timeoutMs?: number;
 }
 
 export interface CallOptions {
@@ -200,73 +199,6 @@ async function runStart(crosscut: string, dir: string): Promise<void> {
   }
 }
 
-/**
- * Connects to the daemon of `options.stateDir`, starting it with `options.crosscut` when none
- * is listening. Resolves once the daemon has accepted the preamble.
- */
-export function connect(options: ConnectOptions): Promise<CrosscutClient> {
-  return CrosscutClient.connect(options);
-}
-
-/** The daemon's status, or `undefined` when no daemon is running. Never starts one. */
-export async function daemonStatus(options: DaemonOptions = {}): Promise<DaemonStatus | undefined> {
-  let client: CrosscutClient;
-  try {
-    client = await CrosscutClient.connect({ ...options, client: "crosscut-status" });
-  } catch (error) {
-    if (error instanceof DaemonUnavailableError && error.notRunning) return undefined;
-    throw error;
-  }
-  try {
-    return await client.daemonStatus();
-  } finally {
-    await client.close();
-  }
-}
-
-/** Starts the daemon of `options.stateDir` unless one runs, and returns its status. */
-export async function startDaemon(
-  options: DaemonOptions & { crosscut: string },
-): Promise<DaemonStatus> {
-  await using client = await CrosscutClient.connect({ ...options, client: "crosscut-start" });
-  // Awaited here, before disposal closes the connection.
-  return await client.daemonStatus();
-}
-
-/**
- * Stops the daemon of `options.stateDir`. Resolves `true` once that daemon's process has
- * exited, `false` when none was running. Every connection to it closes. A successor started
- * meanwhile, by a bridge or another client, is not waited for.
- */
-export async function stopDaemon(options: DaemonOptions = {}): Promise<boolean> {
-  let client: CrosscutClient;
-  try {
-    client = await CrosscutClient.connect({ ...options, client: "crosscut-stop" });
-  } catch (error) {
-    if (error instanceof DaemonUnavailableError && error.notRunning) return false;
-    throw error;
-  }
-  let pid: number;
-  try {
-    ({ pid } = await client.daemonStatus());
-    await client.stopDaemon();
-    await client.closed;
-  } finally {
-    await client.close();
-  }
-  // Its pipe goes a moment before its process ends, and only the ended process has let go of
-  // its binaries, so wait for the process. A process ID reused within the wait would only
-  // make this wait to its deadline.
-  const deadline = Date.now() + (options.timeoutMs ?? 20_000);
-  while (isAlive(pid)) {
-    if (Date.now() > deadline) {
-      throw new DaemonUnavailableError(`The Crosscut daemon (process ${pid}) did not exit after stopping.`);
-    }
-    await Bun.sleep(20);
-  }
-  return true;
-}
-
 /** Whether process `pid` still exists. */
 function isAlive(pid: number): boolean {
   try {
@@ -277,8 +209,143 @@ function isAlive(pid: number): boolean {
   }
 }
 
-/** One direct-mode connection. Close it, or dispose of it, to release its attachments. */
-export class CrosscutClient implements AsyncDisposable {
+/** How a connection reaches its daemon. */
+interface Target {
+  name: string;
+  dir: string;
+  pipe: string;
+  timeoutMs: number;
+  /** Set when a missing daemon may be started. */
+  crosscut: string | undefined;
+}
+
+/** What {@link CrosscutClient} reaches a connection through; not part of either's API. */
+const manage = Symbol("crosscut.manage");
+
+/**
+ * One Crosscut daemon, named by its state directory, and how an application manages it. An
+ * application creates one and keeps it for its lifetime. It holds no connection between
+ * calls: each management call opens a short one, so the daemon still exits when idle.
+ */
+export class CrosscutClient {
+  readonly name: string;
+  readonly stateDir: string;
+  /** The daemon's pipe, which the state directory names. */
+  readonly pipe: string;
+  readonly crosscut: string | undefined;
+  readonly timeoutMs: number;
+
+  constructor(options: ClientOptions) {
+    this.name = options.name;
+    this.stateDir = options.stateDir ?? defaultStateDir();
+    this.pipe = pipeName(this.stateDir);
+    this.crosscut = options.crosscut;
+    this.timeoutMs = options.timeoutMs ?? 20_000;
+  }
+
+  /**
+   * Opens a connection, starting the daemon first when none is listening and `crosscut` is
+   * set. Resolves once the daemon has accepted it.
+   */
+  connect(): Promise<CrosscutConnection> {
+    return CrosscutConnection[manage](this.#target(true));
+  }
+
+  /**
+   * The daemon's version, process, state directory, uptime, idle setting, connections and
+   * calls running and waiting, or `undefined` when none is running. Never starts one. The
+   * daemon answers it at once, however busy it is.
+   */
+  status(): Promise<DaemonStatus | undefined> {
+    return this.#ask(TRANSPORT_METHODS.daemonStatus) as Promise<DaemonStatus | undefined>;
+  }
+
+  /**
+   * What the daemon and every live helper process it started use of the machine (CPU time,
+   * memory, I/O), per process and in total, or `undefined` when none is running. Counters are
+   * cumulative; derive rates from two samples by `uptime_ms`, per process ID. Never starts a
+   * daemon.
+   */
+  usage(): Promise<DaemonUsage | undefined> {
+    return this.#ask(TRANSPORT_METHODS.daemonUsage) as Promise<DaemonUsage | undefined>;
+  }
+
+  /** Starts the daemon unless one runs, and resolves with its status. Needs `crosscut`. */
+  async start(): Promise<DaemonStatus> {
+    if (!this.crosscut) {
+      throw new DaemonUnavailableError("Starting the daemon needs the client's `crosscut` executable.");
+    }
+    await using connection = await this.connect();
+    // Awaited here, before disposal closes the connection.
+    return (await connection[manage](TRANSPORT_METHODS.daemonStatus)) as DaemonStatus;
+  }
+
+  /**
+   * Stops the daemon. Resolves `true` once that daemon's process has exited, so its binaries
+   * can be replaced, `false` when none was running. Every connection to it closes. A successor
+   * started meanwhile, by a bridge or another client, is not waited for.
+   */
+  async stop(): Promise<boolean> {
+    const connection = await this.#open();
+    if (!connection) return false;
+    let pid: number;
+    try {
+      ({ pid } = (await connection[manage](TRANSPORT_METHODS.daemonStatus)) as DaemonStatus);
+      await connection[manage](TRANSPORT_METHODS.daemonStop);
+      await connection.closed;
+    } finally {
+      await connection.close();
+    }
+    // Its pipe goes a moment before its process ends, and only the ended process has let go of
+    // its binaries, so wait for the process. A process ID reused within the wait would only
+    // make this wait to its deadline.
+    const deadline = Date.now() + this.timeoutMs;
+    while (isAlive(pid)) {
+      if (Date.now() > deadline) {
+        throw new DaemonUnavailableError(`The Crosscut daemon (process ${pid}) did not exit after stopping.`);
+      }
+      await Bun.sleep(20);
+    }
+    return true;
+  }
+
+  #target(start: boolean): Target {
+    return {
+      name: this.name,
+      dir: this.stateDir,
+      pipe: this.pipe,
+      timeoutMs: this.timeoutMs,
+      crosscut: start ? this.crosscut : undefined,
+    };
+  }
+
+  /** A connection, never starting a daemon, or `undefined` when none is running. */
+  async #open(): Promise<CrosscutConnection | undefined> {
+    try {
+      return await CrosscutConnection[manage](this.#target(false));
+    } catch (error) {
+      if (error instanceof DaemonUnavailableError && error.notRunning) return undefined;
+      throw error;
+    }
+  }
+
+  /** One of the daemon's own methods on a short connection, or `undefined` when none runs. */
+  async #ask(method: string): Promise<unknown> {
+    const connection = await this.#open();
+    if (!connection) return undefined;
+    try {
+      return await connection[manage](method);
+    } finally {
+      await connection.close();
+    }
+  }
+}
+
+/**
+ * One direct-mode connection, from {@link CrosscutClient.connect}. Close it, or dispose of it,
+ * to release its attachments.
+ */
+export class CrosscutConnection implements AsyncDisposable {
   #line: Line;
   #pending = new Map<number, Pending>();
   #nextId = 1;
@@ -290,24 +357,23 @@ export class CrosscutClient implements AsyncDisposable {
     line.onClose = () => this.#fail(new ConnectionClosedError());
   }
 
-  /** See {@link connect}. */
-  static async connect(options: ConnectOptions): Promise<CrosscutClient> {
-    const dir = options.stateDir ?? defaultStateDir();
-    const pipe = pipeName(dir);
-    const deadline = Date.now() + (options.timeoutMs ?? 20_000);
+  /** Connects to `target`'s daemon, for {@link CrosscutClient}. */
+  static async [manage](target: Target): Promise<CrosscutConnection> {
+    const { dir, pipe } = target;
+    const deadline = Date.now() + target.timeoutMs;
     let started = false;
     let unanswered = 0;
     for (;;) {
       const line = await openPipe(pipe, deadline);
       if (!line) {
-        if (!options.crosscut) {
+        if (!target.crosscut) {
           throw new DaemonUnavailableError(
             `No Crosscut daemon is running for ${dir}; start one with \`crosscut daemon start\`.`,
             { notRunning: true },
           );
         }
         if (!started) {
-          await runStart(options.crosscut, dir);
+          await runStart(target.crosscut, dir);
           started = true;
           continue;
         }
@@ -317,7 +383,7 @@ export class CrosscutClient implements AsyncDisposable {
         }
         throw new DaemonUnavailableError(`The Crosscut daemon for ${dir} started but is not listening.`);
       }
-      const preamble: Preamble = { crosscut: PROTOCOL_VERSION, mode: "direct", client: options.client };
+      const preamble: Preamble = { crosscut: PROTOCOL_VERSION, mode: "direct", client: target.name };
       const replied = firstLine(line, REPLY_WAIT_MS);
       line.send(preamble);
       const text = await replied;
@@ -354,7 +420,7 @@ export class CrosscutClient implements AsyncDisposable {
           reply.crosscut,
         );
       }
-      return new CrosscutClient(line);
+      return new CrosscutConnection(line);
     }
   }
 
@@ -393,17 +459,9 @@ export class CrosscutClient implements AsyncDisposable {
     );
   }
 
-  /**
-   * The daemon's version, process, state directory, uptime, idle setting, connections and
-   * running calls. Answered at once, even while every call this connection may run is busy.
-   */
-  daemonStatus(): Promise<DaemonStatus> {
-    return this.#call(TRANSPORT_METHODS.daemonStatus, undefined, {}) as Promise<DaemonStatus>;
-  }
-
-  /** Asks the daemon to exit. Resolves once it has answered; every connection then closes. */
-  async stopDaemon(): Promise<void> {
-    await this.#call(TRANSPORT_METHODS.daemonStop, undefined, {});
+  /** Calls one of the daemon's own methods, for {@link CrosscutClient}. */
+  [manage](method: string): Promise<unknown> {
+    return this.#call(method, undefined, {});
   }
 
   /** Closes the connection; the daemon releases its attachments and cancels its calls. */

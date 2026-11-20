@@ -206,3 +206,57 @@ pub trait ProcessHost: Send + Sync {
         spec: ProcessSpec,
     ) -> BoxFuture<'a, Result<Arc<dyn ManagedProcess>, DomainError>>;
 }
+
+/// One live process's use of the machine, as the operating system reports it.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ProcessUsage {
+    pub pid: u32,
+    /// The measured process that started it. `None` for the root, and for a process whose
+    /// starter has exited.
+    pub parent: Option<u32>,
+    /// The executable's file name.
+    pub name: String,
+    /// CPU time used since the process started, across all its threads, in milliseconds.
+    pub cpu_time_ms: u64,
+    /// Memory in physical RAM now (the working set). Pages shared with other processes count
+    /// in each of them.
+    pub resident_bytes: u64,
+    /// Private memory committed for the process, resident or paged out.
+    pub committed_bytes: u64,
+    /// Bytes read since it started. On Windows this counts all I/O, pipes included.
+    pub io_read_bytes: u64,
+    /// Bytes written since it started. On Windows this counts all I/O, pipes included.
+    pub io_written_bytes: u64,
+}
+
+/// What every process the measured tree has had, exited ones included, has used.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct LifetimeUsage {
+    /// Processes that have belonged to the tree, the root included.
+    pub processes_started: u64,
+    pub cpu_time_ms: u64,
+    pub io_read_bytes: u64,
+    pub io_written_bytes: u64,
+}
+
+/// A measurement of a process tree at one moment.
+#[derive(Clone, Debug)]
+pub struct UsageSample {
+    pub taken: Instant,
+    /// Logical processors on the machine; CPU time can grow this many milliseconds a
+    /// millisecond.
+    pub cpu_count: u32,
+    /// The root first, then each live process in the tree, each after the process that
+    /// started it when that one is still running.
+    pub processes: Vec<ProcessUsage>,
+    pub lifetime: LifetimeUsage,
+}
+
+/// Measures a process and every process started in its tree, directly or through others,
+/// so a helper's use is counted with the process that owns it. Membership is the operating
+/// system's, not inferred from parent IDs, so a helper whose starter has exited still counts.
+pub trait UsageMeter: Send + Sync {
+    /// Blocks while the operating system is asked; call it on a thread of its own. Holds
+    /// nothing open on any process once it returns.
+    fn sample(&self) -> UsageSample;
+}

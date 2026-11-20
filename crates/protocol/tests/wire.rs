@@ -113,6 +113,48 @@ fn preamble_fixture() {
             calls_waiting: 3,
         },
     );
+    let daemon = ProcessUsage {
+        pid: 4242,
+        parent_pid: None,
+        name: "crosscutd.exe".into(),
+        cpu_time_ms: 1500,
+        resident_bytes: 40 << 20,
+        committed_bytes: 60 << 20,
+        io_read_bytes: 1 << 20,
+        io_written_bytes: 2 << 20,
+    };
+    let helper = ProcessUsage {
+        pid: 5151,
+        parent_pid: Some(4242),
+        name: "git.exe".into(),
+        cpu_time_ms: 20,
+        resident_bytes: 8 << 20,
+        committed_bytes: 12 << 20,
+        io_read_bytes: 4096,
+        io_written_bytes: 512,
+    };
+    check(
+        "daemon_usage.response",
+        &DaemonUsage {
+            uptime_ms: 3_600_250,
+            cpu_count: 16,
+            total: UsageTotals {
+                processes: 2,
+                cpu_time_ms: 1520,
+                resident_bytes: 48 << 20,
+                committed_bytes: 72 << 20,
+                io_read_bytes: (1 << 20) + 4096,
+                io_written_bytes: (2 << 20) + 512,
+            },
+            processes: vec![daemon, helper],
+            lifetime: LifetimeUsage {
+                processes_started: 41,
+                cpu_time_ms: 2_870,
+                io_read_bytes: 3 << 20,
+                io_written_bytes: 5 << 20,
+            },
+        },
+    );
     check(
         "preamble_reply.refused",
         &PreambleReply {
@@ -1117,6 +1159,10 @@ fn every_fixture_validates_against_its_generated_schema() {
         (
             "daemon_status.response",
             serde_json::to_value(schema_for!(DaemonStatus)).unwrap(),
+        ),
+        (
+            "daemon_usage.response",
+            serde_json::to_value(schema_for!(DaemonUsage)).unwrap(),
         ),
         (
             "workspace_open.request",

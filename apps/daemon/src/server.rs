@@ -24,14 +24,17 @@ use std::time::{Duration, Instant};
 
 use crosscut_contracts::BoxFuture;
 use crosscut_contracts::error::DomainError;
+use crosscut_contracts::resource::UsageSample;
 use crosscut_contracts::resource::{CancelSignal, RequestContext};
 use crosscut_contracts::scope::ConnectionId;
 use crosscut_contracts::workspace::WorkspaceLifecycle;
 use crosscut_protocol::rpc::{
     self, CancelParams, METHOD_CANCEL, METHOD_DAEMON_STATUS, METHOD_DAEMON_STOP,
+    METHOD_DAEMON_USAGE,
 };
 use crosscut_protocol::{
-    Calls, DaemonStatus, Mode, PROTOCOL_VERSION, Preamble, PreambleReply, WireError,
+    Calls, DaemonStatus, DaemonUsage, LifetimeUsage, Mode, PROTOCOL_VERSION, Preamble,
+    PreambleReply, UsageTotals, WireError,
 };
 use serde_json::{Value, json};
 use tokio::io::{
@@ -43,6 +46,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::pipe::{self, Security};
 use crate::turns::{CALLS_IN_FLIGHT, Turns};
+use crate::usage::{Asker, Measurer};
 
 /// The longest preamble line accepted, and how long a client may take to send it.
 const PREAMBLE_LIMIT: u64 = 64 * 1024;
@@ -101,6 +105,8 @@ struct Daemon {
     next_connection: AtomicU64,
     /// What `daemon.status` reports beside the counts.
     about: About,
+    /// Measures the daemon and its helpers for `daemon.usage`, or why it cannot.
+    measurer: Result<Arc<Measurer>, String>,
     /// Connections whose preamble was accepted and that have not closed.
     connections: Count,
     /// Calls holding a thread, until their work stops.
@@ -156,6 +162,47 @@ impl Daemon {
     }
 }
 
+/// A measurement as `daemon.usage` reports it.
+fn daemon_usage(started: Instant, sample: UsageSample) -> DaemonUsage {
+    let processes: Vec<crosscut_protocol::ProcessUsage> = sample
+        .processes
+        .into_iter()
+        .map(|p| crosscut_protocol::ProcessUsage {
+            pid: p.pid,
+            parent_pid: p.parent,
+            name: p.name,
+            cpu_time_ms: p.cpu_time_ms,
+            resident_bytes: p.resident_bytes,
+            committed_bytes: p.committed_bytes,
+            io_read_bytes: p.io_read_bytes,
+            io_written_bytes: p.io_written_bytes,
+        })
+        .collect();
+    let total = processes
+        .iter()
+        .fold(UsageTotals::default(), |t, p| UsageTotals {
+            processes: t.processes + 1,
+            cpu_time_ms: t.cpu_time_ms.saturating_add(p.cpu_time_ms),
+            resident_bytes: t.resident_bytes.saturating_add(p.resident_bytes),
+            committed_bytes: t.committed_bytes.saturating_add(p.committed_bytes),
+            io_read_bytes: t.io_read_bytes.saturating_add(p.io_read_bytes),
+            io_written_bytes: t.io_written_bytes.saturating_add(p.io_written_bytes),
+        });
+    DaemonUsage {
+        uptime_ms: u64::try_from(sample.taken.saturating_duration_since(started).as_millis())
+            .unwrap_or(u64::MAX),
+        cpu_count: sample.cpu_count,
+        total,
+        processes,
+        lifetime: LifetimeUsage {
+            processes_started: sample.lifetime.processes_started,
+            cpu_time_ms: sample.lifetime.cpu_time_ms,
+            io_read_bytes: sample.lifetime.io_read_bytes,
+            io_written_bytes: sample.lifetime.io_written_bytes,
+        },
+    }
+}
+
 /// How [`run`] ended.
 pub enum Exit {
     Idle,
@@ -191,10 +238,12 @@ pub async fn run(
     security: Security,
     lifecycle: Arc<dyn WorkspaceLifecycle>,
     about: About,
+    measurer: Result<Arc<Measurer>, String>,
 ) -> io::Result<(Exit, NamedPipeServer)> {
     let idle = about.idle;
     let daemon = Arc::new(Daemon {
         lifecycle,
+        measurer,
         activity: Activity::new(),
         stop: CancellationToken::new(),
         next_connection: AtomicU64::new(1),
@@ -408,6 +457,7 @@ async fn direct<R, W>(
     // the queueing, so a client that does not read stops being read. It is why the
     // scheduler's connection-wide refusal never fires in direct mode, only in MCP.
     let places = Arc::new(Semaphore::new(CALLS_IN_FLIGHT));
+    let usage = daemon.measurer.clone().map(Asker::new);
     let mut line = Vec::new();
     loop {
         line.clear();
@@ -464,6 +514,50 @@ async fn direct<R, W>(
             eprintln!("crosscutd: stopping at a client's request");
             daemon.stop.cancel();
             break;
+        }
+        if request.method == METHOD_DAEMON_USAGE {
+            // Measured on the measuring thread under the connection's own small allowance,
+            // so neither busy calls, full places nor a full blocking pool hold it up.
+            let asked = match &usage {
+                Ok(asker) => asker.ask().ok_or(DomainError::Busy),
+                Err(reason) => Err(DomainError::Internal(format!(
+                    "usage cannot be measured: {reason}"
+                ))),
+            };
+            let asked = match asked {
+                Ok(asked) => asked,
+                Err(error) => {
+                    // Waits for queue space, so reading stops while the client is not reading.
+                    if lines
+                        .send((rpc::response(id, Err(error.into())), None))
+                        .await
+                        .is_err()
+                    {
+                        break;
+                    }
+                    continue;
+                }
+            };
+            let started = daemon.about.started;
+            let lines = lines.clone();
+            let closed = closed.clone();
+            tokio::spawn(async move {
+                // A closed connection's request is dropped; the thread skips it if it has not
+                // started measuring.
+                let sample = tokio::select! {
+                    sample = asked.answer() => sample,
+                    () = closed.cancelled() => return,
+                };
+                let usage = sample
+                    .ok_or_else(|| DomainError::Internal("the measuring thread has ended".into()))
+                    .and_then(|sample| {
+                        serde_json::to_value(daemon_usage(started, sample))
+                            .map_err(|e| DomainError::Internal(e.to_string()))
+                    })
+                    .map_err(WireError::from);
+                let _ = lines.send((rpc::response(id, usage), None)).await;
+            });
+            continue;
         }
         let Ok(place) = places.clone().try_acquire_owned() else {
             // Waits for queue space, so reading stops while the client is not reading.

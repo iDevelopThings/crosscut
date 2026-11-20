@@ -14,8 +14,8 @@ use crate::error::{
     ErrorData, RPC_INVALID_PARAMS, RPC_INVALID_REQUEST, RPC_METHOD_NOT_FOUND, RPC_OPERATION_FAILED,
     RPC_PARSE_ERROR, WireError,
 };
-use crate::message::{DaemonStatus, Preamble, PreambleReply};
-use crate::rpc::{METHOD_CANCEL, METHOD_DAEMON_STATUS, METHOD_DAEMON_STOP};
+use crate::message::{DaemonStatus, DaemonUsage, Preamble, PreambleReply};
+use crate::rpc::{METHOD_CANCEL, METHOD_DAEMON_STATUS, METHOD_DAEMON_STOP, METHOD_DAEMON_USAGE};
 
 /// The wire contract of [`crate::PROTOCOL_VERSION`].
 pub fn wire_schema() -> Value {
@@ -58,6 +58,10 @@ pub fn wire_schema() -> Value {
             "daemon_status",
             schema(generator.subschema_for::<DaemonStatus>()),
         ),
+        (
+            "daemon_usage",
+            schema(generator.subschema_for::<DaemonUsage>()),
+        ),
     ]
     .into_iter()
     .map(|(name, value)| (name.to_owned(), value))
@@ -70,11 +74,13 @@ pub fn wire_schema() -> Value {
         "operations": collect.operations,
         "messages": messages,
         // Direct mode's own methods: `$/cancelRequest` is a notification whose params are
-        // `{"id": <the request's id>}`; `daemon.status` answers `daemon_status` and
-        // `daemon.stop` answers `{}`, and neither takes params.
+        // `{"id": <the request's id>}`; `daemon.status` answers `daemon_status`,
+        // `daemon.usage` answers `daemon_usage` and `daemon.stop` answers `{}`, and none
+        // takes params.
         "transport_methods": {
             "cancel": METHOD_CANCEL,
             "daemon_status": METHOD_DAEMON_STATUS,
+            "daemon_usage": METHOD_DAEMON_USAGE,
             "daemon_stop": METHOD_DAEMON_STOP,
         },
         "rpc_codes": {

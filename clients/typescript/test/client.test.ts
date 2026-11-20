@@ -12,20 +12,17 @@ import {
   CrosscutError,
   CrosscutRefusedError,
   DaemonUnavailableError,
-  connect,
-  daemonStatus,
-  startDaemon,
-  stateDir,
-  stopDaemon,
-  type CrosscutClient,
+  CrosscutClient,
   isAttachmentIdStr,
   isRepositoryIdStr,
   isWorkspaceIdStr,
-  pipeName,
   type AttachmentIdStr,
+  type ClientOptions,
+  type DaemonUsage,
   type WireError,
   type WorkspaceIdStr,
 } from "../src/index.ts";
+import { pipeName, stateDir } from "../src/endpoint.ts";
 import { generateWire, OUTPUT_PATH, SCHEMA_PATH } from "../scripts/generate.ts";
 
 const ROOT = Bun.fileURLToPath(new URL("../../../", import.meta.url));
@@ -62,6 +59,19 @@ async function repository(parent: string, name: string): Promise<string> {
   await mkdir(dir, { recursive: true });
   await Bun.$`git init -q ${dir}`.quiet();
   return dir;
+}
+
+/**
+ * The client of `dir`'s daemon, named `name`. It starts the daemon on demand unless `crosscut`
+ * is overridden.
+ */
+function crosscutOf(dir: string, name = "ts-test", options: Partial<ClientOptions> = {}): CrosscutClient {
+  return new CrosscutClient({ name, stateDir: dir, crosscut: CROSSCUT, ...options });
+}
+
+/** The client of `dir`'s daemon that never starts one. */
+function attached(dir: string, name = "ts-test"): CrosscutClient {
+  return new CrosscutClient({ name, stateDir: dir });
 }
 
 /** Windows compares paths without regard to case or separator style. */
@@ -121,8 +131,8 @@ async function gatedGit(dir: string, held: string) {
 async function callsStopped(client: CrosscutClient) {
   const deadline = Date.now() + 20_000;
   for (;;) {
-    const status = await client.daemonStatus();
-    if (status.calls_running === 0 && status.calls_waiting === 0) return;
+    const status = await client.status();
+    if (status?.calls_running === 0 && status.calls_waiting === 0) return;
     if (Date.now() > deadline) throw new Error(`calls never stopped: ${JSON.stringify(status)}`);
     await Bun.sleep(20);
   }
@@ -135,19 +145,20 @@ async function callsStopped(client: CrosscutClient) {
  */
 function standIn(dir: string, answer: (request: Record<string, unknown>, end: () => void) => unknown) {
   const requests: Record<string, unknown>[] = [];
-  let partial = "";
-  let accepted = false;
+  const connections = new WeakMap<object, { partial: string; accepted: boolean }>();
   const server = Bun.listen({
     unix: pipeName(dir),
     socket: {
       data(socket, bytes) {
-        partial += new TextDecoder().decode(bytes);
+        let state = connections.get(socket);
+        if (!state) connections.set(socket, (state = { partial: "", accepted: false }));
+        state.partial += new TextDecoder().decode(bytes);
         let newline: number;
-        while ((newline = partial.indexOf("\n")) >= 0) {
-          const line = partial.slice(0, newline);
-          partial = partial.slice(newline + 1);
-          if (!accepted) {
-            accepted = true;
+        while ((newline = state.partial.indexOf("\n")) >= 0) {
+          const line = state.partial.slice(0, newline);
+          state.partial = state.partial.slice(newline + 1);
+          if (!state.accepted) {
+            state.accepted = true;
             socket.write(`${JSON.stringify({ crosscut: 1 })}\n`);
             continue;
           }
@@ -217,7 +228,7 @@ describe("the real daemon", () => {
     async () => {
       const dir = await home("lifecycle");
       const repo = await repository(dir, "repo");
-      await using client = await connect({ client: "ts-test", stateDir: dir, crosscut: CROSSCUT });
+      await using client = await crosscutOf(dir).connect();
       const opened = await client.open(repo);
       expect(isWorkspaceIdStr(opened.workspace_id)).toBe(true);
       expect(isAttachmentIdStr(opened.attachment_id)).toBe(true);
@@ -242,7 +253,7 @@ describe("the real daemon", () => {
       const dir = await home("race");
       const repo = await repository(dir, "repo");
       const clients = await Promise.all(
-        [0, 1, 2, 3].map((n) => connect({ client: `ts-race-${n}`, stateDir: dir, crosscut: CROSSCUT })),
+        [0, 1, 2, 3].map((n) => crosscutOf(dir, `ts-race-${n}`).connect()),
       );
       const opened = await Promise.all(clients.map((client) => client.open(repo)));
       expect(new Set(opened.map((o) => o.workspace_id)).size).toBe(1);
@@ -262,7 +273,7 @@ describe("the real daemon", () => {
     "a failure rejects with the typed error the protocol's fixtures define",
     async () => {
       const dir = await home("errors");
-      await using client = await connect({ client: "ts-test", stateDir: dir, crosscut: CROSSCUT });
+      await using client = await crosscutOf(dir).connect();
 
       const relative = await rejection(client.open("relative\\path"));
       expect(relative).toBeInstanceOf(CrosscutError);
@@ -298,7 +309,8 @@ describe("the real daemon", () => {
       const free = await repository(dir, "free-repo");
       const git = await gatedGit(dir, "held-repo");
       await startWithEnv(dir, { CROSSCUT_GIT: git.script });
-      await using client = await connect({ client: "ts-test", stateDir: dir });
+      const crosscut = attached(dir);
+      await using client = await crosscut.connect();
 
       const controller = new AbortController();
       const slow = rejection(client.open(held, { signal: controller.signal }));
@@ -315,7 +327,7 @@ describe("the real daemon", () => {
       // Released, the cancelled open's work ends without attaching: once the daemon runs no
       // call at all, the only attachment is the next open's.
       await git.open();
-      await callsStopped(client);
+      await callsStopped(crosscut);
       const after = await client.open(held);
       expect((await client.status(after.workspace_id)).attachments).toBe(1);
 
@@ -335,8 +347,8 @@ describe("the real daemon", () => {
       const repo = await repository(dir, "repo");
       const git = await gatedGit(dir, "held-repo");
       await startWithEnv(dir, { CROSSCUT_GIT: git.script });
-      const leaving = await connect({ client: "ts-leaving", stateDir: dir });
-      await using staying = await connect({ client: "ts-staying", stateDir: dir });
+      const leaving = await attached(dir, "ts-leaving").connect();
+      await using staying = await attached(dir, "ts-staying").connect();
 
       const opened = await leaving.open(repo);
       const mine = await staying.open(repo);
@@ -360,13 +372,17 @@ describe("the real daemon", () => {
   );
 
   test(
-    "daemonStatus, startDaemon and stopDaemon manage the daemon of a state directory",
+    "a client checks, measures, starts and stops the daemon of its state directory",
     async () => {
       const dir = await home("manage");
-      expect(await daemonStatus({ stateDir: dir })).toBeUndefined();
-      expect(await stopDaemon({ stateDir: dir })).toBe(false);
+      const crosscut = crosscutOf(dir, "ts-manager");
+      expect(samePath(crosscut.stateDir, dir)).toBe(true);
+      expect(crosscut.pipe).toBe(pipeName(dir));
+      expect(await crosscut.status()).toBeUndefined();
+      expect(await crosscut.usage()).toBeUndefined();
+      expect(await crosscut.stop()).toBe(false);
 
-      const started = await startDaemon({ stateDir: dir, crosscut: CROSSCUT });
+      const started = await crosscut.start();
       expect(started.protocol).toBe(1);
       expect(started.version.length).toBeGreaterThan(0);
       expect(samePath(started.state_dir, dir)).toBe(true);
@@ -376,40 +392,67 @@ describe("the real daemon", () => {
       expect(started.calls_waiting).toBe(0);
       expect(process.kill(started.pid, 0)).toBe(true);
 
-      // Starting again finds the running daemon; a held connection shows in its status.
-      expect((await startDaemon({ stateDir: dir, crosscut: CROSSCUT })).pid).toBe(started.pid);
-      const held = await connect({ client: "ts-held", stateDir: dir });
-      const status = await daemonStatus({ stateDir: dir });
+      // Starting again finds the running daemon; a held connection shows in its status, and
+      // the client itself holds none between calls.
+      expect((await crosscut.start()).pid).toBe(started.pid);
+      const held = await attached(dir, "ts-held").connect();
+      // Seen from another client: the held connection and that client's own. A connection
+      // kept by the managing client would make three.
+      const status = await crosscutOf(dir, "ts-observer").status();
       expect(status?.pid).toBe(started.pid);
       expect(status?.connections).toBe(2);
 
+      // The usage names the daemon first, and its totals are the sums.
+      const usage = (await crosscut.usage()) as DaemonUsage;
+      expect(usage.processes[0]?.pid).toBe(started.pid);
+      expect(usage.processes[0]?.parent_pid).toBeNull();
+      expect(usage.processes[0]!.resident_bytes).toBeGreaterThan(0);
+      expect(usage.cpu_count).toBeGreaterThanOrEqual(1);
+      expect(usage.total.processes).toBe(usage.processes.length);
+      expect(usage.total.resident_bytes).toBe(usage.processes.reduce((sum, p) => sum + p.resident_bytes, 0));
+      expect(usage.uptime_ms).toBeGreaterThan(0);
+      expect(usage.lifetime.processes_started).toBeGreaterThanOrEqual(usage.processes.length);
+
       // Stopping waits for the process to end and closes every connection.
-      expect(await stopDaemon({ stateDir: dir })).toBe(true);
+      expect(await crosscut.stop()).toBe(true);
       await held.closed;
+      expect(await rejection(held.status("ws_00000000000000000000000000000001" as WorkspaceIdStr))).toBeInstanceOf(
+        ConnectionClosedError,
+      );
       expect(() => process.kill(started.pid, 0)).toThrow();
-      expect(await daemonStatus({ stateDir: dir })).toBeUndefined();
+      expect(await crosscut.status()).toBeUndefined();
     },
     SLOW,
   );
 
   test(
-    "stopDaemon ends the daemon and the connection",
+    "a helper's usage is counted under the daemon while it runs",
     async () => {
-      const dir = await home("stop");
-      const client = await connect({ client: "ts-test", stateDir: dir, crosscut: CROSSCUT });
-      await client.stopDaemon();
-      await client.closed;
-      expect(await rejection(client.status("ws_00000000000000000000000000000001" as WorkspaceIdStr))).toBeInstanceOf(
-        ConnectionClosedError,
-      );
-      // No daemon now, and this client does not start one.
-      const deadline = Date.now() + 5_000;
-      for (;;) {
-        const error = await rejection(connect({ client: "ts-test", stateDir: dir }));
-        if (error instanceof DaemonUnavailableError) break;
-        if (Date.now() > deadline) throw error;
-        await Bun.sleep(50);
-      }
+      const dir = await home("usage");
+      const held = await repository(dir, "held-repo");
+      const git = await gatedGit(dir, "held-repo");
+      await startWithEnv(dir, { CROSSCUT_GIT: git.script });
+      const crosscut = attached(dir);
+      await using client = await crosscut.connect();
+      const opening = client.open(held);
+      await git.waitHeld(1);
+      const usage = (await crosscut.usage()) as DaemonUsage;
+      const daemon = usage.processes[0]!;
+      const helpers = usage.processes.filter((p) => p.parent_pid === daemon.pid);
+      expect(helpers.length).toBeGreaterThanOrEqual(1);
+      await git.open();
+      await opening;
+    },
+    SLOW,
+  );
+
+  test(
+    "starting needs the crosscut executable",
+    async () => {
+      const dir = await home("no-exe");
+      const error = await rejection(attached(dir).start());
+      expect(error).toBeInstanceOf(DaemonUnavailableError);
+      expect(await attached(dir).status()).toBeUndefined();
     },
     SLOW,
   );
@@ -423,6 +466,7 @@ describe("stand-in daemons", () => {
       ["workspace.status", "workspace_status.response"],
       ["workspace.release", "workspace_release.response"],
       ["daemon.status", "daemon_status.response"],
+      ["daemon.usage", "daemon_usage.response"],
     ];
     const responses = new Map<string, unknown>();
     for (const [method, response] of pairs) responses.set(method, await fixture(response));
@@ -432,7 +476,8 @@ describe("stand-in daemons", () => {
       result: responses.get(request.method as string),
     }));
     try {
-      await using client = await connect({ client: "ts-fixtures", stateDir: dir });
+      const crosscut = attached(dir, "ts-fixtures");
+      await using client = await crosscut.connect();
       const open = (await fixture("workspace_open.request")) as { root: string };
       const status = (await fixture("workspace_status.request")) as { workspace_id: WorkspaceIdStr };
       const release = (await fixture("workspace_release.request")) as {
@@ -444,13 +489,15 @@ describe("stand-in daemons", () => {
       expect(await client.release(release.workspace_id, release.attachment_id)).toEqual(
         responses.get("workspace.release") as never,
       );
-      expect(await client.daemonStatus()).toEqual(responses.get("daemon.status") as never);
+      expect(await crosscut.status()).toEqual(responses.get("daemon.status") as never);
+      expect(await crosscut.usage()).toEqual(responses.get("daemon.usage") as never);
       const sent = server.requests.map(({ method, params }) => ({ method, params }));
       expect(sent).toEqual([
         { method: "workspace.open", params: open },
         { method: "workspace.status", params: status },
         { method: "workspace.release", params: release },
         { method: "daemon.status", params: undefined },
+        { method: "daemon.usage", params: undefined },
       ]);
       expect(server.requests.every((request) => request.jsonrpc === "2.0")).toBe(true);
     } finally {
@@ -458,7 +505,7 @@ describe("stand-in daemons", () => {
     }
   });
 
-  test("stopDaemon waits for the stopped process and not for a successor on the pipe", async () => {
+  test("stop waits for the stopped process and not for a successor on the pipe", async () => {
     const dir = await home("successor");
     // The stand-in reports this process as the daemon, and keeps listening after the stop
     // as a successor would.
@@ -470,7 +517,7 @@ describe("stand-in daemons", () => {
     });
     try {
       let stopped = false;
-      const stopping = stopDaemon({ stateDir: dir, timeoutMs: 10_000 }).then((result) => {
+      const stopping = crosscutOf(dir, "ts-stop", { timeoutMs: 10_000 }).stop().then((result) => {
         stopped = true;
         return result;
       });
@@ -491,13 +538,13 @@ describe("stand-in daemons", () => {
     const parseError = await fixtureError("error_parse_error");
     const server = standIn(dir, () => ({ jsonrpc: "2.0", id: null, error: parseError }));
     try {
-      const client = await connect({ client: "ts-null-id", stateDir: dir });
+      const client = await attached(dir, "ts-null-id").connect();
       const id = "ws_00000000000000000000000000000001" as WorkspaceIdStr;
       const failed = (await rejection(client.status(id))) as CrosscutError;
       expect(failed).toBeInstanceOf(CrosscutError);
       expect(failed.data).toEqual(parseError.data);
       await client.closed;
-      expect(await rejection(client.daemonStatus())).toBe(failed);
+      expect(await rejection(client.status(id))).toBe(failed);
     } finally {
       server.stop();
     }
@@ -514,7 +561,7 @@ describe("stand-in daemons", () => {
       },
     });
     try {
-      const error = await rejection(connect({ client: "ts-garbled", stateDir: dir }));
+      const error = await rejection(attached(dir, "ts-garbled").connect());
       expect(error).toBeInstanceOf(DaemonUnavailableError);
       expect((error as Error).message).toContain("not a Crosscut daemon");
     } finally {
@@ -525,13 +572,13 @@ describe("stand-in daemons", () => {
   test("a crosscut executable that cannot run is a plain unavailable error", async () => {
     const dir = await home("missing-exe");
     const missing = join(dir, "no-such-crosscut.exe");
-    const error = await rejection(connect({ client: "ts-test", stateDir: dir, crosscut: missing }));
+    const error = await rejection(crosscutOf(dir, "ts-test", { crosscut: missing }).connect());
     expect(error).toBeInstanceOf(DaemonUnavailableError);
   });
 
   test("without a daemon and without crosscut, connecting fails at once", async () => {
     const dir = await home("none");
-    const error = await rejection(connect({ client: "ts-test", stateDir: dir }));
+    const error = await rejection(attached(dir).connect());
     expect(error).toBeInstanceOf(DaemonUnavailableError);
     expect((error as Error).message).toContain("crosscut daemon start");
   });
@@ -551,7 +598,7 @@ describe("stand-in daemons", () => {
       },
     });
     try {
-      const error = await rejection(connect({ client: "ts-refused", stateDir: dir }));
+      const error = await rejection(attached(dir, "ts-refused").connect());
       expect(error).toBeInstanceOf(CrosscutRefusedError);
       expect((error as CrosscutRefusedError).message).toBe(sentence);
       expect((error as CrosscutRefusedError).daemonVersion).toBe(9);
@@ -578,7 +625,7 @@ describe("stand-in daemons", () => {
       },
     });
     try {
-      const error = await rejection(connect({ client: "ts-retry", stateDir: dir }));
+      const error = await rejection(attached(dir, "ts-retry").connect());
       expect((error as Error).message).toBe("answered on the second attempt");
       expect(connections).toBe(2);
     } finally {

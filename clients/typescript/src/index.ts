@@ -1,14 +1,4 @@
-export {
-  connect,
-  CrosscutClient,
-  daemonStatus,
-  startDaemon,
-  stopDaemon,
-  type CallOptions,
-  type ConnectOptions,
-  type DaemonOptions,
-} from "./client.ts";
-export { HOME_ENV, pipeName, stateDir } from "./endpoint.ts";
+export { CrosscutClient, CrosscutConnection, type CallOptions, type ClientOptions } from "./client.ts";
 export {
   ConnectionClosedError,
   CrosscutError,

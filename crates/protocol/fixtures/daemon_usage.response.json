@@ -1,0 +1,40 @@
+{
+  "cpu_count": 16,
+  "lifetime": {
+    "cpu_time_ms": 2870,
+    "io_read_bytes": 3145728,
+    "io_written_bytes": 5242880,
+    "processes_started": 41
+  },
+  "processes": [
+    {
+      "committed_bytes": 62914560,
+      "cpu_time_ms": 1500,
+      "io_read_bytes": 1048576,
+      "io_written_bytes": 2097152,
+      "name": "crosscutd.exe",
+      "parent_pid": null,
+      "pid": 4242,
+      "resident_bytes": 41943040
+    },
+    {
+      "committed_bytes": 12582912,
+      "cpu_time_ms": 20,
+      "io_read_bytes": 4096,
+      "io_written_bytes": 512,
+      "name": "git.exe",
+      "parent_pid": 4242,
+      "pid": 5151,
+      "resident_bytes": 8388608
+    }
+  ],
+  "total": {
+    "committed_bytes": 75497472,
+    "cpu_time_ms": 1520,
+    "io_read_bytes": 1052672,
+    "io_written_bytes": 2097664,
+    "processes": 2,
+    "resident_bytes": 50331648
+  },
+  "uptime_ms": 3600250
+}
