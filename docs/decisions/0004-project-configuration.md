@@ -1,0 +1,77 @@
+# ADR 0004 — Project configuration: one file per checkout
+
+Status: **accepted**, 2026-11-20. Closes the design half of the plan's project-configuration follow-up (per-project server settings: which solution or workspace to load, arguments, settings added or removed; paths forced in or out of the walk by glob; one file, read through the plugin and walk contracts as data, keying semantic answers); gate A ([ADR 0003 §5](0003-semantic-workers.md#5-gates-moved-earlier)) needs its solution choice.
+
+## Problem
+
+A project cannot configure Crosscut. GameEngine configures its language server through a tracked `cclsp.json`: the solution Roslyn loads (`.lsp/Kiln.All.slnx`), extra arguments (`--autoLoadProjects 100`), environment (`Platform=AnyCPU`) and `workspace/configuration` answers. CBM reads a `.cbmexclude`. Crosscut has neither. A C# view has no way to pick a solution when a checkout holds several, and the walk cannot be told to drop a large asset tree Git tracks, or to keep a source file beneath a directory a plugin excludes (a TypeScript `bin/cli.ts` beneath `bin`).
+
+## Decision
+
+### 1. One file at the workspace root
+
+`crosscut.toml` at the root of a workspace (the checkout a `WorkspaceId` names). Absent means defaults.
+
+- Each checkout reads its own copy. A tracked file is in every worktree, as `cclsp.json` is. An untracked or ignored one is still read.
+- The walk reads it from disk at the start of every pass. It is always listed in the walk and cannot be excluded, so an edit to it makes a new revision like any other file.
+- A nested checkout's own `crosscut.toml` is not read. Patterns are relative to the workspace root and reach into nested checkouts.
+
+TOML, because the file is written by hand and needs comments. Parsed with the `toml` crate into serde types.
+
+### 2. Shape
+
+```toml
+[walk]
+# gitignore syntax, relative to the workspace root, matched without regard to case.
+exclude = ["Assets/", "**/*.Designer.cs"]
+include = ["tools/bin/"]
+
+[languages.csharp]
+solution = ".lsp/Kiln.All.slnx"
+
+[languages.csharp.server]
+args = ["--autoLoadProjects", "100"]
+environment = { Platform = "AnyCPU" }
+settings = { "csharp|background_analysis.dotnet_analyzer_diagnostics_scope" = "openFiles" }
+unset = []
+```
+
+- **`[walk]` belongs to the core.** `exclude` drops matching files beyond Git's ignore rules and the plugins' exclusions. `include` forces matching files in, past Git's ignore rules and plugin exclusions. Include wins over exclude, and both win over Git and the plugins: the file is the most specific statement of intent.
+- **`[languages.<id>]` belongs to the plugin whose `LanguageId` is `<id>`.** The core checks only that the key names a registered plugin and passes the table to it as data. The plugin defines and validates its schema, so no code outside `plugins/` names a language. Each plugin's table holds what decides its semantic project context: the solution or project file for C#, the module or `go.work` folder and build flags for Go, the `tsconfig` for TypeScript.
+- **`[languages.<id>.server]` is defined once, in `crates/lsp`,** for every plugin that describes its server with `LspServer`. `args` are appended to the plugin's arguments. `environment` overrides or adds variables. `settings` override or add `workspace/configuration` answers by section. `unset` removes sections the plugin would answer. The program cannot be set: the plugin names it and the operating system finds it on `PATH`. Whether a machine needs a different installation per project (a pinned server version, a tool outside `PATH`) is open; such a setting would be per machine, not in a tracked file.
+
+### 3. Contracts
+
+- `crates/contracts` gains `settings.rs`: `SettingValue` (a TOML-shaped value tree: string, integer, float, boolean, array, table), `WalkSettings` (the two pattern lists) and `ProjectSettings` (the walk settings, plus each plugin's table by `LanguageId`, plus a hash of the file's bytes). Contracts stay free of `toml` and `serde`; `crates/host` parses the file into these types.
+- `LanguagePlugin::check_settings(&SettingValue) -> Vec<SettingsProblem>` validates a plugin's table when the file is read, so a typo is reported by the pass that reads it, not by the first semantic query.
+- `TreeWalker::walk` and `SourceReader::tree` take `&WalkSettings`. A base built from a Git tree lists what the walk lists, so it is keyed by the walk settings as well as by the conversion hash ([ADR 0002 §7](0002-identity-transport-and-backends.md#7-index-storage-details)).
+- `ProjectDiscovery` methods and `ViewSpec` carry the plugin's table. The service hashes the table's canonical form into the view's `InputFingerprint`, so a changed table keys a new semantic answer and a changed walk section does not.
+
+### 4. Matching
+
+Patterns are matched with `gix`'s gitignore matcher, which the walk already loads for Git's own rules, so one syntax means one thing. Matching ignores case, as plugin exclusions do.
+
+- The walk enters a directory it would otherwise skip (ignored by Git or excluded by a plugin) only when an `include` pattern can match beneath it: its leading literal segments are a prefix of the directory. A pattern that starts with `**` enters every skipped directory, which costs what listing them costs.
+- `exclude` is tested on every listed file and on every directory before it is entered; an excluded directory is not entered unless an `include` pattern can match beneath it.
+
+### 5. A file that is wrong
+
+A file that does not parse, has an unknown key in a core section, names a language no plugin declares, or that a plugin's `check_settings` rejects fails the pass with `InvalidParams`, naming the file, the line and the key. The workspace keeps its previous revision, and `workspace.status` reports the error until a pass reads a valid file. A workspace opened with a wrong file has no revision, and every query reports that error. Silently using defaults could index a tree the user meant to exclude, at the cost of minutes and gigabytes.
+
+### 6. Trust
+
+The file passes arguments and environment to a language server. Opening a repository already lets MSBuild, `go list` and tsserver plugins run that repository's code, so the file adds no step to that trust, and Crosscut asks for none.
+
+## Consequences
+
+- GameEngine replaces its `cclsp.json` server block with a `[languages.csharp]` table; gate A reads its solution from it.
+- The walk and the tree reader change signature, and every caller is updated in the same change. Stored bases are keyed differently; an existing database is deleted, not migrated.
+- The plan's follow-up about a declared tree dropping `bin/cli.ts` closes with `include`.
+
+## Acceptance
+
+- A checkout's `exclude` drops a tracked file from the walk and from the next revision; removing the pattern brings it back.
+- `include = ["bin/cli.ts"]` lists a file beneath a plugin's tree exclusion, and one beneath a Git-ignored directory.
+- Two worktrees of one repository at the same tree, with different `[walk]` sections, get different bases; with equal sections, one.
+- A file with a parse error, an unknown core key or an unknown language fails the pass with the line named, and the previous revision keeps serving.
+- A checkout's `[languages.csharp] solution` selects the solution its C# view loads (lands with the C# query), and a changed table changes the view's `InputFingerprint`.
