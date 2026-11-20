@@ -9,6 +9,7 @@ pub mod error;
 pub mod id;
 pub mod message;
 pub mod rpc;
+pub mod schema;
 
 pub use dispatch::{
     CallScope, Calls, METHOD_OPEN, METHOD_RELEASE, METHOD_STATUS, OperationVisitor, dispatch,
@@ -25,6 +26,7 @@ pub use id::{
     WireWorkspaceRevision, WorkspaceIdStr,
 };
 pub use message::*;
+pub use schema::wire_schema;
 
 /// Version a client states in its [`Preamble`]. Bumped on an incompatible wire change.
 pub const PROTOCOL_VERSION: u32 = 1;

@@ -715,6 +715,93 @@ fn the_daemon_exits_after_its_idle_period_and_never_while_a_client_is_connected(
 }
 
 #[test]
+fn daemon_status_reports_the_daemon_and_is_answered_while_every_thread_is_held() {
+    for_each_root("status", |scratch| {
+        // Two busy repositories and one more per reserved thread, to hold every thread.
+        let held: Vec<PathBuf> = (0..2 + RESERVED_RUNNING)
+            .map(|n| init_repository(&scratch.join(&format!("held-repo-{n}"))))
+            .collect();
+        let git = GatedGit::new(scratch, "held-repo");
+        let daemon = Daemon::start_with(scratch, 600, Some(&git.script()));
+        block_on(async {
+            let mut manager = Client::connect(&daemon, "direct").await;
+            let status = manager.request(1, "daemon.status", json!(null)).await;
+            let status = &status["result"];
+            assert_eq!(status["protocol"], 1, "{status}");
+            assert_eq!(status["pid"], daemon.child.id(), "{status}");
+            assert_eq!(status["state_dir"], text(&daemon.home), "{status}");
+            assert_eq!(status["idle_exit_secs"], 600, "{status}");
+            assert_eq!(status["connections"], 1, "{status}");
+            assert_eq!(status["calls_running"], 0, "{status}");
+            assert_eq!(status["calls_waiting"], 0, "{status}");
+            assert!(status["version"].as_str().is_some_and(|v| !v.is_empty()));
+
+            // Every thread and every place of the connection taken: the first busy repository
+            // fills its places, the second fills the rest but one per reserved thread, and one
+            // call in each further repository spends the reserve.
+            let _other = Client::connect(&daemon, "direct").await;
+            let mut id = 100;
+            let mut open = async |client: &mut Client, root: &Path| {
+                id += 1;
+                client
+                    .send(
+                        &json!({"jsonrpc": "2.0", "id": id, "method": "workspace.open",
+                        "params": {"root": text(root)}}),
+                    )
+                    .await;
+            };
+            for _ in 0..SCOPE_IN_FLIGHT {
+                open(&mut manager, &held[0]).await;
+            }
+            git.wait_held(SCOPE_RUNNING as usize).await;
+            for _ in 0..CALLS_IN_FLIGHT - SCOPE_IN_FLIGHT - RESERVED_RUNNING {
+                open(&mut manager, &held[1]).await;
+            }
+            git.wait_held((CALLS_RUNNING - RESERVED_RUNNING) as usize)
+                .await;
+            for root in &held[2..] {
+                open(&mut manager, root).await;
+            }
+            git.wait_held(CALLS_RUNNING as usize).await;
+
+            // The status is answered at once, and counts the calls and the second connection.
+            let status = manager.request(2, "daemon.status", json!(null)).await;
+            assert_eq!(status["result"]["connections"], 2, "{status}");
+            assert_eq!(status["result"]["calls_running"], CALLS_RUNNING, "{status}");
+            assert_eq!(
+                status["result"]["calls_waiting"],
+                CALLS_IN_FLIGHT - CALLS_RUNNING,
+                "{status}"
+            );
+            // The places really are full: any other call is refused.
+            manager
+                .send(
+                    &json!({"jsonrpc": "2.0", "id": 3, "method": "workspace.open",
+                    "params": {"root": text(&held[5])}}),
+                )
+                .await;
+            let refused = manager.response(3).await;
+            assert_eq!(data_code(&refused), "busy", "{refused}");
+            let status = manager.request(4, "daemon.status", json!(null)).await;
+            assert_eq!(status["result"]["calls_running"], CALLS_RUNNING, "{status}");
+
+            // Released, the counts return to zero once every call's work has stopped.
+            git.open_gate();
+            let deadline = Instant::now() + WAIT;
+            loop {
+                let status = manager.request(5, "daemon.status", json!(null)).await;
+                if status["result"]["calls_running"] == 0 && status["result"]["calls_waiting"] == 0
+                {
+                    break;
+                }
+                assert!(Instant::now() < deadline, "calls never stopped: {status}");
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        });
+    });
+}
+
+#[test]
 fn daemon_stop_answers_then_ends_the_daemon_and_every_connection() {
     for_each_root("stop", |scratch| {
         let mut daemon = Daemon::start(scratch, 600);

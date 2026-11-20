@@ -13,7 +13,17 @@ pub const HOME_ENV: &str = "CROSSCUT_HOME";
 
 /// The state directory for this process's environment.
 pub fn state_dir() -> Result<PathBuf, String> {
-    if let Some(home) = env::var_os(HOME_ENV).filter(|value| !value.is_empty()) {
+    state_dir_from(env::var_os(HOME_ENV), env::var_os("LOCALAPPDATA"))
+}
+
+/// The state directory for the given `CROSSCUT_HOME` and `LOCALAPPDATA` values. Other clients
+/// must resolve the same directory (`contract/state_dirs.json`), or they would start a second
+/// daemon on the same database.
+pub fn state_dir_from(
+    home: Option<std::ffi::OsString>,
+    local: Option<std::ffi::OsString>,
+) -> Result<PathBuf, String> {
+    if let Some(home) = home.filter(|value| !value.is_empty()) {
         let home = PathBuf::from(home);
         if !home.is_absolute() {
             return Err(format!(
@@ -23,7 +33,7 @@ pub fn state_dir() -> Result<PathBuf, String> {
         }
         return Ok(home);
     }
-    let local = env::var_os("LOCALAPPDATA")
+    let local = local
         .filter(|value| !value.is_empty())
         .ok_or_else(|| format!("LOCALAPPDATA is not set; set {HOME_ENV} instead"))?;
     Ok(PathBuf::from(local).join("crosscut"))

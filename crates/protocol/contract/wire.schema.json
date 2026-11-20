@@ -1,0 +1,1103 @@
+{
+  "$defs": {
+    "AttachmentIdStr": {
+      "pattern": "^att_[0-9a-f]{32}$",
+      "type": "string"
+    },
+    "DaemonStatus": {
+      "additionalProperties": false,
+      "description": "`daemon.status`: the daemon a client is managing, as it is now.",
+      "properties": {
+        "calls_running": {
+          "description": "Calls holding a thread whose work has not stopped yet, cancelled ones included, across\nall connections.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "calls_waiting": {
+          "description": "Calls admitted and waiting for a thread, across all connections.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "connections": {
+          "description": "Open connections, this one included.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "idle_exit_secs": {
+          "description": "How long the daemon waits with no connection and no running call before it exits.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "pid": {
+          "description": "The daemon's process ID.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "protocol": {
+          "description": "The [`crate::PROTOCOL_VERSION`] the daemon speaks.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "state_dir": {
+          "description": "The state directory the daemon serves, which names its pipe and holds its database.",
+          "type": "string"
+        },
+        "uptime_secs": {
+          "description": "Whole seconds since the daemon started listening.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "version": {
+          "description": "The daemon's build version.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "protocol",
+        "version",
+        "pid",
+        "state_dir",
+        "uptime_secs",
+        "idle_exit_secs",
+        "connections",
+        "calls_running",
+        "calls_waiting"
+      ],
+      "type": "object"
+    },
+    "ErrorData": {
+      "description": "The typed Crosscut error: a stable snake_case `code` and that failure's fields beside it.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "No workspace has this ID.",
+          "properties": {
+            "code": {
+              "const": "unknown_workspace",
+              "type": "string"
+            },
+            "workspace_id": {
+              "$ref": "#/$defs/WorkspaceIdStr"
+            }
+          },
+          "required": [
+            "code",
+            "workspace_id"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Fields of `workspace_replaced`.",
+          "properties": {
+            "code": {
+              "const": "workspace_replaced",
+              "type": "string"
+            },
+            "current_workspace_id": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/WorkspaceIdStr"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The workspace now registered at that path. Absent until the new checkout is opened."
+            },
+            "workspace_id": {
+              "$ref": "#/$defs/WorkspaceIdStr",
+              "description": "The ID the caller presented."
+            }
+          },
+          "required": [
+            "code",
+            "workspace_id"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Fields of `unknown_workspace` and `workspace_gone`.",
+          "properties": {
+            "code": {
+              "const": "workspace_gone",
+              "type": "string"
+            },
+            "workspace_id": {
+              "$ref": "#/$defs/WorkspaceIdStr"
+            }
+          },
+          "required": [
+            "code",
+            "workspace_id"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Fields of `revision_expired`.",
+          "properties": {
+            "code": {
+              "const": "revision_expired",
+              "type": "string"
+            },
+            "current": {
+              "$ref": "#/$defs/WireWorkspaceRevision"
+            },
+            "requested": {
+              "$ref": "#/$defs/WireWorkspaceRevision"
+            }
+          },
+          "required": [
+            "code",
+            "requested",
+            "current"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Fields of `wrong_scope`: the handle belongs to `expected`, but was presented with `actual`.",
+          "properties": {
+            "actual": {
+              "$ref": "#/$defs/WorkspaceIdStr"
+            },
+            "code": {
+              "const": "wrong_scope",
+              "type": "string"
+            },
+            "expected": {
+              "$ref": "#/$defs/WorkspaceIdStr"
+            }
+          },
+          "required": [
+            "code",
+            "expected",
+            "actual"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Fields of `unavailable`.",
+          "properties": {
+            "code": {
+              "const": "unavailable",
+              "type": "string"
+            },
+            "operation": {
+              "$ref": "#/$defs/WireOperation"
+            },
+            "reason": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "code",
+            "operation",
+            "reason"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Fields of `ambiguous`: the project contexts the caller can choose between.",
+          "properties": {
+            "alternatives": {
+              "items": {
+                "$ref": "#/$defs/WireCandidate"
+              },
+              "type": "array"
+            },
+            "code": {
+              "const": "ambiguous",
+              "type": "string"
+            }
+          },
+          "required": [
+            "code",
+            "alternatives"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Fields of `invalid_root`: why the path was refused. An interrupted inspection is not a\nreason; it is reported as `cancelled` or `deadline_exceeded`.",
+          "oneOf": [
+            {
+              "properties": {
+                "reason": {
+                  "const": "not_absolute",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "reason"
+              ],
+              "type": "object"
+            },
+            {
+              "properties": {
+                "reason": {
+                  "const": "not_found",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "reason"
+              ],
+              "type": "object"
+            },
+            {
+              "properties": {
+                "reason": {
+                  "const": "not_a_directory",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "reason"
+              ],
+              "type": "object"
+            },
+            {
+              "description": "A bare repository. `worktrees` lists the checkouts a client could open instead.",
+              "properties": {
+                "reason": {
+                  "const": "no_checkout",
+                  "type": "string"
+                },
+                "worktrees": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                }
+              },
+              "required": [
+                "reason",
+                "worktrees"
+              ],
+              "type": "object"
+            },
+            {
+              "properties": {
+                "detail": {
+                  "type": "string"
+                },
+                "reason": {
+                  "const": "io",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "reason",
+                "detail"
+              ],
+              "type": "object"
+            },
+            {
+              "properties": {
+                "detail": {
+                  "type": "string"
+                },
+                "reason": {
+                  "const": "git",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "reason",
+                "detail"
+              ],
+              "type": "object"
+            }
+          ],
+          "properties": {
+            "code": {
+              "const": "invalid_root",
+              "type": "string"
+            }
+          },
+          "required": [
+            "code"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "The parameters are malformed, or a value in them is out of range.",
+          "properties": {
+            "code": {
+              "const": "invalid_argument",
+              "type": "string"
+            },
+            "detail": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "code",
+            "detail"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "code": {
+              "const": "cancelled",
+              "type": "string"
+            }
+          },
+          "required": [
+            "code"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "code": {
+              "const": "deadline_exceeded",
+              "type": "string"
+            }
+          },
+          "required": [
+            "code"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A queue is full. Retrying later may succeed.",
+          "properties": {
+            "code": {
+              "const": "busy",
+              "type": "string"
+            }
+          },
+          "required": [
+            "code"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "The work needs more memory than the whole machine-wide budget, so waiting cannot help.\nA well-formed request: it travels as an operation failure, never as invalid parameters.",
+          "properties": {
+            "code": {
+              "const": "over_budget",
+              "type": "string"
+            },
+            "requested_bytes": {
+              "description": "The memory the work needs, in bytes.",
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "total_bytes": {
+              "description": "The whole machine-wide budget, in bytes.",
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "code",
+            "requested_bytes",
+            "total_bytes"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Fields of `store`: which kind of storage failure occurred. A full store queue is `busy`\nand an interrupted store call is `cancelled` or `deadline_exceeded`, never a kind here.",
+          "oneOf": [
+            {
+              "properties": {
+                "detail": {
+                  "type": "string"
+                },
+                "kind": {
+                  "const": "constraint",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "detail"
+              ],
+              "type": "object"
+            },
+            {
+              "properties": {
+                "detail": {
+                  "type": "string"
+                },
+                "kind": {
+                  "const": "corrupt",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "detail"
+              ],
+              "type": "object"
+            },
+            {
+              "description": "The database was written by a newer schema. Upgrade Crosscut.",
+              "properties": {
+                "found": {
+                  "format": "uint32",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "kind": {
+                  "const": "incompatible",
+                  "type": "string"
+                },
+                "supported": {
+                  "format": "uint32",
+                  "minimum": 0,
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "kind",
+                "found",
+                "supported"
+              ],
+              "type": "object"
+            },
+            {
+              "properties": {
+                "detail": {
+                  "type": "string"
+                },
+                "kind": {
+                  "const": "unrepresentable",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "detail"
+              ],
+              "type": "object"
+            },
+            {
+              "description": "A write carried more items than one batch may. A defect in Crosscut.",
+              "properties": {
+                "items": {
+                  "format": "uint",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "kind": {
+                  "const": "batch_too_large",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "items"
+              ],
+              "type": "object"
+            },
+            {
+              "properties": {
+                "detail": {
+                  "type": "string"
+                },
+                "kind": {
+                  "const": "io",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "detail"
+              ],
+              "type": "object"
+            },
+            {
+              "description": "A defect in the store itself, not damage to the database. Retrying will not help.",
+              "properties": {
+                "detail": {
+                  "type": "string"
+                },
+                "kind": {
+                  "const": "internal",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "detail"
+              ],
+              "type": "object"
+            }
+          ],
+          "properties": {
+            "code": {
+              "const": "store",
+              "type": "string"
+            }
+          },
+          "required": [
+            "code"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "The filesystem refused a query about a registered checkout, such as access denied.",
+          "properties": {
+            "code": {
+              "const": "io",
+              "type": "string"
+            },
+            "detail": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "code",
+            "detail"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "A defect in Crosscut. Retrying will not help.",
+          "properties": {
+            "code": {
+              "const": "internal",
+              "type": "string"
+            },
+            "detail": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "code",
+            "detail"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "The JSON-RPC method is not one Crosscut serves.",
+          "properties": {
+            "code": {
+              "const": "unknown_method",
+              "type": "string"
+            },
+            "method": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "code",
+            "method"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "A direct-mode line that is not valid JSON. Its response has a null `id`.",
+          "properties": {
+            "code": {
+              "const": "parse_error",
+              "type": "string"
+            },
+            "detail": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "code",
+            "detail"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "A direct-mode line that is JSON but not a JSON-RPC 2.0 request object.",
+          "properties": {
+            "code": {
+              "const": "invalid_request",
+              "type": "string"
+            },
+            "detail": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "code",
+            "detail"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "Mode": {
+      "description": "How the connection will be used.",
+      "oneOf": [
+        {
+          "const": "mcp",
+          "description": "MCP over the pipe.",
+          "type": "string"
+        },
+        {
+          "const": "direct",
+          "description": "Newline-delimited JSON-RPC for the CLI and applications.",
+          "type": "string"
+        }
+      ]
+    },
+    "OpenRequest": {
+      "description": "`workspace.open`: registers the checkout containing `root` and acquires an attachment.",
+      "properties": {
+        "root": {
+          "description": "Absolute path of the checkout, or of a directory inside it.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "root"
+      ],
+      "type": "object"
+    },
+    "OpenResponse": {
+      "description": "Fields shared by the open and status responses.",
+      "properties": {
+        "attachment_id": {
+          "$ref": "#/$defs/AttachmentIdStr"
+        },
+        "checkout_kind": {
+          "$ref": "#/$defs/WireCheckoutKind"
+        },
+        "nested": {
+          "items": {
+            "$ref": "#/$defs/WireNested"
+          },
+          "type": "array"
+        },
+        "repository_id": {
+          "$ref": "#/$defs/RepositoryIdStr"
+        },
+        "repository_kind": {
+          "$ref": "#/$defs/WireRepositoryKind"
+        },
+        "root": {
+          "description": "Absolute resolved checkout root. It can differ from the opened path.",
+          "type": "string"
+        },
+        "workspace_id": {
+          "$ref": "#/$defs/WorkspaceIdStr"
+        }
+      },
+      "required": [
+        "repository_id",
+        "workspace_id",
+        "root",
+        "repository_kind",
+        "checkout_kind",
+        "nested",
+        "attachment_id"
+      ],
+      "type": "object"
+    },
+    "Preamble": {
+      "description": "The first newline-delimited JSON line a client sends on the pipe.",
+      "properties": {
+        "client": {
+          "description": "Free-form client name for diagnostics.",
+          "type": "string"
+        },
+        "crosscut": {
+          "description": "The [`crate::PROTOCOL_VERSION`] the client speaks.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "mode": {
+          "$ref": "#/$defs/Mode"
+        }
+      },
+      "required": [
+        "crosscut",
+        "mode",
+        "client"
+      ],
+      "type": "object"
+    },
+    "PreambleReply": {
+      "additionalProperties": false,
+      "description": "The daemon's one-line answer to a [`Preamble`]. After an accepted preamble the stream\nbelongs to the mode; after a refusal the daemon closes the connection.",
+      "properties": {
+        "crosscut": {
+          "description": "The [`crate::PROTOCOL_VERSION`] the daemon speaks.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "refused": {
+          "description": "Why the connection was refused, as a sentence to show the user. Absent when accepted.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "crosscut"
+      ],
+      "type": "object"
+    },
+    "ReleaseRequest": {
+      "description": "`workspace.release`: releasing twice is not an error.",
+      "properties": {
+        "attachment_id": {
+          "$ref": "#/$defs/AttachmentIdStr"
+        },
+        "workspace_id": {
+          "$ref": "#/$defs/WorkspaceIdStr"
+        }
+      },
+      "required": [
+        "workspace_id",
+        "attachment_id"
+      ],
+      "type": "object"
+    },
+    "ReleaseResponse": {
+      "properties": {
+        "released": {
+          "description": "Whether the attachment was live.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "released"
+      ],
+      "type": "object"
+    },
+    "RepositoryIdStr": {
+      "pattern": "^repo_[0-9a-f]{32}$",
+      "type": "string"
+    },
+    "StatusRequest": {
+      "description": "`workspace.status`",
+      "properties": {
+        "workspace_id": {
+          "$ref": "#/$defs/WorkspaceIdStr"
+        }
+      },
+      "required": [
+        "workspace_id"
+      ],
+      "type": "object"
+    },
+    "StatusResponse": {
+      "description": "Fields shared by the open and status responses.",
+      "properties": {
+        "attachments": {
+          "description": "Live attachments across all connections.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "checkout_kind": {
+          "$ref": "#/$defs/WireCheckoutKind"
+        },
+        "languages": {
+          "items": {
+            "$ref": "#/$defs/WireLanguage"
+          },
+          "type": "array"
+        },
+        "nested": {
+          "items": {
+            "$ref": "#/$defs/WireNested"
+          },
+          "type": "array"
+        },
+        "repository_id": {
+          "$ref": "#/$defs/RepositoryIdStr"
+        },
+        "repository_kind": {
+          "$ref": "#/$defs/WireRepositoryKind"
+        },
+        "root": {
+          "description": "Absolute resolved checkout root. It can differ from the opened path.",
+          "type": "string"
+        },
+        "workspace_id": {
+          "$ref": "#/$defs/WorkspaceIdStr"
+        }
+      },
+      "required": [
+        "repository_id",
+        "workspace_id",
+        "root",
+        "repository_kind",
+        "checkout_kind",
+        "nested",
+        "attachments",
+        "languages"
+      ],
+      "type": "object"
+    },
+    "WireCandidate": {
+      "additionalProperties": false,
+      "properties": {
+        "anchor": {
+          "description": "Forward-slash path of the file that defines the project, when there is one.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "display_name": {
+          "type": "string"
+        },
+        "key": {
+          "type": "string"
+        },
+        "kind_label": {
+          "description": "Plugin-declared label. Shown to users, never matched on.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "key",
+        "kind_label",
+        "display_name"
+      ],
+      "type": "object"
+    },
+    "WireCapability": {
+      "properties": {
+        "available": {
+          "type": "boolean"
+        },
+        "operation": {
+          "$ref": "#/$defs/WireOperation"
+        },
+        "reason": {
+          "description": "Present exactly when `available` is false.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "operation",
+        "available"
+      ],
+      "type": "object"
+    },
+    "WireCheckoutKind": {
+      "enum": [
+        "primary",
+        "linked_worktree",
+        "submodule",
+        "plain"
+      ],
+      "type": "string"
+    },
+    "WireError": {
+      "additionalProperties": false,
+      "description": "A JSON-RPC 2.0 error object. `code` is determined by `data.code`: -32700 for parse_error, -32600 for invalid_request, -32601 for unknown_method, -32602 for invalid_argument, -32000 for every other failure.",
+      "properties": {
+        "code": {
+          "enum": [
+            -32700,
+            -32600,
+            -32601,
+            -32602,
+            -32000
+          ],
+          "type": "integer"
+        },
+        "data": {
+          "$ref": "#/$defs/ErrorData"
+        },
+        "message": {
+          "description": "A short human sentence. Clients match on `data.code`, never on this.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "code",
+        "message",
+        "data"
+      ],
+      "type": "object"
+    },
+    "WireLanguage": {
+      "properties": {
+        "capabilities": {
+          "description": "One entry per public operation, in a fixed order.",
+          "items": {
+            "$ref": "#/$defs/WireCapability"
+          },
+          "type": "array"
+        },
+        "display_name": {
+          "type": "string"
+        },
+        "id": {
+          "description": "Opaque plugin-declared identifier.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "display_name",
+        "capabilities"
+      ],
+      "type": "object"
+    },
+    "WireNested": {
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/WireNestedKind"
+        },
+        "relative_root": {
+          "description": "Forward-slash path relative to the workspace root.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "relative_root",
+        "kind"
+      ],
+      "type": "object"
+    },
+    "WireNestedKind": {
+      "enum": [
+        "submodule",
+        "repository"
+      ],
+      "type": "string"
+    },
+    "WireOperation": {
+      "enum": [
+        "search_symbols",
+        "file_outline",
+        "graph_neighbors",
+        "trace_paths",
+        "index_coverage",
+        "definition",
+        "references",
+        "diagnostics",
+        "prepare_rename"
+      ],
+      "type": "string"
+    },
+    "WireRepositoryKind": {
+      "enum": [
+        "git",
+        "plain"
+      ],
+      "type": "string"
+    },
+    "WireRevision": {
+      "pattern": "^[0-9]{1,20}$",
+      "type": "string"
+    },
+    "WireWorkspaceRevision": {
+      "description": "A workspace revision as it appears in error data.",
+      "properties": {
+        "sequence": {
+          "$ref": "#/$defs/WireRevision"
+        },
+        "workspace_id": {
+          "$ref": "#/$defs/WorkspaceIdStr"
+        }
+      },
+      "required": [
+        "workspace_id",
+        "sequence"
+      ],
+      "type": "object"
+    },
+    "WorkspaceIdStr": {
+      "pattern": "^ws_[0-9a-f]{32}$",
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "messages": {
+    "daemon_status": {
+      "$ref": "#/$defs/DaemonStatus"
+    },
+    "error": {
+      "$ref": "#/$defs/WireError"
+    },
+    "error_data": {
+      "$ref": "#/$defs/ErrorData"
+    },
+    "preamble": {
+      "$ref": "#/$defs/Preamble"
+    },
+    "preamble_reply": {
+      "$ref": "#/$defs/PreambleReply"
+    }
+  },
+  "operations": [
+    {
+      "method": "workspace.open",
+      "request": {
+        "$ref": "#/$defs/OpenRequest"
+      },
+      "response": {
+        "$ref": "#/$defs/OpenResponse"
+      },
+      "summary": "Register the Git checkout containing an absolute path and attach to it. Returns the workspace ID that every other call names, its repository and canonical root, and an attachment that lasts until workspace.release or until this connection closes."
+    },
+    {
+      "method": "workspace.status",
+      "request": {
+        "$ref": "#/$defs/StatusRequest"
+      },
+      "response": {
+        "$ref": "#/$defs/StatusResponse"
+      },
+      "summary": "Describe a registered workspace: its checkout, live attachments and which operations each language supports, with the reason when one is unavailable."
+    },
+    {
+      "method": "workspace.release",
+      "request": {
+        "$ref": "#/$defs/ReleaseRequest"
+      },
+      "response": {
+        "$ref": "#/$defs/ReleaseResponse"
+      },
+      "summary": "Release an attachment acquired by workspace.open. Releasing twice is not an error."
+    }
+  ],
+  "protocol": 1,
+  "rpc_codes": {
+    "invalid_params": -32602,
+    "invalid_request": -32600,
+    "method_not_found": -32601,
+    "operation_failed": -32000,
+    "parse_error": -32700
+  },
+  "title": "Crosscut wire contract",
+  "transport_methods": {
+    "cancel": "$/cancelRequest",
+    "daemon_status": "daemon.status",
+    "daemon_stop": "daemon.stop"
+  }
+}

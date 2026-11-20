@@ -63,6 +63,10 @@ try {
     # Transport: pipe, preamble, direct mode, MCP and the bridge.
     $required.Add('the_operation_list_and_dispatch_name_the_same_methods', 0)
     $required.Add('every_listed_operation_names_its_scope_and_malformed_params_name_none', 0)
+    $required.Add('the_checked_in_wire_schema_is_current_and_lists_every_operation', 0)
+    $required.Add('the_direct_clients_generated_types_match_the_schema', 0)
+    $required.Add('state_dirs_match_the_shared_fixture', 0)
+    $required.Add('pipe_names_match_the_shared_fixture', 0)
     $required.Add('endpoint::tests::the_pipe_name_ignores_case_separators_and_a_trailing_separator_only', 0)
     $required.Add('rpc::tests::requests_notifications_and_each_malformed_line_parse_as_json_rpc_says', 0)
     $required.Add('rpc::tests::a_response_carries_its_id_and_either_a_result_or_the_wire_error', 0)
@@ -83,6 +87,7 @@ try {
     $required.Add('closing_a_direct_connection_with_a_call_in_flight_releases_at_once', 0)
     $required.Add('closing_an_mcp_connection_with_a_call_in_flight_releases_at_once', 0)
     $required.Add('one_connection_shares_its_calls_fairly_across_repositories_within_its_limits', 0)
+    $required.Add('daemon_status_reports_the_daemon_and_is_answered_while_every_thread_is_held', 0)
     $required.Add('an_mcp_connection_refuses_a_call_past_its_places', 0)
     $required.Add('turns::tests::two_busy_scopes_leave_threads_for_scopes_running_nothing', 0)
     $required.Add('turns::tests::a_thread_granted_to_a_waiter_that_then_leaves_goes_to_the_next', 0)
@@ -314,6 +319,45 @@ try {
             }
         }
         finally {
+            if (Test-Path -LiteralPath $report) { Remove-Item -LiteralPath $report }
+        }
+
+        # The direct TypeScript client: its types, then its tests against the real daemon.
+        $report = Join-Path ([IO.Path]::GetTempPath()) ("crosscut-client-" + [Guid]::NewGuid() + ".xml")
+        Push-Location clients/typescript
+        try {
+            bun install --frozen-lockfile
+            if ($LASTEXITCODE -ne 0) { throw 'Installing the TypeScript client dependencies failed.' }
+            bun run typecheck
+            if ($LASTEXITCODE -ne 0) { throw 'The TypeScript client does not type-check.' }
+            bun test --reporter=junit --reporter-outfile $report
+            if ($LASTEXITCODE -ne 0) { throw 'TypeScript client tests failed.' }
+            [xml]$suite = Get-Content -LiteralPath $report -Raw
+            $passed = @($suite.SelectNodes('//testcase[not(skipped or failure or error)]') | ForEach-Object { $_.GetAttribute('name') })
+            foreach ($case in @(
+                    "state directories match the protocol's fixture",
+                    "pipe names match the protocol's fixture",
+                    "the generated wire types match the protocol's schema",
+                    "starts the daemon on demand and serves open, status and release",
+                    "concurrent first clients start one daemon and each is served",
+                    "a failure rejects with the typed error the protocol's fixtures define",
+                    "an aborted call is cancelled by the daemon while the connection's other calls carry on",
+                    "closing fails pending calls and the daemon releases the connection's attachments",
+                    "daemonStatus, startDaemon and stopDaemon manage the daemon of a state directory",
+                    "stopDaemon ends the daemon and the connection",
+                    "stopDaemon waits for the stopped process and not for a successor on the pipe",
+                    "requests and results are the protocol's serialized fixtures",
+                    "an error with a null id fails every call and closes the connection",
+                    "a preamble answer that is not JSON is a plain unavailable error",
+                    "a crosscut executable that cannot run is a plain unavailable error",
+                    "without a daemon and without crosscut, connecting fails at once",
+                    "a refused preamble rejects with the daemon's sentence",
+                    "a daemon that closes without answering is tried again")) {
+                if (@($passed -ceq $case).Count -ne 1) { throw "Missing passing client case: $case" }
+            }
+        }
+        finally {
+            Pop-Location
             if (Test-Path -LiteralPath $report) { Remove-Item -LiteralPath $report }
         }
     }

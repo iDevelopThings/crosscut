@@ -1,0 +1,67 @@
+[
+  {
+    "crosscut_home": "D:\\cc",
+    "local_app_data": "C:\\Users\\a\\AppData\\Local",
+    "state_dir": "D:\\cc"
+  },
+  {
+    "crosscut_home": "D:/cc/",
+    "local_app_data": null,
+    "state_dir": "D:/cc/"
+  },
+  {
+    "crosscut_home": "\\\\server\\share\\cc",
+    "local_app_data": null,
+    "state_dir": "\\\\server\\share\\cc"
+  },
+  {
+    "crosscut_home": "\\\\?\\D:\\cc",
+    "local_app_data": null,
+    "state_dir": "\\\\?\\D:\\cc"
+  },
+  {
+    "crosscut_home": "\\temp\\cc",
+    "local_app_data": null,
+    "state_dir": null
+  },
+  {
+    "crosscut_home": "relative",
+    "local_app_data": null,
+    "state_dir": null
+  },
+  {
+    "crosscut_home": "C:relative",
+    "local_app_data": null,
+    "state_dir": null
+  },
+  {
+    "crosscut_home": "",
+    "local_app_data": "C:\\Users\\a\\AppData\\Local",
+    "state_dir": "C:\\Users\\a\\AppData\\Local\\crosscut"
+  },
+  {
+    "crosscut_home": null,
+    "local_app_data": "C:\\Users\\a\\..\\b\\AppData\\Local",
+    "state_dir": "C:\\Users\\a\\..\\b\\AppData\\Local\\crosscut"
+  },
+  {
+    "crosscut_home": null,
+    "local_app_data": "C:\\Users\\a\\AppData\\Local\\",
+    "state_dir": "C:\\Users\\a\\AppData\\Local\\crosscut"
+  },
+  {
+    "crosscut_home": null,
+    "local_app_data": "C:\\x\\\\y",
+    "state_dir": "C:\\x\\\\y\\crosscut"
+  },
+  {
+    "crosscut_home": null,
+    "local_app_data": "C:/Users/a/AppData/Local",
+    "state_dir": "C:/Users/a/AppData/Local\\crosscut"
+  },
+  {
+    "crosscut_home": null,
+    "local_app_data": null,
+    "state_dir": null
+  }
+]

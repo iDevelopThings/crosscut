@@ -1,0 +1,11 @@
+{
+  "calls_running": 1,
+  "calls_waiting": 3,
+  "connections": 2,
+  "idle_exit_secs": 900,
+  "pid": 4242,
+  "protocol": 1,
+  "state_dir": "C:\\Users\\Toy\\AppData\\Local\\crosscut",
+  "uptime_secs": 3600,
+  "version": "0.1.0"
+}

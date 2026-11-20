@@ -20,6 +20,31 @@ pub enum Mode {
     Direct,
 }
 
+/// `daemon.status`: the daemon a client is managing, as it is now.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DaemonStatus {
+    /// The [`crate::PROTOCOL_VERSION`] the daemon speaks.
+    pub protocol: u32,
+    /// The daemon's build version.
+    pub version: String,
+    /// The daemon's process ID.
+    pub pid: u32,
+    /// The state directory the daemon serves, which names its pipe and holds its database.
+    pub state_dir: String,
+    /// Whole seconds since the daemon started listening.
+    pub uptime_secs: u64,
+    /// How long the daemon waits with no connection and no running call before it exits.
+    pub idle_exit_secs: u64,
+    /// Open connections, this one included.
+    pub connections: u32,
+    /// Calls holding a thread whose work has not stopped yet, cancelled ones included, across
+    /// all connections.
+    pub calls_running: u32,
+    /// Calls admitted and waiting for a thread, across all connections.
+    pub calls_waiting: u32,
+}
+
 /// The first newline-delimited JSON line a client sends on the pipe.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct Preamble {

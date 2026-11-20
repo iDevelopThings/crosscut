@@ -100,6 +100,20 @@ fn preamble_fixture() {
     };
     check("preamble", &preamble);
     check(
+        "daemon_status.response",
+        &DaemonStatus {
+            protocol: PROTOCOL_VERSION,
+            version: "0.1.0".into(),
+            pid: 4242,
+            state_dir: r"C:\Users\Toy\AppData\Local\crosscut".into(),
+            uptime_secs: 3600,
+            idle_exit_secs: 900,
+            connections: 2,
+            calls_running: 1,
+            calls_waiting: 3,
+        },
+    );
+    check(
         "preamble_reply.refused",
         &PreambleReply {
             crosscut: PROTOCOL_VERSION,
@@ -628,6 +642,157 @@ fn deserialization_rejects_a_mismatched_integer_or_data_for_another_code() {
     }
 }
 
+/// Every client's generated types state the hash of the schema they came from, so a schema
+/// blessed without regenerating them fails here, in the ordinary check, not only in a client's
+/// own toolchain. Files are found by their stamp, so a client in any language is held to it.
+#[test]
+fn the_direct_clients_generated_types_match_the_schema() {
+    const STAMP: &str = "// Schema fnv1a64: ";
+    fn visit(dir: &Path, found: &mut Vec<(std::path::PathBuf, String)>) {
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                if path.file_name().and_then(|n| n.to_str()) != Some("node_modules") {
+                    visit(&path, found);
+                }
+            } else if let Ok(text) = std::fs::read_to_string(&path) {
+                // A stamp is 16 hex digits; the generator's own template for it is not one.
+                let stamp = text.lines().find_map(|line| {
+                    let stated = line.strip_prefix(STAMP)?.trim();
+                    (stated.len() == 16 && stated.bytes().all(|b| b.is_ascii_hexdigit()))
+                        .then(|| stated.to_owned())
+                });
+                if let Some(stated) = stamp {
+                    found.push((path.clone(), stated));
+                }
+            }
+        }
+    }
+    let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let schema = std::fs::read_to_string(manifest.join("contract/wire.schema.json")).unwrap();
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in schema.replace("\r\n", "\n").bytes() {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    let mut found = Vec::new();
+    visit(&manifest.join("../../clients"), &mut found);
+    assert!(!found.is_empty(), "no client states a schema hash");
+    for (file, stated) in found {
+        assert_eq!(
+            stated,
+            format!("{hash:016x}"),
+            "{} is stale; run its client's generate script",
+            file.display()
+        );
+    }
+}
+
+/// State directories other clients must resolve identically from the same environment.
+#[test]
+fn state_dirs_match_the_shared_fixture() {
+    // (CROSSCUT_HOME, LOCALAPPDATA)
+    let cases: [(Option<&str>, Option<&str>); 13] = [
+        (Some(r"D:\cc"), Some(r"C:\Users\a\AppData\Local")),
+        (Some("D:/cc/"), None),
+        (Some(r"\\server\share\cc"), None),
+        (Some(r"\\?\D:\cc"), None),
+        (Some(r"\temp\cc"), None),
+        (Some("relative"), None),
+        (Some("C:relative"), None),
+        (Some(""), Some(r"C:\Users\a\AppData\Local")),
+        (None, Some(r"C:\Users\a\..\b\AppData\Local")),
+        (None, Some(r"C:\Users\a\AppData\Local\")),
+        (None, Some(r"C:\x\\y")),
+        (None, Some("C:/Users/a/AppData/Local")),
+        (None, None),
+    ];
+    let actual: Vec<Value> = cases
+        .iter()
+        .map(|(home, local)| {
+            let resolved = endpoint::state_dir_from(home.map(Into::into), local.map(Into::into));
+            json!({
+                "crosscut_home": home,
+                "local_app_data": local,
+                "state_dir": resolved.ok().map(|dir| dir.to_string_lossy().into_owned()),
+            })
+        })
+        .collect();
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("contract/state_dirs.json");
+    if std::env::var_os("CROSSCUT_BLESS").is_some() {
+        let text = serde_json::to_string_pretty(&actual).unwrap() + "\n";
+        std::fs::write(&path, text).unwrap();
+    }
+    let expected: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    assert_eq!(Value::from(actual), expected);
+}
+
+/// Pipe names other clients must derive identically from the same state directories.
+#[test]
+fn pipe_names_match_the_shared_fixture() {
+    let dirs = [
+        r"C:\Users\Toy\AppData\Local\crosscut",
+        r"c:/users/toy/appdata/local/CROSSCUT/",
+        r"C:\Users\Zoë Åström\AppData\Local\crosscut",
+        r"\\server\share\crosscut\\",
+        r"D:\x",
+        // A final sigma and a dotted capital I, where lowercasing rules differ most.
+        r"C:\Users\ΟΔΟΣ x\crosscut",
+        r"C:\Users\İstanbul\crosscut",
+    ];
+    let actual: Vec<Value> = dirs
+        .iter()
+        .map(|dir| json!({"state_dir": dir, "pipe": endpoint::pipe_name(Path::new(dir))}))
+        .collect();
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("contract/pipe_names.json");
+    if std::env::var_os("CROSSCUT_BLESS").is_some() {
+        let text = serde_json::to_string_pretty(&actual).unwrap() + "\n";
+        std::fs::write(&path, text).unwrap();
+    }
+    let expected: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    assert_eq!(Value::from(actual), expected);
+    // Case and separator style do not change the name; the first two name one directory.
+    assert_eq!(expected[0]["pipe"], expected[1]["pipe"]);
+    assert_ne!(expected[0]["pipe"], expected[2]["pipe"]);
+}
+
+/// The schema other clients generate their types from, checked in under `contract/`.
+#[test]
+fn the_checked_in_wire_schema_is_current_and_lists_every_operation() {
+    let actual = wire_schema();
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("contract/wire.schema.json");
+    if std::env::var_os("CROSSCUT_BLESS").is_some() {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let text = serde_json::to_string_pretty(&actual).unwrap() + "\n";
+        std::fs::write(&path, text).unwrap();
+    }
+    let text = std::fs::read_to_string(&path)
+        .unwrap_or_else(|e| panic!("missing {}: {e}; run with CROSSCUT_BLESS=1", path.display()));
+    let expected: Value = serde_json::from_str(&text).unwrap();
+    assert!(
+        actual == expected,
+        "{} is stale; rerun with CROSSCUT_BLESS=1 and regenerate the direct client's types",
+        path.display()
+    );
+    let methods: Vec<_> = actual["operations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|operation| operation["method"].as_str().unwrap())
+        .collect();
+    assert_eq!(methods, [METHOD_OPEN, METHOD_STATUS, METHOD_RELEASE]);
+    assert_eq!(actual["protocol"], json!(PROTOCOL_VERSION));
+    // Every reference resolves inside the one document.
+    let text = actual.to_string();
+    for reference in text.split("\"$ref\":\"#/$defs/").skip(1) {
+        let name = &reference[..reference.find('"').unwrap()];
+        assert!(
+            actual["$defs"].get(name).is_some(),
+            "dangling reference {name}"
+        );
+    }
+}
+
 #[test]
 fn schemas_generate_for_every_wire_type() {
     let schemas = [
@@ -948,6 +1113,10 @@ fn every_fixture_validates_against_its_generated_schema() {
         (
             "preamble_reply.refused",
             serde_json::to_value(schema_for!(PreambleReply)).unwrap(),
+        ),
+        (
+            "daemon_status.response",
+            serde_json::to_value(schema_for!(DaemonStatus)).unwrap(),
         ),
         (
             "workspace_open.request",

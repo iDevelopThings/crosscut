@@ -17,18 +17,22 @@ use std::future::Future;
 use std::io;
 use std::path::Path;
 use std::pin::Pin;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crosscut_contracts::BoxFuture;
 use crosscut_contracts::error::DomainError;
 use crosscut_contracts::resource::{CancelSignal, RequestContext};
 use crosscut_contracts::scope::ConnectionId;
 use crosscut_contracts::workspace::WorkspaceLifecycle;
-use crosscut_protocol::rpc::{self, CancelParams, METHOD_CANCEL, METHOD_DAEMON_STOP};
-use crosscut_protocol::{Calls, Mode, PROTOCOL_VERSION, Preamble, PreambleReply, WireError};
+use crosscut_protocol::rpc::{
+    self, CancelParams, METHOD_CANCEL, METHOD_DAEMON_STATUS, METHOD_DAEMON_STOP,
+};
+use crosscut_protocol::{
+    Calls, DaemonStatus, Mode, PROTOCOL_VERSION, Preamble, PreambleReply, WireError,
+};
 use serde_json::{Value, json};
 use tokio::io::{
     AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader, ReadBuf,
@@ -95,6 +99,61 @@ struct Daemon {
     /// Cancelled by `daemon.stop` and on exit; every connection and call is its child.
     stop: CancellationToken,
     next_connection: AtomicU64,
+    /// What `daemon.status` reports beside the counts.
+    about: About,
+    /// Connections whose preamble was accepted and that have not closed.
+    connections: Count,
+    /// Calls holding a thread, until their work stops.
+    calls_running: Count,
+    /// Calls admitted and waiting for a thread.
+    calls_waiting: Count,
+}
+
+/// The daemon's fixed facts, for `daemon.status`.
+pub struct About {
+    pub state_dir: String,
+    pub idle: Duration,
+    pub started: Instant,
+}
+
+/// A live count, kept by guards.
+#[derive(Clone, Default)]
+struct Count(Arc<AtomicUsize>);
+
+/// Counts one until dropped.
+struct Counted(Count);
+
+impl Count {
+    fn enter(&self) -> Counted {
+        self.0.fetch_add(1, Ordering::SeqCst);
+        Counted(self.clone())
+    }
+
+    fn get(&self) -> u32 {
+        u32::try_from(self.0.load(Ordering::SeqCst)).unwrap_or(u32::MAX)
+    }
+}
+
+impl Drop for Counted {
+    fn drop(&mut self) {
+        self.0.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+impl Daemon {
+    fn status(&self) -> DaemonStatus {
+        DaemonStatus {
+            protocol: PROTOCOL_VERSION,
+            version: env!("CARGO_PKG_VERSION").into(),
+            pid: std::process::id(),
+            state_dir: self.about.state_dir.clone(),
+            uptime_secs: self.about.started.elapsed().as_secs(),
+            idle_exit_secs: self.about.idle.as_secs(),
+            connections: self.connections.get(),
+            calls_running: self.calls_running.get(),
+            calls_waiting: self.calls_waiting.get(),
+        }
+    }
 }
 
 /// How [`run`] ended.
@@ -131,13 +190,18 @@ pub async fn run(
     first: NamedPipeServer,
     security: Security,
     lifecycle: Arc<dyn WorkspaceLifecycle>,
-    idle: Duration,
+    about: About,
 ) -> io::Result<(Exit, NamedPipeServer)> {
+    let idle = about.idle;
     let daemon = Arc::new(Daemon {
         lifecycle,
         activity: Activity::new(),
         stop: CancellationToken::new(),
         next_connection: AtomicU64::new(1),
+        about,
+        connections: Count::default(),
+        calls_running: Count::default(),
+        calls_waiting: Count::default(),
     });
     let mut listening = first;
     let exit = loop {
@@ -221,11 +285,14 @@ async fn serve_connection(daemon: Arc<Daemon>, stream: NamedPipeServer, _active:
     let id = ConnectionId(daemon.next_connection.fetch_add(1, Ordering::Relaxed));
     daemon.lifecycle.connect(id);
     let closed = daemon.stop.child_token();
+    let _connected = daemon.connections.enter();
     let calls = Arc::new(ConnectionCalls {
         lifecycle: daemon.lifecycle.clone(),
         connection: id,
         closed: closed.clone(),
         activity: daemon.activity.clone(),
+        running: daemon.calls_running.clone(),
+        waiting: daemon.calls_waiting.clone(),
         turns: Turns::default(),
     });
     // The buffered preamble reader stays underneath, so bytes sent with the preamble are kept.
@@ -379,6 +446,15 @@ async fn direct<R, W>(
         }
         // Other notifications have nothing to answer.
         let Some(id) = request.id else { continue };
+        if request.method == METHOD_DAEMON_STATUS {
+            // Answered here, never queued behind the connection's calls.
+            let status = serde_json::to_value(daemon.status())
+                .map_err(|e| DomainError::Internal(e.to_string()).into());
+            if lines.send((rpc::response(id, status), None)).await.is_err() {
+                break;
+            }
+            continue;
+        }
         if request.method == METHOD_DAEMON_STOP {
             let (written, done) = oneshot::channel();
             let _ = lines
@@ -441,6 +517,10 @@ struct ConnectionCalls {
     connection: ConnectionId,
     closed: CancellationToken,
     activity: Activity,
+    /// Counts this connection's calls holding a thread into `daemon.status`.
+    running: Count,
+    /// Counts this connection's calls waiting for a thread into `daemon.status`.
+    waiting: Count,
     /// The connection's places and threads, shared fairly across scopes.
     turns: Turns,
 }
@@ -479,6 +559,8 @@ impl Calls for ConnectionCalls {
         // Held by the work itself, so a cancelled call keeps the daemon awake until its
         // thread has actually stopped.
         let active = self.activity.enter();
+        let waiting = self.waiting.enter();
+        let running = self.running.clone();
         let cancel_on_drop = token.clone().drop_guard();
         Box::pin(async move {
             let _cancel_on_drop = cancel_on_drop;
@@ -486,6 +568,8 @@ impl Calls for ConnectionCalls {
                 thread = place.thread() => thread,
                 () = token.cancelled() => return Err(DomainError::Cancelled.into()),
             };
+            let active = (active, running.enter());
+            drop(waiting);
             // The place and the thread stay with the work until it stops, cancelled or not.
             let work = tokio::task::spawn_blocking(move || {
                 let _active = active;

@@ -11,6 +11,10 @@ use std::time::Duration;
 
 use crosscut_protocol::endpoint;
 use serde_json::{Value, json};
+use windows_sys::Win32::Foundation::{CloseHandle, WAIT_OBJECT_0};
+use windows_sys::Win32::System::Threading::{
+    OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject,
+};
 
 const WAIT: Duration = Duration::from_secs(20);
 
@@ -50,6 +54,32 @@ impl Home {
 
     fn log(&self) -> String {
         std::fs::read_to_string(self.0.join("daemon.log")).unwrap_or_default()
+    }
+
+    /// The running daemon's process ID, from its `daemon.status`.
+    fn daemon_pid(&self) -> u32 {
+        let pipe = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(endpoint::pipe_name(&self.0))
+            .unwrap();
+        let mut writer = &pipe;
+        writeln!(
+            writer,
+            "{}",
+            json!({"crosscut": 1, "mode": "direct", "client": "bridge-test"})
+        )
+        .unwrap();
+        writeln!(
+            writer,
+            "{}",
+            json!({"jsonrpc": "2.0", "id": 1, "method": "daemon.status"})
+        )
+        .unwrap();
+        let mut lines = BufReader::new(&pipe).lines();
+        let _greeting = lines.next().unwrap().unwrap();
+        let status: Value = serde_json::from_str(&lines.next().unwrap().unwrap()).unwrap();
+        u32::try_from(status["result"]["pid"].as_u64().unwrap()).unwrap()
     }
 
     fn pipe_exists(&self) -> bool {
@@ -204,7 +234,19 @@ fn daemon_start_and_stop_manage_the_daemon_of_the_state_directory() {
     // Starting again finds the running daemon.
     assert!(home.run(&["daemon", "start"]).status.success());
 
+    // Stopping returns once the daemon's process has exited, not only its pipe: only then
+    // may its binaries be replaced.
+    let pid = home.daemon_pid();
+    // SAFETY: plain Win32 calls; the handle is checked, polled with a zero timeout and closed.
+    let daemon = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, 0, pid) };
+    assert!(!daemon.is_null(), "cannot watch the daemon's process {pid}");
     let stopped = home.run(&["daemon", "stop"]);
+    let exited = unsafe { WaitForSingleObject(daemon, 0) } == WAIT_OBJECT_0;
+    unsafe { CloseHandle(daemon) };
+    assert!(
+        exited,
+        "`crosscut daemon stop` returned while the daemon still ran"
+    );
     assert!(
         stopped.status.success(),
         "{}",

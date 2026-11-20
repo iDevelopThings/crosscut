@@ -11,8 +11,8 @@ mod connect;
 use std::io::{Read, Write};
 use std::process::ExitCode;
 
-use crosscut_protocol::rpc::{JSONRPC, METHOD_DAEMON_STOP};
-use crosscut_protocol::{Mode, endpoint};
+use crosscut_protocol::rpc::{JSONRPC, METHOD_DAEMON_STATUS, METHOD_DAEMON_STOP};
+use crosscut_protocol::{DaemonStatus, Mode, endpoint};
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt};
 
@@ -138,22 +138,30 @@ async fn stop() -> Result<(), String> {
         }
         Err(e) => return Err(e.to_string()),
     };
-    let request = json!({"jsonrpc": JSONRPC, "id": 1, "method": METHOD_DAEMON_STOP});
-    write
-        .write_all(format!("{request}\n").as_bytes())
-        .await
-        .map_err(|e| format!("cannot ask the daemon to stop: {e}"))?;
-    let mut line = String::new();
-    read.read_line(&mut line)
-        .await
-        .map_err(|e| format!("the daemon did not answer: {e}"))?;
-    let answer: Value = serde_json::from_str(&line)
-        .map_err(|e| format!("the daemon's answer is not JSON ({e}): {line}"))?;
-    if answer.get("result").is_none() {
-        return Err(format!("the daemon refused to stop: {answer}"));
-    }
+    let mut ask = async |id: u32, method: &str| -> Result<Value, String> {
+        let request = json!({"jsonrpc": JSONRPC, "id": id, "method": method});
+        write
+            .write_all(format!("{request}\n").as_bytes())
+            .await
+            .map_err(|e| format!("cannot ask the daemon for {method}: {e}"))?;
+        let mut line = String::new();
+        read.read_line(&mut line)
+            .await
+            .map_err(|e| format!("the daemon did not answer: {e}"))?;
+        let answer: Value = serde_json::from_str(&line)
+            .map_err(|e| format!("the daemon's answer is not JSON ({e}): {line}"))?;
+        answer
+            .get("result")
+            .cloned()
+            .ok_or_else(|| format!("the daemon refused {method}: {answer}"))
+    };
+    // The process is opened before the stop, so the wait is for this daemon's own exit.
+    let status: DaemonStatus = serde_json::from_value(ask(1, METHOD_DAEMON_STATUS).await?)
+        .map_err(|e| format!("the daemon's status is not understood: {e}"))?;
+    let process = connect::Process::open(status.pid)?;
+    ask(2, METHOD_DAEMON_STOP).await?;
     drop((read, write));
-    connect::wait_gone(&state).await?;
+    process.exited().await?;
     println!("Stopped the Crosscut daemon for {}.", state.display());
     Ok(())
 }

@@ -1,0 +1,477 @@
+// A direct-mode connection to the Crosscut daemon over its named pipe (ADR 0002, section 2):
+// newline-delimited JSON-RPC 2.0 after a one-line preamble. Calls run concurrently and are
+// answered in any order; the connection's attachments are released when it closes.
+//
+// It is also how an application manages the daemon: `daemonStatus`, `startDaemon` and
+// `stopDaemon` check, start and stop the daemon of a state directory.
+
+import type { Socket } from "bun";
+
+import { HOME_ENV, pipeName, stateDir as defaultStateDir } from "./endpoint.ts";
+import {
+  ConnectionClosedError,
+  CrosscutError,
+  CrosscutRefusedError,
+  DaemonUnavailableError,
+} from "./errors.ts";
+import {
+  PROTOCOL_VERSION,
+  TRANSPORT_METHODS,
+  type AttachmentIdStr,
+  type DaemonStatus,
+  type Method,
+  type OpenResponse,
+  type Operations,
+  type Preamble,
+  type PreambleReply,
+  type ReleaseResponse,
+  type StatusResponse,
+  type WireError,
+  type WorkspaceIdStr,
+} from "./wire.ts";
+
+/** Which daemon: the one serving `stateDir`. */
+export interface DaemonOptions {
+  /** The daemon's state directory. Default: `CROSSCUT_HOME`, else `%LOCALAPPDATA%\crosscut`. */
+  stateDir?: string;
+  /**
+   * How long to keep trying to reach the pipe, in milliseconds. Default 20 000. Starting the
+   * daemon and waiting for its answer to the preamble (10 s) are bounded separately.
+   */
+  timeoutMs?: number;
+}
+
+export interface ConnectOptions extends DaemonOptions {
+  /** Names this client in the daemon's diagnostics. */
+  client: string;
+  /**
+   * The `crosscut` executable, run as `crosscut daemon start` when no daemon is listening.
+   * Without it the client never starts a daemon and fails when none is running.
+   */
+  crosscut?: string;
+}
+
+export interface CallOptions {
+  /**
+   * Cancels the call. The daemon stops it and answers with its `cancelled` error, which is what
+   * the call then rejects with. A call the daemon had already finished resolves with its result.
+   * An already aborted signal rejects with its reason at once, without a request.
+   */
+  signal?: AbortSignal;
+}
+
+/** How long the daemon may take to answer the preamble. */
+const REPLY_WAIT_MS = 10_000;
+/** Connections closed unanswered (a daemon that is exiting) before giving up, and the pause. */
+const UNANSWERED_ATTEMPTS = 5;
+const UNANSWERED_PAUSE_MS = 200;
+
+interface Pending {
+  resolve(value: unknown): void;
+  reject(error: Error): void;
+}
+
+/**
+ * One pipe connection as lines. Bun buffers what the pipe does not take at once, so `write`
+ * always takes the whole line (a paused reader was observed accepting 32 MiB this way); the
+ * daemon stops reading a client that never reads, so the buffer cannot grow past what the
+ * daemon itself has queued.
+ */
+class Line {
+  #socket: Socket<undefined> | undefined;
+  #decoder = new TextDecoder();
+  #partial = "";
+  #closed = false;
+  #onLine: (line: string) => void = () => {};
+  #onClose: () => void = () => {};
+  readonly closed: Promise<void>;
+  #resolveClosed!: () => void;
+
+  private constructor() {
+    this.closed = new Promise((resolve) => (this.#resolveClosed = resolve));
+  }
+
+  static async open(pipe: string): Promise<Line> {
+    const line = new Line();
+    line.#socket = await Bun.connect({
+      unix: pipe,
+      socket: {
+        data: (_socket, bytes) => line.#received(bytes),
+        close: () => line.#ended(),
+        error: () => line.#ended(),
+        end: () => line.#ended(),
+      },
+    });
+    return line;
+  }
+
+  set onLine(handler: (line: string) => void) {
+    this.#onLine = handler;
+  }
+
+  set onClose(handler: () => void) {
+    this.#onClose = handler;
+    if (this.#closed) handler();
+  }
+
+  get isClosed(): boolean {
+    return this.#closed;
+  }
+
+  send(message: unknown): void {
+    if (this.#closed || !this.#socket) throw new ConnectionClosedError();
+    this.#socket.write(`${JSON.stringify(message)}\n`);
+  }
+
+  end(): void {
+    this.#socket?.end();
+  }
+
+  #received(bytes: Uint8Array): void {
+    this.#partial += this.#decoder.decode(bytes, { stream: true });
+    let newline: number;
+    while ((newline = this.#partial.indexOf("\n")) >= 0) {
+      const line = this.#partial.slice(0, newline).replace(/\r$/, "");
+      this.#partial = this.#partial.slice(newline + 1);
+      if (line) this.#onLine(line);
+    }
+  }
+
+  #ended(): void {
+    if (this.#closed) return;
+    this.#closed = true;
+    this.#resolveClosed();
+    this.#onClose();
+  }
+}
+
+/** The first line of a connection, or `undefined` when it closes or the wait passes first. */
+function firstLine(line: Line, waitMs: number): Promise<string | undefined> {
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => resolve(undefined), waitMs);
+    line.onLine = (text) => {
+      clearTimeout(timer);
+      resolve(text);
+    };
+    line.onClose = () => {
+      clearTimeout(timer);
+      resolve(undefined);
+    };
+  });
+}
+
+function errorCode(error: unknown): string | undefined {
+  return (error as { code?: string } | null)?.code;
+}
+
+/** Opens the pipe, or `undefined` when no daemon is listening. Retries a busy pipe. */
+async function openPipe(pipe: string, deadline: number): Promise<Line | undefined> {
+  for (;;) {
+    try {
+      return await Line.open(pipe);
+    } catch (error) {
+      const code = errorCode(error);
+      if (code === "ENOENT") return undefined;
+      if ((code === "EBUSY" || code === "EAGAIN") && Date.now() < deadline) {
+        await Bun.sleep(10);
+        continue;
+      }
+      throw new DaemonUnavailableError(`Cannot reach the Crosscut daemon at ${pipe}: ${error}`);
+    }
+  }
+}
+
+/** Runs `crosscut daemon start`, which returns once the daemon answers on its pipe. */
+async function runStart(crosscut: string, dir: string): Promise<void> {
+  let child;
+  try {
+    child = Bun.spawn([crosscut, "daemon", "start"], {
+      env: { ...Bun.env, [HOME_ENV]: dir },
+      stdin: "ignore",
+      stdout: "ignore",
+      stderr: "pipe",
+    });
+  } catch (error) {
+    throw new DaemonUnavailableError(`Cannot run ${crosscut} to start the daemon: ${error}`);
+  }
+  const [code, stderr] = await Promise.all([child.exited, new Response(child.stderr).text()]);
+  if (code !== 0) {
+    throw new DaemonUnavailableError(`\`crosscut daemon start\` failed (exit ${code}): ${stderr.trim()}`);
+  }
+}
+
+/**
+ * Connects to the daemon of `options.stateDir`, starting it with `options.crosscut` when none
+ * is listening. Resolves once the daemon has accepted the preamble.
+ */
+export function connect(options: ConnectOptions): Promise<CrosscutClient> {
+  return CrosscutClient.connect(options);
+}
+
+/** The daemon's status, or `undefined` when no daemon is running. Never starts one. */
+export async function daemonStatus(options: DaemonOptions = {}): Promise<DaemonStatus | undefined> {
+  let client: CrosscutClient;
+  try {
+    client = await CrosscutClient.connect({ ...options, client: "crosscut-status" });
+  } catch (error) {
+    if (error instanceof DaemonUnavailableError && error.notRunning) return undefined;
+    throw error;
+  }
+  try {
+    return await client.daemonStatus();
+  } finally {
+    await client.close();
+  }
+}
+
+/** Starts the daemon of `options.stateDir` unless one runs, and returns its status. */
+export async function startDaemon(
+  options: DaemonOptions & { crosscut: string },
+): Promise<DaemonStatus> {
+  await using client = await CrosscutClient.connect({ ...options, client: "crosscut-start" });
+  // Awaited here, before disposal closes the connection.
+  return await client.daemonStatus();
+}
+
+/**
+ * Stops the daemon of `options.stateDir`. Resolves `true` once that daemon's process has
+ * exited, `false` when none was running. Every connection to it closes. A successor started
+ * meanwhile, by a bridge or another client, is not waited for.
+ */
+export async function stopDaemon(options: DaemonOptions = {}): Promise<boolean> {
+  let client: CrosscutClient;
+  try {
+    client = await CrosscutClient.connect({ ...options, client: "crosscut-stop" });
+  } catch (error) {
+    if (error instanceof DaemonUnavailableError && error.notRunning) return false;
+    throw error;
+  }
+  let pid: number;
+  try {
+    ({ pid } = await client.daemonStatus());
+    await client.stopDaemon();
+    await client.closed;
+  } finally {
+    await client.close();
+  }
+  // Its pipe goes a moment before its process ends, and only the ended process has let go of
+  // its binaries, so wait for the process. A process ID reused within the wait would only
+  // make this wait to its deadline.
+  const deadline = Date.now() + (options.timeoutMs ?? 20_000);
+  while (isAlive(pid)) {
+    if (Date.now() > deadline) {
+      throw new DaemonUnavailableError(`The Crosscut daemon (process ${pid}) did not exit after stopping.`);
+    }
+    await Bun.sleep(20);
+  }
+  return true;
+}
+
+/** Whether process `pid` still exists. */
+function isAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** One direct-mode connection. Close it, or dispose of it, to release its attachments. */
+export class CrosscutClient implements AsyncDisposable {
+  #line: Line;
+  #pending = new Map<number, Pending>();
+  #nextId = 1;
+  #closeError: Error | undefined;
+
+  private constructor(line: Line) {
+    this.#line = line;
+    line.onLine = (text) => this.#answer(text);
+    line.onClose = () => this.#fail(new ConnectionClosedError());
+  }
+
+  /** See {@link connect}. */
+  static async connect(options: ConnectOptions): Promise<CrosscutClient> {
+    const dir = options.stateDir ?? defaultStateDir();
+    const pipe = pipeName(dir);
+    const deadline = Date.now() + (options.timeoutMs ?? 20_000);
+    let started = false;
+    let unanswered = 0;
+    for (;;) {
+      const line = await openPipe(pipe, deadline);
+      if (!line) {
+        if (!options.crosscut) {
+          throw new DaemonUnavailableError(
+            `No Crosscut daemon is running for ${dir}; start one with \`crosscut daemon start\`.`,
+            { notRunning: true },
+          );
+        }
+        if (!started) {
+          await runStart(options.crosscut, dir);
+          started = true;
+          continue;
+        }
+        if (Date.now() < deadline) {
+          await Bun.sleep(50);
+          continue;
+        }
+        throw new DaemonUnavailableError(`The Crosscut daemon for ${dir} started but is not listening.`);
+      }
+      const preamble: Preamble = { crosscut: PROTOCOL_VERSION, mode: "direct", client: options.client };
+      const replied = firstLine(line, REPLY_WAIT_MS);
+      line.send(preamble);
+      const text = await replied;
+      if (text === undefined) {
+        line.end();
+        if (line.isClosed && ++unanswered < UNANSWERED_ATTEMPTS && Date.now() < deadline) {
+          // A daemon that is exiting closes without answering; the next one will.
+          await Bun.sleep(UNANSWERED_PAUSE_MS);
+          continue;
+        }
+        throw new DaemonUnavailableError(
+          line.isClosed
+            ? `The Crosscut daemon at ${pipe} closed the connection without answering.`
+            : `The Crosscut daemon at ${pipe} did not answer within ${REPLY_WAIT_MS} ms; stop it with \`crosscut daemon stop\`.`,
+        );
+      }
+      let reply: PreambleReply;
+      try {
+        reply = JSON.parse(text) as PreambleReply;
+      } catch {
+        line.end();
+        throw new DaemonUnavailableError(
+          `Whatever answers at ${pipe} is not a Crosscut daemon (it answered ${JSON.stringify(text.slice(0, 200))}); stop it with \`crosscut daemon stop\`.`,
+        );
+      }
+      if (reply.refused) {
+        line.end();
+        throw new CrosscutRefusedError(reply.refused, reply.crosscut);
+      }
+      if (reply.crosscut !== PROTOCOL_VERSION) {
+        line.end();
+        throw new CrosscutRefusedError(
+          `This client speaks Crosscut protocol ${PROTOCOL_VERSION} but the daemon speaks ${reply.crosscut}.`,
+          reply.crosscut,
+        );
+      }
+      return new CrosscutClient(line);
+    }
+  }
+
+  /** Resolves when the connection has closed, from either side. */
+  get closed(): Promise<void> {
+    return this.#line.closed;
+  }
+
+  /** Calls `method` with `params`; resolves with its result or rejects with a {@link CrosscutError}. */
+  call<M extends Method>(
+    method: M,
+    params: Operations[M]["request"],
+    options: CallOptions = {},
+  ): Promise<Operations[M]["response"]> {
+    return this.#call(method, params, options) as Promise<Operations[M]["response"]>;
+  }
+
+  /** Registers the checkout containing the absolute path `root` and attaches to it. */
+  open(root: string, options?: CallOptions): Promise<OpenResponse> {
+    return this.call("workspace.open", { root }, options);
+  }
+
+  status(workspaceId: WorkspaceIdStr, options?: CallOptions): Promise<StatusResponse> {
+    return this.call("workspace.status", { workspace_id: workspaceId }, options);
+  }
+
+  release(
+    workspaceId: WorkspaceIdStr,
+    attachmentId: AttachmentIdStr,
+    options?: CallOptions,
+  ): Promise<ReleaseResponse> {
+    return this.call(
+      "workspace.release",
+      { workspace_id: workspaceId, attachment_id: attachmentId },
+      options,
+    );
+  }
+
+  /**
+   * The daemon's version, process, state directory, uptime, idle setting, connections and
+   * running calls. Answered at once, even while every call this connection may run is busy.
+   */
+  daemonStatus(): Promise<DaemonStatus> {
+    return this.#call(TRANSPORT_METHODS.daemonStatus, undefined, {}) as Promise<DaemonStatus>;
+  }
+
+  /** Asks the daemon to exit. Resolves once it has answered; every connection then closes. */
+  async stopDaemon(): Promise<void> {
+    await this.#call(TRANSPORT_METHODS.daemonStop, undefined, {});
+  }
+
+  /** Closes the connection; the daemon releases its attachments and cancels its calls. */
+  async close(): Promise<void> {
+    this.#line.end();
+    await this.#line.closed;
+  }
+
+  [Symbol.asyncDispose](): Promise<void> {
+    return this.close();
+  }
+
+  #call(method: string, params: unknown, { signal }: CallOptions): Promise<unknown> {
+    if (this.#closeError) return Promise.reject(this.#closeError);
+    if (signal?.aborted) return Promise.reject(signal.reason);
+    const id = this.#nextId++;
+    const { promise, resolve, reject } = Promise.withResolvers<unknown>();
+    const cancel = () => {
+      if (this.#pending.has(id) && !this.#line.isClosed) {
+        this.#line.send({ jsonrpc: "2.0", method: TRANSPORT_METHODS.cancel, params: { id } });
+      }
+    };
+    signal?.addEventListener("abort", cancel, { once: true });
+    const settle = () => signal?.removeEventListener("abort", cancel);
+    this.#pending.set(id, {
+      resolve: (value) => {
+        settle();
+        resolve(value);
+      },
+      reject: (error) => {
+        settle();
+        reject(error);
+      },
+    });
+    const request: Record<string, unknown> = { jsonrpc: "2.0", id, method };
+    if (params !== undefined) request.params = params;
+    this.#line.send(request);
+    return promise;
+  }
+
+  #answer(text: string): void {
+    let message: { id?: unknown; result?: unknown; error?: WireError };
+    try {
+      message = JSON.parse(text);
+    } catch {
+      this.#fail(new DaemonUnavailableError(`The daemon sent a line that is not JSON: ${text}`));
+      return;
+    }
+    if (typeof message.id !== "number") {
+      // An error with a null id answers a line the daemon could not read. This client never
+      // sends one, so the connection's state is unknown: fail every call and close, which
+      // releases the connection's attachments.
+      this.#fail(message.error ? new CrosscutError(message.error) : new DaemonUnavailableError(text));
+      return;
+    }
+    const pending = this.#pending.get(message.id);
+    if (!pending) return;
+    this.#pending.delete(message.id);
+    if (message.error) pending.reject(new CrosscutError(message.error));
+    else pending.resolve(message.result);
+  }
+
+  /** Fails every pending call and every later one with `error`, and closes. */
+  #fail(error: Error): void {
+    this.#closeError ??= error;
+    const pending = [...this.#pending.values()];
+    this.#pending.clear();
+    for (const call of pending) call.reject(this.#closeError);
+    this.#line.end();
+  }
+}

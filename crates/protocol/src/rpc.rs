@@ -1,8 +1,8 @@
 //! The JSON-RPC 2.0 envelope of direct mode, one object per line.
 //!
 //! MCP mode has its own envelope, which `rmcp` owns. Direct mode carries the same operations
-//! as plain methods, plus two the daemon answers itself: [`METHOD_CANCEL`] and
-//! [`METHOD_DAEMON_STOP`].
+//! as plain methods, plus three the daemon answers itself: [`METHOD_CANCEL`],
+//! [`METHOD_DAEMON_STATUS`] and [`METHOD_DAEMON_STOP`].
 
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -14,6 +14,10 @@ pub const JSONRPC: &str = "2.0";
 /// Notification `{"id": <request id>}`: cancels that request if it is still running. The
 /// request still gets a response, normally the `cancelled` error.
 pub const METHOD_CANCEL: &str = "$/cancelRequest";
+
+/// Answers [`crate::DaemonStatus`] without taking a thread, so a client managing the daemon is
+/// answered even while every thread of its connection is busy. Only direct mode serves it.
+pub const METHOD_DAEMON_STATUS: &str = "daemon.status";
 
 /// Ends the daemon after answering. Only direct mode serves it; `crosscut daemon stop` calls it.
 pub const METHOD_DAEMON_STOP: &str = "daemon.stop";

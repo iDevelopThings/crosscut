@@ -11,12 +11,15 @@ use std::time::{Duration, Instant};
 use crosscut_protocol::{Mode, PROTOCOL_VERSION, Preamble, PreambleReply, endpoint};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, ReadHalf, WriteHalf};
 use tokio::net::windows::named_pipe::{ClientOptions, NamedPipeClient};
-use windows_sys::Win32::Foundation::{HANDLE_FLAG_INHERIT, SetHandleInformation};
+use windows_sys::Win32::Foundation::{
+    CloseHandle, HANDLE, HANDLE_FLAG_INHERIT, SetHandleInformation, WAIT_OBJECT_0,
+};
 use windows_sys::Win32::System::Console::{
     GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE,
 };
 use windows_sys::Win32::System::Threading::{
-    CREATE_BREAKAWAY_FROM_JOB, CREATE_NEW_PROCESS_GROUP, DETACHED_PROCESS,
+    CREATE_BREAKAWAY_FROM_JOB, CREATE_NEW_PROCESS_GROUP, DETACHED_PROCESS, OpenProcess,
+    PROCESS_SYNCHRONIZE, WaitForSingleObject,
 };
 
 /// How long a client keeps trying to reach a daemon that is starting or busy.
@@ -237,18 +240,45 @@ fn disinherit_stdio() {
     }
 }
 
-/// Waits until no daemon listens for `state` any more.
-pub async fn wait_gone(state: &Path) -> Result<(), String> {
-    let name = endpoint::pipe_name(state);
-    let deadline = Instant::now() + CONNECT_WAIT;
-    loop {
-        match ClientOptions::new().open(&name) {
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
-            _ => {}
+/// A daemon's process, held open so waiting for it waits for that process even after its ID
+/// is reused. Its pipe goes a moment before the process ends, and only the ended process has
+/// let go of its binaries; a successor started meanwhile does not count.
+pub struct Process(HANDLE);
+
+impl Process {
+    pub fn open(pid: u32) -> Result<Self, String> {
+        // SAFETY: OpenProcess takes no pointers; a null handle reports failure.
+        let handle = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, 0, pid) };
+        if handle.is_null() {
+            return Err(format!(
+                "cannot watch the daemon's process {pid}: {}",
+                io::Error::last_os_error()
+            ));
         }
-        if Instant::now() >= deadline {
-            return Err(format!("the daemon still listens on {name}"));
+        Ok(Self(handle))
+    }
+
+    /// Waits until the process has exited.
+    pub async fn exited(&self) -> Result<(), String> {
+        let deadline = Instant::now() + CONNECT_WAIT;
+        loop {
+            // SAFETY: the handle is open until drop; a zero timeout only polls.
+            if unsafe { WaitForSingleObject(self.0, 0) } == WAIT_OBJECT_0 {
+                return Ok(());
+            }
+            if Instant::now() >= deadline {
+                return Err(format!(
+                    "the daemon did not exit within {CONNECT_WAIT:?} of stopping"
+                ));
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
         }
-        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+impl Drop for Process {
+    fn drop(&mut self) {
+        // SAFETY: the handle came from OpenProcess and is closed once.
+        unsafe { CloseHandle(self.0) };
     }
 }

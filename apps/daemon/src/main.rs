@@ -111,7 +111,12 @@ fn main() -> ExitCode {
             env!("CARGO_PKG_VERSION"),
             state.display()
         );
-        match server::run(&name, first, security, registry, idle).await {
+        let about = server::About {
+            state_dir: state.display().to_string(),
+            idle,
+            started: std::time::Instant::now(),
+        };
+        match server::run(&name, first, security, registry, about).await {
             Ok((exit, listening)) => {
                 if matches!(exit, Exit::Idle) {
                     eprintln!("crosscutd: idle for {idle:?}, exiting");
