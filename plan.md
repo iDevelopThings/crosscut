@@ -6,11 +6,11 @@ Support Claude Code CLI/Desktop and Codex CLI/Desktop. The initial language plug
 
 ## Handoff
 
-**State.** Branch `milestone-1`. Milestone 1 is checked. In milestone 2, the transport, the direct client, the language-server worker, the index walk, Tree-sitter extraction, the indexer and `graph.search_symbols` are shipped. Opening a workspace indexes it and symbol search reads the index, but the daemon starts no language server. **Next:** the first unticked milestone 2 item in [section 5](#5-delivery-order-and-acceptance-gates), the maintenance scheduler. Run gate A before the C# query.
+**State.** Branch `milestone-1`. Milestone 1 is checked. In milestone 2, the transport, the direct client, the language-server worker, the index walk, Tree-sitter extraction, the indexer, `graph.search_symbols` and the maintenance scheduler are shipped. Opening a workspace indexes it, symbol search reads the index and the daemon keeps the store collected, but the daemon starts no language server. **Next:** gate A in [section 5](#5-delivery-order-and-acceptance-gates), then the C# query; origin scoping is deferred until after gate A.
 
 Read [AGENTS.md](AGENTS.md), [the review checklist](docs/review.md) and ADRs [0001](docs/decisions/0001-service-boundaries.md), [0002](docs/decisions/0002-identity-transport-and-backends.md) and [0003](docs/decisions/0003-semantic-workers.md). Open work is every `- [ ]` line in this file: deliverables in section 5, the rest under [Follow-ups](#follow-ups).
 
-**Check.** `.\scripts\check.ps1 -Harness`. To cover both filesystems, first set `CROSSCUT_TEST_ROOTS` to a semicolon-separated list of scratch directories, for example one under `target\` on the ReFS Dev Drive and the NTFS temp directory. Last run (2026-11-20): exit 0; 475 Rust tests passed and 4 were ignored; each of the 341 required tests passed once; 5 scripted-client cases and 20 TypeScript client cases passed. `scripts/check.ps1` lists the required tests by name, and a missing or ignored one fails the check.
+**Check.** `.\scripts\check.ps1 -Harness`. To cover both filesystems, first set `CROSSCUT_TEST_ROOTS` to a semicolon-separated list of scratch directories, for example one under `target\` on the ReFS Dev Drive and the NTFS temp directory. Last run (2026-11-20): exit 0; 477 Rust tests passed and 4 were ignored; each of the 343 required tests passed once; 5 scripted-client cases and 20 TypeScript client cases passed. `scripts/check.ps1` lists the required tests by name, and a missing or ignored one fails the check.
 
 ## Shipped
 
@@ -218,6 +218,18 @@ What it sets for the gates:
   - An answer is as fresh as the last pass: with no watcher, an unindexed edit is not in it, and nothing in the answer says the checkout has changed since.
   - The first search of a cold workspace waits for its whole first pass, which at the target size may outlast a client's timeout.
   - No fixture holds a lone carriage return, so that the extractor's lines follow `LineIndex` rather than Tree-sitter's rows is shown on `LineIndex` alone.
+
+### Maintenance scheduler
+
+`Maintenance` ([maintenance.rs](crates/service/src/maintenance.rs)) runs the cycles [ADR 0002 §7](docs/decisions/0002-identity-transport-and-backends.md#7-index-storage-details) describes on a thread of its own, which the daemon starts after composition and stops, and waits for, before it releases the pipe. `Registry::maintain` drains retired workspaces through `Indexer::drain` (both `forget_workspace`s, bounded by `maintenance_drain_limit` and `maintenance_drains`) and prunes, inside its transaction, the leading run of those the prune would take that are drained, so one reopened since it was listed is skipped. A constraint failure while draining counts as a reopening only when the record is live again. The sweeps are `Indexer::sweep_bases` and `sweep_facts`, within `IndexerOptions::sweep_grace`. A pruned workspace's in-memory indexer state is dropped.
+
+- **Evidence:** in `apps/daemon/src/maintenance_tests.rs`, over the daemon's real parts:
+  - `the_scheduler_drains_a_retired_workspace_and_a_stopped_drain_resumes`: a workspace is indexed and its checkout deleted. The scheduler retires it and is stopped between two drain batches, leaving the retired record, a stat record and no revision. A refused drain step then fails the cycle and keeps the record. A scheduler started afresh prunes it and deletes its stat records, keeping the base and facts younger than its grace; one with no grace collects them.
+  - `a_pass_whose_base_is_collected_before_it_publishes_chooses_again`: the base is collected between a pass's choice and its publication, and the same pass publishes.
+- **Not proven:**
+  - A workspace reopened between being listed and the prune is handled by re-listing inside the prune's transaction; no test reopens one at that moment.
+  - A retired workspace whose drain keeps failing blocks the pruning of every workspace retired after it, since the store prunes oldest first; the cycle reports the failure each time.
+  - The cost of a cycle at the target size, and its effect on interactive calls, is not measured.
 
 ## Follow-ups
 
@@ -437,7 +449,7 @@ Each milestone's deliverables are a checklist. Tick an item in the change that d
 - [x] Tree-sitter extraction in `crates/graph-tree-sitter`, with each plugin's rules and incremental parsing from the path's previous content ([Tree-sitter extraction](#tree-sitter-extraction)).
 - [x] The indexer drives the stores: extract through `FactExtractor`, naming each changed path's previous content so it parses incrementally, store facts, publish revisions and run `index_names`, keeping each store's obligations: store file entries before asking `FactStore::present`; run `collect_revisions` after every publication; build a new base before an overlay reaches 1024 files; on `BaseMapState::Deleting`, drive `collect_bases` until the base is gone, then rebuild it. Test: the public multi-worktree fixture indexes two worktrees of one repository and a second repository through the daemon, and a lookup in one examines none of the other's candidates ([Indexer](#indexer)).
 - [x] One Tree-sitter structural query through the shared MCP connection, reporting revision, provenance and coverage ([Symbol search](#symbol-search)).
-- [ ] The maintenance scheduler: the daemon runs `maintain` off the request path, with the fact and base sweeps, and drains retired workspaces by calling both `forget_workspace`s for the IDs `retired_workspaces_before` lists (until it does, `maintain` fails on a retired record that still has an overlay map or stat rows). Test: a maintenance pass run by the scheduler over a retired workspace with revisions and stat rows, stopped between two batches and resumed.
+- [x] The maintenance scheduler: the daemon runs `maintain` off the request path, with the fact and base sweeps, and drains retired workspaces by calling both `forget_workspace`s for the IDs `retired_workspaces_before` lists (until it does, `maintain` fails on a retired record that still has an overlay map or stat rows). Test: a maintenance pass run by the scheduler over a retired workspace with revisions and stat rows, stopped between two batches and resumed.
 - [ ] Origin scoping: every store, budget and process call of a scoped operation uses `cx.for_repository`, and one owner admits requests. Test: a burst from one repository fills its own queue while another repository's calls succeed, through the pipe. The origin-scoping follow-ups close with it.
 - [ ] Gate A from [ADR 0002](docs/decisions/0002-identity-transport-and-backends.md#5-semantic-sharing-strategy) and [ADR 0003](docs/decisions/0003-semantic-workers.md#5-gates-moved-earlier), against the Roslyn baseline. It decides the C# backend; the C# `--daemon-mode` fallback stays open until then.
 - [ ] One C# semantic query (definition) through the backend gate A chose.

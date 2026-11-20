@@ -92,9 +92,10 @@ pub struct MaintenanceReport {
     /// Live workspaces retired because their checkout is gone, or was replaced, and they
     /// were not opened for the retention period.
     pub retired: u32,
-    /// Retired workspaces deleted because the retention period passed again. The store
-    /// deleted their revisions and stat records in the same transaction. Whoever holds
-    /// in-memory state for them, such as a compiler worker, drops it on this report.
+    /// Retired workspaces deleted because the retention period passed again, once their
+    /// revisions, overlays, postings and stat records were deleted in earlier bounded steps.
+    /// Whoever holds in-memory state for them, such as a compiler worker, drops it on this
+    /// report.
     pub pruned: Vec<WorkspaceId>,
     /// Whether the pass stopped at its work limit with more left to do.
     pub more: bool,
@@ -158,9 +159,10 @@ pub trait WorkspaceLifecycle: Send + Sync {
     ) -> Result<WorkspaceDescription, DomainError>;
 
     /// One bounded pass of registry upkeep: retires live workspaces whose checkout is gone
-    /// and that were not opened for the retention period, then prunes workspaces retired for
-    /// longer than it. The daemon schedules it as background work. No request path runs it,
-    /// so a failure here never fails an `open`.
+    /// and that were not opened for the retention period, deletes in bounded steps what is
+    /// stored for workspaces retired for longer than it, then prunes those it emptied. The
+    /// daemon schedules it as background work. No request path runs it, so a failure here
+    /// never fails an `open`. Repeat while the report says there is more.
     fn maintain(&self, cx: &RequestContext) -> Result<MaintenanceReport, DomainError>;
 }
 

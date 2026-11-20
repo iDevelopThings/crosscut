@@ -4,5 +4,6 @@
 
 pub mod graph;
 pub mod indexer;
+pub mod maintenance;
 pub mod registry;
 pub mod snapshot;

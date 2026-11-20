@@ -21,7 +21,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use crate::indexer::Indexer;
+use crate::indexer::{Drain, Indexer};
 use crosscut_contracts::capability::{Availability, Operation};
 use crosscut_contracts::error::DomainError;
 use crosscut_contracts::evidence::{Coverage, CoverageGap, GapReason, Page};
@@ -64,6 +64,13 @@ pub struct RegistryOptions {
     /// and lowered further in a pass whose retirements leave less of the transaction's
     /// [`BATCH_LIMIT`] writes.
     pub maintenance_prunes: u32,
+    /// Most steps one maintenance pass spends deleting what the store keeps for retired
+    /// workspaces ([`Indexer::drain`]), each bounded by `maintenance_drain_limit`. At least
+    /// one.
+    pub maintenance_drains: u32,
+    /// Revisions, overlay files and stat records one drain step deletes of each. Clamped to
+    /// `1..=PAGE_LIMIT`.
+    pub maintenance_drain_limit: u32,
 }
 
 impl Default for RegistryOptions {
@@ -72,6 +79,8 @@ impl Default for RegistryOptions {
             retention: Duration::from_secs(30 * 24 * 60 * 60),
             maintenance_checks: 64,
             maintenance_prunes: 256,
+            maintenance_drains: 16,
+            maintenance_drain_limit: PAGE_LIMIT,
         }
     }
 }
@@ -937,15 +946,26 @@ impl WorkspaceLifecycle for Registry {
     }
 
     /// Cost: one store snapshot reading at most `maintenance_checks + 1` records, one
-    /// filesystem query per checked record (with `cx` checked before each), and one store
-    /// transaction that retires what was found gone or replaced and prunes at most
-    /// `maintenance_prunes` retired records. `cx` bounds every store wait. A root the
+    /// filesystem query per checked record (with `cx` checked before each); with an indexer,
+    /// one snapshot listing at most `maintenance_prunes` retired workspaces and at most
+    /// `maintenance_drains` drain steps over them, oldest first; and one store transaction
+    /// that retires what was found gone or replaced and prunes the retired records drained
+    /// to the end, at most `maintenance_prunes`. `cx` bounds every store wait. A root the
     /// filesystem refuses to describe is left for a later pass.
+    ///
+    /// A record is pruned only once nothing else is stored for it, and the store refuses a
+    /// prune that would leave rows, so a pass stopped anywhere leaves a retired record naming
+    /// what remains, and the next pass continues draining it.
     fn maintain(&self, cx: &RequestContext) -> Result<MaintenanceReport, DomainError> {
         let now = self.clock.now();
         let cutoff = earlier(now, self.options.retention);
         let checks = self.options.maintenance_checks.clamp(1, PAGE_LIMIT - 1);
         let prunes = self.options.maintenance_prunes.clamp(1, PAGE_LIMIT);
+        let Drained {
+            drained,
+            left: drains_left,
+            failed,
+        } = self.drain_retired(cx, cutoff, prunes)?;
 
         let start = *lock(&self.maintenance_cursor);
         let mut page = self.store.view(cx, |registry| {
@@ -995,9 +1015,31 @@ impl WorkspaceLifecycle for Registry {
                 .unwrap_or(u32::MAX)
                 .saturating_sub(retired);
             let prune_limit = prunes.min(room).max(1);
-            let pruned = registry.prune_retired(cutoff, prune_limit)?;
+            let pruned = match &drained {
+                // Without an indexer nothing else is stored for a workspace.
+                None => registry.prune_retired(cutoff, prune_limit)?,
+                Some(drained) => {
+                    // The workspaces the prune would take, in its order, as far as they are
+                    // drained. One revived since they were listed is no longer among them.
+                    let listed = registry.retired_workspaces_before(cutoff, prune_limit)?;
+                    let ready = listed
+                        .iter()
+                        .zip(drained)
+                        .take_while(|(listed, drained)| listed == drained)
+                        .count();
+                    match u32::try_from(ready) {
+                        Ok(0) | Err(_) => Vec::new(),
+                        Ok(ready) => registry.prune_retired(cutoff, ready)?,
+                    }
+                }
+            };
             Ok((retired, pruned, prune_limit))
         })?;
+        if let Some(indexer) = &self.indexer {
+            for workspace in &pruned {
+                indexer.forget(*workspace);
+            }
+        }
 
         *lock(&self.maintenance_cursor) = if more_live {
             page.last().map(|record| OpenedCursor {
@@ -1007,12 +1049,86 @@ impl WorkspaceLifecycle for Registry {
         } else {
             None
         };
+        // What the transaction did stands; the drain that failed is tried again next pass.
+        if let Some(error) = failed {
+            return Err(error);
+        }
         Ok(MaintenanceReport {
             retired,
-            more: more_live || pruned.len() >= prune_limit as usize,
+            more: more_live || drains_left || pruned.len() >= prune_limit as usize,
             pruned,
         })
     }
+}
+
+impl Registry {
+    /// Drains the retired workspaces a prune at `cutoff` would take, oldest first, within
+    /// the pass's drain steps. A failed workspace is left for the next pass and the others
+    /// are drained meanwhile; the prune stops at it.
+    fn drain_retired(
+        &self,
+        cx: &RequestContext,
+        cutoff: Timestamp,
+        prunes: u32,
+    ) -> Result<Drained, DomainError> {
+        let Some(indexer) = &self.indexer else {
+            return Ok(Drained {
+                drained: None,
+                left: false,
+                failed: None,
+            });
+        };
+        let retired = self.store.view(cx, |registry| {
+            registry.retired_workspaces_before(cutoff, prunes)
+        })?;
+        let limit = self.options.maintenance_drain_limit.clamp(1, PAGE_LIMIT);
+        let mut steps = self.options.maintenance_drains.max(1);
+        let mut drained = Vec::new();
+        let mut failed = None;
+        for workspace in retired {
+            loop {
+                cx.check()?;
+                if steps == 0 {
+                    return Ok(Drained {
+                        drained: Some(drained),
+                        left: true,
+                        failed,
+                    });
+                }
+                steps -= 1;
+                match indexer.drain(cx, workspace, limit) {
+                    Ok(Drain::Done) => {
+                        drained.push(workspace);
+                        break;
+                    }
+                    Ok(Drain::More) => {}
+                    // Reopened: the prune no longer takes it.
+                    Ok(Drain::Live) => break,
+                    Err(error @ DomainError::Cancelled) => return Err(error),
+                    Err(error) => {
+                        failed.get_or_insert(error);
+                        break;
+                    }
+                }
+            }
+        }
+        Ok(Drained {
+            drained: Some(drained),
+            left: false,
+            failed,
+        })
+    }
+}
+
+/// What [`Registry::drain_retired`] did.
+struct Drained {
+    /// The workspaces drained to the end, oldest first. `None` without an indexer, which
+    /// stores nothing for a workspace.
+    drained: Option<Vec<WorkspaceId>>,
+    /// Whether a workspace is left with more to drain.
+    left: bool,
+    /// The first drain that failed.
+    failed: Option<DomainError>,
 }
 
 impl StructuralQueries for Registry {

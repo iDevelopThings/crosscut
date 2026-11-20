@@ -7,6 +7,8 @@
 mod extractor;
 #[cfg(test)]
 mod indexing_tests;
+#[cfg(test)]
+mod maintenance_tests;
 mod pipe;
 mod plugins;
 #[cfg(test)]
@@ -26,6 +28,7 @@ use crosscut_host::{CheckoutWalker, GitCheckoutProbe, GitSourceReader, RandomIds
 use crosscut_protocol::endpoint;
 use crosscut_service::graph::StoredGraph;
 use crosscut_service::indexer::{Indexer, IndexerOptions, IndexerParts};
+use crosscut_service::maintenance::{Maintenance, MaintenanceOptions};
 use crosscut_service::registry::{Registry, RegistryOptions};
 use crosscut_sqlite::SqliteStore;
 
@@ -170,6 +173,18 @@ fn main() -> ExitCode {
             .with_indexer(indexer.clone())
             .with_graph(graph),
         );
+        // Store upkeep runs beside the requests, never in them.
+        let maintenance = match Maintenance::start(
+            registry.clone(),
+            Some(indexer.clone()),
+            MaintenanceOptions::default(),
+        ) {
+            Ok(maintenance) => Some(maintenance),
+            Err(e) => {
+                eprintln!("crosscutd: {e}; the store will not be maintained");
+                None
+            }
+        };
         let about = server::About {
             state_dir: state.display().to_string(),
             idle,
@@ -177,6 +192,14 @@ fn main() -> ExitCode {
         };
         let served = server::run(&name, first, security, registry, about, measurer).await;
         indexer.stop();
+        if let Some(maintenance) = &maintenance {
+            // A step is bounded and stops at its next check; the pipe stays claimed until it
+            // has, so no new daemon writes the store beside it.
+            maintenance.stop();
+            if !maintenance.wait_stopped(Duration::from_secs(5)) {
+                eprintln!("crosscutd: maintenance did not stop in time");
+            }
+        }
         match served {
             Ok((exit, listening)) => {
                 if matches!(exit, Exit::Idle) {

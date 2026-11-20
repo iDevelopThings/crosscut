@@ -67,6 +67,11 @@ impl Revisions {
         keep
     }
 
+    /// Forgets a workspace whose record was pruned. Its ID is never used again.
+    pub fn forget(&self, workspace: WorkspaceId) {
+        lock(&self.workspaces).remove(&workspace);
+    }
+
     fn release(&self, revision: WorkspaceRevision) {
         let mut workspaces = lock(&self.workspaces);
         let Some(holds) = workspaces.get_mut(&revision.workspace_id) else {

@@ -51,13 +51,13 @@ use crosscut_contracts::plugin::{LanguageId, LanguagePlugin};
 use crosscut_contracts::resource::{CancelSignal, RequestContext};
 use crosscut_contracts::revision::{FileChange, FileEntry};
 use crosscut_contracts::scope::{
-    Clock, NestedCheckout, NestedKind, WorkspaceId, WorkspaceRevision,
+    Clock, NestedCheckout, NestedKind, Timestamp, WorkspaceId, WorkspaceRevision,
 };
 use crosscut_contracts::source::{ContentId, WorkspacePath};
 use crosscut_contracts::store::{
     BATCH_LIMIT, BaseMapKey, BaseMapState, FACT_ROW_LIMIT, FactStore, HashCacheStore, IndexTarget,
     Overlay, PAGE_LIMIT, Publication, PublishedRevision, RegistryStore, StatRecord, StoreError,
-    StoreResult, SymbolIndex, ViewStore, WorkspaceRecord,
+    StoreResult, Sweep, SweepCursor, SymbolIndex, ViewStore, WorkspaceRecord,
 };
 use crosscut_contracts::walk::{
     FileStat, SourceReader, TreeEvent, TreeWalker, WalkEvent, WalkSummary, WalkedFile,
@@ -97,6 +97,9 @@ pub struct IndexerOptions {
     /// Most bytes of read files a pass keeps for extraction, so a file read to learn its
     /// content is not read again. Beyond it, files are read again when they are extracted.
     pub held_bytes: usize,
+    /// How old a fact record or base must be before a sweep may delete it unreferenced, so
+    /// what a running pass has written but not yet published is kept. Longer than a pass.
+    pub sweep_grace: Duration,
 }
 
 impl Default for IndexerOptions {
@@ -105,6 +108,7 @@ impl Default for IndexerOptions {
         Self {
             extraction_slots: (cores / 2).max(1),
             held_bytes: 256 << 20,
+            sweep_grace: Duration::from_secs(60 * 60),
         }
     }
 }
@@ -138,6 +142,17 @@ pub struct RuleSupport {
     /// Per plugin, in composition order: available when the rules of at least one of its
     /// dialects can be used.
     pub languages: Vec<(LanguageId, Availability)>,
+}
+
+/// Where draining a retired workspace stands after one step.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Drain {
+    /// Nothing is left: the record can be pruned.
+    Done,
+    /// More is left for another step.
+    More,
+    /// It was reopened, so it is live and keeps what it has.
+    Live,
 }
 
 #[derive(Default)]
@@ -322,6 +337,79 @@ impl Indexer {
     /// Stops every pass at its next check. Later requests fail as cancelled.
     pub fn stop(&self) {
         self.stop.0.store(true, Ordering::Relaxed);
+    }
+
+    /// One bounded step of deleting what the store keeps for a retired workspace: its
+    /// revisions with their overlay and postings, then its stat records, at most `limit`
+    /// of each ([`ViewStore::forget_workspace`], [`HashCacheStore::forget_workspace`]).
+    /// Repeat until it is [`Drain::Done`], after which the record can be pruned.
+    pub fn drain(
+        &self,
+        cx: &RequestContext,
+        workspace: WorkspaceId,
+        limit: u32,
+    ) -> Result<Drain, DomainError> {
+        // Both refuse a live workspace this way, but a constraint can fail for another reason:
+        // only a record that is live now was reopened.
+        let live = |error: StoreError| {
+            if !matches!(error, StoreError::Constraint(_)) {
+                return Err(DomainError::from(error));
+            }
+            let record = self
+                .parts
+                .registry
+                .view(cx, move |registry| registry.workspace(workspace))?;
+            match record {
+                Some(record) if record.is_live() => Ok(Drain::Live),
+                _ => Err(DomainError::from(error)),
+            }
+        };
+        match self.parts.views.forget_workspace(cx, workspace, limit) {
+            Ok(true) => {}
+            Ok(false) => return Ok(Drain::More),
+            Err(error) => return live(error),
+        }
+        match self.parts.hashes.forget_workspace(cx, workspace, limit) {
+            Ok(true) => Ok(Drain::Done),
+            Ok(false) => Ok(Drain::More),
+            Err(error) => live(error),
+        }
+    }
+
+    /// Drops what this process keeps for a workspace whose record was pruned.
+    pub fn forget(&self, workspace: WorkspaceId) {
+        lock(&self.passes).remove(&workspace);
+        lock(&self.uncovered).remove(&workspace);
+        self.revisions.forget(workspace);
+    }
+
+    /// One bounded step of the fact sweep: examines up to `limit` records after `after` and
+    /// deletes those no file map refers to, older than [`IndexerOptions::sweep_grace`]
+    /// ([`FactStore::collect_unreferenced`]).
+    pub fn sweep_facts(
+        &self,
+        cx: &RequestContext,
+        after: Option<SweepCursor>,
+        limit: u32,
+    ) -> Result<Sweep, DomainError> {
+        let before = self.grace_cutoff();
+        Ok(self
+            .parts
+            .facts
+            .collect_unreferenced(cx, before, after, limit)?)
+    }
+
+    /// One bounded step of the base sweep: deletes up to `limit` entries of bases no revision
+    /// refers to, older than [`IndexerOptions::sweep_grace`] ([`ViewStore::collect_bases`]).
+    /// `true` when none are left.
+    pub fn sweep_bases(&self, cx: &RequestContext, limit: u32) -> Result<bool, DomainError> {
+        let before = self.grace_cutoff();
+        Ok(self.parts.views.collect_bases(cx, before, limit)?)
+    }
+
+    fn grace_cutoff(&self) -> Timestamp {
+        let grace = u64::try_from(self.options.sweep_grace.as_millis()).unwrap_or(u64::MAX);
+        Timestamp(self.parts.clock.now().0.saturating_sub(grace))
     }
 
     fn join(self: &Arc<Self>, workspace: WorkspaceRecord) -> Arc<Waiters> {
@@ -650,18 +738,29 @@ impl Indexer {
                 }
             }
         }
-        let (base, overlay) = self.choose_base(cx, record, summary, previous, entries, report)?;
-        views.publish(
-            cx,
-            Publication {
+        // The base sweep may collect a base no revision refers to between its choice and the
+        // publication, which the store then refuses: choose again, building it anew if need be.
+        let mut attempts = 0;
+        loop {
+            attempts += 1;
+            let (base, overlay) =
+                self.choose_base(cx, record, summary, previous, entries, report)?;
+            let publication = Publication {
                 revision,
                 overlay: Overlay::Replace {
                     base,
                     changes: overlay,
                 },
-            },
-        )?;
-        self.published(cx, record.id, report)
+            };
+            match views.publish(cx, publication) {
+                Ok(()) => return self.published(cx, record.id, report),
+                Err(StoreError::Constraint(why)) if attempts < BASE_ATTEMPTS => match base {
+                    Some(key) if views.base_state(cx, key)? != Some(BaseMapState::Sealed) => {}
+                    _ => return Err(StoreError::Constraint(why).into()),
+                },
+                Err(error) => return Err(error.into()),
+            }
+        }
     }
 
     fn published(
@@ -1406,6 +1505,10 @@ impl Drop for SlotGuard<'_> {
         self.0.returned.notify_one();
     }
 }
+
+/// Times a pass chooses a base for its publication when the one it chose is collected before
+/// it publishes.
+const BASE_ATTEMPTS: u32 = 3;
 
 /// The indexer's own cancellation, set when the daemon stops.
 #[derive(Default)]

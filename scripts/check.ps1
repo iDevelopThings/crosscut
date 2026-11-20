@@ -132,6 +132,8 @@ try {
     $required.Add('search_tests::a_search_during_the_first_pass_waits_for_it_and_starts_no_other', 0)
     $required.Add('search_tests::a_prefix_ignores_case_and_kinds_and_a_directory_narrow_the_search', 0)
     $required.Add('search_tests::a_symbol_carries_its_qualified_name_and_lines', 0)
+    $required.Add('maintenance_tests::the_scheduler_drains_a_retired_workspace_and_a_stopped_drain_resumes', 0)
+    $required.Add('maintenance_tests::a_pass_whose_base_is_collected_before_it_publishes_chooses_again', 0)
     $required.Add('search_tests::pages_continue_by_cursor_and_another_workspace_cannot_present_one', 0)
     $required.Add('search_tests::a_cursor_whose_revision_a_later_pass_collected_is_refused_as_expired', 0)
     $required.Add('search_tests::a_file_that_does_not_parse_makes_the_answer_partial_and_names_it', 0)
