@@ -14,7 +14,7 @@
 | `crates/service/` | Application operations. Keep workspace/attachment lifecycle, revision publication, query routing, resource scheduling and edit application under this owner. Create internal modules as their first operations land. |
 | `crates/sqlite/` | SQLite schema, transactions, indexes and migration of service metadata. Regenerable extraction data can be rebuilt by version. Preserve workspace identity and edit-recovery records across a rebuild. |
 | `crates/host/` | Windows and Git adapter: checkout discovery, root identity, walking, watching and process supervision. Added by [ADR 0002](0002-identity-transport-and-backends.md). |
-| `crates/lsp/` | Language-server client shared by the plugins. Added by ADR 0002. |
+| `crates/lsp/` | Language-server client shared by the plugins. Added by [ADR 0002](0002-identity-transport-and-backends.md#3-owners-added-to-adr-0001). |
 | `crates/graph-tree-sitter/` | Structural query implementation, extraction pipeline and coverage. Parse and publish through domain contracts. Language plugins supply their grammar-specific rules. |
 | `plugins/csharp/`, `plugins/typescript/`, `plugins/go/` | One compiled-in crate per language. Own syntax rules, project selection, backend configuration and language-specific fixtures. |
 | `clients/typescript/` | Direct application client for the named-pipe protocol. Keep wire compatibility with the Rust protocol fixtures. |

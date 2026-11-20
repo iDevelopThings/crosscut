@@ -1,6 +1,6 @@
 # ADR 0003 — Semantic workers: one base, many overlays
 
-Status: **accepted**, 2026-11-19. Replaces the strategy table of ADR 0002 section 5. Inputs: the [baseline](../baseline/2026-11-19.md) and the backend research of 2026-11-19 (Roslyn, gopls, TypeScript; summarised under Evidence).
+Status: **accepted**, 2026-11-19. Replaces the strategy table of [ADR 0002 section 5](0002-identity-transport-and-backends.md#5-semantic-sharing-strategy). Inputs: the [baseline](../baseline/2026-11-19.md) and the backend research of 2026-11-19 (Roslyn, gopls, TypeScript; summarised under Evidence).
 
 ## Problem
 

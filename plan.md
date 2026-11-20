@@ -18,7 +18,7 @@ Each entry gives what exists and where, the tests that prove it, and what those 
 
 ### Contracts and language neutrality
 
-`crates/contracts` covers ADR 0002 §4 and ADR 0003 §4. `crates/lsp` holds the `LspServer` description. Every call that can wait takes the request context. Store reads are keyed or paged, writes and key lists are bounded, and every kind of state names what collects it.
+`crates/contracts` covers [ADR 0002 §4](docs/decisions/0002-identity-transport-and-backends.md#4-what-the-contracts-must-cover) and [ADR 0003 §4](docs/decisions/0003-semantic-workers.md#4-contracts). `crates/lsp` holds the `LspServer` description. Every call that can wait takes the request context. Store reads are keyed or paged, writes and key lists are bounded, and every kind of state names what collects it.
 
 - **Evidence:**
   - `one_worker_per_view_and_one_shared_worker_fit_the_same_contract` and `two_languages_returning_the_same_sharing_key_get_separate_workers` drive both backend shapes through one router.
@@ -31,7 +31,7 @@ Each entry gives what exists and where, the tests that prove it, and what those 
 
 ### Protocol
 
-`crates/protocol` holds the wire types and the operation list both modes derive from (`visit_operations`). From these it generates `contract/wire.schema.json` and the per-message schemas, and `fixtures/` checks them. Errors follow ADR 0002 §2.
+`crates/protocol` holds the wire types and the operation list both modes derive from (`visit_operations`). From these it generates `contract/wire.schema.json` and the per-message schemas, and `fixtures/` checks them. Errors follow [ADR 0002 §2](docs/decisions/0002-identity-transport-and-backends.md#2-transport-and-daemon-lifecycle).
 
 - **Evidence:**
   - Every fixture validates against its schema.
@@ -42,7 +42,7 @@ Each entry gives what exists and where, the tests that prove it, and what those 
 
 ### Workspace registry
 
-The registry in `crates/service`, the Git probe in `crates/host`, and the registry store in `crates/sqlite`. The design is ADR 0002 §1.
+The registry in `crates/service`, the Git probe in `crates/host`, and the registry store in `crates/sqlite`. The design is [ADR 0002 §1](docs/decisions/0002-identity-transport-and-backends.md#1-roots-repositories-and-incarnations).
 
 - **Evidence:**
   - `crates/service/tests/registry.rs` runs on a fake probe and an in-memory store, using gates instead of sleeps. It covers:
@@ -66,7 +66,7 @@ The registry in `crates/service`, the Git probe in `crates/host`, and the regist
 
 ### SQLite stores
 
-`crates/sqlite` implements the registry, fact, hash-cache, view and name-lookup stores over one schema. The storage model is in [schema.rs](crates/sqlite/src/schema.rs) and ADR 0002 §7.
+`crates/sqlite` implements the registry, fact, hash-cache, view and name-lookup stores over one schema. The storage model is in [schema.rs](crates/sqlite/src/schema.rs) and [ADR 0002 §7](docs/decisions/0002-identity-transport-and-backends.md#7-index-storage-details).
 
 - **Evidence:**
   - `tests::every_statement_of_every_store_is_served_by_an_index_with_and_without_statistics` checks that every statement uses an index and no sort, with negative controls. Its statement lists are hand-kept.
@@ -90,7 +90,7 @@ What it sets for the gates:
 
 ### Language-server worker
 
-`crosscut_lsp::LspWorker` runs any `LspServer` description as a `SemanticWorker`. Its behaviour is in ADR 0003 §4.
+`crosscut_lsp::LspWorker` runs any `LspServer` description as a `SemanticWorker`. Its behaviour is in [ADR 0003 §4](docs/decisions/0003-semantic-workers.md#4-contracts).
 
 - **Evidence:**
   - `crates/lsp/tests/worker.rs` runs against a scripted fake server (`crates/lsp/tests/support`). The fake speaks real framing over operating-system pipes and loopback TCP, run in-process by a fake process host.
@@ -100,7 +100,7 @@ What it sets for the gates:
 
 ### Transport and fairness
 
-`crosscutd` (`apps/daemon`), MCP through `rmcp` (`crates/mcp`), and the CLI's byte-proxy bridge and `daemon start|stop` (`src/`) serve the workspace lifecycle. `apps/daemon/src/turns.rs` shares a connection's calls across the scopes they name. The design is ADR 0002 §2.
+`crosscutd` (`apps/daemon`), MCP through `rmcp` (`crates/mcp`), and the CLI's byte-proxy bridge and `daemon start|stop` (`src/`) serve the workspace lifecycle. `apps/daemon/src/turns.rs` shares a connection's calls across the scopes they name. The design is [ADR 0002 §2](docs/decisions/0002-identity-transport-and-backends.md#2-transport-and-daemon-lifecycle).
 
 | Behaviour | Evidence |
 |---|---|
@@ -119,7 +119,7 @@ What it sets for the gates:
 
 ### Direct client and daemon usage
 
-`clients/typescript` (`@crosscut/client`, Bun only). `CrosscutClient` manages one daemon: `status`, `usage`, `start`, `stop` and `connect`. `CrosscutConnection` calls the operations. Its types are generated from the wire schema. `daemon.usage` is measured by `crates/host/src/usage.rs` (the daemon's job object, read through `sysinfo`) on the measuring thread in `apps/daemon/src/usage.rs`. The design is ADR 0002 §2 and the [client README](clients/typescript/README.md).
+`clients/typescript` (`@crosscut/client`, Bun only). `CrosscutClient` manages one daemon: `status`, `usage`, `start`, `stop` and `connect`. `CrosscutConnection` calls the operations. Its types are generated from the wire schema. `daemon.usage` is measured by `crates/host/src/usage.rs` (the daemon's job object, read through `sysinfo`) on the measuring thread in `apps/daemon/src/usage.rs`. The design is [ADR 0002 §2](docs/decisions/0002-identity-transport-and-backends.md#2-transport-and-daemon-lifecycle) and the [client README](clients/typescript/README.md).
 
 - **Evidence:**
   - The 19 client cases under `-Harness` run against the real daemon and against stand-ins built from the protocol fixtures. Their names are in `check.ps1`.
@@ -140,17 +140,17 @@ This section is for work that is not a deliverable in [section 5](#5-delivery-or
 - [ ] `crates/host` **A Git run costs about 23 ms; a bare spawn costs 12.5 ms.** The cause is unknown, and it matters once the index walk runs Git often. Test: the same measurement before and after a fix, with the cause named.
 - [ ] `crates/host` **There is no `ProcessHost` for long-lived processes, so CPU classes do nothing.** `set_cpu_class` has no implementation. Test: after a tree moves to `Background`, a child started later has below-normal priority.
 - [ ] `crates/host` **Nothing the daemon starts may break away from its job.** Neither the daemon's job nor the Git jobs allow breakaway, so a helper started with `CREATE_BREAKAWAY_FROM_JOB` fails to start. Test: a `ProcessHost` helper and its children appear in `daemon.usage`.
-- [ ] `crates/host` **There are no base checkouts.** `BaseCheckouts` (ADR 0003 §4) is unimplemented, and no disk budget counts its checkouts. Tests:
+- [ ] `crates/host` **There are no base checkouts.** `BaseCheckouts` ([ADR 0003 §4](docs/decisions/0003-semantic-workers.md#4-contracts)) is unimplemented, and no disk budget counts its checkouts. Tests:
   - two concurrent acquisitions of one key prepare once;
   - a cancelled waiter leaves the other's preparation running;
   - a different conversion hash gets another checkout;
   - a checkout is deleted after its grace period and not before;
   - its disk use is reported and counted against the budget.
 - [ ] `store`, indexer **Base trees are not stored.** `Snapshot::base` cannot return the Git tree and conversion settings, so no view can share a base and every view reads its own checkout. Test: a snapshot built from a Git tree reports that tree and its conversion hash.
-- [ ] `crates/service` **The service does not route semantic calls.** None of the routing, claims, queuing, eviction, idle stop or restart backoff in ADR 0003 is built. Tests:
+- [ ] `crates/service` **The service does not route semantic calls.** None of the routing, claims, queuing, eviction, idle stop or restart backoff in [ADR 0003](docs/decisions/0003-semantic-workers.md#decision) is built. Tests:
   - sixteen views over eight worktrees and two repositories, through one daemon whose policy allows eight;
   - a server that crashes on every start gives up after a bounded number of restarts, with the reason in each view's readiness.
-- [ ] `crates/service` **The service does not report checkout activity.** ADR 0003 §4 specifies `CheckoutActivity`; until the service implements it, an unpublished disk edit to a file an answer depends on goes unmarked. Test: an edit made between two revisions makes the next definition through MCP partial, then complete once the view syncs.
+- [ ] `crates/service` **The service does not report checkout activity.** [ADR 0003 §4](docs/decisions/0003-semantic-workers.md#4-contracts) specifies `CheckoutActivity`; until the service implements it, an unpublished disk edit to a file an answer depends on goes unmarked. Test: an edit made between two revisions makes the next definition through MCP partial, then complete once the view syncs.
 - [ ] `crates/service` **A server that fails to start reports `Internal`.** It should report `Unavailable` for the operation and keep the reason in the view's readiness. Test: a view whose server program does not exist answers definition with `Unavailable` and the spawn error.
 - [ ] `crates/service` **When a listening server ends one view's session, nothing reports it.** The view reads `Failed`, but `stopped` fires only when the process exits, so the service must poll readiness before routing. Test: after a session closes, the next request on that view is `Unavailable` and the view is reopened.
 - [ ] plugins, `crates/service` **Disk-read files are not classified.** No plugin fills `SemanticInputs::read_from_disk`, and nothing computes `inputs_changed`. Once views share a base, an edited JSON module, embedded file or C# resource would be answered from the base's bytes. Test: an overlay that edits an imported JSON module reads its own checkout. The gates record how often views fall back to their own checkout because of these patterns.
@@ -230,7 +230,7 @@ Claude’s original proposal is included here so the implementer understands wha
 |---|---|
 | Build a compiled Rust service using Tree-sitter to extract symbols, calls, imports, and file structure. Keep the coordinator in TypeScript and expose the service through MCP. | **Adopt and test.** Build a narrow but usable graph across all baseline languages. Keep CBM available as a replacement graph provider if the experiment falls short. Add a direct TypeScript client for application-initiated requests. |
 | Index distinct file content once. Use Git blob hashes from `git ls-files -s` to represent the versions present in each worktree. | **Adopt content sharing; correct the identity model.** That Git command describes staged entries. An agent edits unstaged files and creates untracked ones. Key parse facts by the bytes actually parsed plus the language, grammar version, and extraction-rule version. Account for checkout filters and line endings. [Git index output](https://git-scm.com/docs/git-ls-files) · [Git checkout conversions](https://git-scm.com/docs/gitattributes) |
-| Run one language server per language against the base checkout. Temporarily overlay a worktree’s changed files with `didOpen`, issue the query, then `didClose`. Pool servers and evict the least recently used when memory is tight. | **Keep lazy pooling and idle eviction. Share through the backend’s own model.** LSP document synchronization does not switch an entire project’s dependencies, deleted files, or generated sources, so an overlay on a stock server is rejected. The saving the proposal wanted is still the goal. Each plugin shares natively where its backend allows it: forked Roslyn solutions for C#, a shared `gopls` daemon for Go. Each strategy has a measured gate in ADR 0002. [LSP document synchronization](https://github.com/microsoft/language-server-protocol/blob/gh-pages/_specifications/lsp/3.17/textDocument/didOpen.md) |
+| Run one language server per language against the base checkout. Temporarily overlay a worktree’s changed files with `didOpen`, issue the query, then `didClose`. Pool servers and evict the least recently used when memory is tight. | **Keep lazy pooling and idle eviction. Share through the backend’s own model.** LSP document synchronization does not switch an entire project’s dependencies, deleted files, or generated sources, so an overlay on a stock server is rejected. The saving the proposal wanted is still the goal. Each plugin shares natively where its backend allows it: forked Roslyn solutions for C#, a shared `gopls` daemon for Go. Each strategy has a measured gate in [ADR 0002](docs/decisions/0002-identity-transport-and-backends.md#5-semantic-sharing-strategy). [LSP document synchronization](https://github.com/microsoft/language-server-protocol/blob/gh-pages/_specifications/lsp/3.17/textDocument/didOpen.md) |
 | Use the graph first and consult LSP when the graph cannot give an exact answer. Implement each language as a grammar, extraction rules, and an optional server command. | **Route by the guarantee the operation needs.** Structural exploration uses the graph. A request for compiler-resolved references or rename goes directly to the semantic provider. Each plugin also owns project discovery, configuration, invalidation inputs, and capability tests. [Tree-sitter code navigation](https://tree-sitter.github.io/tree-sitter/4-code-navigation.html) |
 | Start with the graph and content-addressed storage for the main languages, then add LSP once the graph earns its keep. | **Start with the graph experiment and one early semantic integration.** A real C# query through two diverging worktrees must exercise the architecture before the graph schema is accepted. Complete the language integrations after the graph decision. |
 | Optionally add a language-agnostic build/test pool. Projects configure commands and redirect matching raw invocations through resource-limited jobs. | **Defer command execution and interception.** A future runner can reuse workspace identity, process supervision, and accounting. The intelligence service must already be useful on its own. |
@@ -256,7 +256,7 @@ The service must distinguish the following identities. Collapsing them into a si
 
 **Enforce isolation below the MCP layer.** Queued jobs, graph lookups, diagnostic caches, pagination cursors, and edit plans retain their workspace and revision. Identical immutable syntax facts can be reused because their keys identify their inputs. Search results and resolved relationships can only come from the requested workspace view. A missing or invalid ID returns a typed error. It must never fall back to the main checkout or whichever repository was most recently active.
 
-**Transport and setup.** One current-user-only Windows named pipe carries every client. The stdio bridge that Claude and Codex launch is a byte proxy to that pipe and holds no MCP code, indexes, file watches, parsers or language servers. The daemon serves MCP on the pipe through `rmcp`, for both the stateless `2026-07-28` revision and older clients. A small TypeScript client uses the same pipe in direct mode so the coordinator can register roots, query status and call the same operations. Loopback HTTP is deferred until a host needs it. The first client starts the daemon, and concurrent first connections must end with one daemon. It exits when idle. ADR 0002 section 2 has the details. [MCP transports](https://modelcontextprotocol.io/specification/2026-07-28/basic/transports) · [Windows named-pipe access](https://learn.microsoft.com/en-us/windows/win32/ipc/named-pipe-security-and-access-rights)
+**Transport and setup.** One current-user-only Windows named pipe carries every client. The stdio bridge that Claude and Codex launch is a byte proxy to that pipe and holds no MCP code, indexes, file watches, parsers or language servers. The daemon serves MCP on the pipe through `rmcp`, for both the stateless `2026-07-28` revision and older clients. A small TypeScript client uses the same pipe in direct mode so the coordinator can register roots, query status and call the same operations. Loopback HTTP is deferred until a host needs it. The first client starts the daemon, and concurrent first connections must end with one daemon. It exits when idle. [ADR 0002 section 2](docs/decisions/0002-identity-transport-and-backends.md#2-transport-and-daemon-lifecycle) has the details. [MCP transports](https://modelcontextprotocol.io/specification/2026-07-28/basic/transports) · [Windows named-pipe access](https://learn.microsoft.com/en-us/windows/win32/ipc/named-pipe-security-and-access-rights)
 
 ## 3. Intelligence, storage, and public operations
 
@@ -311,18 +311,18 @@ Each milestone's deliverables are a checklist. Tick an item in the change that d
 - [x] The fact, hash-cache, view and name-lookup stores in SQLite, built ahead of the baseline ([SQLite stores](#sqlite-stores)).
 - [x] Part B: the baseline ([Baseline](#baseline)).
 
-**Milestone 2 — Prove routing and isolation end to end.** Deliver the daemon, the pipe, the byte-proxy bridge, MCP through `rmcp`, the direct TypeScript client, one Tree-sitter query and one C# semantic query. Run gate A from ADR 0002 before building the C# query, because it decides which backend that query uses. Exercise the scenarios below as their operations land. Gate milestone 2 on registration, structural query and definition. Run the cross-project edit and diagnostics assertions at milestone 4.
+**Milestone 2 — Prove routing and isolation end to end.** Deliver the daemon, the pipe, the byte-proxy bridge, MCP through `rmcp`, the direct TypeScript client, one Tree-sitter query and one C# semantic query. Run gate A from [ADR 0002](docs/decisions/0002-identity-transport-and-backends.md#5-semantic-sharing-strategy) before building the C# query, because it decides which backend that query uses. Exercise the scenarios below as their operations land. Gate milestone 2 on registration, structural query and definition. Run the cross-project edit and diagnostics assertions at milestone 4.
 
 - [x] The daemon, the pipe, direct mode, MCP through `rmcp` and the byte-proxy bridge, serving the workspace lifecycle with each connection shared fairly across the scopes its calls name ([Transport and fairness](#transport-and-fairness)).
 - [x] The direct TypeScript client: `CrosscutClient` manages the daemon (`daemon.status`, `daemon.usage`, start, stop) and `CrosscutConnection` calls the operations ([Direct client and daemon usage](#direct-client-and-daemon-usage)).
-- [x] Semantic worker contracts (ADR 0003) and `LspWorker`, driven through gopls ([Contracts](#contracts-and-language-neutrality), [Language-server worker](#language-server-worker)).
+- [x] Semantic worker contracts ([ADR 0003](docs/decisions/0003-semantic-workers.md#4-contracts)) and `LspWorker`, driven through gopls ([Contracts](#contracts-and-language-neutrality), [Language-server worker](#language-server-worker)).
 - [x] The scripted CLI launchers point at the real Crosscut bridge, and the fixture-only smoke test is kept. Desktop acceptance is recorded at milestone 4.
 - [ ] The index walk in `crates/host`: a workspace's files, with unstaged edits, untracked source and deletions, excluding ordinary dependency and build-output trees.
 - [ ] The indexer drives the stores: extract with Tree-sitter, store facts, publish revisions and run `index_names`, keeping each store's obligations: store file entries before asking `FactStore::present`; run `collect_revisions` after every publication; build a new base before an overlay reaches 1024 files; on `BaseMapState::Deleting`, drive `collect_bases` until the base is gone, then rebuild it; re-ask `get_many` for the keys a bounded answer left out. Test: the public multi-worktree fixture indexes two worktrees of one repository and a second repository through the daemon, and a lookup in one examines none of the other's candidates.
 - [ ] One Tree-sitter structural query through the shared MCP connection, reporting revision, provenance and coverage.
 - [ ] The maintenance scheduler: the daemon runs `maintain` off the request path, with the fact, blob and base sweeps, and drains retired workspaces by calling both `forget_workspace`s for the IDs `retired_workspaces_before` lists (until it does, `maintain` fails on a retired record that still has an overlay map or stat rows). Test: a maintenance pass run by the scheduler over a retired workspace with revisions and stat rows, stopped between two batches and resumed.
 - [ ] Origin scoping: every store, budget and process call of a scoped operation uses `cx.for_repository`, and one owner admits requests. Test: a burst from one repository fills its own queue while another repository's calls succeed, through the pipe. The origin-scoping follow-ups close with it.
-- [ ] Gate A from ADR 0002 and ADR 0003, against the Roslyn baseline. It decides the C# backend; the C# `--daemon-mode` fallback stays open until then.
+- [ ] Gate A from [ADR 0002](docs/decisions/0002-identity-transport-and-backends.md#5-semantic-sharing-strategy) and [ADR 0003](docs/decisions/0003-semantic-workers.md#5-gates-moved-earlier), against the Roslyn baseline. It decides the C# backend; the C# `--daemon-mode` fallback stays open until then.
 - [ ] One C# semantic query (definition) through the backend gate A chose.
 - [ ] **Same connection, divergent worktrees.** Keep a C# caller byte-identical in A and B. Add an unstaged overload only in B. Concurrent queries through one MCP connection resolve differently. A reviewer attaching to B sees B’s result and creates no additional worker.
 - [ ] **Different sessions, different repositories.** Run GameEngine and Tracker concurrently with a lead and subagents in each. Give fixtures in both repositories the same symbol name and relative file path. Interleave searches, diagnostics, and rename previews. Each answer contains only evidence from its requested workspace. Applying a GameEngine edit plan with a Tracker ID fails before any write.
@@ -339,7 +339,7 @@ Keep Tree-sitter if it passes the correctness fixtures, yields the expected navi
 - [ ] Everyday navigation tasks replayed from each benchmark repository.
 - [ ] The provider decision, recorded with its evidence.
 
-**Milestone 4 — Complete the language tools and ship.** Deliver definitions, references, on-demand diagnostics, and preview/apply rename across all baseline languages. Verify provider restart, stale diagnostics, configuration-only edits, Unicode positions, cancellation, and edit recovery. Exercise Claude Code CLI/Desktop and Codex CLI/Desktop through their actual entry points, including standalone external worktree registration. Run the mixed-project workload through the coordinator’s direct TypeScript client as well. Run gates B and C from ADR 0002 for Go and TypeScript. Complete the eight-client benchmark before switching daily use.
+**Milestone 4 — Complete the language tools and ship.** Deliver definitions, references, on-demand diagnostics, and preview/apply rename across all baseline languages. Verify provider restart, stale diagnostics, configuration-only edits, Unicode positions, cancellation, and edit recovery. Exercise Claude Code CLI/Desktop and Codex CLI/Desktop through their actual entry points, including standalone external worktree registration. Run the mixed-project workload through the coordinator’s direct TypeScript client as well. Run gates B and C from [ADR 0002](docs/decisions/0002-identity-transport-and-backends.md#5-semantic-sharing-strategy) for Go and TypeScript. Complete the eight-client benchmark before switching daily use.
 
 - [ ] Definitions, references, on-demand diagnostics, and preview/apply rename across all baseline languages.
 - [ ] Provider restart, stale diagnostics, configuration-only edits, Unicode positions, cancellation, and edit recovery.

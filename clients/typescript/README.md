@@ -1,6 +1,6 @@
 # Direct TypeScript client
 
-The Bun client for the Crosscut daemon's named pipe. Application code such as the agent coordinator uses it both to call the operations and to manage Crosscut itself. It speaks direct mode (ADR 0002, section 2): a one-line preamble, then newline-delimited JSON-RPC 2.0. It opens the pipe with `Bun.connect`, starts a missing daemon by running `crosscut daemon start` with `Bun.spawn`, and runs only under Bun.
+The Bun client for the Crosscut daemon's named pipe. Application code such as the agent coordinator uses it both to call the operations and to manage Crosscut itself. It speaks direct mode ([ADR 0002, section 2](../../docs/decisions/0002-identity-transport-and-backends.md#2-transport-and-daemon-lifecycle)): a one-line preamble, then newline-delimited JSON-RPC 2.0. It opens the pipe with `Bun.connect`, starts a missing daemon by running `crosscut daemon start` with `Bun.spawn`, and runs only under Bun.
 
 ```ts
 import { CrosscutClient, CrosscutError } from "@crosscut/client";
