@@ -22,7 +22,12 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use crate::indexer::Indexer;
+use crosscut_contracts::capability::{Availability, Operation};
 use crosscut_contracts::error::DomainError;
+use crosscut_contracts::evidence::{Coverage, CoverageGap, GapReason, Page};
+use crosscut_contracts::graph::{
+    GraphProvider, GraphResult, StructuralQueries, Symbol, SymbolKind, SymbolQuery,
+};
 use crosscut_contracts::host::{CheckoutProbe, ProbeError, ProbedCheckout};
 use crosscut_contracts::plugin::LanguagePlugin;
 use crosscut_contracts::resource::RequestContext;
@@ -87,6 +92,9 @@ pub struct Registry {
     /// Indexes each workspace an `open` registers. `None` in a composition that does not
     /// index, whose status says so and whose `index` is refused.
     indexer: Option<Arc<Indexer>>,
+    /// Answers structural queries over the indexer's revisions. `None`, or no indexer, and
+    /// they are refused as unavailable.
+    graph: Option<Arc<dyn GraphProvider>>,
 }
 
 /// Connected connections and their attachments, indexed so connect, release, disconnect and
@@ -496,6 +504,7 @@ impl Registry {
             connections: Mutex::new(Connections::default()),
             maintenance_cursor: Mutex::new(None),
             indexer: None,
+            graph: None,
         }
     }
 
@@ -503,6 +512,46 @@ impl Registry {
     pub fn with_indexer(mut self, indexer: Arc<Indexer>) -> Self {
         self.indexer = Some(indexer);
         self
+    }
+
+    /// Answers structural queries over the indexer's revisions.
+    pub fn with_graph(mut self, graph: Arc<dyn GraphProvider>) -> Self {
+        self.graph = Some(graph);
+        self
+    }
+
+    /// Whether a search for `kind` could find anything: a common kind, or one a plugin's
+    /// rules capture as `@definition.<word>`. A kind nothing defines would answer a complete
+    /// empty page, which reads as "there is none".
+    fn defines_kind(&self, kind: &SymbolKind) -> bool {
+        let SymbolKind::Other(word) = kind else {
+            return true;
+        };
+        let capture = format!("@definition.{word}");
+        self.plugins.iter().any(|plugin| {
+            plugin.structural_rules().iter().any(|rules| {
+                rules.tags_query.match_indices(&capture).any(|(at, _)| {
+                    let next = rules.tags_query[at + capture.len()..].chars().next();
+                    !next.is_some_and(|c| c.is_alphanumeric() || c == '_' || c == '.' || c == '-')
+                })
+            })
+        })
+    }
+
+    /// The indexer and provider structural queries need, when both are composed.
+    fn structure(&self) -> Option<(&Arc<Indexer>, &Arc<dyn GraphProvider>)> {
+        self.indexer.as_ref().zip(self.graph.as_ref())
+    }
+
+    /// One store snapshot for a registered workspace's record.
+    fn record(
+        &self,
+        cx: &RequestContext,
+        workspace: WorkspaceId,
+    ) -> Result<WorkspaceRecord, DomainError> {
+        self.store
+            .view(cx, |registry| registry.workspace(workspace))?
+            .ok_or(DomainError::UnknownWorkspace(workspace))
     }
 
     /// The probed checkout followed by its superproject chain, outermost last. One Git probe
@@ -743,6 +792,8 @@ impl WorkspaceLifecycle for Registry {
             Some(indexer) => Some(indexer.status(cx, workspace)?),
             None => None,
         };
+        // Symbol search is answered from the index, whatever the plugin's own backend can do.
+        let rules = self.structure().map(|(indexer, _)| indexer.rules());
         Ok(WorkspaceStatus {
             description,
             attachments,
@@ -750,10 +801,32 @@ impl WorkspaceLifecycle for Registry {
             languages: self
                 .plugins
                 .iter()
-                .map(|plugin| LanguageStatus {
-                    id: plugin.id(),
-                    display_name: plugin.display_name(),
-                    capabilities: plugin.capabilities(),
+                .map(|plugin| {
+                    let id = plugin.id();
+                    let mut capabilities = plugin.capabilities();
+                    capabilities.set(
+                        Operation::SearchSymbols,
+                        match rules {
+                            Some(rules) => rules
+                                .languages
+                                .iter()
+                                .find(|(language, _)| *language == id)
+                                .map_or_else(
+                                    || Availability::Unavailable {
+                                        reason: "the plugin has no structural rules".into(),
+                                    },
+                                    |(_, availability)| availability.clone(),
+                                ),
+                            None => Availability::Unavailable {
+                                reason: "this daemon was composed without an index".into(),
+                            },
+                        },
+                    );
+                    LanguageStatus {
+                        id,
+                        display_name: plugin.display_name(),
+                        capabilities,
+                    }
                 })
                 .collect(),
         })
@@ -771,10 +844,7 @@ impl WorkspaceLifecycle for Registry {
             ));
         };
         self.resolve(cx, workspace)?;
-        let record = self
-            .store
-            .view(cx, |registry| registry.workspace(workspace))?
-            .ok_or(DomainError::UnknownWorkspace(workspace))?;
+        let record = self.record(cx, workspace)?;
         indexer.index(cx, record)
     }
 
@@ -942,5 +1012,65 @@ impl WorkspaceLifecycle for Registry {
             more: more_live || pruned.len() >= prune_limit as usize,
             pruned,
         })
+    }
+}
+
+impl StructuralQueries for Registry {
+    /// [`WorkspaceLifecycle::resolve`], one store snapshot for the record, a held revision,
+    /// then the provider. A cursor is checked against the workspace before the revision it
+    /// names is held.
+    fn search_symbols(
+        &self,
+        cx: &RequestContext,
+        workspace: WorkspaceId,
+        query: SymbolQuery,
+    ) -> GraphResult<Page<Symbol>> {
+        let Some((indexer, graph)) = self.structure() else {
+            return Err(DomainError::Unavailable {
+                operation: Operation::SearchSymbols,
+                reason: "this daemon was composed without an index".into(),
+            });
+        };
+        self.resolve(cx, workspace)?;
+        if let Some(unknown) = query.kinds.iter().find(|kind| !self.defines_kind(kind)) {
+            return Err(DomainError::InvalidArgument(format!(
+                "no language defines symbols of kind `{}`; the common kinds are {}",
+                unknown.word(),
+                SymbolKind::BUILT_IN
+                    .map(|kind| kind.word().to_owned())
+                    .join(", ")
+            )));
+        }
+        let at = query.page.after.as_ref().map(|cursor| cursor.revision);
+        if let Some(at) = at
+            && at.workspace_id != workspace
+        {
+            return Err(DomainError::WrongScope {
+                expected: workspace,
+                actual: at.workspace_id,
+            });
+        }
+        let record = self.record(cx, workspace)?;
+        let snapshot = Arc::new(indexer.snapshot(cx, record, at)?);
+        // The provider answers from the store without waiting on anything else, so its future
+        // is driven on this thread, which the transport already runs off its runtime.
+        let mut answer = futures_executor::block_on(graph.search_symbols(cx, snapshot, query))?;
+        // Files no rules index have no facts, so the provider cannot see them.
+        let uncovered = indexer.uncovered(workspace).unwrap_or_else(|| {
+            vec![CoverageGap {
+                reason: GapReason::BackendLoading,
+                path: None,
+                detail: "which files no structural rules index is known once this daemon's \
+                         first pass of the workspace ends"
+                    .into(),
+            }]
+        });
+        if !uncovered.is_empty() {
+            match &mut answer.coverage {
+                Coverage::Complete => answer.coverage = Coverage::Partial(uncovered),
+                Coverage::Partial(gaps) => gaps.extend(uncovered),
+            }
+        }
+        Ok(answer)
     }
 }

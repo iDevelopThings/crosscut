@@ -19,6 +19,7 @@ import {
   type AttachmentIdStr,
   type ClientOptions,
   type DaemonUsage,
+  type SearchSymbolsRequest,
   type WireError,
   type WorkspaceIdStr,
 } from "../src/index.ts";
@@ -466,6 +467,7 @@ describe("stand-in daemons", () => {
       ["workspace.status", "workspace_status.response"],
       ["workspace.release", "workspace_release.response"],
       ["workspace.index", "workspace_index.response"],
+      ["graph.search_symbols", "graph_search_symbols.response"],
       ["daemon.status", "daemon_status.response"],
       ["daemon.usage", "daemon_usage.response"],
     ];
@@ -492,6 +494,8 @@ describe("stand-in daemons", () => {
       );
       const index = (await fixture("workspace_index.request")) as { workspace_id: WorkspaceIdStr };
       expect(await client.index(index.workspace_id)).toEqual(responses.get("workspace.index") as never);
+      const search = (await fixture("graph_search_symbols.request")) as SearchSymbolsRequest;
+      expect(await client.searchSymbols(search)).toEqual(responses.get("graph.search_symbols") as never);
       expect(await crosscut.status()).toEqual(responses.get("daemon.status") as never);
       expect(await crosscut.usage()).toEqual(responses.get("daemon.usage") as never);
       const sent = server.requests.map(({ method, params }) => ({ method, params }));
@@ -500,6 +504,7 @@ describe("stand-in daemons", () => {
         { method: "workspace.status", params: status },
         { method: "workspace.release", params: release },
         { method: "workspace.index", params: index },
+        { method: "graph.search_symbols", params: search },
         { method: "daemon.status", params: undefined },
         { method: "daemon.usage", params: undefined },
       ]);

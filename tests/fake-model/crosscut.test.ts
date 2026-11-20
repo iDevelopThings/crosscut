@@ -1,14 +1,17 @@
 import {expect, test} from "bun:test";
 import {existsSync} from "node:fs";
-import {mkdtemp, realpath, rm} from "node:fs/promises";
+import {cp, mkdtemp, readFile, realpath, rm} from "node:fs/promises";
 import {tmpdir} from "node:os";
 import {join, resolve} from "node:path";
 import {runSession} from "./session";
 import {startFakeModel, type ModelCall, type Provider, type Step} from "./server";
+import {CrosscutClient} from "../../clients/typescript/src/index.ts";
 
 // The real `crosscut mcp` bridge and the real daemon beside it. `cargo build --workspace`
 // (which `scripts/check.ps1` runs before the harness) puts both in target/debug.
 const bridge = resolve(import.meta.dir, "../../target/debug/crosscut.exe");
+// Sources of two languages, and where their `Widget` definitions are, as data.
+const fixtures = resolve(import.meta.dir, "../fixtures/indexing");
 
 function git(cwd: string, ...args: string[]) {
     const run = Bun.spawnSync(["git", "-c", "user.name=Crosscut test", "-c", "user.email=test@localhost",
@@ -64,27 +67,49 @@ function open(root: string): Step {
     };
 }
 
+function search(workspace_id: string, name: string): Step {
+    const input = {workspace_id, name};
+    return {
+        call: {name: "mcp__crosscut__graph_search_symbols", input},
+        codex: {namespace: "mcp__crosscut", name: "graph_search_symbols", input},
+    };
+}
+
 for (const provider of ["claude", "codex"] as const satisfies readonly Provider[]) {
-    test(`${provider} CLI receives the workspace and the typed error from the real Crosscut bridge`, async () => {
+    test(`${provider} CLI receives the workspace, a symbol search and the typed error from the real Crosscut bridge`, async () => {
         expect(existsSync(bridge)).toBe(true);
         const scratch = await realpath(await mkdtemp(join(tmpdir(), `crosscut-accept-${provider}-`)));
         const repo = join(scratch, "repo");
         const home = join(scratch, "home");
         const env = {CROSSCUT_HOME: home, CROSSCUT_IDLE_EXIT_SECS: "60"};
-        await Bun.write(join(repo, "README.txt"), "fixture\n");
+        await cp(join(fixtures, "repo-a"), repo, {recursive: true});
         git(repo, "init", "-q");
-        git(repo, "add", "README.txt");
+        git(repo, "config", "core.autocrlf", "false");
+        git(repo, "add", "-A");
         git(repo, "commit", "-q", "-m", "initial");
-        const model = startFakeModel({accept: [open(repo), open("relative/path"), {text: "Crosscut acceptance complete."}]});
+        const cases = JSON.parse(await readFile(join(fixtures, "cases.json"), "utf8"));
+        // The model is scripted, so it is given the workspace ID the daemon will return: one
+        // registered first through the direct client, which `open` returns again.
+        const direct = new CrosscutClient({name: "harness", stateDir: home, crosscut: bridge});
+        let workspace: string;
+        {
+            await using connection = await direct.connect();
+            workspace = (await connection.open(repo)).workspace_id;
+        }
+        const model = startFakeModel({accept: [
+            open(repo), search(workspace, "Widget"), open("relative/path"),
+            {text: "Crosscut acceptance complete."},
+        ]});
         try {
             const final = await runSession({
-                provider, model, script: "accept", serverName: "crosscut", tools: ["workspace_open"],
+                provider, model, script: "accept", serverName: "crosscut",
+                tools: ["workspace_open", "graph_search_symbols"],
                 server: {command: bridge, args: ["mcp"], env},
             });
             expect(model.errors).toEqual([]);
             const calls = model.calls.filter(call => call.provider === provider && call.script === "accept");
-            expect(calls.map(call => call.turn)).toEqual([0, 1, 2]);
-            const [opened, refused] = results(calls[2]);
+            expect(calls.map(call => call.turn)).toEqual([0, 1, 2, 3]);
+            const [opened, searched, refused] = results(calls[3]);
 
             // The workspace the daemon registered, as the model received it.
             expect(opened.name).toBe("mcp__crosscut__workspace_open");
@@ -96,6 +121,18 @@ for (const provider of ["claude", "codex"] as const satisfies readonly Provider[
             expect(description.attachment_id).toMatch(/^att_[0-9a-f]{32}$/);
             expect(String(description.root).toLowerCase()).toBe(repo.toLowerCase());
             expect(description.checkout_kind).toBe("primary");
+            expect(description.workspace_id).toBe(workspace);
+
+            // The search the model asked for, answered from the Tree-sitter index of that
+            // workspace's latest revision, with every file covered.
+            expect(searched.name).toBe("mcp__crosscut__graph_search_symbols");
+            if (provider === "claude") expect(searched.error).toBe(false);
+            const answer = objects(searched.content).find(object => "symbols" in object) ?? {};
+            expect((answer.revision as Record<string, unknown>)?.workspace_id).toBe(workspace);
+            expect((answer.provenance as Record<string, unknown>)?.provider).toBe("tree-sitter");
+            expect(answer.coverage).toEqual({complete: true, gaps: []});
+            const found = (answer.symbols as {path: string}[]).map(symbol => symbol.path).sort();
+            expect(found).toEqual(cases.widgets.a);
 
             // The typed error, as structured data the model can branch on.
             expect(refused.input).toEqual({root: "relative/path"});

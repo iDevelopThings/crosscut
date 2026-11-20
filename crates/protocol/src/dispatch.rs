@@ -1,4 +1,4 @@
-//! Routes a JSON-RPC method to the workspace lifecycle.
+//! Routes a JSON-RPC method to the operation it names.
 
 use std::future::Future;
 use std::path::Path;
@@ -7,7 +7,7 @@ use std::pin::Pin;
 use crosscut_contracts::error::DomainError;
 use crosscut_contracts::resource::RequestContext;
 use crosscut_contracts::scope::{ConnectionId, WorkspaceId};
-use crosscut_contracts::workspace::WorkspaceLifecycle;
+use crosscut_contracts::workspace::Operations;
 use schemars::JsonSchema;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -18,6 +18,7 @@ use crate::message::{
     IndexRequest, IndexResponse, OpenRequest, OpenResponse, ReleaseRequest, ReleaseResponse,
     StatusRequest, StatusResponse,
 };
+use crate::structural::{SearchSymbolsRequest, SearchSymbolsResponse};
 
 // The wire methods. `connect`, `disconnect` and `maintain` of the lifecycle are deliberately
 // absent: the transport announces and closes connections, and the daemon schedules maintenance,
@@ -26,6 +27,7 @@ pub const METHOD_OPEN: &str = "workspace.open";
 pub const METHOD_STATUS: &str = "workspace.status";
 pub const METHOD_RELEASE: &str = "workspace.release";
 pub const METHOD_INDEX: &str = "workspace.index";
+pub const METHOD_SEARCH_SYMBOLS: &str = "graph.search_symbols";
 
 /// Receives each public operation with its request and response types, so every transport
 /// derives its tools, methods and schemas from this one list.
@@ -61,6 +63,14 @@ pub fn visit_operations(visitor: &mut impl OperationVisitor) {
          and store the facts its files lack. workspace.open already starts a pass without \
          waiting; this one starts after the call, so it sees every edit made before it.",
     );
+    visitor.operation::<SearchSymbolsRequest, SearchSymbolsResponse>(
+        METHOD_SEARCH_SYMBOLS,
+        "Find definitions by name in a workspace's latest indexed revision: the exact name, or \
+         a case-insensitive prefix, optionally only some kinds or beneath one directory. Every \
+         answer names its revision, the provider and whether it is complete; an incomplete \
+         one lists the files it may have missed. Waits for the first index pass of a \
+         workspace that has none. Page with next_cursor.",
+    );
 }
 
 /// What a call names, before anything resolves it: the path an open names, or the workspace
@@ -88,6 +98,9 @@ pub fn scope_of(method: &str, params: &Value) -> Option<CallScope> {
             .ok()
             .map(|request| CallScope::Workspace(request.workspace_id.0)),
         METHOD_INDEX => IndexRequest::deserialize(params)
+            .ok()
+            .map(|request| CallScope::Workspace(request.workspace_id.0)),
+        METHOD_SEARCH_SYMBOLS => SearchSymbolsRequest::deserialize(params)
             .ok()
             .map(|request| CallScope::Workspace(request.workspace_id.0)),
         _ => None,
@@ -132,7 +145,7 @@ fn encode<T: Serialize>(response: &T) -> Result<Value, WireError> {
 /// Runs one call on behalf of `connection` under the caller's cancellation and deadline.
 /// Malformed params and unknown methods are typed wire errors, never panics.
 pub fn dispatch(
-    lifecycle: &dyn WorkspaceLifecycle,
+    operations: &dyn Operations,
     cx: &RequestContext,
     connection: ConnectionId,
     method: &str,
@@ -144,23 +157,29 @@ pub fn dispatch(
     match method {
         METHOD_OPEN => {
             let request: OpenRequest = parse(params)?;
-            let opened = lifecycle.open(cx, connection, Path::new(&request.root))?;
+            let opened = operations.open(cx, connection, Path::new(&request.root))?;
             encode(&OpenResponse::from(&opened))
         }
         METHOD_STATUS => {
             let request: StatusRequest = parse(params)?;
-            let status = lifecycle.status(cx, request.workspace_id.0)?;
+            let status = operations.status(cx, request.workspace_id.0)?;
             encode(&StatusResponse::from(&status))
         }
         METHOD_RELEASE => {
             let request: ReleaseRequest = parse(params)?;
-            let released = lifecycle.release(request.workspace_id.0, request.attachment_id.0)?;
+            let released = operations.release(request.workspace_id.0, request.attachment_id.0)?;
             encode(&ReleaseResponse { released })
         }
         METHOD_INDEX => {
             let request: IndexRequest = parse(params)?;
-            let report = lifecycle.index(cx, request.workspace_id.0)?;
+            let report = operations.index(cx, request.workspace_id.0)?;
             encode(&IndexResponse::from(&report))
+        }
+        METHOD_SEARCH_SYMBOLS => {
+            let request: SearchSymbolsRequest = parse(params)?;
+            let query = request.query()?;
+            let answer = operations.search_symbols(cx, request.workspace_id.0, query)?;
+            encode(&SearchSymbolsResponse::from(&answer))
         }
         other => Err(WireError::unknown_method(other)),
     }

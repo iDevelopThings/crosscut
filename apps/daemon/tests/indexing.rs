@@ -1,8 +1,8 @@
-//! The public multi-worktree, multi-repository indexing case through the real daemon binary
-//! on its real pipe: two worktrees of one repository and a second repository, opened and
-//! indexed by concurrent calls on one connection. Nothing is a test double. After the daemon
-//! stops, its database is opened to run each workspace's name lookup, since no public
-//! operation serves one yet.
+//! The public multi-worktree, multi-repository case through the real daemon binary on its
+//! real pipe, as an MCP client: two worktrees of one repository and a second repository,
+//! opened, indexed and searched by concurrent tool calls on one connection. Nothing is a test
+//! double. After the daemon stops, its database is opened to count what each lookup examined,
+//! which no public operation reports.
 //!
 //! The sources are data in `tests/fixtures/indexing`.
 
@@ -145,9 +145,21 @@ impl Client {
             write,
         };
         client
-            .send(&json!({"crosscut": 1, "mode": "direct", "client": "indexing-test"}))
+            .send(&json!({"crosscut": 1, "mode": "mcp", "client": "indexing-test"}))
             .await;
         assert_eq!(client.next().await, json!({"crosscut": 1}));
+        client
+            .send(
+                &json!({"jsonrpc": "2.0", "id": "init", "method": "initialize",
+                "params": {"protocolVersion": "2025-11-25", "capabilities": {},
+                    "clientInfo": {"name": "indexing-test", "version": "1"}}}),
+            )
+            .await;
+        let init = client.next().await;
+        assert_eq!(init["result"]["serverInfo"]["name"], "crosscut", "{init}");
+        client
+            .send(&json!({"jsonrpc": "2.0", "method": "notifications/initialized"}))
+            .await;
         client
     }
 
@@ -167,18 +179,23 @@ impl Client {
         serde_json::from_str(&line).unwrap()
     }
 
-    /// Sends every call before reading any answer, so they run at once on the connection.
+    /// Calls the tools of the protocol methods named, sending every call before reading any
+    /// answer, so they run at once on the connection. Each answer is the tool result's
+    /// structured content.
     async fn concurrently(&mut self, calls: &[(&str, Value)]) -> Vec<Value> {
-        for (id, (method, params)) in calls.iter().enumerate() {
-            self.send(&json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}))
+        for (id, (method, arguments)) in calls.iter().enumerate() {
+            self.send(&json!({"jsonrpc": "2.0", "id": id, "method": "tools/call",
+                "params": {"name": method.replace('.', "_"), "arguments": arguments}}))
                 .await;
         }
         let mut answers = vec![Value::Null; calls.len()];
         for _ in calls {
             let answer = self.next().await;
             let id = answer["id"].as_u64().unwrap() as usize;
-            assert!(answer.get("result").is_some(), "{answer}");
-            answers[id] = answer["result"].clone();
+            let result = &answer["result"];
+            assert_ne!(result["isError"], true, "{answer}");
+            assert!(result.get("structuredContent").is_some(), "{answer}");
+            answers[id] = result["structuredContent"].clone();
         }
         answers
     }
@@ -189,7 +206,7 @@ fn text(path: &Path) -> String {
 }
 
 #[test]
-fn two_worktrees_and_a_second_repository_index_through_the_daemon_each_seeing_only_its_own() {
+fn two_worktrees_and_a_second_repository_index_and_search_through_one_mcp_connection() {
     for_each_root("index-daemon", |scratch| {
         let a = committed("repo-a", &scratch.join("a"));
         add_worktree(&a, &scratch.join("a-feature"), "feature");
@@ -202,7 +219,7 @@ fn two_worktrees_and_a_second_repository_index_through_the_daemon_each_seeing_on
         let roots = [a, scratch.join("a-feature"), b];
         let mut daemon = Daemon::start(scratch);
 
-        let (ids, reports) = tokio::runtime::Builder::new_current_thread()
+        let (ids, reports, searches) = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
             .unwrap()
@@ -246,7 +263,17 @@ fn two_worktrees_and_a_second_repository_index_through_the_daemon_each_seeing_on
                     .iter()
                     .map(|id| ("workspace.index", json!({"workspace_id": id})))
                     .collect();
-                (ids, client.concurrently(&indexes).await)
+                let reports = client.concurrently(&indexes).await;
+
+                // One search of each workspace at once, on the same connection.
+                let searches: Vec<_> = ids
+                    .iter()
+                    .map(|id| {
+                        let search = json!({"workspace_id": id, "name": "Widget"});
+                        ("graph.search_symbols", search)
+                    })
+                    .collect();
+                (ids, reports, client.concurrently(&searches).await)
             });
 
         let [a, feature, b] = [&reports[0], &reports[1], &reports[2]];
@@ -258,10 +285,38 @@ fn two_worktrees_and_a_second_repository_index_through_the_daemon_each_seeing_on
         assert_eq!(a["base"], feature["base"], "the worktrees share a base");
         assert_ne!(a["base"], b["base"], "the repositories do not");
 
+        // Each answer holds only its own workspace's symbols, at the revision its pass
+        // published, from the Tree-sitter facts, with every file covered.
+        let expected = [widgets_in("a"), widgets_in("a_with_extra"), widgets_in("b")];
+        for (((id, report), search), expected) in
+            ids.iter().zip(&reports).zip(&searches).zip(&expected)
+        {
+            assert_eq!(search["revision"]["workspace_id"], *id, "{search}");
+            assert_eq!(
+                search["revision"]["sequence"], report["revision"],
+                "{search}"
+            );
+            assert_eq!(search["provenance"]["provider"], "tree-sitter", "{search}");
+            assert_eq!(
+                search["coverage"],
+                json!({"complete": true, "gaps": []}),
+                "{search}"
+            );
+            assert!(search.get("next_cursor").is_none(), "{search}");
+            let mut found: Vec<&str> = search["symbols"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|symbol| symbol["path"].as_str().unwrap())
+                .collect();
+            found.sort();
+            assert_eq!(found, *expected, "{search}");
+        }
+
         daemon.stop();
         let store = SqliteStore::open(&daemon.home.join("crosscut.db")).unwrap();
         let cx = RequestContext::interactive();
-        // What each lookup may examine is its own view's candidates: its base's, then its
+        // What each search may examine is its own view's candidates: its base's, then its
         // overlay's, including a base hit the overlay replaces. The edited worktree's base
         // holds two, its overlay two (the new file and the edited one). The other
         // repository's two would make any count larger.

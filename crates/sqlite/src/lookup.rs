@@ -37,7 +37,7 @@ use crosscut_contracts::revision::FileEntry;
 use crosscut_contracts::scope::WorkspaceRevision;
 use crosscut_contracts::source::WorkspacePath;
 use crosscut_contracts::store::{
-    BATCH_LIMIT, DefinitionHit, HitCursor, HitPage, IndexCounts, NameMatch, PAGE_LIMIT,
+    BATCH_LIMIT, DefinitionHit, GapFile, HitCursor, HitPage, IndexCounts, NameMatch, PAGE_LIMIT,
     ReferenceHit, StoreError, StoreResult, SymbolIndex,
 };
 use rusqlite::{Connection, ToSql};
@@ -701,7 +701,7 @@ impl SymbolIndex for SqliteStore {
         under: Option<&WorkspacePath>,
         after: Option<&WorkspacePath>,
         limit: u32,
-    ) -> StoreResult<Vec<FileEntry>> {
+    ) -> StoreResult<Vec<GapFile>> {
         self.view_gaps(cx, revision, under, after, limit)
     }
 }

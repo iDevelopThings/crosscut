@@ -9,8 +9,8 @@ use crosscut_contracts::revision::{FileChange, FileEntry};
 use crosscut_contracts::scope::{Timestamp, WorkspaceId};
 use crosscut_contracts::source::ByteRange;
 use crosscut_contracts::store::{
-    BATCH_LIMIT, BaseMapState, FACT_ROW_LIMIT, IndexCounts, IndexTarget, POSTING_ROW_BATCH,
-    PublishedRevision, StoreError, ViewStore,
+    BATCH_LIMIT, BaseMapState, FACT_ROW_LIMIT, GapFile, GapKind, IndexCounts, IndexTarget,
+    POSTING_ROW_BATCH, PublishedRevision, StoreError, ViewStore,
 };
 
 use crate::model::{FactsModel, ViewModel, assert_view};
@@ -65,6 +65,13 @@ pub(crate) fn latest(views: &dyn ViewStore, workspace: u128) -> Option<Published
 pub(crate) fn constraint<T: std::fmt::Debug>(outcome: Result<T, StoreError>) {
     assert!(
         matches!(outcome, Err(StoreError::Constraint(_))),
+        "{outcome:?}"
+    );
+}
+
+fn foreign<T: std::fmt::Debug>(outcome: Result<T, StoreError>) {
+    assert!(
+        matches!(outcome, Err(StoreError::ForeignCursor(_))),
         "{outcome:?}"
     );
 }
@@ -629,7 +636,14 @@ fn names_are_posted_whether_facts_or_entries_were_stored_first_and_a_late_fact_j
         .index()
         .gaps(&cx(), rev(1, 1), None, None, 100)
         .unwrap();
-    assert_eq!(gaps, vec![never, plain]);
+    // A file no rules apply to has no symbols to miss: not a gap.
+    assert_eq!(
+        gaps,
+        vec![GapFile {
+            file: never,
+            kind: GapKind::NotIndexed
+        }]
+    );
 }
 
 #[test]
@@ -754,11 +768,11 @@ fn an_index_cursor_is_refused_with_any_target_but_the_one_that_issued_it() {
         .next
         .expect("the batch stopped the pass");
     // Base 1's cursor given to base 2 would skip its one file and report the pass done.
-    constraint(views.index_names(&cx(), IndexTarget::Base(base_key(2)), Some(base_cursor)));
-    constraint(views.index_names(&cx(), IndexTarget::Base(base_key(1)), Some(overlay_cursor)));
-    constraint(views.index_names(&cx(), overlay, Some(base_cursor)));
+    foreign(views.index_names(&cx(), IndexTarget::Base(base_key(2)), Some(base_cursor)));
+    foreign(views.index_names(&cx(), IndexTarget::Base(base_key(1)), Some(overlay_cursor)));
+    foreign(views.index_names(&cx(), overlay, Some(base_cursor)));
     // A workspace with no overlay issues no cursor, so any cursor is another target's.
-    constraint(views.index_names(
+    foreign(views.index_names(
         &cx(),
         IndexTarget::Overlay(WorkspaceId(9)),
         Some(base_cursor),

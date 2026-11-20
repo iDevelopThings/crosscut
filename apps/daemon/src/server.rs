@@ -1,6 +1,6 @@
 //! The listener, the preamble, direct mode and the process lifetime.
 //!
-//! Every connection gets its own [`ConnectionId`], announced to the lifecycle before its first
+//! Every connection gets its own [`ConnectionId`], announced to the operations before its first
 //! call and disconnected when the stream ends, which releases its attachments. Calls run on
 //! the blocking pool, concurrently within and across connections, each under its own
 //! cancellation: the client's cancel, the connection closing and the daemon stopping all
@@ -27,7 +27,7 @@ use crosscut_contracts::error::DomainError;
 use crosscut_contracts::resource::UsageSample;
 use crosscut_contracts::resource::{CancelSignal, RequestContext};
 use crosscut_contracts::scope::ConnectionId;
-use crosscut_contracts::workspace::WorkspaceLifecycle;
+use crosscut_contracts::workspace::Operations;
 use crosscut_protocol::rpc::{
     self, CancelParams, METHOD_CANCEL, METHOD_DAEMON_STATUS, METHOD_DAEMON_STOP,
     METHOD_DAEMON_USAGE,
@@ -98,7 +98,7 @@ impl Drop for Active {
 }
 
 struct Daemon {
-    lifecycle: Arc<dyn WorkspaceLifecycle>,
+    operations: Arc<dyn Operations>,
     activity: Activity,
     /// Cancelled by `daemon.stop` and on exit; every connection and call is its child.
     stop: CancellationToken,
@@ -236,13 +236,13 @@ pub async fn run(
     name: &str,
     first: NamedPipeServer,
     security: Security,
-    lifecycle: Arc<dyn WorkspaceLifecycle>,
+    operations: Arc<dyn Operations>,
     about: About,
     measurer: Result<Arc<Measurer>, String>,
 ) -> io::Result<(Exit, NamedPipeServer)> {
     let idle = about.idle;
     let daemon = Arc::new(Daemon {
-        lifecycle,
+        operations,
         measurer,
         activity: Activity::new(),
         stop: CancellationToken::new(),
@@ -332,11 +332,11 @@ async fn serve_connection(daemon: Arc<Daemon>, stream: NamedPipeServer, _active:
         return;
     }
     let id = ConnectionId(daemon.next_connection.fetch_add(1, Ordering::Relaxed));
-    daemon.lifecycle.connect(id);
+    daemon.operations.connect(id);
     let closed = daemon.stop.child_token();
     let _connected = daemon.connections.enter();
     let calls = Arc::new(ConnectionCalls {
-        lifecycle: daemon.lifecycle.clone(),
+        operations: daemon.operations.clone(),
         connection: id,
         closed: closed.clone(),
         activity: daemon.activity.clone(),
@@ -365,7 +365,7 @@ async fn serve_connection(daemon: Arc<Daemon>, stream: NamedPipeServer, _active:
         Mode::Direct => direct(&daemon, calls, read, write, &closed).await,
     }
     closed.cancel();
-    let released = daemon.lifecycle.disconnect(id);
+    let released = daemon.operations.disconnect(id);
     if released > 0 {
         eprintln!(
             "crosscutd: connection {} from {} closed, releasing {released} attachments",
@@ -607,7 +607,7 @@ async fn direct<R, W>(
 
 /// The calls of one connection.
 struct ConnectionCalls {
-    lifecycle: Arc<dyn WorkspaceLifecycle>,
+    operations: Arc<dyn Operations>,
     connection: ConnectionId,
     closed: CancellationToken,
     activity: Activity,
@@ -647,7 +647,7 @@ impl Calls for ConnectionCalls {
         let token = self.closed.child_token();
         let mut cx = RequestContext::interactive();
         cx.cancel = Arc::new(Signal(token.clone()));
-        let lifecycle = self.lifecycle.clone();
+        let operations = self.operations.clone();
         let connection = self.connection;
         let method = method.to_owned();
         // Held by the work itself, so a cancelled call keeps the daemon awake until its
@@ -669,7 +669,7 @@ impl Calls for ConnectionCalls {
                 let _active = active;
                 let _thread = thread;
                 let _place = place;
-                crosscut_protocol::dispatch(&*lifecycle, &cx, connection, &method, params)
+                crosscut_protocol::dispatch(&*operations, &cx, connection, &method, params)
             });
             match work.await {
                 Ok(outcome) => outcome,

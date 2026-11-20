@@ -12,7 +12,7 @@ use crosscut_contracts::revision::{FileChange, FileEntry};
 use crosscut_contracts::scope::{WorkspaceId, WorkspaceRevision};
 use crosscut_contracts::source::{ByteRange, WorkspacePath};
 use crosscut_contracts::store::{
-    BATCH_LIMIT, HitCursor, IndexTarget, NameMatch, PAGE_LIMIT, StoreError, SymbolIndex,
+    BATCH_LIMIT, GapFile, HitCursor, IndexTarget, NameMatch, PAGE_LIMIT, StoreError, SymbolIndex,
 };
 
 use crate::model::{FactsModel, ViewModel};
@@ -552,7 +552,7 @@ fn a_cursor_of_another_revision_or_list_or_a_malformed_one_is_refused() {
     };
     let refused = |outcome: Result<(), StoreError>, case: &str| {
         assert!(
-            matches!(outcome, Err(StoreError::Constraint(_))),
+            matches!(outcome, Err(StoreError::ForeignCursor(_))),
             "{case}: {outcome:?}"
         );
     };
@@ -723,9 +723,9 @@ fn counts_and_gaps_match_the_model_with_errors_files_without_a_profile_and_a_hid
     for under in [None, Some(path("d")), Some(path("e"))] {
         let expected = world.facts.gaps(&view, under.as_ref());
         for limit in [1, 2, 100] {
-            let mut got: Vec<FileEntry> = Vec::new();
+            let mut got: Vec<GapFile> = Vec::new();
             loop {
-                let after = got.last().map(|f| f.path.clone());
+                let after = got.last().map(|g| g.file.path.clone());
                 let page = index
                     .gaps(&cx(), rev(1, 1), under.as_ref(), after.as_ref(), limit)
                     .unwrap();
@@ -743,7 +743,7 @@ fn counts_and_gaps_match_the_model_with_errors_files_without_a_profile_and_a_hid
             .facts
             .gaps(&view, None)
             .iter()
-            .any(|f| f.path.as_str() == "e/f4")
+            .any(|g| g.file.path.as_str() == "e/f4")
     );
 }
 

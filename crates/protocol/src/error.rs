@@ -466,6 +466,8 @@ fn store(error: &StoreError) -> WireError {
             "A store write was larger than one batch may be.",
             StoreData::BatchTooLarge { items: *items },
         ),
+        // `From<StoreError>` makes it an invalid argument; a value built by hand is one too.
+        StoreError::ForeignCursor(text) => return WireError::invalid_params(text),
         StoreError::Io(text) => (
             "The store could not be read or written.",
             StoreData::Io {

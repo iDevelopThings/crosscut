@@ -407,7 +407,7 @@ fn negative_controls() -> Vec<(&'static str, String)> {
         (
             "negative control (base gaps without entries_gaps)",
             "SELECT id FROM entries NOT INDEXED WHERE map = ?1 AND path >= ?2 AND path < ?3 \
-             AND state <> 1 AND tombstone = 0 ORDER BY path"
+             AND state <> 1 AND profile IS NOT NULL ORDER BY path"
                 .into(),
         ),
         (

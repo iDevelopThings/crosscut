@@ -80,7 +80,7 @@ fn role(capture: &str) -> Option<Role> {
         return Some(Role::Helper);
     }
     if let Some(kind) = capture.strip_prefix("definition.") {
-        return (!kind.is_empty()).then(|| Role::Definition(symbol_kind(kind)));
+        return (!kind.is_empty()).then(|| Role::Definition(SymbolKind::from_word(kind)));
     }
     let kind = capture.strip_prefix("reference.")?;
     Some(Role::Reference(match kind {
@@ -92,22 +92,6 @@ fn role(capture: &str) -> Option<Role> {
         "contains" => EdgeKind::Contains,
         _ => return None,
     }))
-}
-
-fn symbol_kind(kind: &str) -> SymbolKind {
-    match kind {
-        "namespace" => SymbolKind::Namespace,
-        "module" => SymbolKind::Module,
-        "type" => SymbolKind::Type,
-        "interface" => SymbolKind::Interface,
-        "function" => SymbolKind::Function,
-        "method" => SymbolKind::Method,
-        "field" => SymbolKind::Field,
-        "property" => SymbolKind::Property,
-        "variable" => SymbolKind::Variable,
-        "constant" => SymbolKind::Constant,
-        other => SymbolKind::Other(other.to_owned()),
-    }
 }
 
 #[cfg(test)]

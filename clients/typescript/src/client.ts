@@ -27,6 +27,8 @@ import {
   type Preamble,
   type PreambleReply,
   type ReleaseResponse,
+  type SearchSymbolsRequest,
+  type SearchSymbolsResponse,
   type StatusResponse,
   type WireError,
   type WorkspaceIdStr,
@@ -471,6 +473,15 @@ export class CrosscutConnection implements AsyncDisposable {
    */
   index(workspaceId: WorkspaceIdStr, options?: CallOptions): Promise<IndexResponse> {
     return this.call("workspace.index", { workspace_id: workspaceId }, options);
+  }
+
+  /**
+   * Finds definitions by name in the workspace's latest indexed revision
+   * (`graph.search_symbols`). The answer names its revision and says whether it is complete;
+   * pass `next_cursor` back as `cursor` for the next page.
+   */
+  searchSymbols(request: SearchSymbolsRequest, options?: CallOptions): Promise<SearchSymbolsResponse> {
+    return this.call("graph.search_symbols", request, options);
   }
 
   /** Calls one of the daemon's own methods, for {@link CrosscutClient}. */

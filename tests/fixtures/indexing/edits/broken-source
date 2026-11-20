@@ -1,0 +1,8 @@
+namespace Shop;
+
+public class Gadget
+{
+    public int Size( => 1;
+}
+
+public class Widget {}

@@ -273,40 +273,20 @@ impl TextCode for EdgeKind {
 }
 
 /// Every symbol kind but `Other`, which [`symbol_kind_from_code`] searches.
-pub(crate) const BUILT_IN_SYMBOL_KINDS: [SymbolKind; 10] = [
-    SymbolKind::Namespace,
-    SymbolKind::Module,
-    SymbolKind::Type,
-    SymbolKind::Interface,
-    SymbolKind::Function,
-    SymbolKind::Method,
-    SymbolKind::Field,
-    SymbolKind::Property,
-    SymbolKind::Variable,
-    SymbolKind::Constant,
-];
+pub(crate) const BUILT_IN_SYMBOL_KINDS: [SymbolKind; 10] = SymbolKind::BUILT_IN;
 
 /// Starts the code of [`SymbolKind::Other`], followed by its text verbatim, so any text
 /// round-trips and none collides with a built-in code, none of which starts with it.
 const OTHER_KIND_PREFIX: char = '+';
 
-/// The stored TEXT code of a symbol kind: the one mapping, checked exhaustively by the
-/// compiler. Equal kinds have equal codes and different kinds different codes, so a column
-/// of them can be filtered with `=`.
+/// The stored TEXT code of a symbol kind: a built-in kind's [`SymbolKind::word`], or the
+/// prefixed text of `Other`. Equal kinds have equal codes and different kinds different
+/// codes, so a column of them can be filtered with `=`.
 pub(crate) fn symbol_kind_code(kind: &SymbolKind) -> Cow<'_, str> {
-    Cow::Borrowed(match kind {
-        SymbolKind::Namespace => "namespace",
-        SymbolKind::Module => "module",
-        SymbolKind::Type => "type",
-        SymbolKind::Interface => "interface",
-        SymbolKind::Function => "function",
-        SymbolKind::Method => "method",
-        SymbolKind::Field => "field",
-        SymbolKind::Property => "property",
-        SymbolKind::Variable => "variable",
-        SymbolKind::Constant => "constant",
-        SymbolKind::Other(text) => return Cow::Owned(format!("{OTHER_KIND_PREFIX}{text}")),
-    })
+    match kind {
+        SymbolKind::Other(text) => Cow::Owned(format!("{OTHER_KIND_PREFIX}{text}")),
+        built_in => Cow::Borrowed(built_in.word()),
+    }
 }
 
 /// The inverse of [`symbol_kind_code`]; `None` for a code it never produces.

@@ -87,6 +87,10 @@ pub enum StoreError {
     BatchTooLarge {
         items: usize,
     },
+    /// A continuation cursor this call did not issue: malformed, or issued by a call over
+    /// other records, so continuing from it would skip or repeat them. Nothing was read or
+    /// written. The caller's argument is wrong, not the store.
+    ForeignCursor(String),
     Io(String),
     /// A defect in the store itself, such as a statement that does not match its schema, or
     /// a write job that panicked. Retrying will not help.
@@ -361,7 +365,7 @@ pub trait FactStore: Send + Sync {
 
 /// Where a collection sweep continues. Opaque to the caller. `scope` names the sweep that
 /// issued it; a cursor presented to another sweep is refused with
-/// [`StoreError::Constraint`], never read as a position in the wrong records.
+/// [`StoreError::ForeignCursor`], never read as a position in the wrong records.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct SweepCursor {
     pub scope: u64,
@@ -457,7 +461,7 @@ pub enum IndexTarget {
 
 /// Where a pass of [`ViewStore::index_names`] continues. Opaque to the caller. `scope`
 /// names the target that issued it; a cursor presented with another target is refused with
-/// [`StoreError::Constraint`], so a pass can never skip files and report that it finished.
+/// [`StoreError::ForeignCursor`], so a pass can never skip files and report that it finished.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct IndexCursor {
     pub scope: u64,
@@ -688,6 +692,22 @@ pub struct ReferenceHit {
     pub enclosing: Option<DefinitionFact>,
 }
 
+/// A file a lookup may miss, and why: what [`SymbolIndex::gaps`] lists.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct GapFile {
+    pub file: FileEntry,
+    pub kind: GapKind,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum GapKind {
+    /// Its names are findable, but its facts record ranges the parser could not read, so
+    /// definitions there may be missing.
+    ParseErrors,
+    /// None of its names are findable: its facts are not stored, or not yet posted.
+    NotIndexed,
+}
+
 /// Whole-view totals.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct IndexCounts {
@@ -723,7 +743,7 @@ pub trait SymbolIndex: Send + Sync {
     /// never read. Case is ignored character by character, so a prefix matches whatever
     /// follows it. A limit of zero is treated as one. A cursor belongs to the call that
     /// returned it: the same revision, match, kinds and directory. Presented with any
-    /// other it is refused, as [`StoreError::Constraint`], never answered with an empty
+    /// other it is refused, as [`StoreError::ForeignCursor`], never answered with an empty
     /// or restarted list.
     #[allow(clippy::too_many_arguments)]
     fn definitions(
@@ -781,11 +801,12 @@ pub trait SymbolIndex: Send + Sync {
     /// files could answer them.
     fn counts(&self, cx: &RequestContext, revision: WorkspaceRevision) -> StoreResult<IndexCounts>;
 
-    /// One page, in path order, of files in the view that are not indexed or whose facts
-    /// record parse errors: files with no extraction profile, files whose facts are not
-    /// stored or not yet posted, and files with unreadable ranges. Served from a list of
-    /// gaps the store keeps beside the postings, so a fully indexed view answers with one
-    /// seek that finds nothing; it is never computed by reading the view.
+    /// One page, in path order, of files in the view that structural rules apply to but that
+    /// a lookup may miss: files whose facts are not stored or not yet posted, and files with
+    /// unreadable ranges. A file with no extraction profile has no symbols to miss and is not
+    /// listed. Served from a list of gaps the store keeps beside the postings, so a fully
+    /// indexed view answers with one seek that finds nothing; it is never computed by
+    /// reading the view.
     fn gaps(
         &self,
         cx: &RequestContext,
@@ -793,7 +814,7 @@ pub trait SymbolIndex: Send + Sync {
         under: Option<&WorkspacePath>,
         after: Option<&WorkspacePath>,
         limit: u32,
-    ) -> StoreResult<Vec<FileEntry>>;
+    ) -> StoreResult<Vec<GapFile>>;
 }
 
 // ---------------------------------------------------------------------------------------

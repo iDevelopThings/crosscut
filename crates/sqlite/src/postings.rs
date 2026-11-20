@@ -343,7 +343,7 @@ pub(crate) fn index_names(
     target: IndexTarget,
     after: Option<IndexCursor>,
 ) -> StoreResult<IndexProgress> {
-    let foreign = || StoreError::Constraint("the index cursor belongs to another target".into());
+    let foreign = || StoreError::ForeignCursor("the index cursor belongs to another target".into());
     let (map, is_base) = match target {
         IndexTarget::Base(key) => (usable_base(tx, key)?.id, true),
         IndexTarget::Overlay(workspace) => match overlay_of(tx, workspace)? {

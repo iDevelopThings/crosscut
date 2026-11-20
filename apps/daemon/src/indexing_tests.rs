@@ -8,7 +8,7 @@
 
 #[path = "../../../tests/support/git_scratch.rs"]
 #[allow(dead_code)] // This includer has no use for the submodule fixture.
-mod git_scratch;
+pub(crate) mod git_scratch;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -22,9 +22,9 @@ use crosscut_contracts::scope::{
 };
 use crosscut_contracts::source::{ContentId, WorkspacePath};
 use crosscut_contracts::store::{
-    BaseMapKey, BaseMapState, DefinitionHit, HashCacheStore, HitCursor, HitPage, IndexCounts,
-    NameMatch, PAGE_LIMIT, ReferenceHit, RegistryStore, StoreResult, SymbolIndex, ViewStore,
-    WorkspaceRecord,
+    BaseMapKey, BaseMapState, DefinitionHit, GapFile, HashCacheStore, HitCursor, HitPage,
+    IndexCounts, NameMatch, PAGE_LIMIT, ReferenceHit, RegistryStore, StoreResult, SymbolIndex,
+    ViewStore, WorkspaceRecord,
 };
 use crosscut_contracts::workspace::{IndexReport, WorkspaceLifecycle};
 use crosscut_graph_tree_sitter::TreeSitterExtractor;
@@ -36,29 +36,29 @@ use git_scratch::{Scratch, add_worktree, for_each_root, git};
 
 const CONNECTION: ConnectionId = ConnectionId(1);
 
-fn fixtures() -> PathBuf {
+pub(crate) fn fixtures() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/indexing")
 }
 
 /// A value of `cases.json`, which names the files the tests edit and what they find.
-fn case(name: &str) -> serde_json::Value {
+pub(crate) fn case(name: &str) -> serde_json::Value {
     let text = std::fs::read_to_string(fixtures().join("cases.json")).unwrap();
     let cases: serde_json::Value = serde_json::from_str(&text).unwrap();
     cases[name].clone()
 }
 
 /// The path a case names.
-fn named(name: &str) -> String {
+pub(crate) fn named(name: &str) -> String {
     case(name).as_str().unwrap().to_owned()
 }
 
 /// The bytes of the fixture file a case names.
-fn bytes_of(name: &str) -> Vec<u8> {
+pub(crate) fn bytes_of(name: &str) -> Vec<u8> {
     std::fs::read(fixtures().join(named(name))).unwrap()
 }
 
 /// The paths of the `Widget` definitions a scenario finds.
-fn widgets_in(scenario: &str) -> Vec<String> {
+pub(crate) fn widgets_in(scenario: &str) -> Vec<String> {
     case("widgets")[scenario]
         .as_array()
         .unwrap()
@@ -67,7 +67,7 @@ fn widgets_in(scenario: &str) -> Vec<String> {
         .collect()
 }
 
-fn cx() -> RequestContext {
+pub(crate) fn cx() -> RequestContext {
     RequestContext::interactive()
 }
 
@@ -75,14 +75,14 @@ fn content(bytes: &[u8]) -> ContentId {
     ContentId(*blake3::hash(bytes).as_bytes())
 }
 
-fn path(text: &str) -> WorkspacePath {
+pub(crate) fn path(text: &str) -> WorkspacePath {
     WorkspacePath::new(text).unwrap()
 }
 
 /// Copies a fixture repository to `to` and commits it. The repository's own configuration
 /// fixes its line endings, so the tree's bytes as a checkout writes them are the copied bytes
 /// whatever the user's global configuration says.
-fn committed(name: &str, to: &Path) -> PathBuf {
+pub(crate) fn committed(name: &str, to: &Path) -> PathBuf {
     let from = fixtures().join(name);
     copy(&from, to);
     git(to, &["init", "-q"]);
@@ -92,7 +92,7 @@ fn committed(name: &str, to: &Path) -> PathBuf {
     to.to_path_buf()
 }
 
-fn copy(from: &Path, to: &Path) {
+pub(crate) fn copy(from: &Path, to: &Path) {
     std::fs::create_dir_all(to).unwrap();
     for entry in std::fs::read_dir(from).unwrap() {
         let entry = entry.unwrap();
@@ -176,7 +176,7 @@ impl SymbolIndex for Interposed {
         under: Option<&WorkspacePath>,
         after: Option<&WorkspacePath>,
         limit: u32,
-    ) -> StoreResult<Vec<FileEntry>> {
+    ) -> StoreResult<Vec<GapFile>> {
         self.store.gaps(cx, revision, under, after, limit)
     }
 }

@@ -9,6 +9,8 @@ mod extractor;
 mod indexing_tests;
 mod pipe;
 mod plugins;
+#[cfg(test)]
+mod search_tests;
 mod server;
 #[cfg(test)]
 mod structural_tests;
@@ -19,8 +21,10 @@ use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Duration;
 
+use crosscut_contracts::evidence::ProviderInfo;
 use crosscut_host::{CheckoutWalker, GitCheckoutProbe, GitSourceReader, RandomIds, SystemClock};
 use crosscut_protocol::endpoint;
+use crosscut_service::graph::StoredGraph;
 use crosscut_service::indexer::{Indexer, IndexerOptions, IndexerParts};
 use crosscut_service::registry::{Registry, RegistryOptions};
 use crosscut_sqlite::SqliteStore;
@@ -48,6 +52,19 @@ fn idle_period() -> Result<Duration, String> {
             .parse::<u64>()
             .map(Duration::from_secs)
             .map_err(|e| format!("{IDLE_ENV} must be a number of seconds: {e}")),
+    }
+}
+
+/// What answers structural queries: facts the Tree-sitter extractor produced, read back from
+/// the store. The version names both builds, since either changes an answer.
+fn provenance() -> ProviderInfo {
+    ProviderInfo {
+        name: "tree-sitter".into(),
+        version: format!(
+            "crosscutd {} extractor {}",
+            env!("CARGO_PKG_VERSION"),
+            crosscut_graph_tree_sitter::EXTRACTOR_VERSION
+        ),
     }
 }
 
@@ -140,6 +157,7 @@ fn main() -> ExitCode {
             },
             IndexerOptions::default(),
         );
+        let graph = Arc::new(StoredGraph::new(store.clone(), provenance()));
         let registry = Arc::new(
             Registry::new(
                 Arc::new(probe()),
@@ -149,7 +167,8 @@ fn main() -> ExitCode {
                 plugins,
                 RegistryOptions::default(),
             )
-            .with_indexer(indexer.clone()),
+            .with_indexer(indexer.clone())
+            .with_graph(graph),
         );
         let about = server::About {
             state_dir: state.display().to_string(),

@@ -7,7 +7,7 @@ use crosscut_contracts::graph::{FactKey, FileFacts};
 use crosscut_contracts::revision::{FileChange, FileEntry};
 use crosscut_contracts::scope::WorkspaceRevision;
 use crosscut_contracts::source::WorkspacePath;
-use crosscut_contracts::store::{IndexCounts, SymbolIndex, ViewStore};
+use crosscut_contracts::store::{GapFile, GapKind, IndexCounts, SymbolIndex, ViewStore};
 
 use crate::support::cx;
 
@@ -210,11 +210,20 @@ impl FactsModel {
         counts
     }
 
-    /// Gaps of a view all of whose stored facts are posted, in path order.
-    pub fn gaps(&self, view: &ViewModel, under: Option<&WorkspacePath>) -> Vec<FileEntry> {
+    /// Gaps of a view all of whose stored facts are posted, in path order: files with a
+    /// profile whose facts are missing or record unreadable ranges.
+    pub fn gaps(&self, view: &ViewModel, under: Option<&WorkspacePath>) -> Vec<GapFile> {
         view.entries(under, None)
             .into_iter()
-            .filter(|file| self.of(file).is_none_or(|f| !f.error_ranges.is_empty()))
+            .filter(|file| file.extraction.is_some())
+            .filter_map(|file| {
+                let kind = match self.of(&file) {
+                    None => GapKind::NotIndexed,
+                    Some(facts) if !facts.error_ranges.is_empty() => GapKind::ParseErrors,
+                    Some(_) => return None,
+                };
+                Some(GapFile { file, kind })
+            })
             .collect()
     }
 

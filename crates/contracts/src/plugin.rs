@@ -39,7 +39,10 @@ pub trait LanguagePlugin: Send + Sync {
     /// Whether this plugin owns a file.
     fn recognizes(&self, path: &WorkspacePath) -> bool;
 
-    /// What the plugin can do right now, with a reason for each operation it cannot.
+    /// What the plugin can do right now, with a reason for each operation it cannot. Status
+    /// reports [`Operation::SearchSymbols`](crate::capability::Operation::SearchSymbols)
+    /// from the index instead, since the service answers it from the facts the plugin's
+    /// structural rules extract, whatever the plugin's own backend can do.
     fn capabilities(&self) -> CapabilitySet;
 
     /// Extraction rules, one per dialect. Empty when the plugin has no structural support.

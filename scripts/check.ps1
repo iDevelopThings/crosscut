@@ -127,7 +127,22 @@ try {
     $required.Add('indexing_tests::an_amendment_the_overlay_cannot_hold_moves_the_view_to_another_base', 0)
     $required.Add('indexing_tests::status_answers_for_the_latest_revision_when_a_pass_collects_the_one_it_read', 0)
     $required.Add('indexing_tests::a_submodule_that_is_not_checked_out_stays_listed_after_a_pass', 0)
-    $required.Add('two_worktrees_and_a_second_repository_index_through_the_daemon_each_seeing_only_its_own', 0)
+    $required.Add('two_worktrees_and_a_second_repository_index_and_search_through_one_mcp_connection', 0)
+    $required.Add('search_tests::a_search_waits_for_the_first_pass_and_names_its_revision_provider_and_coverage', 0)
+    $required.Add('search_tests::a_search_during_the_first_pass_waits_for_it_and_starts_no_other', 0)
+    $required.Add('search_tests::a_prefix_ignores_case_and_kinds_and_a_directory_narrow_the_search', 0)
+    $required.Add('search_tests::pages_continue_by_cursor_and_another_workspace_cannot_present_one', 0)
+    $required.Add('search_tests::a_cursor_whose_revision_a_later_pass_collected_is_refused_as_expired', 0)
+    $required.Add('search_tests::a_file_that_does_not_parse_makes_the_answer_partial_and_names_it', 0)
+    $required.Add('search_tests::files_no_rules_index_make_the_answer_partial_where_they_are', 0)
+    $required.Add('search_tests::an_answer_before_this_daemons_first_pass_ends_says_coverage_is_not_known', 0)
+    $required.Add('search_tests::rules_that_cannot_be_used_are_unavailable_in_status_and_a_gap_where_their_files_are', 0)
+    $required.Add('snapshot::tests::a_revision_collected_between_reading_latest_and_holding_it_is_refused', 0)
+    $required.Add('snapshot::tests::a_held_revision_bounds_collection_until_it_is_released', 0)
+    $required.Add('snapshot::tests::a_workspace_first_seen_holds_nothing_older_than_its_latest_revision', 0)
+    $required.Add('dispatch_runs_a_symbol_search_with_every_parameter', 0)
+    $required.Add('a_malformed_search_is_refused_before_it_reaches_the_operation', 0)
+    $required.Add('structural::tests::a_cursor_round_trips_and_a_malformed_one_is_refused', 0)
     # Source bytes for the indexer (crates/host/tests/source.rs).
     $required.Add('a_trees_files_are_the_bytes_a_fresh_clone_writes_and_the_files_its_walk_lists', 0)
     $required.Add('a_trees_bytes_follow_its_own_attributes_not_the_worktrees', 0)
@@ -377,7 +392,7 @@ try {
                 # The fixture-only probe separates a CLI protocol regression from a Crosscut one.
                 foreach ($case in @(
                         "$cli CLI returns the stdio MCP receipt to the scripted model",
-                        "$cli CLI receives the workspace and the typed error from the real Crosscut bridge")) {
+                        "$cli CLI receives the workspace, a symbol search and the typed error from the real Crosscut bridge")) {
                     if (@($passed -ceq $case).Count -ne 1) { throw "Missing passing harness case: $case" }
                 }
             }

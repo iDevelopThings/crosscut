@@ -136,7 +136,7 @@ pub(crate) fn decode_cursor(
     call: &Call,
     revision: WorkspaceRevision,
 ) -> StoreResult<Position> {
-    let malformed = || StoreError::Constraint("the hit cursor is malformed".into());
+    let malformed = || StoreError::ForeignCursor("the hit cursor is malformed".into());
     let bytes = &cursor.0;
     if bytes.len() < CURSOR_HEAD || bytes[0] != CURSOR_VERSION {
         return Err(malformed());
@@ -146,7 +146,7 @@ pub(crate) fn decode_cursor(
     let u64_at =
         |from: usize| u64::from_be_bytes(bytes[from..from + 8].try_into().unwrap_or([0; 8]));
     if u128_at(1) != revision.workspace_id.0 || u64_at(17) != revision.sequence {
-        return Err(StoreError::Constraint(
+        return Err(StoreError::ForeignCursor(
             "the hit cursor belongs to another revision".into(),
         ));
     }
@@ -164,7 +164,7 @@ pub(crate) fn decode_cursor(
         return Err(malformed());
     }
     if issued != call.0.as_slice() {
-        return Err(StoreError::Constraint(
+        return Err(StoreError::ForeignCursor(
             "the hit cursor belongs to another lookup".into(),
         ));
     }

@@ -8,8 +8,9 @@ use crate::evidence::{Answer, Confidence, CoverageGap, Page, PageRequest};
 use crate::plugin::LanguageId;
 use crate::resource::{Interruption, RequestContext};
 use crate::revision::Snapshot;
-use crate::scope::WorkspaceRevision;
+use crate::scope::{WorkspaceId, WorkspaceRevision};
 use crate::source::{ByteRange, ContentId, SourceLocation, WorkspacePath};
+use crate::store::NameMatch;
 
 /// Entry point of a compiled grammar, kept opaque so this crate needs no parser dependency.
 #[derive(Clone, Copy, Debug)]
@@ -63,8 +64,51 @@ pub enum SymbolKind {
     Property,
     Variable,
     Constant,
-    /// A plugin-declared kind outside the common set.
+    /// A plugin-declared kind outside the common set. Never one of the common set's words.
     Other(String),
+}
+
+impl SymbolKind {
+    /// Every kind but `Other`.
+    pub const BUILT_IN: [SymbolKind; 10] = [
+        SymbolKind::Namespace,
+        SymbolKind::Module,
+        SymbolKind::Type,
+        SymbolKind::Interface,
+        SymbolKind::Function,
+        SymbolKind::Method,
+        SymbolKind::Field,
+        SymbolKind::Property,
+        SymbolKind::Variable,
+        SymbolKind::Constant,
+    ];
+
+    /// The kind's word: what a plugin's query names it by ([`StructuralRules::tags_query`])
+    /// and what clients see. An `Other` kind's word is its text.
+    pub fn word(&self) -> &str {
+        match self {
+            SymbolKind::Namespace => "namespace",
+            SymbolKind::Module => "module",
+            SymbolKind::Type => "type",
+            SymbolKind::Interface => "interface",
+            SymbolKind::Function => "function",
+            SymbolKind::Method => "method",
+            SymbolKind::Field => "field",
+            SymbolKind::Property => "property",
+            SymbolKind::Variable => "variable",
+            SymbolKind::Constant => "constant",
+            SymbolKind::Other(text) => text,
+        }
+    }
+
+    /// The kind `word` names: a built-in kind, or else `Other`. The inverse of
+    /// [`SymbolKind::word`].
+    pub fn from_word(word: &str) -> Self {
+        Self::BUILT_IN
+            .into_iter()
+            .find(|kind| kind.word() == word)
+            .unwrap_or_else(|| SymbolKind::Other(word.to_owned()))
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
@@ -216,9 +260,11 @@ pub enum Direction {
     Outgoing,
 }
 
+/// Definitions whose name matches, optionally only of some kinds and beneath a directory.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SymbolQuery {
-    pub text: String,
+    pub name: NameMatch,
+    /// Empty means every kind.
     pub kinds: Vec<SymbolKind>,
     pub under: Option<WorkspacePath>,
     pub page: PageRequest,
@@ -289,4 +335,22 @@ pub trait GraphProvider: Send + Sync {
         under: Option<WorkspacePath>,
         gaps: PageRequest,
     ) -> BoxFuture<'a, GraphResult<CoverageReport>>;
+}
+
+/// The structural operations as transports see them. The service answers them over the
+/// workspace's latest revision, or over the revision a cursor names. Every call names its
+/// workspace and validates it before any work, as [`WorkspaceLifecycle::resolve`] does.
+///
+/// [`WorkspaceLifecycle::resolve`]: crate::workspace::WorkspaceLifecycle::resolve
+pub trait StructuralQueries: Send + Sync {
+    /// Definitions whose name matches, in the store's order. A workspace with no revision
+    /// yet waits for its first index pass. A cursor from another workspace is refused as
+    /// [`DomainError::WrongScope`], and one whose revision was collected as
+    /// [`DomainError::RevisionExpired`]; neither is answered with a restarted list.
+    fn search_symbols(
+        &self,
+        cx: &RequestContext,
+        workspace: WorkspaceId,
+        query: SymbolQuery,
+    ) -> GraphResult<Page<Symbol>>;
 }

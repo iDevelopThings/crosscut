@@ -8,13 +8,19 @@ use std::time::{Duration, Instant};
 
 use crosscut_contracts::capability::{Availability, CapabilitySet, Operation};
 use crosscut_contracts::error::DomainError;
+use crosscut_contracts::evidence::{
+    Answer, Coverage, CoverageGap, Cursor, GapReason, Page, PageRequest, Provenance, ProviderInfo,
+};
+use crosscut_contracts::graph::{
+    GraphResult, StructuralQueries, Symbol, SymbolHandle, SymbolKind, SymbolQuery,
+};
 use crosscut_contracts::host::ProbeError;
 use crosscut_contracts::plugin::LanguageId;
 use crosscut_contracts::project::ProjectCandidate;
 use crosscut_contracts::resource::{Interruption, RequestContext};
 use crosscut_contracts::scope::*;
-use crosscut_contracts::source::WorkspacePath;
-use crosscut_contracts::store::{BaseMapKey, IndexCounts, StoreError};
+use crosscut_contracts::source::{ByteRange, WorkspacePath};
+use crosscut_contracts::store::{BaseMapKey, IndexCounts, NameMatch, StoreError};
 use crosscut_contracts::workspace::*;
 use crosscut_protocol::*;
 use schemars::schema_for;
@@ -118,6 +124,63 @@ fn report() -> IndexReport {
         unextracted: 1,
         gaps: 0,
     }
+}
+
+fn revision() -> WorkspaceRevision {
+    WorkspaceRevision {
+        workspace_id: WorkspaceId(WS),
+        sequence: 1_763_600_000_000,
+    }
+}
+
+/// A page of two symbols with more to come, missing one file that did not parse.
+fn answer() -> Answer<Page<Symbol>> {
+    let symbol = |path: &str, name: &str, kind: SymbolKind, at: u32| Symbol {
+        handle: SymbolHandle {
+            revision: revision(),
+            path: WorkspacePath::new(path).unwrap(),
+            name_range: ByteRange::new(at, at + name.len() as u32).unwrap(),
+        },
+        name: name.into(),
+        qualified_name: None,
+        kind,
+        language: LanguageId("toy".into()),
+        body: ByteRange::new(at - 6, at + 40).unwrap(),
+    };
+    Answer {
+        revision: revision(),
+        provenance: Provenance {
+            provider: ProviderInfo {
+                name: "tree-sitter".into(),
+                version: "0.1.0".into(),
+            },
+            project: None,
+        },
+        coverage: Coverage::Partial(vec![CoverageGap {
+            reason: GapReason::ParseError,
+            path: Some(WorkspacePath::new("src/broken.toy").unwrap()),
+            detail: "the parser could not read part of the file".into(),
+        }]),
+        value: Page {
+            items: vec![
+                symbol("src/widget.toy", "Widget", SymbolKind::Type, 120),
+                symbol(
+                    "src/widget.toy",
+                    "widget_count",
+                    SymbolKind::Other("rule".into()),
+                    300,
+                ),
+            ],
+            next: Some(Cursor {
+                revision: revision(),
+                token: "0a0b".into(),
+            }),
+        },
+    }
+}
+
+fn cursor_text() -> String {
+    format!("{}.1763600000000.0a0b", WorkspaceIdStr(WorkspaceId(WS)))
 }
 
 #[test]
@@ -230,6 +293,18 @@ fn lifecycle_request_fixtures() {
             workspace_id: WorkspaceId(WS).into(),
         },
     );
+    check(
+        "graph_search_symbols.request",
+        &SearchSymbolsRequest {
+            workspace_id: WorkspaceId(WS).into(),
+            name: "Wid".into(),
+            matching: WireNameMatch::Prefix,
+            kinds: vec!["type".into(), "rule".into()],
+            under: Some("src".into()),
+            limit: Some(2),
+            cursor: Some(cursor_text()),
+        },
+    );
 }
 
 #[test]
@@ -244,6 +319,10 @@ fn lifecycle_response_fixtures_map_from_domain_values() {
         &ReleaseResponse { released: true },
     );
     check("workspace_index.response", &IndexResponse::from(&report()));
+    check(
+        "graph_search_symbols.response",
+        &SearchSymbolsResponse::from(&answer()),
+    );
     let failed = IndexStatus {
         running: false,
         last: Some(Err(DomainError::Cancelled)),
@@ -870,7 +949,13 @@ fn the_checked_in_wire_schema_is_current_and_lists_every_operation() {
         .collect();
     assert_eq!(
         methods,
-        [METHOD_OPEN, METHOD_STATUS, METHOD_RELEASE, METHOD_INDEX]
+        [
+            METHOD_OPEN,
+            METHOD_STATUS,
+            METHOD_RELEASE,
+            METHOD_INDEX,
+            METHOD_SEARCH_SYMBOLS
+        ]
     );
     assert_eq!(actual["protocol"], json!(PROTOCOL_VERSION));
     // Every reference resolves inside the one document.
@@ -1097,7 +1182,8 @@ fn validate(root: &Value, schema: &Value, value: &Value, at: &str, errors: &mut 
     };
     for (keyword, rule) in object {
         match keyword.as_str() {
-            "$schema" | "$defs" | "title" | "description" | "pattern" | "format" => {}
+            // `default` annotates; a value it fills in is checked as given.
+            "$schema" | "$defs" | "title" | "description" | "pattern" | "format" | "default" => {}
             "$ref" => validate(root, &resolve(root, schema), value, at, errors),
             "type" => {
                 let ok = match rule {
@@ -1249,6 +1335,14 @@ fn every_fixture_validates_against_its_generated_schema() {
             "workspace_status.index_failed",
             serde_json::to_value(schema_for!(WireIndexStatus)).unwrap(),
         ),
+        (
+            "graph_search_symbols.request",
+            serde_json::to_value(schema_for!(SearchSymbolsRequest)).unwrap(),
+        ),
+        (
+            "graph_search_symbols.response",
+            serde_json::to_value(schema_for!(SearchSymbolsResponse)).unwrap(),
+        ),
     ];
     let mut checked = 0;
     for entry in std::fs::read_dir(fixture_path("x").parent().unwrap()).unwrap() {
@@ -1372,6 +1466,20 @@ struct Fake {
     index_deadlines: Mutex<Vec<Option<Instant>>>,
     /// Calls of `connect`, `disconnect` and `maintain`, none of which a client may reach.
     transport_calls: Mutex<Vec<&'static str>>,
+    /// Workspace and query of each `search_symbols`.
+    searches: Mutex<Vec<(WorkspaceId, SymbolQuery)>>,
+}
+
+impl StructuralQueries for Fake {
+    fn search_symbols(
+        &self,
+        _: &RequestContext,
+        workspace: WorkspaceId,
+        query: SymbolQuery,
+    ) -> GraphResult<Page<Symbol>> {
+        self.searches.lock().unwrap().push((workspace, query));
+        self.describe(workspace).map(|_| answer())
+    }
 }
 
 impl Fake {
@@ -1542,6 +1650,118 @@ fn dispatch_runs_open_status_release_end_to_end() {
     );
 }
 
+/// A search's parameters reach the operation as the query they spell, and its answer comes
+/// back with revision, provenance, coverage and a cursor that names the revision again.
+#[test]
+fn dispatch_runs_a_symbol_search_with_every_parameter() {
+    let operations = Fake::default();
+    let cx = RequestContext::interactive();
+    let params = serde_json::to_value(SearchSymbolsRequest {
+        workspace_id: WorkspaceId(WS).into(),
+        name: "Wid".into(),
+        matching: WireNameMatch::Prefix,
+        kinds: vec!["type".into(), "rule".into()],
+        under: Some("src".into()),
+        limit: Some(2),
+        cursor: Some(cursor_text()),
+    })
+    .unwrap();
+    let response = dispatch(
+        &operations,
+        &cx,
+        ConnectionId(1),
+        METHOD_SEARCH_SYMBOLS,
+        params,
+    )
+    .unwrap();
+    assert_eq!(
+        response,
+        serde_json::to_value(SearchSymbolsResponse::from(&answer())).unwrap()
+    );
+    assert_eq!(response["next_cursor"], json!(cursor_text()));
+    assert_eq!(response["coverage"]["complete"], json!(false));
+    assert_eq!(
+        *operations.searches.lock().unwrap(),
+        vec![(
+            WorkspaceId(WS),
+            SymbolQuery {
+                name: NameMatch::Prefix("Wid".into()),
+                kinds: vec![SymbolKind::Type, SymbolKind::Other("rule".into())],
+                under: Some(WorkspacePath::new("src").unwrap()),
+                page: PageRequest {
+                    limit: 2,
+                    after: Some(Cursor {
+                        revision: revision(),
+                        token: "0a0b".into(),
+                    }),
+                },
+            }
+        )]
+    );
+
+    // Defaults: an exact match of every kind, a page of 100, from the start.
+    dispatch(
+        &operations,
+        &cx,
+        ConnectionId(1),
+        METHOD_SEARCH_SYMBOLS,
+        json!({"workspace_id": WorkspaceIdStr(WorkspaceId(WS)), "name": "Widget"}),
+    )
+    .unwrap();
+    assert_eq!(
+        operations.searches.lock().unwrap()[1].1,
+        SymbolQuery {
+            name: NameMatch::Exact("Widget".into()),
+            kinds: Vec::new(),
+            under: None,
+            page: PageRequest {
+                limit: DEFAULT_SYMBOL_LIMIT,
+                after: None,
+            },
+        }
+    );
+}
+
+#[test]
+fn a_malformed_search_is_refused_before_it_reaches_the_operation() {
+    let operations = Fake::default();
+    let workspace = WorkspaceIdStr(WorkspaceId(WS));
+    for (label, params) in [
+        ("empty name", json!({"workspace_id": workspace, "name": ""})),
+        (
+            "no such matching",
+            json!({"workspace_id": workspace, "name": "a", "matching": "substring"}),
+        ),
+        (
+            "zero limit",
+            json!({"workspace_id": workspace, "name": "a", "limit": 0}),
+        ),
+        (
+            "limit past a page",
+            json!({"workspace_id": workspace, "name": "a", "limit": 1025}),
+        ),
+        (
+            "absolute under",
+            json!({"workspace_id": workspace, "name": "a", "under": "/src"}),
+        ),
+        (
+            "cursor without a revision",
+            json!({"workspace_id": workspace, "name": "a", "cursor": "0a0b"}),
+        ),
+    ] {
+        let error = dispatch(
+            &operations,
+            &RequestContext::interactive(),
+            ConnectionId(1),
+            METHOD_SEARCH_SYMBOLS,
+            params,
+        )
+        .unwrap_err();
+        assert_eq!(error.code(), RPC_INVALID_PARAMS, "{label}: {error:?}");
+    }
+    assert!(operations.searches.lock().unwrap().is_empty());
+}
+
 #[test]
 fn dispatch_maps_domain_failures_to_wire_errors() {
     let lifecycle = Fake::default();
@@ -1643,7 +1863,13 @@ fn the_operation_list_and_dispatch_name_the_same_methods() {
     visit_operations(&mut listed);
     assert_eq!(
         listed.0,
-        [METHOD_OPEN, METHOD_STATUS, METHOD_RELEASE, METHOD_INDEX]
+        [
+            METHOD_OPEN,
+            METHOD_STATUS,
+            METHOD_RELEASE,
+            METHOD_INDEX,
+            METHOD_SEARCH_SYMBOLS
+        ]
     );
     let lifecycle = Fake::default();
     for method in &listed.0 {
@@ -1695,6 +1921,11 @@ fn every_listed_operation_names_its_scope_and_malformed_params_name_none() {
         (
             METHOD_INDEX,
             json!({"workspace_id": workspace}),
+            CallScope::Workspace(WorkspaceId(0xa1)),
+        ),
+        (
+            METHOD_SEARCH_SYMBOLS,
+            json!({"workspace_id": workspace, "name": "Widget"}),
             CallScope::Workspace(WorkspaceId(0xa1)),
         ),
     ];

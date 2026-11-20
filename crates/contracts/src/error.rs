@@ -57,8 +57,8 @@ pub enum DomainError {
         requested_bytes: u64,
         total_bytes: u64,
     },
-    /// Never carries [`StoreError::Interrupted`] or [`StoreError::Busy`]; convert a store
-    /// failure with `From`.
+    /// Never carries [`StoreError::Interrupted`], [`StoreError::Busy`] or
+    /// [`StoreError::ForeignCursor`]; convert a store failure with `From`.
     Store(StoreError),
     /// The filesystem refused a query about a registered checkout, such as access denied.
     Io(String),
@@ -74,13 +74,15 @@ impl From<Interruption> for DomainError {
     }
 }
 
-/// An interrupted store call is the request's interruption, and a full store queue is the
-/// service being busy. Neither is a failure of the store.
+/// An interrupted store call is the request's interruption, a full store queue is the
+/// service being busy, and a foreign cursor is the caller's argument. None is a failure of
+/// the store.
 impl From<StoreError> for DomainError {
     fn from(error: StoreError) -> Self {
         match error {
             StoreError::Interrupted(why) => why.into(),
             StoreError::Busy => Self::Busy,
+            StoreError::ForeignCursor(detail) => Self::InvalidArgument(detail),
             other => Self::Store(other),
         }
     }

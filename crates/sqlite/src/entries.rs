@@ -89,9 +89,11 @@ impl EntryRow {
         self.content.is_none()
     }
 
-    /// Whether the file is a coverage gap: not posted, or posted with unreadable ranges.
+    /// Whether the file is a coverage gap: one with structural rules that is not posted, or
+    /// is posted with unreadable ranges. A file no rules apply to has no symbols to miss, and
+    /// a tombstone has no profile.
     pub fn is_gap(&self) -> bool {
-        !self.is_tombstone() && self.state != state::POSTED
+        self.profile.is_some() && self.state != state::POSTED
     }
 
     /// The file this entry describes; `None` for a tombstone.
@@ -235,11 +237,11 @@ static BASE_ENTRY: LazyLock<String> =
 static BASE_RANGE: LazyLock<String> = LazyLock::new(|| {
     select::<EntryRow>("WHERE map = ?1 AND path >= ?2 AND path < ?3 ORDER BY path")
 });
-/// The terms `state <> 1 AND tombstone = 0` are the partial index's own, so the planner
+/// The terms `state <> 1 AND profile IS NOT NULL` are the partial index's own, so the planner
 /// can prove it applies.
 static BASE_GAPS: LazyLock<String> = LazyLock::new(|| {
     select::<EntryRow>(
-        "WHERE map = ?1 AND path >= ?2 AND path < ?3 AND state <> 1 AND tombstone = 0 \
+        "WHERE map = ?1 AND path >= ?2 AND path < ?3 AND state <> 1 AND profile IS NOT NULL \
          ORDER BY path",
     )
 });

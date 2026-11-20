@@ -461,7 +461,7 @@ fn a_sweep_cursor_of_another_sweep_is_refused_and_its_own_continues() {
     };
     let outcome = store.collect_unreferenced(&cx(), Timestamp(0), Some(foreign), 1);
     assert!(
-        matches!(outcome, Err(StoreError::Constraint(_))),
+        matches!(outcome, Err(StoreError::ForeignCursor(_))),
         "{outcome:?}"
     );
     assert!(sweep(store, 0, Some(own), 1).next.is_some());

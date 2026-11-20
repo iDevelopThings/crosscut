@@ -1,0 +1,51 @@
+{
+  "coverage": {
+    "complete": false,
+    "gaps": [
+      {
+        "detail": "the parser could not read part of the file",
+        "path": "src/broken.toy",
+        "reason": "parse_error"
+      }
+    ]
+  },
+  "next_cursor": "ws_00000000000000000000000000002222.1763600000000.0a0b",
+  "provenance": {
+    "provider": "tree-sitter",
+    "version": "0.1.0"
+  },
+  "revision": {
+    "sequence": "1763600000000",
+    "workspace_id": "ws_00000000000000000000000000002222"
+  },
+  "symbols": [
+    {
+      "body": {
+        "end": 160,
+        "start": 114
+      },
+      "kind": "type",
+      "language": "toy",
+      "name": "Widget",
+      "name_range": {
+        "end": 126,
+        "start": 120
+      },
+      "path": "src/widget.toy"
+    },
+    {
+      "body": {
+        "end": 340,
+        "start": 294
+      },
+      "kind": "rule",
+      "language": "toy",
+      "name": "widget_count",
+      "name_range": {
+        "end": 312,
+        "start": 300
+      },
+      "path": "src/widget.toy"
+    }
+  ]
+}

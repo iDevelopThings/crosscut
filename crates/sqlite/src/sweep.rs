@@ -37,7 +37,7 @@ fn after_id(scope: Scope, after: Option<SweepCursor>) -> StoreResult<i64> {
     match after {
         None => Ok(i64::MIN),
         Some(cursor) if cursor.scope == scope as u64 => Ok(cursor.position.cast_signed()),
-        Some(_) => Err(StoreError::Constraint(
+        Some(_) => Err(StoreError::ForeignCursor(
             "the sweep cursor belongs to another sweep".into(),
         )),
     }

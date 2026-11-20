@@ -2,13 +2,20 @@
   "first_source": "src/Widget.cs",
   "first_source_edit": "edits/first-source",
   "second_source": "web/widget.ts",
+  "second_source_dir": "web",
   "second_source_edit": "edits/second-source",
   "extra_source": "src/Extra.cs",
   "extra_source_bytes": "edits/extra-source",
+  "broken_source": "src/Broken.cs",
+  "broken_source_bytes": "edits/broken-source",
+  "unusable_extension": "go",
   "widgets": {
     "a": ["src/Widget.cs", "web/widget.ts"],
     "a_with_extra": ["src/Extra.cs", "src/Widget.cs", "web/widget.ts"],
+    "a_under_second_source_dir": ["web/widget.ts"],
+    "a_with_broken": ["src/Broken.cs", "src/Widget.cs", "web/widget.ts"],
     "b": ["lib/widget.go", "src/Other.cs"],
+    "b_without_unusable": ["src/Other.cs"],
     "a_with_b_at_vendor_b": ["src/Widget.cs", "vendor-b/lib/widget.go", "vendor-b/src/Other.cs", "web/widget.ts"]
   }
 }

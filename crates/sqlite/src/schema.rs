@@ -60,7 +60,7 @@
 //! | 0 | has a profile, postings not written | yes | yes |
 //! | 1 | posted, no unreadable ranges | | |
 //! | 2 | posted, facts record unreadable ranges | | yes |
-//! | 3 | nothing to post: no profile, a tombstone, or an overlay version closed before it was posted | | yes, unless a tombstone |
+//! | 3 | nothing to post: no profile, a tombstone, or an overlay version closed before it was posted | | only with a profile |
 //!
 //! An overlay version closed before it was posted is never posted, since `index_names`
 //! posts only current files; it stays a gap in the older retained revisions that hold it.
@@ -164,7 +164,7 @@ CREATE TABLE entries (
     CHECK ((tombstone = 1) = (content IS NULL))
 ) STRICT;
 CREATE INDEX entries_unposted ON entries (map, id) WHERE state = 0;
-CREATE INDEX entries_gaps ON entries (map, path, added_seq) WHERE state <> 1 AND tombstone = 0;
+CREATE INDEX entries_gaps ON entries (map, path, added_seq) WHERE state <> 1 AND profile IS NOT NULL;
 CREATE INDEX entries_by_content ON entries (content, profile) WHERE content IS NOT NULL;
 CREATE INDEX entries_closed ON entries (map, removed_seq) WHERE removed_seq < 9223372036854775807;
 

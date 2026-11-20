@@ -1030,6 +1030,92 @@
       "pattern": "^repo_[0-9a-f]{32}$",
       "type": "string"
     },
+    "SearchSymbolsRequest": {
+      "description": "`graph.search_symbols`",
+      "properties": {
+        "cursor": {
+          "description": "`next_cursor` of the previous page of the same search.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "kinds": {
+          "description": "Only definitions of these kinds, such as `type`, `function` or `method`, or a kind a\nlanguage declares. Every kind when empty or absent.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "limit": {
+          "description": "Most symbols in the page, 1 to 1024; 100 when absent.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "matching": {
+          "$ref": "#/$defs/WireNameMatch",
+          "default": "exact",
+          "description": "How `name` is matched; `exact` when absent."
+        },
+        "name": {
+          "description": "The name to find. Not empty.",
+          "type": "string"
+        },
+        "under": {
+          "description": "Only definitions in files beneath this directory, a forward-slash path relative to\nthe workspace root.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "workspace_id": {
+          "$ref": "#/$defs/WorkspaceIdStr"
+        }
+      },
+      "required": [
+        "workspace_id",
+        "name"
+      ],
+      "type": "object"
+    },
+    "SearchSymbolsResponse": {
+      "properties": {
+        "coverage": {
+          "$ref": "#/$defs/WireCoverage"
+        },
+        "next_cursor": {
+          "description": "Present when the search may have more symbols: pass it as `cursor` to continue. A\npage that examined its share of candidates stops early, so it can hold fewer symbols\nthan `limit`, even none, and still have a cursor.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "provenance": {
+          "$ref": "#/$defs/WireProvenance"
+        },
+        "revision": {
+          "$ref": "#/$defs/WireWorkspaceRevision",
+          "description": "The revision every symbol belongs to."
+        },
+        "symbols": {
+          "items": {
+            "$ref": "#/$defs/WireSymbol"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "revision",
+        "provenance",
+        "coverage",
+        "symbols"
+      ],
+      "type": "object"
+    },
     "StatusRequest": {
       "description": "`workspace.status`",
       "properties": {
@@ -1207,6 +1293,26 @@
       ],
       "type": "string"
     },
+    "WireCoverage": {
+      "description": "Whether the answer covers every file it was asked about. An empty, complete answer means\nnothing matches; an incomplete one lists what the search may have missed.",
+      "properties": {
+        "complete": {
+          "type": "boolean"
+        },
+        "gaps": {
+          "description": "Empty exactly when `complete`.",
+          "items": {
+            "$ref": "#/$defs/WireGap"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "complete",
+        "gaps"
+      ],
+      "type": "object"
+    },
     "WireError": {
       "additionalProperties": false,
       "description": "A JSON-RPC 2.0 error object. `code` is determined by `data.code`: -32700 for parse_error, -32600 for invalid_request, -32601 for unknown_method, -32602 for invalid_argument, -32000 for every other failure.",
@@ -1235,6 +1341,52 @@
         "data"
       ],
       "type": "object"
+    },
+    "WireGap": {
+      "properties": {
+        "detail": {
+          "type": "string"
+        },
+        "path": {
+          "description": "The file, when the gap is one file.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "reason": {
+          "$ref": "#/$defs/WireGapReason"
+        }
+      },
+      "required": [
+        "reason",
+        "detail"
+      ],
+      "type": "object"
+    },
+    "WireGapReason": {
+      "oneOf": [
+        {
+          "enum": [
+            "parse_error",
+            "file_unreadable",
+            "outside_project",
+            "checkout_changed",
+            "other"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "backend_loading",
+          "description": "Not indexed yet, or its facts could not be extracted.",
+          "type": "string"
+        },
+        {
+          "const": "limit_reached",
+          "description": "More gaps than are listed.",
+          "type": "string"
+        }
+      ]
     },
     "WireIndexCounts": {
       "properties": {
@@ -1344,6 +1496,21 @@
       ],
       "type": "object"
     },
+    "WireNameMatch": {
+      "description": "How a search matches `name`.",
+      "oneOf": [
+        {
+          "const": "exact",
+          "description": "The name exactly, case included.",
+          "type": "string"
+        },
+        {
+          "const": "prefix",
+          "description": "Names that start with it, ignoring case.",
+          "type": "string"
+        }
+      ]
+    },
     "WireNested": {
       "properties": {
         "kind": {
@@ -1381,6 +1548,42 @@
       ],
       "type": "string"
     },
+    "WireProvenance": {
+      "description": "What produced an answer.",
+      "properties": {
+        "provider": {
+          "type": "string"
+        },
+        "version": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "provider",
+        "version"
+      ],
+      "type": "object"
+    },
+    "WireRange": {
+      "description": "A half-open range of bytes in a file.",
+      "properties": {
+        "end": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "start": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "start",
+        "end"
+      ],
+      "type": "object"
+    },
     "WireRepositoryKind": {
       "enum": [
         "git",
@@ -1391,6 +1594,41 @@
     "WireRevision": {
       "pattern": "^[0-9]{1,20}$",
       "type": "string"
+    },
+    "WireSymbol": {
+      "properties": {
+        "body": {
+          "$ref": "#/$defs/WireRange",
+          "description": "The whole definition."
+        },
+        "kind": {
+          "type": "string"
+        },
+        "language": {
+          "description": "Opaque identifier of the language whose rules found it.",
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "name_range": {
+          "$ref": "#/$defs/WireRange",
+          "description": "Where the name is, which identifies the symbol within the answer's revision."
+        },
+        "path": {
+          "description": "Forward-slash path relative to the workspace root.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "kind",
+        "language",
+        "path",
+        "name_range",
+        "body"
+      ],
+      "type": "object"
     },
     "WireWorkspaceRevision": {
       "description": "A workspace revision as it appears in error data.",
@@ -1474,6 +1712,16 @@
         "$ref": "#/$defs/IndexResponse"
       },
       "summary": "Index a workspace now and wait for the pass: walk its checkout, publish a revision and store the facts its files lack. workspace.open already starts a pass without waiting; this one starts after the call, so it sees every edit made before it."
+    },
+    {
+      "method": "graph.search_symbols",
+      "request": {
+        "$ref": "#/$defs/SearchSymbolsRequest"
+      },
+      "response": {
+        "$ref": "#/$defs/SearchSymbolsResponse"
+      },
+      "summary": "Find definitions by name in a workspace's latest indexed revision: the exact name, or a case-insensitive prefix, optionally only some kinds or beneath one directory. Every answer names its revision, the provider and whether it is complete; an incomplete one lists the files it may have missed. Waits for the first index pass of a workspace that has none. Page with next_cursor."
     }
   ],
   "protocol": 1,

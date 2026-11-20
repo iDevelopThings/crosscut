@@ -2,5 +2,7 @@
 //!
 //! Use provider interfaces from contracts. The daemon composition root supplies concrete implementations.
 
+pub mod graph;
 pub mod indexer;
 pub mod registry;
+pub mod snapshot;

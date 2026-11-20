@@ -14,7 +14,7 @@ use crosscut_contracts::resource::RequestContext;
 use crosscut_contracts::revision::FileEntry;
 use crosscut_contracts::scope::WorkspaceRevision;
 use crosscut_contracts::source::WorkspacePath;
-use crosscut_contracts::store::{IndexCounts, StoreError, StoreResult};
+use crosscut_contracts::store::{GapFile, GapKind, IndexCounts, StoreError, StoreResult};
 
 use crate::SqliteStore;
 use crate::db::page_limit;
@@ -120,7 +120,7 @@ impl SqliteStore {
         under: Option<&WorkspacePath>,
         after: Option<&WorkspacePath>,
         limit: u32,
-    ) -> StoreResult<Vec<FileEntry>> {
+    ) -> StoreResult<Vec<GapFile>> {
         let limit = usize::try_from(page_limit(limit)).unwrap_or(0);
         if limit == 0 {
             return Ok(Vec::new());
@@ -138,10 +138,15 @@ impl SqliteStore {
                     Merged::Base(row) => Some(row),
                     Merged::Overlay(row) => row.is_gap().then_some(row),
                 };
-                if let Some(row) = gap
-                    && let Some(file) = row.file(conn, &mut profiles)?
-                {
-                    page.push(file);
+                if let Some(row) = gap {
+                    let kind = if row.state == state::POSTED_WITH_ERRORS {
+                        GapKind::ParseErrors
+                    } else {
+                        GapKind::NotIndexed
+                    };
+                    if let Some(file) = row.file(conn, &mut profiles)? {
+                        page.push(GapFile { file, kind });
+                    }
                 }
                 Ok(page.len() < limit)
             })?;

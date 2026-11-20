@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 
 use crate::capability::CapabilitySet;
 use crate::error::DomainError;
+use crate::graph::StructuralQueries;
 use crate::plugin::LanguageId;
 use crate::resource::RequestContext;
 use crate::scope::{
@@ -162,3 +163,8 @@ pub trait WorkspaceLifecycle: Send + Sync {
     /// so a failure here never fails an `open`.
     fn maintain(&self, cx: &RequestContext) -> Result<MaintenanceReport, DomainError>;
 }
+
+/// Every operation a transport dispatches to.
+pub trait Operations: WorkspaceLifecycle + StructuralQueries {}
+
+impl<T: WorkspaceLifecycle + StructuralQueries> Operations for T {}

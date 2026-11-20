@@ -27,8 +27,10 @@
 //! pass is building waits for it. Extraction across all passes shares one set of worker
 //! slots, so a cold index of one repository takes a bounded share of the machine.
 //!
-//! **Readers.** No reader holds revisions yet, so a pass keeps only its newest one. The
-//! structural query owns snapshots and will pass the oldest it holds.
+//! **Readers.** A reader holds the revision it reads through [`Indexer::snapshot`], and a
+//! pass collects only the revisions below the oldest one held ([`Revisions`]). A revision no
+//! reader holds is collected by the next pass that publishes, so a cursor outlives at most
+//! the pass after it.
 
 use std::collections::{HashMap, HashSet};
 use std::ops::ControlFlow;
@@ -38,7 +40,9 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::Duration;
 
 use crosscut_contracts::BoxFuture;
+use crosscut_contracts::capability::Availability;
 use crosscut_contracts::error::DomainError;
+use crosscut_contracts::evidence::{CoverageGap, GapReason};
 use crosscut_contracts::graph::{
     ExtractError, ExtractInput, ExtractionProfile, FactExtractor, FactKey, FileFacts, ProfileChoice,
 };
@@ -56,9 +60,11 @@ use crosscut_contracts::store::{
     StoreResult, SymbolIndex, ViewStore, WorkspaceRecord,
 };
 use crosscut_contracts::walk::{
-    FileStat, SourceReader, TreeEvent, TreeWalker, WalkEvent, WalkSummary,
+    FileStat, SourceReader, TreeEvent, TreeWalker, WalkEvent, WalkSummary, WalkedFile,
 };
 use crosscut_contracts::workspace::{IndexReport, IndexStatus};
+
+use crate::snapshot::{Revisions, StoreSnapshot};
 
 /// Changes to how a pass assigns files to bases. Part of every base key, so a build that
 /// assigns them differently never reuses an older build's bases.
@@ -112,16 +118,33 @@ pub struct Indexer {
     /// Facts that could not be extracted or stored, so a pass does not try them again in this
     /// process. Equal keys mean equal bytes under equal rules, so trying again changes nothing.
     unextractable: Mutex<HashSet<FactKey>>,
+    /// Per workspace, the files of its last pass that a plugin owns but whose rules it has
+    /// none of or cannot use, as one gap per language and extension.
+    uncovered: Mutex<HashMap<WorkspaceId, Vec<CoverageGap>>>,
     slots: Slots,
     stop: Arc<Stop>,
     /// The base key's share of what assigns files: the plugins, their rules and exclusions.
     /// Derived at the first pass, so building the indexer asks nothing of the extractor.
     assignment: OnceLock<[u8; 32]>,
+    /// Whose structural rules can be used, derived when first asked like `assignment`.
+    rules: OnceLock<RuleSupport>,
+    /// The revisions readers hold, which no pass collects.
+    revisions: Arc<Revisions>,
+}
+
+/// Which plugins' structural rules the extractor can use.
+#[derive(Clone, Debug, Default)]
+pub struct RuleSupport {
+    /// Per plugin, in composition order: available when the rules of at least one of its
+    /// dialects can be used.
+    pub languages: Vec<(LanguageId, Availability)>,
 }
 
 #[derive(Default)]
 struct Slot {
     running: bool,
+    /// Whoever waits for the pass that is running.
+    current: Option<Arc<Waiters>>,
     /// The next pass, with whoever waits for it.
     next: Option<Arc<Waiters>>,
     /// The record the next pass indexes: the latest a request named.
@@ -144,9 +167,70 @@ impl Indexer {
             passes: Mutex::default(),
             building: Mutex::default(),
             unextractable: Mutex::default(),
+            uncovered: Mutex::default(),
             stop: Arc::new(Stop::default()),
             assignment: OnceLock::new(),
+            rules: OnceLock::new(),
+            revisions: Arc::default(),
         })
+    }
+
+    /// Holds a revision of `record`'s workspace for a reader until the snapshot is dropped:
+    /// `at`, or else the latest, after waiting for a pass when the workspace has none yet. A
+    /// revision `at` that may have been collected is refused as
+    /// [`DomainError::RevisionExpired`]. The caller has validated `record` and that `at` is
+    /// one of its revisions.
+    pub fn snapshot(
+        self: &Arc<Self>,
+        cx: &RequestContext,
+        record: WorkspaceRecord,
+        at: Option<WorkspaceRevision>,
+    ) -> Result<StoreSnapshot, DomainError> {
+        let mut waited = false;
+        loop {
+            let Some(latest) = self.parts.views.latest(cx, record.id)? else {
+                if waited {
+                    return Err(DomainError::Internal(
+                        "the index pass published no revision".into(),
+                    ));
+                }
+                self.indexed(cx, record.clone())?;
+                waited = true;
+                continue;
+            };
+            let wanted = at.unwrap_or(latest.revision);
+            match self.revisions.hold(wanted, latest.revision.sequence) {
+                Some(hold) => {
+                    return Ok(StoreSnapshot::new(
+                        hold,
+                        record.root.clone(),
+                        self.parts.views.clone(),
+                        self.parts.reader.clone(),
+                    ));
+                }
+                None if at.is_some() => {
+                    return Err(DomainError::RevisionExpired {
+                        requested: wanted,
+                        current: latest.revision,
+                    });
+                }
+                // A pass published and collected after `latest` was read: read it again.
+                None => {}
+            }
+        }
+    }
+
+    /// Which plugins' structural rules can be used. Waits for the extractor the first time.
+    pub fn rules(&self) -> &RuleSupport {
+        self.rules.get_or_init(|| rule_support(&self.parts))
+    }
+
+    /// The files of the workspace's last pass that no rules index: owned by a plugin with no
+    /// rules for them, or with rules that cannot be used, one gap per language and extension.
+    /// They have no facts, so the store's gap list does not hold them. `None` until a pass of
+    /// the workspace ends in this process.
+    pub fn uncovered(&self, workspace: WorkspaceId) -> Option<Vec<CoverageGap>> {
+        lock(&self.uncovered).get(&workspace).cloned()
     }
 
     /// Starts a pass of `workspace` unless one is already waiting to start, and returns
@@ -163,6 +247,27 @@ impl Indexer {
         workspace: WorkspaceRecord,
     ) -> Result<IndexReport, DomainError> {
         let waiters = self.join(workspace);
+        self.wait(cx, &waiters)
+    }
+
+    /// Waits for a pass of `workspace`: the one running, else the one waiting to run, else a
+    /// new one. What a reader that needs some revision, not the newest edits, waits for.
+    pub fn indexed(
+        self: &Arc<Self>,
+        cx: &RequestContext,
+        workspace: WorkspaceRecord,
+    ) -> Result<IndexReport, DomainError> {
+        let pending = lock(&self.passes)
+            .get(&workspace.id)
+            .and_then(|slot| slot.current.clone().or_else(|| slot.next.clone()));
+        let waiters = match pending {
+            Some(waiters) => waiters,
+            None => self.join(workspace),
+        };
+        self.wait(cx, &waiters)
+    }
+
+    fn wait(&self, cx: &RequestContext, waiters: &Waiters) -> Result<IndexReport, DomainError> {
         let mut result = lock(&waiters.result);
         loop {
             if let Some(result) = result.as_ref() {
@@ -251,7 +356,10 @@ impl Indexer {
                 let mut passes = lock(&self.passes);
                 let slot = passes.entry(id).or_default();
                 match (slot.next.take(), slot.record.clone()) {
-                    (Some(waiters), Some(record)) => (waiters, record),
+                    (Some(waiters), Some(record)) => {
+                        slot.current = Some(waiters.clone());
+                        (waiters, record)
+                    }
                     _ => {
                         slot.running = false;
                         return;
@@ -267,7 +375,12 @@ impl Indexer {
                             panic_message(&*panic)
                         )))
                     });
-            lock(&self.passes).entry(id).or_default().last = Some(result.clone());
+            {
+                let mut passes = lock(&self.passes);
+                let slot = passes.entry(id).or_default();
+                slot.last = Some(result.clone());
+                slot.current = None;
+            }
             *lock(&waiters.result) = Some(result);
             waiters.done.notify_all();
         }
@@ -294,6 +407,8 @@ impl Indexer {
             })?;
         walked.sort_by(|a, b| a.path.cmp(&b.path));
         self.record_nested(&cx, record, &summary)?;
+
+        self.tally_uncovered(record.id, &walked);
 
         // 2. Content.
         let mut held = Held::new(self.options.held_bytes);
@@ -379,18 +494,65 @@ impl Indexer {
                 p.hashes
                     .record_stats(&cx, record.id, Vec::new(), chunk.to_vec())?;
             }
-            while !p.views.collect_revisions(
-                &cx,
-                record.id,
-                published.revision.sequence,
-                PAGE_LIMIT,
-            )? {}
+            let keep_from = self
+                .revisions
+                .keep_from(record.id, published.revision.sequence);
+            while !p
+                .views
+                .collect_revisions(&cx, record.id, keep_from, PAGE_LIMIT)?
+            {}
         }
         Ok(report)
     }
 
     fn assignment(&self) -> &[u8; 32] {
         self.assignment.get_or_init(|| assignment(&self.parts))
+    }
+
+    /// Records [`Indexer::uncovered`] for the files a walk listed.
+    fn tally_uncovered(&self, workspace: WorkspaceId, walked: &[WalkedFile]) {
+        let mut tally: Vec<((LanguageId, String), (u64, String))> = Vec::new();
+        for file in walked {
+            let Some(language) = &file.language else {
+                continue;
+            };
+            let reason = match self.parts.extractor.profile(language, &file.path) {
+                ProfileChoice::Rules(_) => continue,
+                ProfileChoice::NoRules => "the language has no structural rules for them".into(),
+                ProfileChoice::Unavailable(reason) => reason,
+            };
+            let name = file.path.as_str().rsplit('/').next().unwrap_or_default();
+            let extension = name
+                .rsplit_once('.')
+                .map_or(String::new(), |(_, ext)| ext.to_ascii_lowercase());
+            let key = (language.clone(), extension);
+            match tally.iter_mut().find(|(k, _)| *k == key) {
+                Some((_, (count, _))) => *count += 1,
+                None => tally.push((key, (1, reason))),
+            }
+        }
+        let gaps = tally
+            .into_iter()
+            .map(|((language, extension), (count, reason))| {
+                let named = self
+                    .parts
+                    .plugins
+                    .iter()
+                    .find(|plugin| plugin.id() == language)
+                    .map_or_else(|| language.0.clone(), |plugin| plugin.display_name());
+                let files = if extension.is_empty() {
+                    format!("{count} {named} files without an extension")
+                } else {
+                    format!("{count} {named} files ending .{extension}")
+                };
+                CoverageGap {
+                    reason: GapReason::Other,
+                    path: None,
+                    detail: format!("{files} are not indexed: {reason}"),
+                }
+            })
+            .collect();
+        lock(&self.uncovered).insert(workspace, gaps);
     }
 
     fn profile(
@@ -1012,6 +1174,44 @@ fn assignment(parts: &IndexerParts) -> [u8; 32] {
         }
     }
     *hasher.finalize().as_bytes()
+}
+
+/// Probes the extractor with one path per extension of each plugin's rules.
+fn rule_support(parts: &IndexerParts) -> RuleSupport {
+    let mut support = RuleSupport::default();
+    for plugin in &parts.plugins {
+        let language = plugin.id();
+        let mut usable = false;
+        let mut reasons = Vec::new();
+        for rules in plugin.structural_rules() {
+            for extension in &rules.extensions {
+                let Ok(probe) = WorkspacePath::new(&format!("probe.{extension}")) else {
+                    continue;
+                };
+                match parts.extractor.profile(&language, &probe) {
+                    ProfileChoice::Rules(_) => usable = true,
+                    ProfileChoice::NoRules => {}
+                    ProfileChoice::Unavailable(reason) => reasons.push(reason),
+                }
+            }
+        }
+        let availability = if usable {
+            Availability::Available
+        } else if reasons.is_empty() {
+            Availability::Unavailable {
+                reason: "the plugin has no structural rules".into(),
+            }
+        } else {
+            Availability::Unavailable {
+                reason: format!(
+                    "its structural rules cannot be used: {}",
+                    reasons.join("; ")
+                ),
+            }
+        };
+        support.languages.push((language, availability));
+    }
+    support
 }
 
 fn part(hasher: &mut blake3::Hasher, label: &[u8], bytes: &[u8]) {

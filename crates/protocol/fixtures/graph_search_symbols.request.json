@@ -1,0 +1,12 @@
+{
+  "cursor": "ws_00000000000000000000000000002222.1763600000000.0a0b",
+  "kinds": [
+    "type",
+    "rule"
+  ],
+  "limit": 2,
+  "matching": "prefix",
+  "name": "Wid",
+  "under": "src",
+  "workspace_id": "ws_00000000000000000000000000002222"
+}
