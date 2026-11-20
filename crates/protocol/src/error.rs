@@ -29,6 +29,10 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
 use crate::id::{WireWorkspaceRevision, WorkspaceIdStr};
 use crate::message::WireOperation;
 
+/// JSON-RPC 2.0: the line is not valid JSON.
+pub const RPC_PARSE_ERROR: i32 = -32700;
+/// JSON-RPC 2.0: the JSON is not a request object.
+pub const RPC_INVALID_REQUEST: i32 = -32600;
 /// JSON-RPC 2.0: the method does not exist.
 pub const RPC_METHOD_NOT_FOUND: i32 = -32601;
 /// JSON-RPC 2.0: the method parameters are malformed or invalid.
@@ -74,12 +78,18 @@ pub enum ErrorData {
     Internal(DetailData),
     /// The JSON-RPC method is not one Crosscut serves.
     UnknownMethod(UnknownMethodData),
+    /// A direct-mode line that is not valid JSON. Its response has a null `id`.
+    ParseError(DetailData),
+    /// A direct-mode line that is JSON but not a JSON-RPC 2.0 request object.
+    InvalidRequest(DetailData),
 }
 
 impl ErrorData {
     /// The JSON-RPC integer for this failure. The only place the two are related.
     pub fn rpc_code(&self) -> i32 {
         match self {
+            Self::ParseError(_) => RPC_PARSE_ERROR,
+            Self::InvalidRequest(_) => RPC_INVALID_REQUEST,
             Self::UnknownMethod(_) => RPC_METHOD_NOT_FOUND,
             Self::InvalidArgument(_) => RPC_INVALID_PARAMS,
             Self::UnknownWorkspace(_)
@@ -260,6 +270,22 @@ impl WireError {
         )
     }
 
+    pub fn parse_error(detail: impl fmt::Display) -> Self {
+        let detail = detail.to_string();
+        Self::new(
+            format!("The line is not JSON: {detail}."),
+            ErrorData::ParseError(DetailData { detail }),
+        )
+    }
+
+    pub fn invalid_request(detail: impl fmt::Display) -> Self {
+        let detail = detail.to_string();
+        Self::new(
+            format!("Not a JSON-RPC 2.0 request: {detail}."),
+            ErrorData::InvalidRequest(DetailData { detail }),
+        )
+    }
+
     pub fn invalid_params(detail: impl fmt::Display) -> Self {
         let detail = detail.to_string();
         Self::new(
@@ -321,12 +347,12 @@ impl JsonSchema for WireError {
     fn json_schema(generator: &mut SchemaGenerator) -> Schema {
         let data = generator.subschema_for::<ErrorData>();
         json_schema!({
-            "description": "A JSON-RPC 2.0 error object. `code` is determined by `data.code`: -32601 for unknown_method, -32602 for invalid_argument, -32000 for every other failure.",
+            "description": "A JSON-RPC 2.0 error object. `code` is determined by `data.code`: -32700 for parse_error, -32600 for invalid_request, -32601 for unknown_method, -32602 for invalid_argument, -32000 for every other failure.",
             "type": "object",
             "properties": {
                 "code": {
                     "type": "integer",
-                    "enum": [RPC_METHOD_NOT_FOUND, RPC_INVALID_PARAMS, RPC_OPERATION_FAILED]
+                    "enum": [RPC_PARSE_ERROR, RPC_INVALID_REQUEST, RPC_METHOD_NOT_FOUND, RPC_INVALID_PARAMS, RPC_OPERATION_FAILED]
                 },
                 "message": {
                     "description": "A short human sentence. Clients match on `data.code`, never on this.",

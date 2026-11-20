@@ -3,7 +3,8 @@ import {tmpdir} from "node:os";
 import {join} from "node:path";
 import type {Provider} from "./server";
 
-type McpServer = {command: string; args: string[]};
+/** `env` adds variables to the server process, such as `CROSSCUT_HOME` for a disposable daemon. */
+type McpServer = {command: string; args: string[]; env?: Record<string, string>};
 type Options = {
     provider: Provider;
     model: {url: string};
@@ -62,6 +63,7 @@ export async function runSession(options: Options): Promise<string> {
                 '[analytics]', 'enabled = false', '[features]', 'plugins = false',
                 `[mcp_servers.${serverName}]`, `command = ${JSON.stringify(server.command)}`,
                 `args = ${JSON.stringify(server.args)}`, `enabled_tools = ${JSON.stringify(options.tools)}`,
+                ...(server.env ? [`env = {${Object.entries(server.env).map(([key, value]) => `${key} = ${JSON.stringify(value)}`).join(", ")}}`] : []),
                 ...options.tools.flatMap(name => [`[mcp_servers.${serverName}.tools.${JSON.stringify(name)}]`, 'approval_mode = "approve"']), '',
             ];
             await writeFile(join(env.CODEX_HOME, "config.toml"), config.join("\n"));

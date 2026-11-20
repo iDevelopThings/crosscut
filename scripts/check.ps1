@@ -60,6 +60,29 @@ try {
     $required.Add('concurrent_requests_on_threads_keep_their_file_open_until_each_is_answered', 0)
     $required.Add('a_request_on_a_replaced_revision_never_changes_a_document_a_newer_one_is_using', 0)
     $required.Add('a_diagnostics_request_on_a_replaced_revision_retries_at_once', 0)
+    # Transport: pipe, preamble, direct mode, MCP and the bridge.
+    $required.Add('the_operation_list_and_dispatch_name_the_same_methods', 0)
+    $required.Add('endpoint::tests::the_pipe_name_ignores_case_separators_and_a_trailing_separator_only', 0)
+    $required.Add('rpc::tests::requests_notifications_and_each_malformed_line_parse_as_json_rpc_says', 0)
+    $required.Add('rpc::tests::a_response_carries_its_id_and_either_a_result_or_the_wire_error', 0)
+    $required.Add('tools_are_the_protocol_operations_with_their_request_schemas', 0)
+    $required.Add('a_result_is_structured_content_and_a_failure_is_an_error_result_with_typed_data', 0)
+    $required.Add('a_stateless_request_is_served_without_initialize', 0)
+    $required.Add('calls_on_one_connection_run_concurrently_and_a_cancelled_one_is_dropped', 0)
+    $required.Add('the_server_ends_when_the_client_closes_the_stream', 0)
+    $required.Add('direct_mode_serves_the_lifecycle_and_answers_each_malformed_line_with_its_json_rpc_error', 0)
+    $required.Add('a_preamble_of_another_version_or_shape_is_refused_with_a_plain_message_and_closed', 0)
+    $required.Add('only_one_of_several_concurrent_daemons_claims_the_pipe', 0)
+    $required.Add('closing_a_connection_releases_only_its_own_attachments', 0)
+    $required.Add('one_mcp_connection_serves_two_repositories_at_once_each_with_its_own_answer', 0)
+    $required.Add('a_cancelled_direct_request_answers_cancelled_while_its_git_is_still_held', 0)
+    $required.Add('the_daemon_exits_after_its_idle_period_and_never_while_a_client_is_connected', 0)
+    $required.Add('daemon_stop_answers_then_ends_the_daemon_and_every_connection', 0)
+    $required.Add('the_pipe_grants_access_to_the_current_user_alone', 0)
+    $required.Add('concurrent_first_bridges_start_one_daemon_and_each_gets_its_own_answer', 0)
+    $required.Add('the_host_sees_end_of_file_when_stdin_closes_although_the_daemon_lives_on', 0)
+    $required.Add('daemon_start_and_stop_manage_the_daemon_of_the_state_directory', 0)
+    $required.Add('a_refused_preamble_is_the_bridges_plain_error', 0)
     $required.Add('server::tests::the_gopls_description_is_consistent', 0)
     $required.Add('server::tests::the_typescript_language_server_description_is_consistent', 0)
     $required.Add('server::tests::the_roslyn_description_is_consistent_and_opens_the_views_anchor_under_the_server_root', 0)
@@ -268,8 +291,12 @@ try {
             [xml]$suite = Get-Content -LiteralPath $report -Raw
             $passed = @($suite.SelectNodes('//testcase[not(skipped or failure or error)]') | ForEach-Object { $_.GetAttribute('name') })
             foreach ($cli in @('claude', 'codex')) {
-                $case = "$cli CLI returns the stdio MCP receipt to the scripted model"
-                if (@($passed -ceq $case).Count -ne 1) { throw "Missing passing harness case: $case" }
+                # The fixture-only probe separates a CLI protocol regression from a Crosscut one.
+                foreach ($case in @(
+                        "$cli CLI returns the stdio MCP receipt to the scripted model",
+                        "$cli CLI receives the workspace and the typed error from the real Crosscut bridge")) {
+                    if (@($passed -ceq $case).Count -ne 1) { throw "Missing passing harness case: $case" }
+                }
             }
         }
         finally {

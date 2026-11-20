@@ -1,0 +1,8 @@
+{
+  "code": -32600,
+  "data": {
+    "code": "invalid_request",
+    "detail": "missing field `method`"
+  },
+  "message": "Not a JSON-RPC 2.0 request: missing field `method`."
+}

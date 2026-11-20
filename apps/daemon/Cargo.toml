@@ -5,11 +5,25 @@ edition.workspace = true
 publish.workspace = true
 description = "Per-user Windows daemon and composition root for Crosscut"
 
-[dev-dependencies]
+[dependencies]
 crosscut-contracts = { path = "../../crates/contracts" }
 crosscut-host = { path = "../../crates/host" }
+crosscut-lang-csharp = { path = "../../plugins/csharp" }
+crosscut-lang-go = { path = "../../plugins/go" }
+crosscut-lang-typescript = { path = "../../plugins/typescript" }
+crosscut-mcp = { path = "../../crates/mcp" }
 crosscut-protocol = { path = "../../crates/protocol" }
 crosscut-service = { path = "../../crates/service" }
 crosscut-sqlite = { path = "../../crates/sqlite" }
-dunce = "1.0.5"
 serde_json = "1.0.154"
+tokio = { version = "1.54.1", features = ["io-util", "macros", "net", "rt-multi-thread", "sync", "time"] }
+tokio-util = "0.7"
+windows-sys = { version = "0.61.2", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_System_Threading",
+] }
+
+[dev-dependencies]
+dunce = "1.0.5"

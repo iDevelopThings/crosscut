@@ -99,6 +99,21 @@ fn preamble_fixture() {
         client: "toy-client/1.0".into(),
     };
     check("preamble", &preamble);
+    check(
+        "preamble_reply.refused",
+        &PreambleReply {
+            crosscut: PROTOCOL_VERSION,
+            refused: Some("This client speaks Crosscut protocol 2 but the running daemon speaks 1. Restart the daemon with `crosscut daemon stop`.".into()),
+        },
+    );
+    let accepted = PreambleReply {
+        crosscut: PROTOCOL_VERSION,
+        refused: None,
+    };
+    assert_eq!(
+        serde_json::to_value(&accepted).unwrap(),
+        json!({"crosscut": PROTOCOL_VERSION})
+    );
     let direct = serde_json::to_value(Mode::Direct).unwrap();
     assert_eq!(direct, json!("direct"));
 }
@@ -249,6 +264,8 @@ fn error_cases() -> Vec<(&'static str, DomainError)> {
 /// crate's mapping so the test can catch a wrong class.
 fn expected_rpc_code(code: &str) -> i64 {
     match code {
+        "parse_error" => -32700,
+        "invalid_request" => -32600,
         "unknown_method" => -32601,
         "invalid_argument" => -32602,
         _ => -32000,
@@ -281,6 +298,12 @@ fn every_error_code_has_a_fixture() {
     let unknown_method = WireError::unknown_method("workspace.nope");
     check("error_unknown_method", &unknown_method);
     covered.insert(code_of(&unknown_method));
+    let parse = WireError::parse_error("expected value at line 1 column 1");
+    check("error_parse_error", &parse);
+    covered.insert(code_of(&parse));
+    let request = WireError::invalid_request("missing field `method`");
+    check("error_invalid_request", &request);
+    covered.insert(code_of(&request));
     check(
         "error_store_incompatible",
         &WireError::from(DomainError::Store(StoreError::Incompatible {
@@ -326,6 +349,8 @@ fn every_error_is_a_json_rpc_error_object_with_typed_data_beside_its_code() {
         .collect();
     wires.push(WireError::unknown_method("workspace.nope"));
     wires.push(WireError::invalid_params("missing field `root`"));
+    wires.push(WireError::parse_error("expected value"));
+    wires.push(WireError::invalid_request("missing field `method`"));
     let mut classes = BTreeSet::new();
     for wire in &wires {
         let json = to_json(wire);
@@ -353,7 +378,9 @@ fn every_error_is_a_json_rpc_error_object_with_typed_data_beside_its_code() {
         BTreeSet::from([
             i64::from(RPC_OPERATION_FAILED),
             i64::from(RPC_INVALID_PARAMS),
-            i64::from(RPC_METHOD_NOT_FOUND)
+            i64::from(RPC_METHOD_NOT_FOUND),
+            i64::from(RPC_PARSE_ERROR),
+            i64::from(RPC_INVALID_REQUEST)
         ])
     );
     assert_eq!(
@@ -750,7 +777,7 @@ fn every_error_code_with_data_has_a_fully_typed_data_schema() {
     }
     assert!(found.is_empty(), "untyped error data at {found:?}");
     // The walk reached every variant: there is one per code.
-    assert_eq!(variants.len(), error_cases().len() + 1);
+    assert_eq!(variants.len(), error_cases().len() + 3);
 }
 
 #[test]
@@ -919,6 +946,10 @@ fn every_fixture_validates_against_its_generated_schema() {
             serde_json::to_value(schema_for!(Preamble)).unwrap(),
         ),
         (
+            "preamble_reply.refused",
+            serde_json::to_value(schema_for!(PreambleReply)).unwrap(),
+        ),
+        (
             "workspace_open.request",
             serde_json::to_value(schema_for!(OpenRequest)).unwrap(),
         ),
@@ -972,7 +1003,7 @@ fn every_fixture_validates_against_its_generated_schema() {
         }
         checked += 1;
     }
-    assert_eq!(checked, typed.len() + error_cases().len() + 3);
+    assert_eq!(checked, typed.len() + error_cases().len() + 5);
 }
 
 #[test]
@@ -1286,6 +1317,40 @@ fn dispatch_rejects_unknown_methods_and_malformed_params() {
     assert!(matches!(null.data, ErrorData::InvalidArgument(_)));
     assert!(lifecycle.calls.lock().unwrap().is_empty());
     assert!(lifecycle.status_deadlines.lock().unwrap().is_empty());
+}
+
+/// Every operation the transports list is one `dispatch` serves, and the reverse.
+#[test]
+fn the_operation_list_and_dispatch_name_the_same_methods() {
+    struct Methods(Vec<&'static str>);
+    impl OperationVisitor for Methods {
+        fn operation<Request, Response>(&mut self, method: &'static str, summary: &'static str)
+        where
+            Request: schemars::JsonSchema + 'static,
+            Response: schemars::JsonSchema + 'static,
+        {
+            assert!(!summary.is_empty(), "{method} has no summary");
+            self.0.push(method);
+        }
+    }
+    let mut listed = Methods(Vec::new());
+    visit_operations(&mut listed);
+    assert_eq!(listed.0, [METHOD_OPEN, METHOD_STATUS, METHOD_RELEASE]);
+    let lifecycle = Fake::default();
+    for method in &listed.0 {
+        let error = dispatch(
+            &lifecycle,
+            &RequestContext::interactive(),
+            ConnectionId(1),
+            method,
+            json!({}),
+        )
+        .unwrap_err();
+        assert!(
+            matches!(error.data, ErrorData::InvalidArgument(_)),
+            "{method}: {error:?}"
+        );
+    }
 }
 
 #[test]

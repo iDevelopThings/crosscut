@@ -30,6 +30,18 @@ pub struct Preamble {
     pub client: String,
 }
 
+/// The daemon's one-line answer to a [`Preamble`]. After an accepted preamble the stream
+/// belongs to the mode; after a refusal the daemon closes the connection.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PreambleReply {
+    /// The [`crate::PROTOCOL_VERSION`] the daemon speaks.
+    pub crosscut: u32,
+    /// Why the connection was refused, as a sentence to show the user. Absent when accepted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refused: Option<String>,
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum WireRepositoryKind {

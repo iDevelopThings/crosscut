@@ -1,8 +1,126 @@
 //! Wires the service to its concrete adapters and owns the daemon process lifetime.
+//!
+//! The bridge starts this process when no daemon answers on the pipe. It claims the pipe
+//! first, so a second daemon exits before touching the state directory, then opens the store,
+//! composes the registry and serves until idle or stopped (ADR 0002, section 2).
+
+mod pipe;
+mod plugins;
+mod server;
 
 use std::process::ExitCode;
+use std::sync::Arc;
+use std::time::Duration;
+
+use crosscut_host::{GitCheckoutProbe, RandomIds, SystemClock};
+use crosscut_protocol::endpoint;
+use crosscut_service::registry::{Registry, RegistryOptions};
+use crosscut_sqlite::SqliteStore;
+
+use server::{ClaimError, Exit};
+
+/// Seconds without connections or running calls before the daemon exits.
+const IDLE_ENV: &str = "CROSSCUT_IDLE_EXIT_SECS";
+const IDLE_DEFAULT: Duration = Duration::from_secs(15 * 60);
+
+/// The Git executable the daemon runs, when `git` on the PATH is not the one to use.
+const GIT_ENV: &str = "CROSSCUT_GIT";
+
+/// Exit code of a daemon that found another one already listening.
+const ALREADY_RUNNING: u8 = 3;
+
+fn idle_period() -> Result<Duration, String> {
+    match std::env::var(IDLE_ENV) {
+        Err(_) => Ok(IDLE_DEFAULT),
+        Ok(text) => text
+            .trim()
+            .parse::<u64>()
+            .map(Duration::from_secs)
+            .map_err(|e| format!("{IDLE_ENV} must be a number of seconds: {e}")),
+    }
+}
+
+fn probe() -> GitCheckoutProbe {
+    match std::env::var_os(GIT_ENV).filter(|git| !git.is_empty()) {
+        Some(git) => GitCheckoutProbe::new().with_git_executable(git),
+        None => GitCheckoutProbe::new(),
+    }
+}
 
 fn main() -> ExitCode {
-    eprintln!("The Crosscut daemon is scaffolded. See plan.md for implementation status.");
-    ExitCode::FAILURE
+    let started = (|| {
+        let state = endpoint::state_dir()?;
+        let idle = idle_period()?;
+        Ok::<_, String>((state, idle))
+    })();
+    let (state, idle) = match started {
+        Ok(started) => started,
+        Err(e) => {
+            eprintln!("crosscutd: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let runtime = match tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(runtime) => runtime,
+        Err(e) => {
+            eprintln!("crosscutd: cannot start the runtime: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let name = endpoint::pipe_name(&state);
+    let code = runtime.block_on(async {
+        let (first, security) = match server::claim(&name) {
+            Ok(claimed) => claimed,
+            Err(ClaimError::AlreadyRunning) => {
+                eprintln!("crosscutd: another daemon is listening on {name}");
+                return ExitCode::from(ALREADY_RUNNING);
+            }
+            Err(ClaimError::Failed(e)) => {
+                eprintln!("crosscutd: cannot create {name}: {e}");
+                return ExitCode::FAILURE;
+            }
+        };
+        if let Err(e) = std::fs::create_dir_all(&state) {
+            eprintln!("crosscutd: cannot create {}: {e}", state.display());
+            return ExitCode::FAILURE;
+        }
+        let database = server::database(&state);
+        let store = match SqliteStore::open(&database) {
+            Ok(store) => Arc::new(store),
+            Err(e) => {
+                eprintln!("crosscutd: cannot open {}: {e:?}", database.display());
+                return ExitCode::FAILURE;
+            }
+        };
+        let registry = Arc::new(Registry::new(
+            Arc::new(probe()),
+            store,
+            Arc::new(RandomIds),
+            Arc::new(SystemClock),
+            plugins::all(),
+            RegistryOptions::default(),
+        ));
+        eprintln!(
+            "crosscutd {}: listening on {name} for {}",
+            env!("CARGO_PKG_VERSION"),
+            state.display()
+        );
+        match server::run(&name, first, security, registry, idle).await {
+            Ok(Exit::Idle) => {
+                eprintln!("crosscutd: idle for {idle:?}, exiting");
+                ExitCode::SUCCESS
+            }
+            Ok(Exit::Stopped) => ExitCode::SUCCESS,
+            Err(e) => {
+                eprintln!("crosscutd: the listener failed: {e}");
+                ExitCode::FAILURE
+            }
+        }
+    });
+    // Calls still on the blocking pool were cancelled; give them a moment to notice.
+    runtime.shutdown_timeout(Duration::from_secs(5));
+    code
 }

@@ -1,0 +1,8 @@
+{
+  "code": -32700,
+  "data": {
+    "code": "parse_error",
+    "detail": "expected value at line 1 column 1"
+  },
+  "message": "The line is not JSON: expected value at line 1 column 1."
+}
