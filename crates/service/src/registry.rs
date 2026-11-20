@@ -21,21 +21,22 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
+use crate::indexer::Indexer;
 use crosscut_contracts::error::DomainError;
 use crosscut_contracts::host::{CheckoutProbe, ProbeError, ProbedCheckout};
 use crosscut_contracts::plugin::LanguagePlugin;
 use crosscut_contracts::resource::RequestContext;
 use crosscut_contracts::scope::{
-    AttachmentId, CheckoutKind, Clock, ConnectionId, IdSource, RepositoryId, RepositoryKind,
-    RootIdentity, Timestamp, WorkspaceId,
+    AttachmentId, CheckoutKind, Clock, ConnectionId, IdSource, NestedCheckout, NestedKind,
+    RepositoryId, RepositoryKind, RootIdentity, Timestamp, WorkspaceId,
 };
 use crosscut_contracts::store::{
     BATCH_LIMIT, OpenedCursor, PAGE_LIMIT, RegistryRead, RegistryStore, RegistryTransaction,
     RepositoryRecord, StoreError, StoreResult, WorkspaceRecord, root_key,
 };
 use crosscut_contracts::workspace::{
-    LanguageStatus, MaintenanceReport, OpenedWorkspace, WorkspaceDescription, WorkspaceLifecycle,
-    WorkspaceStatus,
+    IndexReport, LanguageStatus, MaintenanceReport, OpenedWorkspace, WorkspaceDescription,
+    WorkspaceLifecycle, WorkspaceStatus,
 };
 
 /// A probe that reports an endless superproject chain is broken; stop instead of looping.
@@ -83,6 +84,9 @@ pub struct Registry {
     /// [`RegistryRead::live_workspaces_opened_before`], so checkouts that are present but
     /// long unopened cannot keep a pass from ever reaching the ones after them.
     maintenance_cursor: Mutex<Option<OpenedCursor>>,
+    /// Indexes each workspace an `open` registers. `None` in a composition that does not
+    /// index, whose status says so and whose `index` is refused.
+    indexer: Option<Arc<Indexer>>,
 }
 
 /// Connected connections and their attachments, indexed so connect, release, disconnect and
@@ -192,6 +196,23 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     // Neither guarded value is left half-updated by a panic: each update is a few map
     // operations that complete before anything that could panic.
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// The probe's submodules, with the nested independent repositories the indexer's last walk
+/// recorded, which only a walk can find.
+fn nested(probed: &[NestedCheckout], existing: Option<&WorkspaceRecord>) -> Vec<NestedCheckout> {
+    let mut nested = probed.to_vec();
+    if let Some(existing) = existing {
+        nested.extend(
+            existing
+                .nested
+                .iter()
+                .filter(|n| n.kind == NestedKind::Repository && !probed.contains(n))
+                .cloned(),
+        );
+    }
+    nested.sort_by(|a, b| a.relative_root.cmp(&b.relative_root));
+    nested
 }
 
 fn earlier(at: Timestamp, by: Duration) -> Timestamp {
@@ -358,7 +379,7 @@ impl Registration {
             kind: checkout.checkout_kind,
             root: checkout.root.clone(),
             identity: checkout.root_identity,
-            nested: checkout.nested.clone(),
+            nested: nested(&checkout.nested, existing.as_ref()),
             created_at: existing.as_ref().map_or(self.now, |w| w.created_at),
             last_opened_at: self.now,
             retired_at: None,
@@ -474,7 +495,14 @@ impl Registry {
             options,
             connections: Mutex::new(Connections::default()),
             maintenance_cursor: Mutex::new(None),
+            indexer: None,
         }
+    }
+
+    /// Indexes every workspace an `open` registers, in the background.
+    pub fn with_indexer(mut self, indexer: Arc<Indexer>) -> Self {
+        self.indexer = Some(indexer);
+        self
     }
 
     /// The probed checkout followed by its superproject chain, outermost last. One Git probe
@@ -690,6 +718,9 @@ impl WorkspaceLifecycle for Registry {
         if !lock(&self.connections).attach(connection, epoch, attachment, workspace.id) {
             return Err(DomainError::Cancelled);
         }
+        if let Some(indexer) = &self.indexer {
+            indexer.request(workspace.clone());
+        }
         Ok(OpenedWorkspace {
             description: describe(&workspace, repository_kind),
             attachment,
@@ -708,9 +739,14 @@ impl WorkspaceLifecycle for Registry {
             .get(&workspace)
             .copied()
             .unwrap_or(0);
+        let index = match &self.indexer {
+            Some(indexer) => Some(indexer.status(cx, workspace)?),
+            None => None,
+        };
         Ok(WorkspaceStatus {
             description,
             attachments,
+            index,
             languages: self
                 .plugins
                 .iter()
@@ -721,6 +757,25 @@ impl WorkspaceLifecycle for Registry {
                 })
                 .collect(),
         })
+    }
+
+    /// [`WorkspaceLifecycle::resolve`], one store snapshot for the record, then the pass.
+    fn index(
+        &self,
+        cx: &RequestContext,
+        workspace: WorkspaceId,
+    ) -> Result<IndexReport, DomainError> {
+        let Some(indexer) = &self.indexer else {
+            return Err(DomainError::Internal(
+                "this daemon was composed without an indexer".into(),
+            ));
+        };
+        self.resolve(cx, workspace)?;
+        let record = self
+            .store
+            .view(cx, |registry| registry.workspace(workspace))?
+            .ok_or(DomainError::UnknownWorkspace(workspace))?;
+        indexer.index(cx, record)
     }
 
     /// Map operations only; never touches the store or the checkout.

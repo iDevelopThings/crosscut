@@ -6,11 +6,11 @@ Support Claude Code CLI/Desktop and Codex CLI/Desktop. The initial language plug
 
 ## Handoff
 
-**State.** Branch `milestone-1`. Milestone 1 is checked. In milestone 2, the transport, the direct client, the language-server worker, the index walk and Tree-sitter extraction are shipped. Nothing indexes yet, so nothing writes the stores outside tests, and the daemon starts no language server. **Next:** the first unticked milestone 2 item in [section 5](#5-delivery-order-and-acceptance-gates), the indexer that drives the stores from the walk. Run gate A before the C# query.
+**State.** Branch `milestone-1`. Milestone 1 is checked. In milestone 2, the transport, the direct client, the language-server worker, the index walk, Tree-sitter extraction and the indexer are shipped. Opening a workspace indexes it, but no public operation reads the index beyond `workspace.status`, and the daemon starts no language server. **Next:** the first unticked milestone 2 item in [section 5](#5-delivery-order-and-acceptance-gates), the Tree-sitter structural query. Run gate A before the C# query.
 
 Read [AGENTS.md](AGENTS.md), [the review checklist](docs/review.md) and ADRs [0001](docs/decisions/0001-service-boundaries.md), [0002](docs/decisions/0002-identity-transport-and-backends.md) and [0003](docs/decisions/0003-semantic-workers.md). Open work is every `- [ ]` line in this file: deliverables in section 5, the rest under [Follow-ups](#follow-ups).
 
-**Check.** `.\scripts\check.ps1 -Harness`. To cover both filesystems, first set `CROSSCUT_TEST_ROOTS` to a semicolon-separated list of scratch directories, for example one under `target\` on the ReFS Dev Drive and the NTFS temp directory. Last run (2026-11-20): exit 0; 436 Rust tests passed and 4 were ignored; each of the 302 required tests passed once; 5 scripted-client cases and 19 TypeScript client cases passed. `scripts/check.ps1` lists the required tests by name, and a missing or ignored one fails the check.
+**Check.** `.\scripts\check.ps1 -Harness`. To cover both filesystems, first set `CROSSCUT_TEST_ROOTS` to a semicolon-separated list of scratch directories, for example one under `target\` on the ReFS Dev Drive and the NTFS temp directory. Last run (2026-11-20): exit 0; 458 Rust tests passed and 4 were ignored; each of the 324 required tests passed once; 5 scripted-client cases and 19 TypeScript client cases passed. `scripts/check.ps1` lists the required tests by name, and a missing or ignored one fails the check.
 
 ## Shipped
 
@@ -83,7 +83,7 @@ The registry in `crates/service`, the Git probe in `crates/host`, and the regist
 
   `plugins::tests::the_shipped_plugins_skip_dependency_and_build_trees` in `apps/daemon` walks with the shipped plugins: `bin`, `obj`, `node_modules` and `dist` are skipped for every file, and `vendor` only for Go files.
 - **Measured:** the ignored `walk_a_named_checkout` on GameEngine (clean, 13,465 tracked files), release mode: the walk lists 13,465 files in about 145 ms warm; reading and hashing all of them (1.11 GB) takes about 0.5 s warm and 2.8 s on the first run. `CheckoutWalker::new` runs the two Git lookups `gix` makes once per process to locate the installation, so a walker built at daemon start keeps them off every walk.
-- **Not proven:** nothing calls the walk yet.
+- **Not proven:** the walk is called only by the indexer, whose evidence is under [Indexer](#indexer).
 
 ### Tree-sitter extraction
 
@@ -107,7 +107,7 @@ The registry in `crates/service`, the Git probe in `crates/host`, and the regist
   | a TypeScript file | 71 KB | 9.9 ms (6.1 ms) | 3.4 ms (0.07 ms) |
 
   After an edit, the query over the whole tree is most of the cost.
-- **Not proven:** nothing calls the extractor yet, and the indexer does not yet pass the previous content. The queries are checked against the fixtures only. The allocator hook aborts when memory runs out, which no test reaches.
+- **Not proven:** the queries are checked against the fixtures only. The allocator hook aborts when memory runs out, which no test reaches.
 
 ### SQLite stores
 
@@ -175,14 +175,41 @@ What it sets for the gates:
   - `the_meter_measures_its_job_holds_nothing_open_and_keeps_exited_processes_in_its_totals`
   - `usage::tests` in `crosscut-host` and in the daemon
 
+### Indexer
+
+`crosscut_service::indexer::Indexer` ([indexer.rs](crates/service/src/indexer.rs)) drives the stores from the walk, one pass per workspace at a time. A pass walks the checkout and records the nested checkouts it found, so status lists nested repositories. It learns each file's content from the stat cache or by reading it (`GitSourceReader::read` in `crates/host`). It publishes an amendment when the changes fit the overlay. Otherwise it picks, from the previous base, its sibling workspaces' bases and the base of `HEAD`'s trees, the sealed one that leaves the smallest overlay, and builds the `HEAD` base when none fits. That base holds the trees' bytes as a fresh checkout writes them (`GitSourceReader::tree`, the `gix` filter pipeline), keyed by the trees, their conversion hashes and how files are assigned to profiles. A checkout that differs from every tree by more than one batch gets a base of its own listing. The pass then stores the facts the view lacks, after their entries, naming each changed path's previous content; posts names for the base and the overlay; records stats; and collects the revisions before the new one. A base being collected is collected to the end and rebuilt. Extraction shares one set of worker slots across every pass. `workspace.open` starts a pass without waiting, `workspace.index` waits for one that starts after the call, and `workspace.status` reports the last pass, the latest revision and its counts. The design is [ADR 0002 §7](docs/decisions/0002-identity-transport-and-backends.md#7-index-storage-details).
+
+- **Evidence:**
+  - `apps/daemon/tests/indexing.rs` runs the real daemon over its pipe. Two worktrees of one repository and a second repository are opened and indexed by concurrent calls on one connection. After an edit, only the edited worktree publishes and parses one file. The worktrees share a base and the repositories do not. Each workspace's lookup finds its own definitions and examines only its own view's candidates.
+  - `apps/daemon/src/indexing_tests.rs` uses the daemon's real parts: Git, the walk, `gix`, the extractor with the shipped plugins, and SQLite. It shows that:
+    - a sibling worktree on the same commit shares the base and parses nothing;
+    - a base built while a worktree has unstaged edits holds the tree's bytes, and the overlay holds the edit;
+    - a reindex reads only changed files and parses the edit incrementally, and a removed file's stat is forgotten;
+    - superseded revisions are collected;
+    - lookups examine only their own view's candidates, across repositories and worktrees;
+    - status lists a nested repository after a pass and keeps it on reopen;
+    - an overlay that would pass 1,024 files moves the view to a listing base and back;
+    - a base left `Deleting` is collected and rebuilt;
+    - concurrent passes build one base once;
+    - a requester that gives up stops waiting while the pass publishes, and another waiting alongside it gets its answer;
+    - an amendment the overlay cannot hold (600 files, then 600 more) moves the view to another base;
+    - status answers for the latest revision when a pass collects the one it read, using a hook between status's two reads;
+    - a submodule that is not checked out stays listed after a pass.
+  - The sources are data in `tests/fixtures/indexing`. Six controls each failed the test that guards them: dropping the previous content, building on a `Deleting` base, not recording nested checkouts, not collecting revisions, status not asking again, and the walk replacing the probe's submodules.
+  - `crates/host/tests/source.rs` checks the tree's bytes against a fresh clone under three `core.autocrlf` settings and against the tree's own attributes. It also checks submodules, a prefix, a linked worktree, cancellation, and reads of working files.
+- **Not proven:**
+  - Measured on fixtures of a few files only, never on a large repository.
+  - Nothing reads the index through a public operation yet beyond `workspace.status`.
+  - No test reaches splitting a fact batch at `FACT_ROW_LIMIT`, a file whose facts pass it, or a tree base larger than one write batch.
+
 ## Follow-ups
 
 This section is for work that is not a deliverable in [section 5](#5-delivery-order-and-acceptance-gates) but still has to be done: gaps found in implementation or review, and concrete debt. Each item gives its area, the gap and its consequence, and the test that closes it. Tick an item in the change that closes it. Delete ticked items once their milestone is checked.
 
 ### Milestone 2
 
-- [ ] indexer **Status does not list nested independent repositories.** The walk finds them (`WalkSummary::checkouts`), but status lists only the submodules the probe read from `.gitmodules` until the indexer records what the walk found. Closes with the indexer. Test: status of a workspace that contains a nested repository lists it.
-- [ ] indexer, `crates/host` **Nothing produces a base's contents.** A base keyed by a Git tree must hold the tree's bytes as Git checks them out under its conversion settings ([ADR 0002 §7](docs/decisions/0002-identity-transport-and-backends.md#7-index-storage-details)), and the walk reports only working files. Closes with the indexer, through an in-process `gix` filter pipeline in `crates/host` or a hashed fresh checkout. Test: a base built while a worktree has unstaged edits holds the tree's bytes, and that worktree's overlay lists the edited files.
+- [x] indexer **Status does not list nested independent repositories.** The walk finds them (`WalkSummary::checkouts`), but status lists only the submodules the probe read from `.gitmodules` until the indexer records what the walk found. Closes with the indexer. Test: status of a workspace that contains a nested repository lists it.
+- [x] indexer, `crates/host` **Nothing produces a base's contents.** A base keyed by a Git tree must hold the tree's bytes as Git checks them out under its conversion settings ([ADR 0002 §7](docs/decisions/0002-identity-transport-and-backends.md#7-index-storage-details)), and the walk reports only working files. Closes with the indexer, through an in-process `gix` filter pipeline in `crates/host` or a hashed fresh checkout. Test: a base built while a worktree has unstaged edits holds the tree's bytes, and that worktree's overlay lists the edited files.
 - [ ] `crates/host` **There is no `ProcessHost` for long-lived processes, so CPU classes do nothing.** `set_cpu_class` has no implementation. Test: after a tree moves to `Background`, a child started later has below-normal priority.
 - [ ] `crates/host` **Nothing the daemon starts may break away from its job.** Neither the daemon's job nor the Git jobs allow breakaway, so a helper started with `CREATE_BREAKAWAY_FROM_JOB` fails to start. Test: a `ProcessHost` helper and its children appear in `daemon.usage`.
 - [ ] `crates/host` **There are no base checkouts.** `BaseCheckouts` ([ADR 0003 §4](docs/decisions/0003-semantic-workers.md#4-contracts)) is unimplemented, and no disk budget counts its checkouts. Tests:
@@ -191,7 +218,7 @@ This section is for work that is not a deliverable in [section 5](#5-delivery-or
   - a different conversion hash gets another checkout;
   - a checkout is deleted after its grace period and not before;
   - its disk use is reported and counted against the budget.
-- [ ] `store`, indexer **Base trees are not stored.** `Snapshot::base` cannot return the Git tree and conversion settings, so no view can share a base and every view reads its own checkout. Test: a snapshot built from a Git tree reports that tree and its conversion hash.
+- [ ] `store`, indexer **Base trees are not stored.** The indexer keys a base by its trees, but the store keeps only the key, so `Snapshot::base` cannot return the Git tree and conversion settings, and every semantic view reads its own checkout. Test: a snapshot built from a Git tree reports that tree and its conversion hash.
 - [ ] `crates/service` **The service does not route semantic calls.** None of the routing, claims, queuing, eviction, idle stop or restart backoff in [ADR 0003](docs/decisions/0003-semantic-workers.md#decision) is built. Tests:
   - sixteen views over eight worktrees and two repositories, through one daemon whose policy allows eight;
   - a server that crashes on every start gives up after a bounded number of restarts, with the reason in each view's readiness.
@@ -211,8 +238,18 @@ This section is for work that is not a deliverable in [section 5](#5-delivery-or
 - [ ] project configuration **A project cannot configure Crosscut.** There is no per-project file like `cclsp.json` or `.cbmexclude`. Needed for: language-server settings per project (which solution or workspace to load, arguments, settings added or removed), and forcing paths in or out of the walk by glob, beyond Git's ignore rules and plugin exclusions. It must be one file, read through the plugin and walk contracts as data, and part of the inputs that key a semantic answer. Design it before gate A, which needs the C# solution choice (`.lsp/Kiln.All.slnx` in GameEngine). Test: a checkout's file selects the solution its C# view loads and excludes a path the walk would otherwise list.
 - [ ] `crates/graph-tree-sitter` **The tree cache takes no share of the memory budget.** It is bounded by a byte count the daemon passes, because no `MemoryBudget` is implemented. The count it evicts against is the whole process's Tree-sitter heap, so a parse in flight or another repository's trees push out this cache's. Test: with the budget nearly claimed, the cache keeps fewer trees, and its share appears in the budget's claimed bytes.
 - [ ] `crates/graph-tree-sitter` **After an edit, the query runs over the whole tree.** That is 1.4 of 1.5 ms on a 45 KB file. Restricting it to `Tree::changed_ranges` and shifting the old facts needs proof that no match outside those ranges can change, which a pattern over siblings can break. Test: the fuzzed incremental equivalence test, with the restricted query, on every shipped dialect.
-- [ ] `crates/graph-tree-sitter` **`EXTRACTOR_VERSION` is bumped by hand.** Facts are stored under it, and nothing refuses a change to how captures become facts that keeps the version, as the rules pin does for queries. Test: a change to the extractor's output on the fixtures without a new `EXTRACTOR_VERSION` fails the check.
+- [ ] `crates/graph-tree-sitter` **`EXTRACTOR_VERSION` is bumped by hand.** Facts are stored under it, and nothing refuses a change to how captures become facts that keeps the version, as the rules pin does for queries. Harmless until stored facts must survive an upgrade; then derive it, for example from a build-script hash of the extractor's source. Test: a change to the extractor's output on the fixtures without a new `EXTRACTOR_VERSION` fails the check.
 - [ ] plugins **Source that is not UTF-8 parses as errors.** Tree-sitter reads UTF-8, so a UTF-16 file yields error ranges and few facts. Test: a UTF-16 file is reported as a coverage gap naming its encoding, or decoded before parsing with ranges mapped back.
+- [ ] indexer **Nothing watches a checkout.** A pass runs on `workspace.open` and on `workspace.index` only, so an edit is not indexed until the next one. Add a `ChangeWatcher` in `crates/host` (ReadDirectoryChangesW, coalesced, with overflow falling back to a full pass) that requests a pass of the workspace it belongs to. Test: an edit made after a pass appears in `workspace.status`'s revision within a bound, with no `workspace.index` call, and a burst of edits causes one or two passes, not one per edit.
+- [ ] indexer **A pass's trees and conversion settings can differ from the files it read.** The walk records `HEAD`'s trees and conversion hash before the files are read, so a commit or checkout during a pass publishes working bytes against the earlier tree's base. The next pass corrects it. Test: a pass during which `HEAD` moves publishes either the old tree with every file read before the move, or the new one.
+- [ ] indexer **A filter driver cannot be interrupted mid-file.** `GitSourceReader::tree` checks cancellation between blobs, and an LFS or custom smudge filter runs as a process the pipeline waits on. Test: a pass cancelled during a slow filter driver stops within a bound.
+- [ ] indexer **Passes are admitted per workspace, not per machine.** Every workspace's pass runs on its own thread at once. Only extraction shares worker slots, first come, first served. Walking, reading, hashing and the bytes a pass holds (up to 256 MiB, plus 64 MiB per base build) are not bounded across passes. Eight cold worktrees can hold about 2 GiB, and one repository's cold pass can starve another's edit. This closes with the memory budget and origin scoping. Test: an edit in one repository is indexed within its target while eight cold passes run in another, with held bytes within the budget.
+- [ ] indexer **Every revision before the newest is collected.** `collect_revisions` is passed the new sequence. `workspace.status` copes by asking again of the newest revision, but a reader that holds a revision across calls cannot. The structural query owns snapshots and must pass the oldest it hands out. Test: a lookup on a revision a reader holds succeeds across the next pass.
+- [ ] indexer **A pass costs in proportion to the view, not to its changes.** Besides the walk and the stat reads, every pass asks `present` for every extractable file, about 49 calls at 50,000 files, and diffs the previous revision again to find removals. A worktree's first pass parses its overlay files from scratch, though the base holds each path's previous content. Test: a no-change pass over a 50,000-file worktree, timed, against the target.
+- [ ] indexer **A tree base is built before the indexer knows it fits.** A checkout that differs from `HEAD`'s trees by more than one batch gets the tree base built and sealed, facts included, then a listing base as well. A local `.gitattributes` edit changes the conversion hash, so it also gets a tree base of its own. Test: a checkout with 1,100 line-ending differences builds one base, not two.
+- [ ] indexer **Some in-memory state is never pruned.** The per-base build gates, the set of facts that cannot be extracted and the per-workspace slots grow with every base and workspace the process sees. Test: memory after indexing and pruning many workspaces returns to its level after the first.
+- [ ] indexer **A worktree whose working bytes differ from Git's checkout bytes shares nothing.** With `core.autocrlf=true`, files written with LF by an editor or a copy differ from the base's CRLF bytes, so past 1,024 such files every worktree gets a listing base of its own. Test: the share of overlay entries that differ only in line endings, measured on GameEngine and Tracker.
+- [ ] indexer **The stat cache trusts an unchanged size and times.** A file rewritten within the timestamp's resolution with the same size keeps its stored content until it changes again. Test: two same-size writes within one tick are both indexed.
 - [ ] measurement **The direct client's overhead is unmeasured.** Test: eight Bun clients attached to one active checkout, recording their private commit, with no added index, watcher or worker.
 
 ### Milestone 3
@@ -374,8 +411,8 @@ Each milestone's deliverables are a checklist. Tick an item in the change that d
 - [x] The scripted CLI launchers point at the real Crosscut bridge, and the fixture-only smoke test is kept. Desktop acceptance is recorded at milestone 4.
 - [x] The index walk in `crates/host`: a workspace's files, with unstaged edits, untracked source and deletions, excluding ordinary dependency and build-output trees ([Index walk](#index-walk)).
 - [x] Tree-sitter extraction in `crates/graph-tree-sitter`, with each plugin's rules and incremental parsing from the path's previous content ([Tree-sitter extraction](#tree-sitter-extraction)).
-- [ ] The indexer drives the stores: extract through `FactExtractor`, naming each changed path's previous content so it parses incrementally, store facts, publish revisions and run `index_names`, keeping each store's obligations: store file entries before asking `FactStore::present`; run `collect_revisions` after every publication; build a new base before an overlay reaches 1024 files; on `BaseMapState::Deleting`, drive `collect_bases` until the base is gone, then rebuild it; re-ask `get_many` for the keys a bounded answer left out. Test: the public multi-worktree fixture indexes two worktrees of one repository and a second repository through the daemon, and a lookup in one examines none of the other's candidates.
-- [ ] One Tree-sitter structural query through the shared MCP connection, reporting revision, provenance and coverage.
+- [x] The indexer drives the stores: extract through `FactExtractor`, naming each changed path's previous content so it parses incrementally, store facts, publish revisions and run `index_names`, keeping each store's obligations: store file entries before asking `FactStore::present`; run `collect_revisions` after every publication; build a new base before an overlay reaches 1024 files; on `BaseMapState::Deleting`, drive `collect_bases` until the base is gone, then rebuild it. Test: the public multi-worktree fixture indexes two worktrees of one repository and a second repository through the daemon, and a lookup in one examines none of the other's candidates ([Indexer](#indexer)).
+- [ ] One Tree-sitter structural query through the shared MCP connection, reporting revision, provenance and coverage. A read of facts re-asks `FactStore::get_many` for the keys a bounded answer left out; test: a read whose files' facts pass `FACT_ROW_LIMIT` together returns every file's facts.
 - [ ] The maintenance scheduler: the daemon runs `maintain` off the request path, with the fact and base sweeps, and drains retired workspaces by calling both `forget_workspace`s for the IDs `retired_workspaces_before` lists (until it does, `maintain` fails on a retired record that still has an overlay map or stat rows). Test: a maintenance pass run by the scheduler over a retired workspace with revisions and stat rows, stopped between two batches and resumed.
 - [ ] Origin scoping: every store, budget and process call of a scoped operation uses `cx.for_repository`, and one owner admits requests. Test: a burst from one repository fills its own queue while another repository's calls succeed, through the pipe. The origin-scoping follow-ups close with it.
 - [ ] Gate A from [ADR 0002](docs/decisions/0002-identity-transport-and-backends.md#5-semantic-sharing-strategy) and [ADR 0003](docs/decisions/0003-semantic-workers.md#5-gates-moved-earlier), against the Roslyn baseline. It decides the C# backend; the C# `--daemon-mode` fallback stays open until then.

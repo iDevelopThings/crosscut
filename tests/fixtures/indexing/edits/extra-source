@@ -1,0 +1,4 @@
+namespace Shop;
+
+public class Widget2 {}
+public class Widget {}

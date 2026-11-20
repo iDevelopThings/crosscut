@@ -485,13 +485,26 @@ pub trait ViewStore: Send + Sync {
 
     /// Adds entries to a base that is being built, creating it on the first call. Refused
     /// with [`StoreError::Constraint`] once the base is sealed, or for a path the base
-    /// already has: entries are added, never replaced.
+    /// already has with a different entry: entries are added, never replaced. An entry equal
+    /// to the one stored is accepted and changes nothing, since a base's key determines its
+    /// entries, so a build that was interrupted is finished by running it again whole.
     fn extend_base(
         &self,
         cx: &RequestContext,
         key: BaseMapKey,
         entries: Vec<FileEntry>,
     ) -> StoreResult<()>;
+
+    /// One page of a base's own entries in path order, starting after `after`, whether it is
+    /// building or sealed: what the indexer compares a checkout with to choose the base that
+    /// leaves it the smallest overlay. Empty for a base that does not exist.
+    fn base_entries(
+        &self,
+        cx: &RequestContext,
+        key: BaseMapKey,
+        after: Option<&WorkspacePath>,
+        limit: u32,
+    ) -> StoreResult<Vec<FileEntry>>;
 
     /// Makes the base immutable and usable by revisions.
     fn seal_base(&self, cx: &RequestContext, key: BaseMapKey) -> StoreResult<()>;

@@ -687,6 +687,104 @@
         }
       ]
     },
+    "IndexRequest": {
+      "description": "`workspace.index`: runs a pass that starts after the call and waits for it.",
+      "properties": {
+        "workspace_id": {
+          "$ref": "#/$defs/WorkspaceIdStr"
+        }
+      },
+      "required": [
+        "workspace_id"
+      ],
+      "type": "object"
+    },
+    "IndexResponse": {
+      "description": "What one indexing pass did.",
+      "properties": {
+        "base": {
+          "description": "The base map the view is published against, in hex.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "built_base": {
+          "description": "The base this pass built, in hex.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "extracted": {
+          "description": "Files parsed.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "files": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "gaps": {
+          "description": "Paths the walk could not list and files that could not be read.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "hashed": {
+          "description": "Working files read and hashed because their stat was not cached.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "overlay_len": {
+          "description": "Files the overlay changes or removes relative to the base.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "published": {
+          "description": "Whether the pass published a new revision.",
+          "type": "boolean"
+        },
+        "reused": {
+          "description": "Files whose facts were already stored.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "revision": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/WireRevision"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The workspace's latest revision after the pass, absent when it has none."
+        },
+        "unextracted": {
+          "description": "Files whose facts could not be extracted; they stay coverage gaps.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "published",
+        "files",
+        "overlay_len",
+        "hashed",
+        "extracted",
+        "reused",
+        "unextracted",
+        "gaps"
+      ],
+      "type": "object"
+    },
     "LifetimeUsage": {
       "additionalProperties": false,
       "description": "What a process tree has used since it began, exited processes included.",
@@ -956,6 +1054,17 @@
         "checkout_kind": {
           "$ref": "#/$defs/WireCheckoutKind"
         },
+        "index": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/WireIndexStatus"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Absent when this daemon does not index."
+        },
         "languages": {
           "items": {
             "$ref": "#/$defs/WireLanguage"
@@ -1127,6 +1236,90 @@
       ],
       "type": "object"
     },
+    "WireIndexCounts": {
+      "properties": {
+        "files": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "indexed": {
+          "description": "Files whose names are findable.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "with_parse_errors": {
+          "description": "Indexed files whose facts record a range the parser could not read.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "files",
+        "indexed",
+        "with_parse_errors"
+      ],
+      "type": "object"
+    },
+    "WireIndexStatus": {
+      "description": "How far a workspace's index is.",
+      "properties": {
+        "counts": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/WireIndexCounts"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Totals of the latest revision's view."
+        },
+        "last_error": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/WireError"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The last pass since the daemon started, when it failed."
+        },
+        "last_pass": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/IndexResponse"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The last pass since the daemon started, when it succeeded."
+        },
+        "revision": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/WireRevision"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The latest published revision's sequence."
+        },
+        "running": {
+          "description": "Whether a pass is running or waiting to run.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "running"
+      ],
+      "type": "object"
+    },
     "WireLanguage": {
       "properties": {
         "capabilities": {
@@ -1271,6 +1464,16 @@
         "$ref": "#/$defs/ReleaseResponse"
       },
       "summary": "Release an attachment acquired by workspace.open. Releasing twice is not an error."
+    },
+    {
+      "method": "workspace.index",
+      "request": {
+        "$ref": "#/$defs/IndexRequest"
+      },
+      "response": {
+        "$ref": "#/$defs/IndexResponse"
+      },
+      "summary": "Index a workspace now and wait for the pass: walk its checkout, publish a revision and store the facts its files lack. workspace.open already starts a pass without waiting; this one starts after the call, so it sees every edit made before it."
     }
   ],
   "protocol": 1,

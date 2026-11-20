@@ -2,13 +2,16 @@
 
 use crosscut_contracts::capability::{Availability, CapabilitySet, Operation};
 use crosscut_contracts::scope::{CheckoutKind, NestedCheckout, NestedKind, RepositoryKind};
+use crosscut_contracts::store::{BaseMapKey, IndexCounts};
 use crosscut_contracts::workspace::{
-    LanguageStatus, OpenedWorkspace, WorkspaceDescription, WorkspaceStatus,
+    IndexReport, IndexStatus, LanguageStatus, OpenedWorkspace, WorkspaceDescription,
+    WorkspaceStatus,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::id::{AttachmentIdStr, RepositoryIdStr, WorkspaceIdStr};
+use crate::error::WireError;
+use crate::id::{AttachmentIdStr, RepositoryIdStr, WireRevision, WorkspaceIdStr};
 
 /// How the connection will be used.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -236,6 +239,72 @@ pub struct StatusResponse {
     /// Live attachments across all connections.
     pub attachments: u32,
     pub languages: Vec<WireLanguage>,
+    /// Absent when this daemon does not index.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub index: Option<WireIndexStatus>,
+}
+
+/// How far a workspace's index is.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct WireIndexStatus {
+    /// Whether a pass is running or waiting to run.
+    pub running: bool,
+    /// The last pass since the daemon started, when it succeeded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_pass: Option<IndexResponse>,
+    /// The last pass since the daemon started, when it failed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_error: Option<WireError>,
+    /// The latest published revision's sequence.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revision: Option<WireRevision>,
+    /// Totals of the latest revision's view.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub counts: Option<WireIndexCounts>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct WireIndexCounts {
+    pub files: u64,
+    /// Files whose names are findable.
+    pub indexed: u64,
+    /// Indexed files whose facts record a range the parser could not read.
+    pub with_parse_errors: u64,
+}
+
+/// `workspace.index`: runs a pass that starts after the call and waits for it.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct IndexRequest {
+    pub workspace_id: WorkspaceIdStr,
+}
+
+/// What one indexing pass did.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct IndexResponse {
+    /// The workspace's latest revision after the pass, absent when it has none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revision: Option<WireRevision>,
+    /// Whether the pass published a new revision.
+    pub published: bool,
+    /// The base map the view is published against, in hex.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base: Option<String>,
+    /// The base this pass built, in hex.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub built_base: Option<String>,
+    pub files: u64,
+    /// Files the overlay changes or removes relative to the base.
+    pub overlay_len: u32,
+    /// Working files read and hashed because their stat was not cached.
+    pub hashed: u64,
+    /// Files parsed.
+    pub extracted: u64,
+    /// Files whose facts were already stored.
+    pub reused: u64,
+    /// Files whose facts could not be extracted; they stay coverage gaps.
+    pub unextracted: u64,
+    /// Paths the walk could not list and files that could not be read.
+    pub gaps: u64,
 }
 
 /// `workspace.release`: releasing twice is not an error.
@@ -362,6 +431,56 @@ impl From<&WorkspaceStatus> for StatusResponse {
             description: (&status.description).into(),
             attachments: status.attachments,
             languages: status.languages.iter().map(WireLanguage::from).collect(),
+            index: status.index.as_ref().map(WireIndexStatus::from),
+        }
+    }
+}
+
+fn base_hex(key: BaseMapKey) -> String {
+    key.0.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+impl From<&IndexReport> for IndexResponse {
+    fn from(report: &IndexReport) -> Self {
+        Self {
+            revision: report.revision.map(|r| WireRevision(r.sequence)),
+            published: report.published,
+            base: report.base.map(base_hex),
+            built_base: report.built_base.map(base_hex),
+            files: report.files,
+            overlay_len: report.overlay_len,
+            hashed: report.hashed,
+            extracted: report.extracted,
+            reused: report.reused,
+            unextracted: report.unextracted,
+            gaps: report.gaps,
+        }
+    }
+}
+
+impl From<IndexCounts> for WireIndexCounts {
+    fn from(counts: IndexCounts) -> Self {
+        Self {
+            files: counts.files,
+            indexed: counts.indexed,
+            with_parse_errors: counts.with_parse_errors,
+        }
+    }
+}
+
+impl From<&IndexStatus> for WireIndexStatus {
+    fn from(status: &IndexStatus) -> Self {
+        let (last_pass, last_error) = match &status.last {
+            None => (None, None),
+            Some(Ok(report)) => (Some(report.into()), None),
+            Some(Err(error)) => (None, Some(error.clone().into())),
+        };
+        Self {
+            running: status.running,
+            last_pass,
+            last_error,
+            revision: status.revision.map(|r| WireRevision(r.sequence)),
+            counts: status.counts.map(WireIndexCounts::from),
         }
     }
 }

@@ -328,6 +328,7 @@ dependencies = [
 name = "crosscut-service"
 version = "0.1.0"
 dependencies = [
+ "blake3",
  "crosscut-contracts",
 ]
 

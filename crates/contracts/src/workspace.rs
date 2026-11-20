@@ -8,8 +8,9 @@ use crate::plugin::LanguageId;
 use crate::resource::RequestContext;
 use crate::scope::{
     AttachmentId, CheckoutKind, ConnectionId, NestedCheckout, RepositoryId, RepositoryKind,
-    WorkspaceId,
+    WorkspaceId, WorkspaceRevision,
 };
+use crate::store::{BaseMapKey, IndexCounts};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct WorkspaceDescription {
@@ -41,6 +42,47 @@ pub struct WorkspaceStatus {
     /// Live attachments across all connections.
     pub attachments: u32,
     pub languages: Vec<LanguageStatus>,
+    /// `None` when nothing in this process indexes workspaces.
+    pub index: Option<IndexStatus>,
+}
+
+/// How far a workspace's index is.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct IndexStatus {
+    /// Whether a pass is running or waiting to run.
+    pub running: bool,
+    /// The last pass's outcome since the daemon started.
+    pub last: Option<Result<IndexReport, DomainError>>,
+    /// The latest published revision, and the totals of its view.
+    pub revision: Option<WorkspaceRevision>,
+    pub counts: Option<IndexCounts>,
+}
+
+/// What one indexing pass did.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct IndexReport {
+    /// The workspace's latest revision after the pass: a new one, or the one before when
+    /// nothing changed.
+    pub revision: Option<WorkspaceRevision>,
+    /// The base map the revision's view is published against.
+    pub base: Option<BaseMapKey>,
+    pub files: u64,
+    /// Files the view's overlay changes or removes relative to its base.
+    pub overlay_len: u32,
+    /// Whether this pass published a new revision.
+    pub published: bool,
+    /// The base this pass built, if it built one.
+    pub built_base: Option<BaseMapKey>,
+    /// Working files read and hashed because the stat cache did not vouch for them.
+    pub hashed: u64,
+    /// Files parsed, for the view or for a base this pass built.
+    pub extracted: u64,
+    /// Files whose facts were already stored, so nothing parsed them.
+    pub reused: u64,
+    /// Files whose facts could not be extracted or stored; they stay coverage gaps.
+    pub unextracted: u64,
+    /// Paths the walk saw but did not list, and files that could not be read.
+    pub gaps: u64,
 }
 
 /// What one maintenance pass did.
@@ -81,6 +123,15 @@ pub trait WorkspaceLifecycle: Send + Sync {
         cx: &RequestContext,
         workspace: WorkspaceId,
     ) -> Result<WorkspaceStatus, DomainError>;
+
+    /// Runs an indexing pass of the workspace that starts after this call and waits for it.
+    /// Opening a workspace starts one without waiting. Cancelling `cx` stops the wait, not
+    /// the pass, which others may be waiting for.
+    fn index(
+        &self,
+        cx: &RequestContext,
+        workspace: WorkspaceId,
+    ) -> Result<IndexReport, DomainError>;
 
     /// Releases one attachment. Returns whether it was live. Releasing twice is not an error.
     /// Never touches the checkout or the store, so it cannot block. An ID that was never

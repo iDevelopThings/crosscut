@@ -15,7 +15,8 @@ use serde_json::Value;
 
 use crate::error::WireError;
 use crate::message::{
-    OpenRequest, OpenResponse, ReleaseRequest, ReleaseResponse, StatusRequest, StatusResponse,
+    IndexRequest, IndexResponse, OpenRequest, OpenResponse, ReleaseRequest, ReleaseResponse,
+    StatusRequest, StatusResponse,
 };
 
 // The wire methods. `connect`, `disconnect` and `maintain` of the lifecycle are deliberately
@@ -24,6 +25,7 @@ use crate::message::{
 pub const METHOD_OPEN: &str = "workspace.open";
 pub const METHOD_STATUS: &str = "workspace.status";
 pub const METHOD_RELEASE: &str = "workspace.release";
+pub const METHOD_INDEX: &str = "workspace.index";
 
 /// Receives each public operation with its request and response types, so every transport
 /// derives its tools, methods and schemas from this one list.
@@ -53,6 +55,12 @@ pub fn visit_operations(visitor: &mut impl OperationVisitor) {
         METHOD_RELEASE,
         "Release an attachment acquired by workspace.open. Releasing twice is not an error.",
     );
+    visitor.operation::<IndexRequest, IndexResponse>(
+        METHOD_INDEX,
+        "Index a workspace now and wait for the pass: walk its checkout, publish a revision \
+         and store the facts its files lack. workspace.open already starts a pass without \
+         waiting; this one starts after the call, so it sees every edit made before it.",
+    );
 }
 
 /// What a call names, before anything resolves it: the path an open names, or the workspace
@@ -77,6 +85,9 @@ pub fn scope_of(method: &str, params: &Value) -> Option<CallScope> {
             .ok()
             .map(|request| CallScope::Workspace(request.workspace_id.0)),
         METHOD_RELEASE => ReleaseRequest::deserialize(params)
+            .ok()
+            .map(|request| CallScope::Workspace(request.workspace_id.0)),
+        METHOD_INDEX => IndexRequest::deserialize(params)
             .ok()
             .map(|request| CallScope::Workspace(request.workspace_id.0)),
         _ => None,
@@ -145,6 +156,11 @@ pub fn dispatch(
             let request: ReleaseRequest = parse(params)?;
             let released = lifecycle.release(request.workspace_id.0, request.attachment_id.0)?;
             encode(&ReleaseResponse { released })
+        }
+        METHOD_INDEX => {
+            let request: IndexRequest = parse(params)?;
+            let report = lifecycle.index(cx, request.workspace_id.0)?;
+            encode(&IndexResponse::from(&report))
         }
         other => Err(WireError::unknown_method(other)),
     }

@@ -501,9 +501,10 @@ fn hit_limit(limit: u32) -> usize {
 const ALL: usize = PAGE_LIMIT as usize;
 
 impl SqliteStore {
-    /// [`SymbolIndex::definitions`], and how many candidates it examined.
+    /// [`SymbolIndex::definitions`], and how many candidates it examined. Public so the
+    /// daemon's tests can show that a lookup examines only its own view's candidates.
     #[allow(clippy::too_many_arguments)]
-    pub(crate) fn find_definitions(
+    pub fn find_definitions(
         &self,
         cx: &RequestContext,
         revision: WorkspaceRevision,
@@ -601,8 +602,9 @@ impl SqliteStore {
             .collect()
     }
 
-    /// [`SymbolIndex::references_to`], and how many candidates it examined.
-    pub(crate) fn find_references(
+    /// [`SymbolIndex::references_to`], and how many candidates it examined. Public for
+    /// the same tests as [`SqliteStore::find_definitions`].
+    pub fn find_references(
         &self,
         cx: &RequestContext,
         revision: WorkspaceRevision,

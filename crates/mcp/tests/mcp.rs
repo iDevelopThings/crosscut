@@ -151,7 +151,12 @@ async fn tools_are_the_protocol_operations_with_their_request_schemas() {
     let names: Vec<&str> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
     assert_eq!(
         names,
-        ["workspace_open", "workspace_status", "workspace_release"]
+        [
+            "workspace_open",
+            "workspace_status",
+            "workspace_release",
+            "workspace_index"
+        ]
     );
     let open = &tools[0];
     assert_eq!(open["inputSchema"]["type"], "object");

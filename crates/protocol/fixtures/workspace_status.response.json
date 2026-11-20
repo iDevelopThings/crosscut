@@ -1,6 +1,27 @@
 {
   "attachments": 2,
   "checkout_kind": "linked_worktree",
+  "index": {
+    "counts": {
+      "files": 120,
+      "indexed": 96,
+      "with_parse_errors": 2
+    },
+    "last_pass": {
+      "base": "abababababababababababababababababababababababababababababababab",
+      "extracted": 2,
+      "files": 120,
+      "gaps": 0,
+      "hashed": 5,
+      "overlay_len": 3,
+      "published": true,
+      "reused": 94,
+      "revision": "1763600000000",
+      "unextracted": 1
+    },
+    "revision": "1763600000000",
+    "running": true
+  },
   "languages": [
     {
       "capabilities": [

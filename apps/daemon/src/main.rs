@@ -4,6 +4,9 @@
 //! first, so a second daemon exits before touching the state directory, then opens the store,
 //! composes the registry and serves until idle or stopped (ADR 0002, section 2).
 
+mod extractor;
+#[cfg(test)]
+mod indexing_tests;
 mod pipe;
 mod plugins;
 mod server;
@@ -16,8 +19,9 @@ use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Duration;
 
-use crosscut_host::{GitCheckoutProbe, RandomIds, SystemClock};
+use crosscut_host::{CheckoutWalker, GitCheckoutProbe, GitSourceReader, RandomIds, SystemClock};
 use crosscut_protocol::endpoint;
+use crosscut_service::indexer::{Indexer, IndexerOptions, IndexerParts};
 use crosscut_service::registry::{Registry, RegistryOptions};
 use crosscut_sqlite::SqliteStore;
 
@@ -29,6 +33,9 @@ const IDLE_DEFAULT: Duration = Duration::from_secs(15 * 60);
 
 /// The Git executable the daemon runs, when `git` on the PATH is not the one to use.
 const GIT_ENV: &str = "CROSSCUT_GIT";
+
+/// Most bytes of parse trees, with their source, the extractor keeps for incremental parses.
+const TREE_CACHE_BYTES: usize = 256 << 20;
 
 /// Exit code of a daemon that found another one already listening.
 const ALREADY_RUNNING: u8 = 3;
@@ -108,25 +115,50 @@ fn main() -> ExitCode {
                 return ExitCode::FAILURE;
             }
         };
-        let registry = Arc::new(Registry::new(
-            Arc::new(probe()),
-            store,
-            Arc::new(RandomIds),
-            Arc::new(SystemClock),
-            plugins::all(),
-            RegistryOptions::default(),
-        ));
+        // The pipe is claimed: clients connect and wait from here on.
         eprintln!(
             "crosscutd {}: listening on {name} for {}",
             env!("CARGO_PKG_VERSION"),
             state.display()
+        );
+        let plugins = plugins::all();
+        let indexer = Indexer::new(
+            IndexerParts {
+                walker: Arc::new(CheckoutWalker::new()),
+                reader: Arc::new(GitSourceReader::new()),
+                extractor: Arc::new(extractor::Deferred::start(
+                    plugins.clone(),
+                    TREE_CACHE_BYTES,
+                )),
+                facts: store.clone(),
+                views: store.clone(),
+                hashes: store.clone(),
+                registry: store.clone(),
+                symbols: store.clone(),
+                plugins: plugins.clone(),
+                clock: Arc::new(SystemClock),
+            },
+            IndexerOptions::default(),
+        );
+        let registry = Arc::new(
+            Registry::new(
+                Arc::new(probe()),
+                store,
+                Arc::new(RandomIds),
+                Arc::new(SystemClock),
+                plugins,
+                RegistryOptions::default(),
+            )
+            .with_indexer(indexer.clone()),
         );
         let about = server::About {
             state_dir: state.display().to_string(),
             idle,
             started: std::time::Instant::now(),
         };
-        match server::run(&name, first, security, registry, about, measurer).await {
+        let served = server::run(&name, first, security, registry, about, measurer).await;
+        indexer.stop();
+        match served {
             Ok((exit, listening)) => {
                 if matches!(exit, Exit::Idle) {
                     eprintln!("crosscutd: idle for {idle:?}, exiting");

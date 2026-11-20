@@ -12,8 +12,8 @@ pub mod rpc;
 pub mod schema;
 
 pub use dispatch::{
-    CallScope, Calls, METHOD_OPEN, METHOD_RELEASE, METHOD_STATUS, OperationVisitor, dispatch,
-    scope_of, visit_operations,
+    CallScope, Calls, METHOD_INDEX, METHOD_OPEN, METHOD_RELEASE, METHOD_STATUS, OperationVisitor,
+    dispatch, scope_of, visit_operations,
 };
 pub use error::{
     AmbiguousData, DetailData, ErrorData, InvalidRootData, RPC_INVALID_PARAMS, RPC_INVALID_REQUEST,

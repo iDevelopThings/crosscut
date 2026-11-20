@@ -97,7 +97,7 @@ impl TreeWalker for CheckoutWalker {
 }
 
 /// What the plugins decide about a path.
-struct Rules<'a> {
+pub(crate) struct Rules<'a> {
     plugins: &'a [Arc<dyn LanguagePlugin>],
     /// Each plugin's excluded directory names of either kind, lower-cased, in plugin order.
     exclusions: Vec<Vec<String>>,
@@ -106,7 +106,7 @@ struct Rules<'a> {
 }
 
 impl<'a> Rules<'a> {
-    fn new(plugins: &'a [Arc<dyn LanguagePlugin>]) -> Self {
+    pub(crate) fn new(plugins: &'a [Arc<dyn LanguagePlugin>]) -> Self {
         let mut trees = Vec::new();
         let exclusions = plugins
             .iter()
@@ -133,7 +133,7 @@ impl<'a> Rules<'a> {
 
     /// Whether a directory of this name is not entered at all: some plugin declares it a
     /// tree, or every plugin excludes it. With no plugins nothing is excluded.
-    fn skips(&self, name: &str) -> bool {
+    pub(crate) fn skips(&self, name: &str) -> bool {
         let name = name.to_lowercase();
         self.trees.contains(&name)
             || (!self.exclusions.is_empty()
@@ -141,7 +141,7 @@ impl<'a> Rules<'a> {
     }
 
     /// The owning plugin of a file, and whether that plugin excludes one of its directories.
-    fn classify(&self, path: &WorkspacePath) -> (Option<LanguageId>, bool) {
+    pub(crate) fn classify(&self, path: &WorkspacePath) -> (Option<LanguageId>, bool) {
         let Some(owner) = self.plugins.iter().position(|p| p.recognizes(path)) else {
             return (None, false);
         };

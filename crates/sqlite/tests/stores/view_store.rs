@@ -116,11 +116,81 @@ fn extending_a_base_with_a_path_it_has_is_refused_and_the_batch_writes_nothing()
         .unwrap();
     constraint(views.extend_base(&cx(), key, vec![file("b", 2, None), file("a", 3, None)]));
     constraint(views.extend_base(&cx(), key, vec![file("c", 2, None), file("c", 3, None)]));
+    constraint(views.extend_base(&cx(), key, vec![file("a", 1, x())]));
     views.seal_base(&cx(), key).unwrap();
     register(&scratch, 1, None);
     replace(views, 1, 1, Some(key), Vec::new()).unwrap();
     let view = ViewModel::of(&[file("a", 1, None)]);
     assert_view(views, scratch.index(), rev(1, 1), &view, &view);
+}
+
+/// A base's key determines its entries, so a build stopped part-way is finished by running
+/// it again whole: entries equal to the stored ones are accepted and counted once.
+#[test]
+fn extending_a_base_with_entries_equal_to_its_own_adds_only_the_new_ones() {
+    let scratch = Scratch::new("views-base-again");
+    let views = scratch.views();
+    let key = base_key(1);
+    views
+        .extend_base(&cx(), key, the_base()[..4].to_vec())
+        .unwrap();
+    views.extend_base(&cx(), key, the_base()).unwrap();
+    let mut doubled = the_base()[4..].to_vec();
+    doubled.extend(the_base()[4..].to_vec());
+    views.extend_base(&cx(), key, doubled).unwrap();
+    views.seal_base(&cx(), key).unwrap();
+    register(&scratch, 1, None);
+    replace(views, 1, 1, Some(key), Vec::new()).unwrap();
+    let view = ViewModel::of(&the_base());
+    assert_view(views, scratch.index(), rev(1, 1), &view, &view);
+    assert_eq!(latest(views, 1).unwrap().files, the_base().len() as u64);
+}
+
+/// A base's own entries, building or sealed, in path order and in pages: not merged with
+/// the overlay of any revision that uses it.
+#[test]
+fn a_base_lists_its_own_entries_in_pages_whatever_uses_it() {
+    let scratch = Scratch::new("views-base-entries");
+    let views = scratch.views();
+    let key = base_key(1);
+    assert_eq!(
+        views.base_entries(&cx(), key, None, 10).unwrap(),
+        Vec::new()
+    );
+    let mut sorted = the_base();
+    sorted.sort_by(|a, b| a.path.cmp(&b.path));
+    views
+        .extend_base(&cx(), key, the_base()[..3].to_vec())
+        .unwrap();
+    let mut building = the_base()[..3].to_vec();
+    building.sort_by(|a, b| a.path.cmp(&b.path));
+    assert_eq!(views.base_entries(&cx(), key, None, 10).unwrap(), building);
+    views
+        .extend_base(&cx(), key, the_base()[3..].to_vec())
+        .unwrap();
+    views.seal_base(&cx(), key).unwrap();
+    register(&scratch, 1, None);
+    replace(
+        views,
+        1,
+        1,
+        Some(key),
+        vec![remove("top"), upsert(file("src/a/f1", 9, x()))],
+    )
+    .unwrap();
+    let mut pages = Vec::new();
+    let mut after = None;
+    loop {
+        let page = views.base_entries(&cx(), key, after.as_ref(), 4).unwrap();
+        let Some(last) = page.last() else { break };
+        after = Some(last.path.clone());
+        pages.extend(page);
+    }
+    assert_eq!(pages, sorted);
+    assert_eq!(
+        views.base_entries(&cx(), base_key(2), None, 10).unwrap(),
+        Vec::new()
+    );
 }
 
 #[test]

@@ -14,7 +14,7 @@ use crosscut_contracts::project::ProjectCandidate;
 use crosscut_contracts::resource::{Interruption, RequestContext};
 use crosscut_contracts::scope::*;
 use crosscut_contracts::source::WorkspacePath;
-use crosscut_contracts::store::StoreError;
+use crosscut_contracts::store::{BaseMapKey, IndexCounts, StoreError};
 use crosscut_contracts::workspace::*;
 use crosscut_protocol::*;
 use schemars::schema_for;
@@ -88,6 +88,35 @@ fn status() -> WorkspaceStatus {
             display_name: "Toy".into(),
             capabilities: caps,
         }],
+        index: Some(IndexStatus {
+            running: true,
+            last: Some(Ok(report())),
+            revision: report().revision,
+            counts: Some(IndexCounts {
+                files: 120,
+                indexed: 96,
+                with_parse_errors: 2,
+            }),
+        }),
+    }
+}
+
+fn report() -> IndexReport {
+    IndexReport {
+        revision: Some(WorkspaceRevision {
+            workspace_id: WorkspaceId(WS),
+            sequence: 1_763_600_000_000,
+        }),
+        base: Some(BaseMapKey([0xab; 32])),
+        files: 120,
+        overlay_len: 3,
+        published: true,
+        built_base: None,
+        hashed: 5,
+        extracted: 2,
+        reused: 94,
+        unextracted: 1,
+        gaps: 0,
     }
 }
 
@@ -195,6 +224,12 @@ fn lifecycle_request_fixtures() {
             attachment_id: AttachmentId(ATT).into(),
         },
     );
+    check(
+        "workspace_index.request",
+        &IndexRequest {
+            workspace_id: WorkspaceId(WS).into(),
+        },
+    );
 }
 
 #[test]
@@ -207,6 +242,17 @@ fn lifecycle_response_fixtures_map_from_domain_values() {
     check(
         "workspace_release.response",
         &ReleaseResponse { released: true },
+    );
+    check("workspace_index.response", &IndexResponse::from(&report()));
+    let failed = IndexStatus {
+        running: false,
+        last: Some(Err(DomainError::Cancelled)),
+        revision: None,
+        counts: None,
+    };
+    check(
+        "workspace_status.index_failed",
+        &WireIndexStatus::from(&failed),
     );
 }
 
@@ -822,7 +868,10 @@ fn the_checked_in_wire_schema_is_current_and_lists_every_operation() {
         .iter()
         .map(|operation| operation["method"].as_str().unwrap())
         .collect();
-    assert_eq!(methods, [METHOD_OPEN, METHOD_STATUS, METHOD_RELEASE]);
+    assert_eq!(
+        methods,
+        [METHOD_OPEN, METHOD_STATUS, METHOD_RELEASE, METHOD_INDEX]
+    );
     assert_eq!(actual["protocol"], json!(PROTOCOL_VERSION));
     // Every reference resolves inside the one document.
     let text = actual.to_string();
@@ -1188,6 +1237,18 @@ fn every_fixture_validates_against_its_generated_schema() {
             "workspace_release.response",
             serde_json::to_value(schema_for!(ReleaseResponse)).unwrap(),
         ),
+        (
+            "workspace_index.request",
+            serde_json::to_value(schema_for!(IndexRequest)).unwrap(),
+        ),
+        (
+            "workspace_index.response",
+            serde_json::to_value(schema_for!(IndexResponse)).unwrap(),
+        ),
+        (
+            "workspace_status.index_failed",
+            serde_json::to_value(schema_for!(WireIndexStatus)).unwrap(),
+        ),
     ];
     let mut checked = 0;
     for entry in std::fs::read_dir(fixture_path("x").parent().unwrap()).unwrap() {
@@ -1307,6 +1368,8 @@ struct Fake {
     calls: Mutex<Vec<(ConnectionId, String, Option<Instant>)>>,
     /// Request deadline of each `status`.
     status_deadlines: Mutex<Vec<Option<Instant>>>,
+    /// Request deadline of each `index`.
+    index_deadlines: Mutex<Vec<Option<Instant>>>,
     /// Calls of `connect`, `disconnect` and `maintain`, none of which a client may reach.
     transport_calls: Mutex<Vec<&'static str>>,
 }
@@ -1350,6 +1413,15 @@ impl WorkspaceLifecycle for Fake {
     ) -> Result<WorkspaceStatus, DomainError> {
         self.status_deadlines.lock().unwrap().push(cx.deadline);
         self.describe(workspace)
+    }
+
+    fn index(
+        &self,
+        cx: &RequestContext,
+        workspace: WorkspaceId,
+    ) -> Result<IndexReport, DomainError> {
+        self.index_deadlines.lock().unwrap().push(cx.deadline);
+        self.describe(workspace).map(|_| report())
     }
 
     /// An unknown workspace or attachment releases nothing and is not an error.
@@ -1426,6 +1498,22 @@ fn dispatch_runs_open_status_release_end_to_end() {
         *lifecycle.status_deadlines.lock().unwrap(),
         vec![Some(deadline)],
         "status receives the caller's context"
+    );
+
+    let index_json = dispatch(
+        &lifecycle,
+        &cx,
+        conn,
+        METHOD_INDEX,
+        json!({ "workspace_id": opened.description.workspace_id }),
+    )
+    .unwrap();
+    let index: IndexResponse = serde_json::from_value(index_json).unwrap();
+    assert_eq!(index, IndexResponse::from(&report()));
+    assert_eq!(
+        *lifecycle.index_deadlines.lock().unwrap(),
+        vec![Some(deadline)],
+        "index receives the caller's context"
     );
 
     let release = |workspace: &WorkspaceIdStr, attachment: &AttachmentIdStr| {
@@ -1553,7 +1641,10 @@ fn the_operation_list_and_dispatch_name_the_same_methods() {
     }
     let mut listed = Methods(Vec::new());
     visit_operations(&mut listed);
-    assert_eq!(listed.0, [METHOD_OPEN, METHOD_STATUS, METHOD_RELEASE]);
+    assert_eq!(
+        listed.0,
+        [METHOD_OPEN, METHOD_STATUS, METHOD_RELEASE, METHOD_INDEX]
+    );
     let lifecycle = Fake::default();
     for method in &listed.0 {
         let error = dispatch(
@@ -1599,6 +1690,11 @@ fn every_listed_operation_names_its_scope_and_malformed_params_name_none() {
         (
             METHOD_RELEASE,
             json!({"workspace_id": workspace, "attachment_id": attachment}),
+            CallScope::Workspace(WorkspaceId(0xa1)),
+        ),
+        (
+            METHOD_INDEX,
+            json!({"workspace_id": workspace}),
             CallScope::Workspace(WorkspaceId(0xa1)),
         ),
     ];

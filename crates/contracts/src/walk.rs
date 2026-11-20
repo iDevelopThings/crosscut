@@ -1,5 +1,6 @@
 //! The index walk: every file of a workspace view, as the host lists it for the indexer.
 
+use std::ops::ControlFlow;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -8,7 +9,7 @@ use crate::plugin::{LanguageId, LanguagePlugin};
 use crate::resource::RequestContext;
 use crate::revision::TreeId;
 use crate::scope::NestedKind;
-use crate::source::WorkspacePath;
+use crate::source::{ContentId, WorkspacePath};
 
 /// Size and times of a file, read without following a link.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -120,4 +121,63 @@ pub trait TreeWalker: Send + Sync {
         plugins: &[Arc<dyn LanguagePlugin>],
         visit: &mut dyn FnMut(WalkEvent),
     ) -> Result<WalkSummary, ProbeError>;
+}
+
+/// A working file's bytes as one read saw them.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SourceBytes {
+    /// The BLAKE3 hash of `bytes`.
+    pub content: ContentId,
+    pub bytes: Vec<u8>,
+    /// The file's stat before and after the read, which were equal, so a stat cache may map
+    /// it to `content`. A file written during the read is read again.
+    pub stat: FileStat,
+}
+
+/// One file of a Git tree, with the bytes a fresh checkout of the tree writes for it.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct TreeFile {
+    /// Relative to the walked root: the checkout's own path beneath it, then the file's.
+    pub path: WorkspacePath,
+    /// The first plugin, in the order given, that recognizes the file, as in [`WalkedFile`].
+    pub language: Option<LanguageId>,
+    /// The BLAKE3 hash of `bytes`.
+    pub content: ContentId,
+    pub bytes: Vec<u8>,
+}
+
+pub enum TreeEvent {
+    File(TreeFile),
+    /// A file of the tree that could not be converted, or whose name cannot be a
+    /// [`WorkspacePath`].
+    Gap(WalkGap),
+}
+
+/// Reads source bytes for the indexer: a working file's, and a tree's as Git checks it out.
+/// Content is always learned from bytes, never from a Git blob ID (ADR 0002 §7).
+pub trait SourceReader: Send + Sync {
+    /// Reads a working file whole, opened so that an editor writing, renaming or deleting it
+    /// meanwhile is never refused. `None` when the file is gone. Checks the request before it
+    /// starts.
+    fn read(&self, cx: &RequestContext, path: &Path) -> Result<Option<SourceBytes>, ProbeError>;
+
+    /// Visits every file of `tree`, read through the repository of the checkout at
+    /// `checkout`, with the bytes a fresh checkout of `tree` would write: converted by Git's
+    /// filters under the repository's configuration and the attributes `tree` itself holds,
+    /// as Git does when it checks a tree out into an empty directory. Paths are `prefix`
+    /// (the checkout's place beneath the walked root) joined with the file's path in the
+    /// tree. Visits in path order, and lists what [`TreeWalker::walk`] would list for a clean
+    /// checkout of `tree`: links, submodules and files `plugins` exclude are left out.
+    ///
+    /// A filter driver the configuration names runs as Git would run it. Checks the request
+    /// before each file; stops when `visit` breaks.
+    fn tree(
+        &self,
+        cx: &RequestContext,
+        checkout: &Path,
+        tree: &TreeId,
+        prefix: Option<&WorkspacePath>,
+        plugins: &[Arc<dyn LanguagePlugin>],
+        visit: &mut dyn FnMut(TreeEvent) -> ControlFlow<()>,
+    ) -> Result<(), ProbeError>;
 }

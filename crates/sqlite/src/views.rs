@@ -155,6 +155,8 @@ const CREATE_BASE: &str = "INSERT INTO maps (base_key, state, created_at) \
 const CREATE_OVERLAY: &str = "INSERT INTO maps (workspace, state, created_at) \
      VALUES (?1, 1, ?2) RETURNING id";
 const SEAL_BASE: &str = "UPDATE maps SET state = 1 WHERE id = ?1";
+/// A map ID no row has, since row IDs start at one: the overlay of a base read alone.
+const NO_MAP: i64 = 0;
 const ADD_FILES: &str = "UPDATE maps SET files = files + ?2 WHERE id = ?1";
 const SET_LAST_SEQUENCE: &str = "UPDATE maps SET last_sequence = ?2 WHERE id = ?1";
 static INSERT_ENTRY: LazyLock<String> = LazyLock::new(insert::<NewEntry>);
@@ -518,7 +520,22 @@ impl ViewStore for SqliteStore {
                 }
             };
             let mut profiles = Interner::default();
+            let mut stored = Loaded::default();
+            let mut added: i64 = 0;
             for file in &entries {
+                // A base's key determines its entries, so one already stored is accepted
+                // when equal: a build that was interrupted is finished by running it again.
+                if let Some(existing) = base_entry(tx, map, file.path.as_str())? {
+                    if existing.file(tx, &mut stored)?.as_ref() == Some(file) {
+                        continue;
+                    }
+                    return Err(StoreError::Constraint(format!(
+                        "base map {} already holds {} with a different entry",
+                        hex(&key.0),
+                        file.path
+                    )));
+                }
+                added += 1;
                 let profile = match &file.extraction {
                     Some(profile) => Some(profiles.id(tx, profile)?),
                     None => None,
@@ -533,9 +550,47 @@ impl ViewStore for SqliteStore {
                 };
                 rows::write(tx, &INSERT_ENTRY, &entry)?;
             }
-            let added = i64::try_from(entries.len()).map_err(|_| internal("batch"))?;
             execute(tx, ADD_FILES, (map, added))?;
             Ok(())
+        })
+    }
+
+    fn base_entries(
+        &self,
+        cx: &RequestContext,
+        key: BaseMapKey,
+        after: Option<&WorkspacePath>,
+        limit: u32,
+    ) -> StoreResult<Vec<FileEntry>> {
+        let limit = usize::try_from(page_limit(limit)).unwrap_or(0);
+        if limit == 0 {
+            return Ok(Vec::new());
+        }
+        self.db.read(cx, |conn| {
+            let Some(base) = base_by_key(conn, key)? else {
+                return Ok(Vec::new());
+            };
+            // The base alone is the merge of it with an overlay map that holds nothing.
+            let view = View {
+                overlay: NO_MAP,
+                seq: 0,
+                base: Some(base.id),
+                files: base.files,
+                overlay_len: 0,
+            };
+            let range = path_range(None, after);
+            let mut statements = StreamStatements::prepare(conn, BaseList::Files)?;
+            let (mut base, mut overlay) = statements.open(&view, &range)?;
+            let mut profiles = Loaded::default();
+            let mut page = Vec::new();
+            merge(&mut base, &mut overlay, |step| {
+                let (Merged::Base(row) | Merged::Overlay(row)) = step;
+                if let Some(file) = row.file(conn, &mut profiles)? {
+                    page.push(file);
+                }
+                Ok(page.len() < limit)
+            })?;
+            Ok(page)
         })
     }
 

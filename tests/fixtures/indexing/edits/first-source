@@ -1,0 +1,7 @@
+namespace Shop;
+
+public class Widget
+{
+    public int Size() => 3;
+    public void Grow() {}
+}

@@ -465,6 +465,7 @@ describe("stand-in daemons", () => {
       ["workspace.open", "workspace_open.response"],
       ["workspace.status", "workspace_status.response"],
       ["workspace.release", "workspace_release.response"],
+      ["workspace.index", "workspace_index.response"],
       ["daemon.status", "daemon_status.response"],
       ["daemon.usage", "daemon_usage.response"],
     ];
@@ -489,6 +490,8 @@ describe("stand-in daemons", () => {
       expect(await client.release(release.workspace_id, release.attachment_id)).toEqual(
         responses.get("workspace.release") as never,
       );
+      const index = (await fixture("workspace_index.request")) as { workspace_id: WorkspaceIdStr };
+      expect(await client.index(index.workspace_id)).toEqual(responses.get("workspace.index") as never);
       expect(await crosscut.status()).toEqual(responses.get("daemon.status") as never);
       expect(await crosscut.usage()).toEqual(responses.get("daemon.usage") as never);
       const sent = server.requests.map(({ method, params }) => ({ method, params }));
@@ -496,6 +499,7 @@ describe("stand-in daemons", () => {
         { method: "workspace.open", params: open },
         { method: "workspace.status", params: status },
         { method: "workspace.release", params: release },
+        { method: "workspace.index", params: index },
         { method: "daemon.status", params: undefined },
         { method: "daemon.usage", params: undefined },
       ]);

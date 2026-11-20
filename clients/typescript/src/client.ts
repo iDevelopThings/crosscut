@@ -20,6 +20,7 @@ import {
   type AttachmentIdStr,
   type DaemonStatus,
   type DaemonUsage,
+  type IndexResponse,
   type Method,
   type OpenResponse,
   type Operations,
@@ -461,6 +462,15 @@ export class CrosscutConnection implements AsyncDisposable {
       { workspace_id: workspaceId, attachment_id: attachmentId },
       options,
     );
+  }
+
+  /**
+   * Indexes the workspace now and resolves when that pass ends. `workspace.open` already
+   * starts a pass without waiting; this one starts after the call, so it sees every edit
+   * made before it.
+   */
+  index(workspaceId: WorkspaceIdStr, options?: CallOptions): Promise<IndexResponse> {
+    return this.call("workspace.index", { workspace_id: workspaceId }, options);
   }
 
   /** Calls one of the daemon's own methods, for {@link CrosscutClient}. */
