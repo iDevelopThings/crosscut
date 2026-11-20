@@ -9,6 +9,7 @@ use crate::plugin::{LanguageId, LanguagePlugin};
 use crate::resource::RequestContext;
 use crate::revision::TreeId;
 use crate::scope::NestedKind;
+use crate::settings::WalkSettings;
 use crate::source::{ContentId, WorkspacePath};
 
 /// Size and times of a file, read without following a link.
@@ -98,14 +99,24 @@ pub struct WalkSummary {
     pub checkouts: Vec<WalkedCheckout>,
 }
 
+/// What decides which files a walk or a tree listing includes: the plugins, as
+/// [`LanguagePlugin::walk_exclusions`] describes, and the workspace's walk settings, which
+/// override them and Git's ignore rules as [`WalkSettings`] describes.
+#[derive(Clone, Copy)]
+pub struct Selection<'a> {
+    pub plugins: &'a [Arc<dyn LanguagePlugin>],
+    pub settings: &'a WalkSettings,
+}
+
 pub trait TreeWalker: Send + Sync {
     /// Lists every file of the workspace view rooted at `root` (ADR 0002 §1): the root's
     /// checkout and every submodule and nested repository beneath it that its parent does not
     /// ignore, each under its own ignore rules. Another checkout of the root's own repository
     /// placed beneath it (a linked worktree) is a workspace of its own and is not entered.
     /// A file absent from disk is absent from the listing, so a deleted tracked file is not
-    /// listed. `plugins` decide what is excluded, as
-    /// [`LanguagePlugin::walk_exclusions`] describes. Reads no source file's content, only
+    /// listed. `selection` decides what is excluded: a directory the plugins or Git's ignore
+    /// rules would skip is entered only when an `include` pattern can match beneath it. The
+    /// workspace's settings file is always listed. Reads no source file's content, only
     /// Git's own: configuration, the index, `HEAD`, and ignore and attributes files.
     ///
     /// `visit` is called once per file and per gap, in no particular order. Stops with
@@ -118,7 +129,7 @@ pub trait TreeWalker: Send + Sync {
         &self,
         cx: &RequestContext,
         root: &Path,
-        plugins: &[Arc<dyn LanguagePlugin>],
+        selection: Selection<'_>,
         visit: &mut dyn FnMut(WalkEvent),
     ) -> Result<WalkSummary, ProbeError>;
 }
@@ -167,7 +178,8 @@ pub trait SourceReader: Send + Sync {
     /// as Git does when it checks a tree out into an empty directory. Paths are `prefix`
     /// (the checkout's place beneath the walked root) joined with the file's path in the
     /// tree. Visits in path order, and lists what [`TreeWalker::walk`] would list for a clean
-    /// checkout of `tree`: links, submodules and files `plugins` exclude are left out.
+    /// checkout of `tree` under the same `selection`: links, submodules and excluded files
+    /// are left out.
     ///
     /// A filter driver the configuration names runs as Git would run it. Checks the request
     /// before each file; stops when `visit` breaks.
@@ -177,7 +189,7 @@ pub trait SourceReader: Send + Sync {
         checkout: &Path,
         tree: &TreeId,
         prefix: Option<&WorkspacePath>,
-        plugins: &[Arc<dyn LanguagePlugin>],
+        selection: Selection<'_>,
         visit: &mut dyn FnMut(TreeEvent) -> ControlFlow<()>,
     ) -> Result<(), ProbeError>;
 }

@@ -199,6 +199,7 @@ impl Harness {
             IndexerParts {
                 walker: Arc::new(CheckoutWalker::new()),
                 reader: Arc::new(GitSourceReader::new()),
+                settings: Arc::new(crosscut_host::FileSettings),
                 extractor: extractor.clone(),
                 facts: store.clone(),
                 views: store.clone(),
@@ -675,12 +676,7 @@ fn status_answers_for_the_latest_revision_when_a_pass_collects_the_one_it_read()
         let indexer = harness.indexer.clone();
         let racing = record.clone();
         *harness.between.lock().unwrap() = Some(Box::new(move || {
-            std::fs::write(
-                racing.root.join("README.txt"),
-                "edited
-",
-            )
-            .unwrap();
+            std::fs::write(racing.root.join("README.txt"), "edited\n").unwrap();
             assert!(indexer.index(&cx(), racing).unwrap().published);
         }));
         let status = harness.indexer.status(&cx(), record.id).unwrap();
@@ -775,5 +771,128 @@ fn a_submodule_that_is_not_checked_out_stays_listed_after_a_pass() {
             expected,
             "a pass keeps what the probe read"
         );
+    });
+}
+
+/// Writes a workspace's settings file.
+fn settings(root: &Path, text: &str) {
+    std::fs::write(root.join(crosscut_contracts::settings::SETTINGS_FILE), text).unwrap();
+}
+
+/// A checkout's `exclude` drops tracked files from its next revision and removing the
+/// pattern brings them back. A base built from Git's trees lists what the walk lists, so it
+/// is keyed by the walk settings as well as the trees: otherwise what a key holds would depend
+/// on which worktree built it first. Here the excluded directory is larger than an overlay can
+/// hold, so a worktree that excludes it cannot be served from the base of one that does not,
+/// and gets the tree's base under its own settings, with only its untracked settings file
+/// in the overlay. A worktree with equal settings shares that base.
+#[test]
+fn walk_settings_choose_a_revisions_files_and_key_its_tree_base() {
+    for_each_root("index-settings", |scratch| {
+        let harness = Harness::new(scratch);
+        let repo = committed("repo-a", &scratch.join("repo"));
+        bulk(&repo, 1100, true);
+        git(&repo, &["add", "-A"]);
+        git(&repo, &["commit", "-q", "-m", "bulk"]);
+        add_worktree(&repo, &scratch.join("feature"), "feature");
+        add_worktree(&repo, &scratch.join("other"), "other");
+        let primary = harness.open(&repo);
+        let feature = harness.open(&scratch.join("feature"));
+        let other = harness.open(&scratch.join("other"));
+
+        let full = harness.index(&primary);
+        assert_eq!((full.files, full.overlay_len), (1103, 0), "{full:?}");
+        let full = full.base.unwrap();
+
+        let exclude = "[walk]\nexclude = [\"BULK/\"]\n";
+        settings(&feature.root, exclude);
+        let narrowed = harness.index(&feature);
+        let base = narrowed.base.unwrap();
+        assert_ne!(base, full, "{narrowed:?}");
+        assert_eq!(narrowed.built_base, Some(base), "{narrowed:?}");
+        assert_eq!(
+            (narrowed.files, narrowed.overlay_len),
+            (4, 1),
+            "{narrowed:?}"
+        );
+        assert!(harness.base_content(base, "bulk/00000.txt").is_none());
+        assert!(harness.base_content(base, "crosscut.toml").is_none());
+        assert_eq!(harness.widgets(&feature).0, widgets_in("a"));
+
+        settings(&other.root, exclude);
+        let same = harness.index(&other);
+        assert_eq!((same.base, same.built_base), (Some(base), None), "{same:?}");
+
+        // Without the pattern the files are back, on the full tree's base.
+        settings(&feature.root, "[walk]\nexclude = []\n");
+        let back = harness.index(&feature);
+        assert_eq!((back.base, back.built_base), (Some(full), None), "{back:?}");
+        assert_eq!((back.files, back.overlay_len), (1104, 1), "{back:?}");
+    });
+}
+
+/// A settings file the pass cannot use fails it with the mistake named, and the workspace
+/// keeps serving its previous revision, with status reporting why.
+#[test]
+fn a_wrong_settings_file_fails_the_pass_and_the_previous_revision_keeps_serving() {
+    for_each_root("index-bad-settings", |scratch| {
+        let harness = Harness::new(scratch);
+        let record = harness.open(&committed("repo-a", &scratch.join("repo")));
+        let first = harness.index(&record).revision.unwrap();
+        // A shipped plugin's table, named only through the plugin.
+        let id = crate::plugins::all()[0].id();
+        for (text, named) in [
+            ("[walk]\nexclud = []\n".to_owned(), "line 2".to_owned()),
+            ("[walk]\nexclude = [\"src/\"\n".into(), "line 2".into()),
+            (
+                "[languages.cobol]\n".into(),
+                "no language is named cobol".into(),
+            ),
+            (
+                format!("[languages.{id}]\nunknown = 3\n"),
+                format!("languages.{id}.unknown: is not a known key"),
+            ),
+            (
+                format!("[languages.{id}.server]\nargs = [1]\n"),
+                format!("languages.{id}.server.args[0]: is an integer, not a string"),
+            ),
+            (
+                format!("[languages.{id}.server]\nprogram = \"x.exe\"\n"),
+                format!("languages.{id}.server.program: is not a known key"),
+            ),
+        ] {
+            settings(&record.root, &text);
+            let message = match harness.indexer.index(&cx(), record.clone()) {
+                Err(DomainError::InvalidArgument(message)) => message,
+                other => panic!("{text:?}: {other:?}"),
+            };
+            assert!(
+                message.starts_with("crosscut.toml: ") && message.contains(&named),
+                "{text:?}: {message}"
+            );
+            let status = harness.indexer.status(&cx(), record.id).unwrap();
+            assert_eq!(status.revision, Some(first), "{text:?}");
+            assert!(matches!(status.last, Some(Err(_))), "{text:?}");
+            assert_eq!(harness.widgets(&record).0, widgets_in("a"), "{text:?}");
+        }
+        settings(
+            &record.root,
+            &format!("[languages.{id}.server]\nargs = [\"--log\", \"1\"]\n"),
+        );
+        let fixed = harness.index(&record);
+        assert!(fixed.published, "{fixed:?}");
+        assert_eq!(harness.widgets(&record).0, widgets_in("a"));
+
+        // A workspace whose first pass fails has no revision: a query reports why.
+        let fresh = committed("repo-a", &scratch.join("fresh"));
+        settings(&fresh, "[walk]\nexclud = []\n");
+        let fresh = harness.open(&fresh);
+        match harness.indexer.snapshot(&cx(), fresh, None) {
+            Err(DomainError::InvalidArgument(message)) => {
+                assert!(message.contains("exclud"), "{message}")
+            }
+            Err(other) => panic!("{other:?}"),
+            Ok(_) => panic!("a snapshot of a workspace whose pass failed"),
+        }
     });
 }

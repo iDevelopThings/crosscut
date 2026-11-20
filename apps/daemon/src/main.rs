@@ -146,6 +146,7 @@ fn main() -> ExitCode {
             IndexerParts {
                 walker: Arc::new(CheckoutWalker::new()),
                 reader: Arc::new(GitSourceReader::new()),
+                settings: Arc::new(crosscut_host::FileSettings),
                 extractor: Arc::new(extractor::Deferred::start(
                     plugins.clone(),
                     TREE_CACHE_BYTES,

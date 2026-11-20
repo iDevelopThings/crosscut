@@ -131,6 +131,7 @@ impl Parts {
             IndexerParts {
                 walker: Arc::new(CheckoutWalker::new()),
                 reader: Arc::new(GitSourceReader::new()),
+                settings: Arc::new(crosscut_host::FileSettings),
                 extractor: Arc::new(TreeSitterExtractor::new(&plugins, 64 << 20)),
                 facts: self.store.clone(),
                 views,

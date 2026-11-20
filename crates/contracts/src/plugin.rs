@@ -6,6 +6,7 @@ use crate::capability::CapabilitySet;
 use crate::graph::StructuralRules;
 use crate::project::ProjectDiscovery;
 use crate::semantic::SemanticBackend;
+use crate::settings::{SettingValue, SettingsProblem};
 use crate::source::WorkspacePath;
 
 /// Plugin-declared identifier. Opaque to everything outside the plugin.
@@ -53,6 +54,13 @@ pub trait LanguagePlugin: Send + Sync {
     /// every plugin excludes its name, or when the checkout ignores it and tracks nothing
     /// beneath it.
     fn walk_exclusions(&self) -> Vec<WalkExclusion>;
+
+    /// Every problem with the plugin's table of a workspace's settings
+    /// ([`ProjectSettings::languages`](crate::settings::ProjectSettings::languages)), keyed
+    /// beneath the table: an unknown key, a value of the wrong type or out of range. Empty
+    /// when the table is valid. A pass that reads a table with a problem fails, so a mistake
+    /// is reported when the file is read rather than at the first query that uses it.
+    fn check_settings(&self, table: &SettingValue) -> Vec<SettingsProblem>;
 
     fn projects(&self) -> Option<&dyn ProjectDiscovery>;
 

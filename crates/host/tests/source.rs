@@ -22,8 +22,11 @@ use crosscut_contracts::project::ProjectDiscovery;
 use crosscut_contracts::resource::{CancelSignal, Interruption, RequestContext};
 use crosscut_contracts::revision::TreeId;
 use crosscut_contracts::semantic::SemanticBackend;
+use crosscut_contracts::settings::{SettingValue, SettingsProblem, WalkSettings};
 use crosscut_contracts::source::{ContentId, WorkspacePath};
-use crosscut_contracts::walk::{SourceReader, TreeEvent, TreeWalker, WalkEvent, WalkGapReason};
+use crosscut_contracts::walk::{
+    Selection, SourceReader, TreeEvent, TreeWalker, WalkEvent, WalkGapReason,
+};
 use crosscut_host::{CheckoutWalker, GitSourceReader};
 use git_scratch::{
     add_worktree, for_each_root, git, git_path, init_repository, superproject_with_submodule,
@@ -61,6 +64,9 @@ impl LanguagePlugin for Toy {
             .map(|&s| WalkExclusion::OwnFiles(s.into()));
         let trees = self.trees.iter().map(|&s| WalkExclusion::Tree(s.into()));
         own.chain(trees).collect()
+    }
+    fn check_settings(&self, _: &SettingValue) -> Vec<SettingsProblem> {
+        Vec::new()
     }
     fn projects(&self) -> Option<&dyn ProjectDiscovery> {
         None
@@ -113,6 +119,15 @@ struct Listed {
 }
 
 fn list(repository: &Path, tree: &TreeId, prefix: Option<&str>) -> Listed {
+    list_under(repository, tree, prefix, &WalkSettings::default())
+}
+
+fn list_under(
+    repository: &Path,
+    tree: &TreeId,
+    prefix: Option<&str>,
+    settings: &WalkSettings,
+) -> Listed {
     let prefix = prefix.map(|p| WorkspacePath::new(p).unwrap());
     let mut listed = Listed {
         files: BTreeMap::new(),
@@ -125,7 +140,10 @@ fn list(repository: &Path, tree: &TreeId, prefix: Option<&str>) -> Listed {
             repository,
             tree,
             prefix.as_ref(),
-            &plugins(),
+            Selection {
+                plugins: &plugins(),
+                settings,
+            },
             &mut |event| {
                 match event {
                     TreeEvent::File(file) => {
@@ -147,14 +165,26 @@ fn list(repository: &Path, tree: &TreeId, prefix: Option<&str>) -> Listed {
 
 /// The files the walk lists in `root`, with the hash of their working bytes.
 fn walked(root: &Path) -> BTreeMap<String, ContentId> {
+    walked_under(root, &WalkSettings::default())
+}
+
+fn walked_under(root: &Path, settings: &WalkSettings) -> BTreeMap<String, ContentId> {
     let mut files = BTreeMap::new();
     CheckoutWalker::new()
-        .walk(&cx(), root, &plugins(), &mut |event| {
-            if let WalkEvent::File(file) = event {
-                let bytes = fs::read(root.join(file.path.as_str())).unwrap();
-                files.insert(file.path.as_str().to_owned(), content(&bytes));
-            }
-        })
+        .walk(
+            &cx(),
+            root,
+            Selection {
+                plugins: &plugins(),
+                settings,
+            },
+            &mut |event| {
+                if let WalkEvent::File(file) = event {
+                    let bytes = fs::read(root.join(file.path.as_str())).unwrap();
+                    files.insert(file.path.as_str().to_owned(), content(&bytes));
+                }
+            },
+        )
         .unwrap();
     files
 }
@@ -239,6 +269,84 @@ fn a_trees_files_are_the_bytes_a_fresh_clone_writes_and_the_files_its_walk_lists
     });
 }
 
+/// Under walk settings, a tree lists what the walk of a clean clone lists: a base built from
+/// the tree must hold exactly the files a checkout's walk would.
+#[test]
+fn a_tree_lists_what_the_walk_lists_under_the_same_settings() {
+    for_each_root("source-settings", |scratch| {
+        let repository = mixed_repository(&scratch.join("origin"));
+        for (name, bytes) in [
+            ("logs/keep.txt", &b"kept\n"[..]),
+            ("logs/noise.txt", b"noise\n"),
+            ("Assets/big.txt", b"big\n"),
+            ("crosscut.toml", b"[walk]\n"),
+            ("docs/a/b/Guide.MD", b"guide\n"),
+            ("docs/a/b/notes.md", b"notes\n"),
+            ("docs/other.md", b"other\n"),
+        ] {
+            let file = repository.join(name);
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+            fs::write(file, bytes).unwrap();
+        }
+        git(&repository, &["add", "-A"]);
+        git(&repository, &["commit", "-q", "-m", "more"]);
+        let clone = scratch.join("clone");
+        git(
+            scratch.path.as_path(),
+            &[
+                "-c",
+                "core.autocrlf=false",
+                "clone",
+                "-q",
+                &git_path(&repository),
+                &git_path(&clone),
+            ],
+        );
+        git(&repository, &["config", "core.autocrlf", "false"]);
+        let settings = WalkSettings {
+            // Anchored: a pattern without an inner slash would enter every directory.
+            include: vec!["deps/vendored.alpha".into(), "/OUT/".into()],
+            exclude: vec![
+                "nested/".into(),
+                "!nested/deeper/leaf.alpha".into(),
+                "logs/".into(),
+                "!logs/keep.txt".into(),
+                "assets/".into(),
+                "*.toml".into(),
+                // `**` in the middle, in another case than the files, with a re-include.
+                "Docs/**/*.md".into(),
+                "!docs/A/**/guide.md".into(),
+            ],
+        };
+        let listed = list_under(&repository, &head_tree(&repository), None, &settings);
+        let got: BTreeMap<String, ContentId> = listed
+            .files
+            .iter()
+            .map(|(path, (_, content, _))| (path.clone(), *content))
+            .collect();
+        assert_eq!(got, walked_under(&clone, &settings));
+        let paths: Vec<&str> = got.keys().map(String::as_str).collect();
+        for path in [
+            "deps/vendored.alpha",
+            "out/built.alpha",
+            "nested/deeper/leaf.alpha",
+            "logs/keep.txt",
+            "crosscut.toml",
+            "docs/a/b/Guide.MD",
+        ] {
+            assert!(paths.contains(&path), "{path} not in {paths:?}");
+        }
+        for path in [
+            "logs/noise.txt",
+            "Assets/big.txt",
+            "docs/other.md",
+            "docs/a/b/notes.md",
+        ] {
+            assert!(!paths.contains(&path), "{path} in {paths:?}");
+        }
+    });
+}
+
 /// The attributes that decide a file's bytes are the tree's own, not the worktree's: an
 /// unstaged edit to `.gitattributes` changes what the worktree's next checkout writes, not what
 /// the tree holds.
@@ -304,7 +412,10 @@ fn a_tree_that_does_not_exist_is_an_error() {
             &repository,
             &missing,
             None,
-            &plugins(),
+            Selection {
+                plugins: &plugins(),
+                settings: &WalkSettings::default(),
+            },
             &mut |_| ControlFlow::Continue(()),
         );
         assert!(matches!(outcome, Err(ProbeError::Git(_))), "{outcome:?}");
@@ -337,11 +448,20 @@ fn a_tree_read_stops_when_cancelled_or_when_the_visitor_breaks() {
             after: 3,
         });
         let mut seen = 0;
-        let outcome =
-            GitSourceReader::new().tree(&cx, &repository, &tree, None, &plugins(), &mut |_| {
+        let outcome = GitSourceReader::new().tree(
+            &cx,
+            &repository,
+            &tree,
+            None,
+            Selection {
+                plugins: &plugins(),
+                settings: &WalkSettings::default(),
+            },
+            &mut |_| {
                 seen += 1;
                 ControlFlow::Continue(())
-            });
+            },
+        );
         assert_eq!(
             outcome,
             Err(ProbeError::Interrupted(Interruption::Cancelled))
@@ -354,7 +474,10 @@ fn a_tree_read_stops_when_cancelled_or_when_the_visitor_breaks() {
                 &repository,
                 &tree,
                 None,
-                &plugins(),
+                Selection {
+                    plugins: &plugins(),
+                    settings: &WalkSettings::default(),
+                },
                 &mut |_| {
                     seen += 1;
                     ControlFlow::Break(())
@@ -379,11 +502,19 @@ fn a_working_file_is_read_whole_with_its_stat_and_a_missing_one_is_none() {
         assert_eq!(read.stat.size, bytes.len() as u64);
         let mut walked = None;
         CheckoutWalker::new()
-            .walk(&cx(), &scratch.path, &[], &mut |event| {
-                if let WalkEvent::File(file) = event {
-                    walked = Some(file.stat);
-                }
-            })
+            .walk(
+                &cx(),
+                &scratch.path,
+                Selection {
+                    plugins: &[],
+                    settings: &WalkSettings::default(),
+                },
+                &mut |event| {
+                    if let WalkEvent::File(file) = event {
+                        walked = Some(file.stat);
+                    }
+                },
+            )
             .unwrap();
         assert_eq!(walked, Some(read.stat));
         assert_eq!(

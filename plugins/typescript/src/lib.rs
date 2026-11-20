@@ -9,6 +9,7 @@ use crosscut_contracts::graph::{GrammarEntry, StructuralRules};
 use crosscut_contracts::plugin::{LanguageId, LanguagePlugin, WalkExclusion};
 use crosscut_contracts::project::ProjectDiscovery;
 use crosscut_contracts::semantic::SemanticBackend;
+use crosscut_contracts::settings::{SettingValue, SettingsProblem};
 use crosscut_contracts::source::WorkspacePath;
 
 /// The grammar crate the rules parse with, and its version as locked.
@@ -73,6 +74,11 @@ impl LanguagePlugin for TypeScriptPlugin {
             .iter()
             .map(|&name| WalkExclusion::Tree(name.to_owned()))
             .collect()
+    }
+
+    /// Only the shared `server` block, until the plugin's semantic backend lands.
+    fn check_settings(&self, table: &SettingValue) -> Vec<SettingsProblem> {
+        crosscut_lsp::settings::check_table(table, &[], &|_, _| None)
     }
 
     fn projects(&self) -> Option<&dyn ProjectDiscovery> {

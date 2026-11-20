@@ -50,7 +50,10 @@ mod tests {
             .walk(
                 &RequestContext::interactive(),
                 &root,
-                &super::all(),
+                crosscut_contracts::walk::Selection {
+                    plugins: &super::all(),
+                    settings: &Default::default(),
+                },
                 &mut |event| {
                     if let WalkEvent::File(file) = event {
                         listed.insert(file.path.as_str().to_owned());

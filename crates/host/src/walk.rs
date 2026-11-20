@@ -24,10 +24,11 @@ use crosscut_contracts::plugin::{LanguageId, LanguagePlugin, WalkExclusion};
 use crosscut_contracts::resource::RequestContext;
 use crosscut_contracts::revision::TreeId;
 use crosscut_contracts::scope::NestedKind;
+use crosscut_contracts::settings::SETTINGS_FILE;
 use crosscut_contracts::source::WorkspacePath;
 use crosscut_contracts::walk::{
-    FileStat, TreeWalker, WalkEvent, WalkGap, WalkGapReason, WalkSummary, WalkedCheckout,
-    WalkedFile, WalkedGit,
+    FileStat, Selection, TreeWalker, WalkEvent, WalkGap, WalkGapReason, WalkSummary,
+    WalkedCheckout, WalkedFile, WalkedGit,
 };
 use gix::bstr::ByteSlice;
 use gix::index::entry::Mode;
@@ -74,10 +75,10 @@ impl TreeWalker for CheckoutWalker {
         &self,
         cx: &RequestContext,
         root: &Path,
-        plugins: &[Arc<dyn LanguagePlugin>],
+        selection: Selection<'_>,
         visit: &mut dyn FnMut(WalkEvent),
     ) -> Result<WalkSummary, ProbeError> {
-        let rules = Rules::new(plugins);
+        let rules = Rules::new(selection);
         let mut walk = Walk {
             cx,
             rules: &rules,
@@ -96,17 +97,139 @@ impl TreeWalker for CheckoutWalker {
     }
 }
 
-/// What the plugins decide about a path.
+/// What the plugins and the workspace's walk settings decide about a path.
 pub(crate) struct Rules<'a> {
     plugins: &'a [Arc<dyn LanguagePlugin>],
     /// Each plugin's excluded directory names of either kind, lower-cased, in plugin order.
     exclusions: Vec<Vec<String>>,
     /// Names some plugin declares a dependency or build-output tree, lower-cased.
     trees: Vec<String>,
+    include: Patterns,
+    exclude: Patterns,
+}
+
+/// One list of the walk settings' patterns, compiled.
+struct Patterns {
+    search: gix_ignore::Search,
+    /// Where each positive pattern can match, for deciding whether a directory can hold a
+    /// match.
+    positive: Vec<Reach>,
+    /// The same for each `!` pattern, which takes a path back out of the list.
+    negative: Vec<Reach>,
+    empty: bool,
+}
+
+/// Where a pattern can match: its segments, lower-cased, from the root, or anywhere.
+enum Reach {
+    Anywhere,
+    Anchored(Vec<String>),
+}
+
+impl Reach {
+    fn of(pattern: &str) -> Self {
+        let trimmed = pattern.trim_end_matches('/');
+        // Without a slash before its end, gitignore matches the pattern at any depth.
+        let rooted = trimmed.strip_prefix('/');
+        let body = rooted.unwrap_or(trimmed);
+        if (rooted.is_none() && !body.contains('/')) || body.starts_with("**") {
+            return Self::Anywhere;
+        }
+        Self::Anchored(body.split('/').map(str::to_lowercase).collect())
+    }
+
+    /// Whether the pattern can match the directory whose segments are `directory`, a
+    /// directory above it, or something beneath it.
+    fn reaches(&self, directory: &[String]) -> bool {
+        let Self::Anchored(pattern) = self else {
+            return true;
+        };
+        for (at, segment) in directory.iter().enumerate() {
+            let Some(wanted) = pattern.get(at) else {
+                // The pattern names a directory above this one.
+                return true;
+            };
+            if wanted.contains(['*', '?', '[', '\\']) {
+                return true;
+            }
+            if wanted != segment {
+                return false;
+            }
+        }
+        true
+    }
+}
+
+impl Patterns {
+    fn new(patterns: &[String]) -> Self {
+        let search = gix_ignore::Search::from_overrides(
+            patterns.iter().map(String::as_str),
+            gix_ignore::search::Ignore::default(),
+        );
+        let (mut positive, mut negative) = (Vec::new(), Vec::new());
+        for pattern in patterns {
+            match pattern.strip_prefix('!') {
+                Some(negated) => negative.push(Reach::of(negated)),
+                None => positive.push(Reach::of(pattern)),
+            }
+        }
+        Self {
+            search,
+            positive,
+            negative,
+            empty: patterns.is_empty(),
+        }
+    }
+
+    /// Whether the path, or a directory above it, matches. The path's own match decides
+    /// first, so `!` takes a file beneath a matched directory back out; then each directory
+    /// above it, nearest first.
+    fn matches(&self, path: &str, is_dir: bool) -> bool {
+        if self.empty {
+            return false;
+        }
+        let case = gix_glob::pattern::Case::Fold;
+        let mut candidate = path;
+        let mut dir = is_dir;
+        loop {
+            if let Some(found) =
+                self.search
+                    .pattern_matching_relative_path(candidate.into(), Some(dir), case)
+            {
+                return !found.pattern.is_negative();
+            }
+            match candidate.rsplit_once('/') {
+                Some((parent, _)) => {
+                    candidate = parent;
+                    dir = true;
+                }
+                None => return false,
+            }
+        }
+    }
+
+    /// Whether the directory `path` matches, so everything beneath it does: it matches and no
+    /// `!` pattern can take something beneath it back out.
+    fn covers(&self, path: &str) -> bool {
+        self.matches(path, true) && !reaches(&self.negative, path)
+    }
+
+    /// Whether a positive pattern can match the directory `path` or something beneath it.
+    fn may_match_beneath(&self, path: &str) -> bool {
+        reaches(&self.positive, path)
+    }
+}
+
+fn reaches(reaches: &[Reach], directory: &str) -> bool {
+    if reaches.is_empty() {
+        return false;
+    }
+    let segments: Vec<String> = directory.split('/').map(str::to_lowercase).collect();
+    reaches.iter().any(|reach| reach.reaches(&segments))
 }
 
 impl<'a> Rules<'a> {
-    pub(crate) fn new(plugins: &'a [Arc<dyn LanguagePlugin>]) -> Self {
+    pub(crate) fn new(selection: Selection<'a>) -> Self {
+        let Selection { plugins, settings } = selection;
         let mut trees = Vec::new();
         let exclusions = plugins
             .iter()
@@ -128,7 +251,41 @@ impl<'a> Rules<'a> {
             plugins,
             exclusions,
             trees,
+            include: Patterns::new(&settings.include),
+            exclude: Patterns::new(&settings.exclude),
         }
+    }
+
+    /// Whether an `include` pattern can match the directory at workspace path `path` or
+    /// something beneath it, so the walk enters it whatever else would skip it.
+    pub(crate) fn included_beneath(&self, path: &str) -> bool {
+        self.include.may_match_beneath(path)
+    }
+
+    /// Whether an `exclude` pattern matches the directory at workspace path `path`.
+    /// A `!` pattern that can match beneath it keeps it entered.
+    pub(crate) fn excludes_directory(&self, path: &str) -> bool {
+        self.exclude.covers(path)
+    }
+
+    /// Whether to list the file at workspace path `path`, which Git ignores if `ignored`.
+    /// Its owner and directories are checked too, since an `include` pattern may have led
+    /// the walk into a directory that would otherwise be skipped.
+    pub(crate) fn lists(&self, path: &WorkspacePath, ignored: bool) -> bool {
+        let text = path.as_str();
+        if text.eq_ignore_ascii_case(SETTINGS_FILE) || self.include.matches(text, false) {
+            return true;
+        }
+        if ignored || self.exclude.matches(text, false) || self.classify(path).1 {
+            return false;
+        }
+        let directories = text
+            .rsplit_once('/')
+            .map_or("", |(directories, _)| directories);
+        !directories
+            .split('/')
+            .filter(|name| !name.is_empty())
+            .any(|name| self.skips(name))
     }
 
     /// Whether a directory of this name is not entered at all: some plugin declares it a
@@ -373,13 +530,19 @@ impl Walk<'_, '_> {
 
             if is_dir {
                 let name = entry.file_name().to_string_lossy();
-                if self.rules.skips(&name) {
+                // A directory an `include` pattern reaches into is entered whatever else would
+                // skip it; each file beneath is then decided on its own.
+                let forced = self.rules.included_beneath(path.as_str());
+                if !forced
+                    && (self.rules.skips(&name) || self.rules.excludes_directory(path.as_str()))
+                {
                     entries.skip_current_dir();
                     continue;
                 }
                 // An ignored directory is entered only for the tracked files beneath it.
                 let tracked_beneath = git.as_deref().is_none_or(|git| git.tracked_beneath(&rel));
-                let ignored = !tracked_beneath
+                let ignored = !forced
+                    && !tracked_beneath
                     && git
                         .as_deref_mut()
                         .is_some_and(|git| git.is_excluded(&rel, true));
@@ -426,7 +589,7 @@ impl Walk<'_, '_> {
             {
                 git.check_ignore_file(&rel, entry.path());
             }
-            if dropped {
+            if !self.rules.lists(&path, dropped) {
                 continue;
             }
             if file_type.is_symlink() {
@@ -444,10 +607,7 @@ impl Walk<'_, '_> {
 
     /// Lists one file found on disk, with its stat.
     fn file(&mut self, absolute: &Path, path: WorkspacePath, checkout: usize) {
-        let (language, excluded) = self.rules.classify(&path);
-        if excluded {
-            return;
-        }
+        let language = self.rules.classify(&path).0;
         let stat = match read_file_stat(absolute) {
             Ok(Some(stat)) => stat,
             // Deleted between being listed and being read: absent, like any deleted file.

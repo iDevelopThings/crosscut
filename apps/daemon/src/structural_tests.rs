@@ -692,6 +692,12 @@ impl LanguagePlugin for EditedRules {
     fn walk_exclusions(&self) -> Vec<crosscut_contracts::plugin::WalkExclusion> {
         self.inner.walk_exclusions()
     }
+    fn check_settings(
+        &self,
+        table: &crosscut_contracts::settings::SettingValue,
+    ) -> Vec<crosscut_contracts::settings::SettingsProblem> {
+        self.inner.check_settings(table)
+    }
     fn projects(&self) -> Option<&dyn crosscut_contracts::project::ProjectDiscovery> {
         None
     }

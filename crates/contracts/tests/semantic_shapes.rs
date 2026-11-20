@@ -31,6 +31,7 @@ use crosscut_contracts::semantic::{
     SemanticBackend, SemanticResult, SemanticWorker, SharingKey, ViewBase, ViewId, ViewSource,
     ViewSpec, WorkerKey, WorkerPolicy,
 };
+use crosscut_contracts::settings::{SettingValue, SettingsProblem};
 use crosscut_contracts::source::{ByteRange, SourcePosition, WorkspacePath};
 use crosscut_contracts::store::BaseMapKey;
 
@@ -656,6 +657,9 @@ impl LanguagePlugin for ToyPlugin {
         vec![crosscut_contracts::plugin::WalkExclusion::OwnFiles(
             "toy-out".into(),
         )]
+    }
+    fn check_settings(&self, _: &SettingValue) -> Vec<SettingsProblem> {
+        Vec::new()
     }
     fn projects(&self) -> Option<&dyn ProjectDiscovery> {
         None

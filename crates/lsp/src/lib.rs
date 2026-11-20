@@ -29,6 +29,7 @@
 
 mod jsonrpc;
 mod session;
+pub mod settings;
 mod text;
 mod uri;
 mod view;

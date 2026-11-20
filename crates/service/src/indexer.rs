@@ -53,6 +53,7 @@ use crosscut_contracts::revision::{FileChange, FileEntry};
 use crosscut_contracts::scope::{
     Clock, NestedCheckout, NestedKind, Timestamp, WorkspaceId, WorkspaceRevision,
 };
+use crosscut_contracts::settings::{ProjectSettings, SETTINGS_FILE, SettingsReader, WalkSettings};
 use crosscut_contracts::source::{ContentId, WorkspacePath};
 use crosscut_contracts::store::{
     BATCH_LIMIT, BaseMapKey, BaseMapState, FACT_ROW_LIMIT, FactStore, HashCacheStore, IndexTarget,
@@ -60,11 +61,19 @@ use crosscut_contracts::store::{
     StoreResult, Sweep, SweepCursor, SymbolIndex, ViewStore, WorkspaceRecord,
 };
 use crosscut_contracts::walk::{
-    FileStat, SourceReader, TreeEvent, TreeWalker, WalkEvent, WalkSummary, WalkedFile,
+    FileStat, Selection, SourceReader, TreeEvent, TreeWalker, WalkEvent, WalkSummary, WalkedFile,
 };
 use crosscut_contracts::workspace::{IndexReport, IndexStatus};
 
 use crate::snapshot::{Revisions, StoreSnapshot};
+
+/// What a pass's walk listed, with the settings it listed under: a base built from Git's
+/// trees must list the same.
+#[derive(Clone, Copy)]
+struct Walk<'a> {
+    summary: &'a WalkSummary,
+    settings: &'a WalkSettings,
+}
 
 /// Changes to how a pass assigns files to bases. Part of every base key, so a build that
 /// assigns them differently never reuses an older build's bases.
@@ -80,6 +89,7 @@ const SIBLING_LIMIT: u32 = 64;
 pub struct IndexerParts {
     pub walker: Arc<dyn TreeWalker>,
     pub reader: Arc<dyn SourceReader>,
+    pub settings: Arc<dyn SettingsReader>,
     pub extractor: Arc<dyn FactExtractor>,
     pub facts: Arc<dyn FactStore>,
     pub views: Arc<dyn ViewStore>,
@@ -485,14 +495,23 @@ impl Indexer {
         let mut report = IndexReport::default();
         let p = &self.parts;
 
-        // 1. Walk.
+        // 1. Settings, then the walk. A wrong file fails the pass, so the previous revision
+        // keeps serving and status reports why.
+        let settings = p.settings.read(&cx, &record.root)?;
+        self.check_settings(&settings)?;
         let mut walked = Vec::new();
-        let summary = p
-            .walker
-            .walk(&cx, &record.root, &p.plugins, &mut |event| match event {
+        let summary = p.walker.walk(
+            &cx,
+            &record.root,
+            Selection {
+                plugins: &p.plugins,
+                settings: &settings.walk,
+            },
+            &mut |event| match event {
                 WalkEvent::File(file) => walked.push(file),
                 WalkEvent::Gap(_) => report.gaps += 1,
-            })?;
+            },
+        )?;
         walked.sort_by(|a, b| a.path.cmp(&b.path));
         self.record_nested(&cx, record, &summary)?;
 
@@ -545,7 +564,17 @@ impl Indexer {
 
         // 3. Publish.
         let previous = p.views.latest(&cx, record.id)?;
-        let published = self.publish(&cx, record, &summary, previous, &entries, &mut report)?;
+        let published = self.publish(
+            &cx,
+            record,
+            Walk {
+                summary: &summary,
+                settings: &settings.walk,
+            },
+            previous,
+            &entries,
+            &mut report,
+        )?;
         report.revision = Some(published.revision);
         report.base = published.base;
         report.files = published.files;
@@ -591,6 +620,37 @@ impl Indexer {
             {}
         }
         Ok(report)
+    }
+
+    /// Refuses a settings file whose language tables name no plugin, or that their plugin
+    /// finds wrong, naming every problem.
+    fn check_settings(&self, settings: &ProjectSettings) -> Result<(), DomainError> {
+        let mut problems = Vec::new();
+        for (id, table) in &settings.languages {
+            let at = format!("languages.{id}");
+            match self.parts.plugins.iter().find(|plugin| plugin.id() == *id) {
+                Some(plugin) => problems.extend(
+                    plugin
+                        .check_settings(table)
+                        .into_iter()
+                        .map(|problem| problem.under(&at).to_string()),
+                ),
+                None => {
+                    let known: Vec<String> = self.parts.plugins.iter().map(|p| p.id().0).collect();
+                    problems.push(format!(
+                        "{at}: no language is named {id}; the languages are {}",
+                        known.join(", ")
+                    ));
+                }
+            }
+        }
+        if problems.is_empty() {
+            return Ok(());
+        }
+        Err(DomainError::InvalidArgument(format!(
+            "{SETTINGS_FILE}: {}",
+            problems.join("; ")
+        )))
     }
 
     fn assignment(&self) -> &[u8; 32] {
@@ -702,7 +762,7 @@ impl Indexer {
         &self,
         cx: &RequestContext,
         record: &WorkspaceRecord,
-        summary: &WalkSummary,
+        walk: Walk<'_>,
         previous: Option<PublishedRevision>,
         entries: &[FileEntry],
         report: &mut IndexReport,
@@ -743,8 +803,7 @@ impl Indexer {
         let mut attempts = 0;
         loop {
             attempts += 1;
-            let (base, overlay) =
-                self.choose_base(cx, record, summary, previous, entries, report)?;
+            let (base, overlay) = self.choose_base(cx, record, walk, previous, entries, report)?;
             let publication = Publication {
                 revision,
                 overlay: Overlay::Replace {
@@ -782,13 +841,13 @@ impl Indexer {
         &self,
         cx: &RequestContext,
         record: &WorkspaceRecord,
-        summary: &WalkSummary,
+        walk: Walk<'_>,
         previous: Option<PublishedRevision>,
         entries: &[FileEntry],
         report: &mut IndexReport,
     ) -> Result<(Option<BaseMapKey>, Vec<FileChange>), DomainError> {
         let views = &self.parts.views;
-        let tree = self.tree_key(summary);
+        let tree = self.tree_key(walk);
         let mut candidates: Vec<BaseMapKey> = previous.and_then(|r| r.base).into_iter().collect();
         candidates.extend(tree);
         candidates.extend(self.sibling_bases(cx, record)?);
@@ -814,7 +873,7 @@ impl Indexer {
             return Ok((Some(key), overlay));
         }
         if let Some(key) = tree {
-            if self.build_tree_base(cx, record, summary, key, report)? {
+            if self.build_tree_base(cx, record, walk, key, report)? {
                 report.built_base = Some(key);
             }
             if let Some(overlay) = diff(entries, BATCH_LIMIT, |after| {
@@ -859,14 +918,24 @@ impl Indexer {
     }
 
     /// The key of the base built from the trees `HEAD` names in each checkout of the walk,
-    /// with their conversion settings. `None` when the root has no Git or no commit.
-    fn tree_key(&self, summary: &WalkSummary) -> Option<BaseMapKey> {
-        let root = summary.checkouts.first()?.git.as_ref()?;
+    /// with their conversion settings and the walk settings that decide what it lists. `None`
+    /// when the root has no Git or no commit.
+    fn tree_key(&self, walk: Walk<'_>) -> Option<BaseMapKey> {
+        let root = walk.summary.checkouts.first()?.git.as_ref()?;
         root.head_tree.as_ref()?;
         let mut hasher = blake3::Hasher::new();
         part(&mut hasher, b"tree base", &INDEXER_VERSION.to_le_bytes());
         part(&mut hasher, b"assignment", self.assignment());
-        for checkout in &summary.checkouts {
+        let mut patterns = blake3::Hasher::new();
+        walk.settings.hash_into(&mut |bytes| {
+            patterns.update(bytes);
+        });
+        part(
+            &mut hasher,
+            b"walk settings",
+            patterns.finalize().as_bytes(),
+        );
+        for checkout in &walk.summary.checkouts {
             let Some(git) = &checkout.git else { continue };
             let Some(tree) = &git.head_tree else { continue };
             let at = checkout
@@ -899,7 +968,7 @@ impl Indexer {
         &self,
         cx: &RequestContext,
         record: &WorkspaceRecord,
-        summary: &WalkSummary,
+        walk: Walk<'_>,
         key: BaseMapKey,
         report: &mut IndexReport,
     ) -> Result<bool, DomainError> {
@@ -909,7 +978,7 @@ impl Indexer {
             return Ok(false);
         }
         let mut batch = Batch::default();
-        for checkout in &summary.checkouts {
+        for checkout in &walk.summary.checkouts {
             let Some(tree) = checkout.git.as_ref().and_then(|g| g.head_tree.as_ref()) else {
                 continue;
             };
@@ -923,7 +992,10 @@ impl Indexer {
                 &root,
                 tree,
                 checkout.relative_root.as_ref(),
-                &self.parts.plugins,
+                Selection {
+                    plugins: &self.parts.plugins,
+                    settings: walk.settings,
+                },
                 &mut |event| {
                     let file = match event {
                         TreeEvent::File(file) => file,

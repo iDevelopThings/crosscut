@@ -15,6 +15,7 @@ pub mod resource;
 pub mod revision;
 pub mod scope;
 pub mod semantic;
+pub mod settings;
 pub mod source;
 pub mod store;
 pub mod walk;

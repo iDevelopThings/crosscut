@@ -42,21 +42,23 @@ unset = []
 
 ### 3. Contracts
 
-- `crates/contracts` gains `settings.rs`: `SettingValue` (a TOML-shaped value tree: string, integer, float, boolean, array, table), `WalkSettings` (the two pattern lists) and `ProjectSettings` (the walk settings, plus each plugin's table by `LanguageId`, plus a hash of the file's bytes). Contracts stay free of `toml` and `serde`; `crates/host` parses the file into these types.
+- `crates/contracts` gains `settings.rs`: `SettingValue` (a TOML-shaped value tree), `WalkSettings` (the two pattern lists), `ProjectSettings` (the walk settings and each plugin's table by `LanguageId`), `SettingsProblem` (a key beneath a table and what is wrong with it) and `SettingsReader`, which the indexer calls at the start of each pass. Contracts stay free of `toml` and `serde`; `crates/host` parses the file into these types.
 - `LanguagePlugin::check_settings(&SettingValue) -> Vec<SettingsProblem>` validates a plugin's table when the file is read, so a typo is reported by the pass that reads it, not by the first semantic query.
-- `TreeWalker::walk` and `SourceReader::tree` take `&WalkSettings`. A base built from a Git tree lists what the walk lists, so it is keyed by the walk settings as well as by the conversion hash ([ADR 0002 §7](0002-identity-transport-and-backends.md#7-index-storage-details)).
+- `TreeWalker::walk` and `SourceReader::tree` take a `Selection`: the plugins and the `WalkSettings`, which together decide what a listing includes. A base built from a Git tree lists what the walk lists, so it is keyed by the walk settings as well as by the trees and conversion hash ([ADR 0002 §7](0002-identity-transport-and-backends.md#7-index-storage-details)); otherwise what one key holds would depend on which worktree built it first. A view is still served from whichever sealed base leaves the smallest overlay, so worktrees whose settings differ by less than an overlay holds share a base.
 - `ProjectDiscovery` methods and `ViewSpec` carry the plugin's table. The service hashes the table's canonical form into the view's `InputFingerprint`, so a changed table keys a new semantic answer and a changed walk section does not.
 
 ### 4. Matching
 
-Patterns are matched with `gix`'s gitignore matcher, which the walk already loads for Git's own rules, so one syntax means one thing. Matching ignores case, as plugin exclusions do.
+Patterns are matched with `gix`'s gitignore matcher (`gix-ignore`), so one syntax means one thing. Matching ignores case, as plugin exclusions do. A file matches a list when it, or a directory above it, matches; the file's own match decides first, so a `!` pattern takes a file beneath a matched directory back out of either list.
 
-- The walk enters a directory it would otherwise skip (ignored by Git or excluded by a plugin) only when an `include` pattern can match beneath it: its leading literal segments are a prefix of the directory. A pattern that starts with `**` enters every skipped directory, which costs what listing them costs.
-- `exclude` is tested on every listed file and on every directory before it is entered; an excluded directory is not entered unless an `include` pattern can match beneath it.
+- The walk enters a directory it would otherwise skip (ignored by Git or excluded by a plugin) only when an `include` pattern can match beneath it: its leading literal segments agree with the directory's. A pattern gitignore matches at any depth (no slash before its end, or a leading `**`) enters every skipped directory, which costs what listing them costs.
+- `exclude` is tested on every listed file and on every directory before it is entered. An excluded directory is not entered unless an `include` pattern, or a `!` pattern of `exclude`, can match beneath it.
+- The tree reader decides each file of a tree the same way, so a base built from a tree lists what the walk of a clean checkout lists.
+- A pattern gitignore syntax would not read as written is refused (§5): one that is blank, starts with `#` (a comment; `\#` matches a leading `#`), holds a line break or ends with white space.
 
 ### 5. A file that is wrong
 
-A file that does not parse, has an unknown key in a core section, names a language no plugin declares, or that a plugin's `check_settings` rejects fails the pass with `InvalidParams`, naming the file, the line and the key. The workspace keeps its previous revision, and `workspace.status` reports the error until a pass reads a valid file. A workspace opened with a wrong file has no revision, and every query reports that error. Silently using defaults could index a tree the user meant to exclude, at the cost of minutes and gigabytes.
+A file that does not parse, has an unknown key in a core section, names a language no plugin declares, or that a plugin's `check_settings` rejects fails the pass with `InvalidArgument`, naming the file and the line of a syntax or core-section mistake, or the key of a plugin's. The workspace keeps its previous revision, and `workspace.status` reports the error until a pass reads a valid file. A workspace opened with a wrong file has no revision, and every query reports that error. Silently using defaults could index a tree the user meant to exclude, at the cost of minutes and gigabytes.
 
 ### 6. Trust
 
@@ -72,6 +74,6 @@ The file passes arguments and environment to a language server. Opening a reposi
 
 - A checkout's `exclude` drops a tracked file from the walk and from the next revision; removing the pattern brings it back.
 - `include = ["bin/cli.ts"]` lists a file beneath a plugin's tree exclusion, and one beneath a Git-ignored directory.
-- Two worktrees of one repository at the same tree, with different `[walk]` sections, get different bases; with equal sections, one.
-- A file with a parse error, an unknown core key or an unknown language fails the pass with the line named, and the previous revision keeps serving.
+- A worktree that excludes more than an overlay holds gets the tree's base under its own settings, not a base keyed by the tree alone; a worktree with equal settings shares it.
+- A file with a parse error, an unknown core key, an unknown language or a table its plugin rejects fails the pass with the line or key named; the previous revision keeps serving, status reports the error, and a workspace with no revision reports it on query.
 - A checkout's `[languages.csharp] solution` selects the solution its C# view loads (lands with the C# query), and a changed table changes the view's `InputFingerprint`.

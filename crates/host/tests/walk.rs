@@ -22,8 +22,11 @@ use crosscut_contracts::project::ProjectDiscovery;
 use crosscut_contracts::resource::{CancelSignal, Interruption, RequestContext};
 use crosscut_contracts::scope::NestedKind;
 use crosscut_contracts::semantic::SemanticBackend;
+use crosscut_contracts::settings::{SettingValue, SettingsProblem, WalkSettings};
 use crosscut_contracts::source::WorkspacePath;
-use crosscut_contracts::walk::{TreeWalker, WalkEvent, WalkGapReason, WalkSummary, WalkedFile};
+use crosscut_contracts::walk::{
+    Selection, TreeWalker, WalkEvent, WalkGapReason, WalkSummary, WalkedFile,
+};
 use crosscut_host::CheckoutWalker;
 use git_scratch::{
     add_worktree, for_each_root, git, git_path, init_repository, superproject_with_submodule,
@@ -61,6 +64,9 @@ impl LanguagePlugin for Toy {
             .map(|&s| WalkExclusion::OwnFiles(s.into()));
         let trees = self.trees.iter().map(|&s| WalkExclusion::Tree(s.into()));
         own.chain(trees).collect()
+    }
+    fn check_settings(&self, _: &SettingValue) -> Vec<SettingsProblem> {
+        Vec::new()
     }
     fn projects(&self) -> Option<&dyn ProjectDiscovery> {
         None
@@ -117,13 +123,17 @@ impl Walked {
 }
 
 fn walk_with(root: &Path, plugins: &[Arc<dyn LanguagePlugin>]) -> Walked {
+    walk_under(root, plugins, &WalkSettings::default())
+}
+
+fn walk_under(root: &Path, plugins: &[Arc<dyn LanguagePlugin>], settings: &WalkSettings) -> Walked {
     let mut files = BTreeMap::new();
     let mut gaps = BTreeMap::new();
     let summary = CheckoutWalker::new()
         .walk(
             &RequestContext::interactive(),
             root,
-            plugins,
+            Selection { plugins, settings },
             &mut |event| match event {
                 WalkEvent::File(file) => {
                     let previous = files.insert(file.path.as_str().to_owned(), file);
@@ -373,6 +383,109 @@ fn a_tree_one_plugin_declares_is_skipped_for_every_file() {
     });
 }
 
+fn patterns(list: &[&str]) -> Vec<String> {
+    list.iter().map(|&p| p.to_owned()).collect()
+}
+
+/// The workspace's settings decide last: `include` lists a file past Git's ignore rules and
+/// every kind of plugin exclusion, `exclude` drops one they would list, `include` wins over
+/// `exclude`, `!` takes a file back out of either list, and the settings file is always
+/// listed. Matching ignores case, and a pattern without a slash before its end matches at
+/// any depth.
+#[test]
+fn walk_settings_force_files_in_and_out_past_git_and_the_plugins() {
+    for_each_root("walk-settings", |scratch| {
+        let repo = init_repository(&scratch.join("app"));
+        let plain = scratch.join("plain");
+        let files = [
+            "deps/pkg/cli.alpha",
+            "deps/pkg/other.alpha",
+            "deps/deeper/x.gen.alpha",
+            "out/built.alpha",
+            "generated/a.alpha",
+            "generated/b.alpha",
+            "Assets/big.txt",
+            "Assets/keep.txt",
+            "src/Form.Designer.alpha",
+            "src/Form.alpha",
+            "logs/keep.txt",
+            "logs/noise.txt",
+            "sub/crosscut.toml",
+            "crosscut.toml",
+        ];
+        for root in [&repo, &plain] {
+            for file in files {
+                write(&root.join(file), "x\n");
+            }
+        }
+        write(&repo.join(".gitignore"), "generated/\ncrosscut.toml\n");
+        git(&repo, &["add", "-A"]);
+        let settings = WalkSettings {
+            include: patterns(&[
+                "deps/pkg/cli.alpha",
+                "/out/",
+                "generated/a.alpha",
+                "Assets/keep.txt",
+            ]),
+            exclude: patterns(&[
+                "assets/",
+                "**/*.designer.alpha",
+                "logs/",
+                "!logs/keep.txt",
+                "*.toml",
+            ]),
+        };
+        for root in [&repo, &plain] {
+            let walked = walk_under(root, &plugins(), &settings);
+            let mut listed = vec![
+                "deps/pkg/cli.alpha",
+                "out/built.alpha",
+                "Assets/keep.txt",
+                "src/Form.alpha",
+                "logs/keep.txt",
+                "crosscut.toml",
+            ];
+            if root == &repo {
+                // The repository also holds what `init_repository` commits.
+                listed.extend([
+                    "generated/a.alpha",
+                    ".gitignore",
+                    "README.txt",
+                    "src/lib.txt",
+                ]);
+            } else {
+                // Without Git nothing ignores `generated`.
+                listed.extend(["generated/a.alpha", "generated/b.alpha"]);
+            }
+            listed.sort();
+            assert_eq!(walked.paths(), listed, "{}", root.display());
+            assert_eq!(
+                walked.file("out/built.alpha").language,
+                Some(LanguageId("alpha".into()))
+            );
+            // A pattern without an inner slash matches at any depth, so it reaches into every
+            // directory, a declared tree included.
+            let anywhere = WalkSettings {
+                include: patterns(&["*.GEN.alpha"]),
+                exclude: Vec::new(),
+            };
+            let walked = walk_under(root, &plugins(), &anywhere);
+            assert!(walked.lists("deps/deeper/x.gen.alpha"));
+            assert!(!walked.lists("deps/pkg/cli.alpha"));
+            // Without settings, the plugins and Git decide as before.
+            let plain_walk = walk(root);
+            for path in ["deps/pkg/cli.alpha", "out/built.alpha", "generated/a.alpha"] {
+                assert_eq!(
+                    plain_walk.lists(path),
+                    root == &plain && path.starts_with("gen"),
+                    "{path}"
+                );
+            }
+            assert!(plain_walk.lists("Assets/big.txt") && plain_walk.lists("logs/noise.txt"));
+        }
+    });
+}
+
 #[test]
 fn a_root_that_is_gone_is_an_error_not_an_empty_listing() {
     for_each_root("walk-missing", |scratch| {
@@ -380,7 +493,10 @@ fn a_root_that_is_gone_is_an_error_not_an_empty_listing() {
             CheckoutWalker::new().walk(
                 &RequestContext::interactive(),
                 root,
-                &plugins(),
+                Selection {
+                    plugins: &plugins(),
+                    settings: &WalkSettings::default(),
+                },
                 &mut |_| {},
             )
         };
@@ -407,7 +523,10 @@ fn a_root_that_cannot_be_listed_is_an_error_not_an_empty_listing() {
             let result = CheckoutWalker::new().walk(
                 &RequestContext::interactive(),
                 &root,
-                &plugins(),
+                Selection {
+                    plugins: &plugins(),
+                    settings: &WalkSettings::default(),
+                },
                 &mut |_| {},
             );
             deny_listing(&root, false);
@@ -437,7 +556,10 @@ fn a_root_removed_or_replaced_while_it_is_walked_is_an_error() {
             let result = CheckoutWalker::new().walk(
                 &RequestContext::interactive(),
                 &root,
-                &plugins(),
+                Selection {
+                    plugins: &plugins(),
+                    settings: &WalkSettings::default(),
+                },
                 &mut |_| {
                     if !removed {
                         fs::remove_dir_all(&root).unwrap();
@@ -962,14 +1084,22 @@ fn a_cancelled_walk_stops_and_reports_the_interruption() {
             let seen = AtomicUsize::new(0);
             let after_cancel = AtomicUsize::new(0);
             let started = Instant::now();
-            let result = CheckoutWalker::new().walk(&cx, root, &plugins(), &mut |_| {
-                if flag.is_cancelled() {
-                    after_cancel.fetch_add(1, Ordering::Relaxed);
-                }
-                if seen.fetch_add(1, Ordering::Relaxed) == 100 {
-                    flag.0.store(true, Ordering::Relaxed);
-                }
-            });
+            let result = CheckoutWalker::new().walk(
+                &cx,
+                root,
+                Selection {
+                    plugins: &plugins(),
+                    settings: &WalkSettings::default(),
+                },
+                &mut |_| {
+                    if flag.is_cancelled() {
+                        after_cancel.fetch_add(1, Ordering::Relaxed);
+                    }
+                    if seen.fetch_add(1, Ordering::Relaxed) == 100 {
+                        flag.0.store(true, Ordering::Relaxed);
+                    }
+                },
+            );
             assert!(
                 matches!(
                     result,

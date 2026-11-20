@@ -21,7 +21,7 @@ use crosscut_contracts::graph::{
     ProfileChoice, StructuralQueries, Symbol, SymbolKind, SymbolQuery,
 };
 use crosscut_contracts::host::ProbeError;
-use crosscut_contracts::plugin::{LanguageId, LanguagePlugin};
+use crosscut_contracts::plugin::LanguageId;
 use crosscut_contracts::resource::RequestContext;
 use crosscut_contracts::scope::{ConnectionId, WorkspaceId};
 use crosscut_contracts::source::WorkspacePath;
@@ -97,7 +97,7 @@ impl TreeWalker for Gated {
         &self,
         cx: &RequestContext,
         root: &Path,
-        plugins: &[Arc<dyn LanguagePlugin>],
+        selection: crosscut_contracts::walk::Selection<'_>,
         visit: &mut dyn FnMut(WalkEvent),
     ) -> Result<WalkSummary, ProbeError> {
         self.walks.fetch_add(1, Ordering::SeqCst);
@@ -106,7 +106,7 @@ impl TreeWalker for Gated {
             closed = self.opened.wait(closed).unwrap();
         }
         drop(closed);
-        self.inner.walk(cx, root, plugins, visit)
+        self.inner.walk(cx, root, selection, visit)
     }
 }
 
@@ -133,6 +133,7 @@ impl Harness {
             IndexerParts {
                 walker: walker.clone(),
                 reader: Arc::new(GitSourceReader::new()),
+                settings: Arc::new(crosscut_host::FileSettings),
                 extractor,
                 facts: store.clone(),
                 views: store.clone(),

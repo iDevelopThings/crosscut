@@ -14,15 +14,13 @@ use std::io::{self, Read};
 use std::ops::ControlFlow;
 use std::os::windows::fs::OpenOptionsExt;
 use std::path::Path;
-use std::sync::Arc;
 
 use crosscut_contracts::host::ProbeError;
-use crosscut_contracts::plugin::LanguagePlugin;
 use crosscut_contracts::resource::RequestContext;
 use crosscut_contracts::revision::TreeId;
 use crosscut_contracts::source::{ContentId, WorkspacePath};
 use crosscut_contracts::walk::{
-    FileStat, SourceBytes, SourceReader, TreeEvent, TreeFile, WalkGap, WalkGapReason,
+    FileStat, Selection, SourceBytes, SourceReader, TreeEvent, TreeFile, WalkGap, WalkGapReason,
 };
 use gix::bstr::ByteSlice;
 use gix::filter::plumbing::driver::apply::Delay;
@@ -81,7 +79,7 @@ impl SourceReader for GitSourceReader {
         checkout: &Path,
         tree: &TreeId,
         prefix: Option<&WorkspacePath>,
-        plugins: &[Arc<dyn LanguagePlugin>],
+        selection: Selection<'_>,
         visit: &mut dyn FnMut(TreeEvent) -> ControlFlow<()>,
     ) -> Result<(), ProbeError> {
         cx.check().map_err(ProbeError::Interrupted)?;
@@ -101,7 +99,7 @@ impl SourceReader for GitSourceReader {
             can_delay: Delay::Forbid,
             ..Default::default()
         };
-        let rules = Rules::new(plugins);
+        let rules = Rules::new(selection);
         let mut buffer = Vec::new();
         for entry in index.entries() {
             if let Some(interruption) = cx.interruption() {
@@ -128,7 +126,8 @@ impl SourceReader for GitSourceReader {
                 }
                 continue;
             };
-            if excluded(&rules, &path) {
+            // Git tracks every entry of a tree, so its ignore rules leave none out.
+            if !rules.lists(&path, false) {
                 continue;
             }
             let event = match convert(
@@ -156,20 +155,6 @@ impl SourceReader for GitSourceReader {
         }
         Ok(())
     }
-}
-
-/// Whether the walk would leave `path` out of a clean checkout: a directory on the way is
-/// one it does not enter, or the owning plugin excludes one of them.
-fn excluded(rules: &Rules<'_>, path: &WorkspacePath) -> bool {
-    let directories = path
-        .as_str()
-        .rsplit_once('/')
-        .map_or("", |(directories, _)| directories);
-    directories
-        .split('/')
-        .filter(|name| !name.is_empty())
-        .any(|name| rules.skips(name))
-        || rules.classify(path).1
 }
 
 /// The bytes a checkout writes for one blob.

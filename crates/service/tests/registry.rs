@@ -30,6 +30,7 @@ use crosscut_contracts::scope::{
     RepositoryKind, RootIdentity, Timestamp, WorkspaceId,
 };
 use crosscut_contracts::semantic::SemanticBackend;
+use crosscut_contracts::settings::{SettingValue, SettingsProblem};
 use crosscut_contracts::source::WorkspacePath;
 use crosscut_contracts::store::{
     PAGE_LIMIT, RegistryStore, RepositoryRecord, StoreError, WorkspaceRecord,
@@ -1840,6 +1841,9 @@ impl LanguagePlugin for Toy {
         Vec::new()
     }
     fn walk_exclusions(&self) -> Vec<crosscut_contracts::plugin::WalkExclusion> {
+        Vec::new()
+    }
+    fn check_settings(&self, _: &SettingValue) -> Vec<SettingsProblem> {
         Vec::new()
     }
     fn projects(&self) -> Option<&dyn ProjectDiscovery> {
