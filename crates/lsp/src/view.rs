@@ -273,36 +273,38 @@ impl View {
     /// Holds `path` open as a document with `text`, as of `state`, while a request runs,
     /// when the server could otherwise read other bytes from disk, or when `always`.
     /// Dropping the guard closes a document the request opened once no other request holds
-    /// it. A request whose state a sync has replaced shows the server nothing: its text could
-    /// overwrite what a request on the current state is being answered from, and its own
-    /// answer is computed again anyway.
+    /// it. A request whose state a sync has replaced shows the server nothing, since its text
+    /// could overwrite what a request on the current state is being answered from: it fails
+    /// with [`DomainError::Busy`], and the request computes again on the current state.
     pub(crate) fn hold(
         &self,
         state: &Arc<ViewState>,
         path: &WorkspacePath,
         text: &Arc<Text>,
         always: bool,
-    ) -> Option<Held<'_>> {
+    ) -> Result<Option<Held<'_>>, DomainError> {
         // A file the server takes no document for is read from disk.
-        self.session.state.server().language_id(path)?;
+        if self.session.state.server().language_id(path).is_none() {
+            return Ok(None);
+        }
         let mut docs = self.docs.lock().unwrap();
         // `install` holds the documents while it replaces the state, so this is decided
         // against the state as it stands until the guard is made.
         if !self.is_current(state) {
-            return None;
+            return Err(DomainError::Busy);
         }
         if docs.get(path).is_some_and(|doc| doc.persistent) {
-            return None;
+            return Ok(None);
         }
         // A base checkout holds the revision's bytes for every file the view has not changed.
         if !docs.contains_key(path) && matches!(self.source, ViewSource::Base(_)) && !always {
-            return None;
+            return Ok(None);
         }
         self.show(&mut docs, path, text.clone(), false);
-        Some(Held {
+        Ok(Some(Held {
             view: self,
             path: path.clone(),
-        })
+        }))
     }
 
     /// Where the result of one call on `state` is shared: the cached cell while `state` is

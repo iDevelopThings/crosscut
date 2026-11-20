@@ -59,6 +59,7 @@ try {
     $required.Add('an_answer_that_straddles_the_end_of_loading_is_partial_and_not_reused', 0)
     $required.Add('concurrent_requests_on_threads_keep_their_file_open_until_each_is_answered', 0)
     $required.Add('a_request_on_a_replaced_revision_never_changes_a_document_a_newer_one_is_using', 0)
+    $required.Add('a_diagnostics_request_on_a_replaced_revision_retries_at_once', 0)
     $required.Add('server::tests::the_gopls_description_is_consistent', 0)
     $required.Add('server::tests::the_typescript_language_server_description_is_consistent', 0)
     $required.Add('server::tests::the_roslyn_description_is_consistent_and_opens_the_views_anchor_under_the_server_root', 0)

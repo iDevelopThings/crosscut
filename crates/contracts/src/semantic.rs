@@ -138,12 +138,28 @@ pub struct WorkerPolicy {
 /// What the service knows about a live checkout beyond the revisions it has published.
 /// The service owns the checkout's watcher and its revisions, so only it can tell a worker
 /// that the disk has moved on.
+///
+/// - **What counts.** A change to a file the backend may read: one the index walks (so one a
+///   revision records or would record), one of the view's [`SemanticInputs`] files, or one
+///   under its `generated_roots` or matching its `read_from_disk` patterns. Changes under the
+///   repository's Git directory, and in trees the index excludes and no input names, such
+///   as build output, do not count, so routine Git commands and builds do not mark answers.
+/// - **From when.** From the moment the capture of `revision` *began*: a file changed while
+///   the walk was running may have been read before the change, so its event counts against
+///   that revision.
+/// - **How soon.** As the raw watcher event arrives, before any debouncing or coalescing of
+///   save bursts, so no answer inside the debounce window goes unmarked.
+/// - **How it clears.** For a given revision it never goes from `true` back to `false`, with
+///   one exception: a completed rescan that finds every counted file as `revision`
+///   describes it. While events are lost and a rescan is pending, it is `true`. Answers
+///   become complete again when the view syncs to a newer revision, so the service publishes
+///   one after every counted change, even when the change leaves the index's records as
+///   they were (an edited generated source or data file).
+///
+/// [`SemanticInputs`]: crate::project::SemanticInputs
 pub trait CheckoutActivity: Send + Sync {
-    /// Whether the checkout may hold bytes newer than `revision`: the watcher has reported a
-    /// change under it since that revision was captured (published in a later revision or
-    /// not), or events were lost and a rescan is pending. `false` means every file is as
-    /// `revision` describes it, as far as the watcher has reported. Cheap: workers ask it
-    /// once per answer.
+    /// Whether the checkout may hold bytes newer than `revision`, as defined above. Cheap:
+    /// workers ask it once per answer.
     fn changed_after(&self, revision: WorkspaceRevision) -> bool;
 }
 

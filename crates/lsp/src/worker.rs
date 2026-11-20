@@ -916,7 +916,17 @@ impl LspWorker {
         let mut state = view.current();
         let mut attempt = 0;
         loop {
-            let found = shared(&view, &state, key, find_definition(cx, &view, &state, &at)).await?;
+            let found =
+                match shared(&view, &state, key, find_definition(cx, &view, &state, &at)).await {
+                    Ok(found) => found,
+                    Err(error) => match retry(&view, &state, &error, &mut attempt) {
+                        Some(next) => {
+                            state = next;
+                            continue;
+                        }
+                        None => return Err(error),
+                    },
+                };
             let mut gaps = found.gaps.clone();
             if let Some(next) = moved(&view, &state, &mut attempt, &mut gaps) {
                 state = next;
@@ -941,13 +951,23 @@ impl LspWorker {
         let mut attempt = 0;
         loop {
             let start = start_of(&view, &state, key, &page)?;
-            let found = shared(
+            let found = match shared(
                 &view,
                 &state,
                 key,
                 find_references(cx, &view, &state, &at, include_declaration),
             )
-            .await?;
+            .await
+            {
+                Ok(found) => found,
+                Err(error) => match retry(&view, &state, &error, &mut attempt) {
+                    Some(next) => {
+                        state = next;
+                        continue;
+                    }
+                    None => return Err(error),
+                },
+            };
             let mut gaps = found.gaps.clone();
             if let Some(next) = moved(&view, &state, &mut attempt, &mut gaps) {
                 state = next;
@@ -972,13 +992,23 @@ impl LspWorker {
         let mut attempt = 0;
         loop {
             let start = start_of(&view, &state, key, &page)?;
-            let found = shared(
+            let found = match shared(
                 &view,
                 &state,
                 key,
                 self.find_diagnostics(cx, &view, &state, &scope),
             )
-            .await?;
+            .await
+            {
+                Ok(found) => found,
+                Err(error) => match retry(&view, &state, &error, &mut attempt) {
+                    Some(next) => {
+                        state = next;
+                        continue;
+                    }
+                    None => return Err(error),
+                },
+            };
             let mut gaps = found.gaps.clone();
             if let Some(next) = moved(&view, &state, &mut attempt, &mut gaps) {
                 state = next;
@@ -1070,7 +1100,7 @@ impl LspWorker {
         path: &WorkspacePath,
         text: &Arc<Text>,
     ) -> Result<FileReport, DomainError> {
-        let _open = view.hold(state, path, text, true);
+        let _open = view.hold(state, path, text, true)?;
         let version = view.version_of(path);
         let uri = view.session.uri(path);
         let session = &view.session.state;
@@ -1205,7 +1235,16 @@ impl LspWorker {
         let mut state = view.current();
         let mut attempt = 0;
         loop {
-            let found = find_rename(cx, &view, &state, &at, &new_name).await?;
+            let found = match find_rename(cx, &view, &state, &at, &new_name).await {
+                Ok(found) => found,
+                Err(error) => match retry(&view, &state, &error, &mut attempt) {
+                    Some(next) => {
+                        state = next;
+                        continue;
+                    }
+                    None => return Err(error),
+                },
+            };
             let mut gaps = found.gaps;
             if let Some(next) = moved(&view, &state, &mut attempt, &mut gaps) {
                 state = next;
@@ -1224,7 +1263,7 @@ async fn find_definition(
 ) -> Result<Computed<Vec<ResolvedLocation>>, DomainError> {
     let before = view.session.mark();
     let (text, position) = blocking(|| view.position(cx, state, at))?;
-    let _open = view.hold(state, &at.path, &text, false);
+    let _open = view.hold(state, &at.path, &text, false)?;
     let result = view
         .call(
             cx,
@@ -1252,7 +1291,7 @@ async fn find_references(
 ) -> Result<Computed<Vec<ResolvedLocation>>, DomainError> {
     let before = view.session.mark();
     let (text, position) = blocking(|| view.position(cx, state, at))?;
-    let _open = view.hold(state, &at.path, &text, false);
+    let _open = view.hold(state, &at.path, &text, false)?;
     let result = view
         .call(
             cx,
@@ -1284,7 +1323,7 @@ async fn find_rename(
 ) -> Result<Computed<RenamePreview>, DomainError> {
     let before = view.session.mark();
     let (text, position) = blocking(|| view.position(cx, state, at))?;
-    let _open = view.hold(state, &at.path, &text, false);
+    let _open = view.hold(state, &at.path, &text, false)?;
     let edit = view
         .call(
             cx,
@@ -1363,6 +1402,22 @@ async fn shared<T: Send + Sync + 'static>(
         view.forget(key, &cell);
     }
     Ok(value)
+}
+
+/// The state to compute again from, when a computation on `state` failed with `Busy` after a
+/// sync replaced it: a request on a replaced state shows the server nothing, and a file's
+/// bytes may have moved on since. Any other failure, and `Busy` on the current state, stands.
+fn retry(
+    view: &View,
+    state: &Arc<ViewState>,
+    error: &DomainError,
+    attempt: &mut u32,
+) -> Option<Arc<ViewState>> {
+    if !matches!(error, DomainError::Busy) || view.is_current(state) {
+        return None;
+    }
+    *attempt += 1;
+    (*attempt < STATE_ATTEMPTS).then(|| view.current())
 }
 
 /// The state to compute again from, when a sync replaced `state` while an answer was

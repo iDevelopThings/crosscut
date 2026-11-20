@@ -2029,3 +2029,58 @@ async fn a_request_on_a_replaced_revision_never_changes_a_document_a_newer_one_i
         "revision 1's text replaced the document revision 2 is using"
     );
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_diagnostics_request_on_a_replaced_revision_retries_at_once() {
+    let root = TempDir::new("stale-diagnostics");
+    files(&root, &[("a.toy", "anchor"), ("b.toy", "two")]);
+    let fake = Fake::new(unscripted);
+    let rig = Arc::new(rig(&fake, Toy::per_view()));
+    let (release, gate) = std::sync::mpsc::channel();
+    let first = FakeSnapshot::new(1, &root.0, &[("a.toy", "anchor"), ("b.toy", "one")]);
+    *first.gate.lock().unwrap() = Some((wp("b.toy"), gate));
+    let view = open_own(&rig, &root, first, Some("a.toy")).await;
+    let server = fake.session(0);
+    server.wait_method("textDocument/didOpen");
+
+    // Parked reading b.toy on revision 1 while the view moves to revision 2.
+    let worker = rig.worker.clone();
+    let pending = tokio::spawn(async move {
+        worker
+            .diagnostics(&cx(), view, DiagnosticScope::File(wp("b.toy")), all())
+            .await
+    });
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    let second = FakeSnapshot::new(2, &root.0, &[("a.toy", "anchor"), ("b.toy", "two")]);
+    let delta = RevisionDelta {
+        from: first_revision(),
+        to: second.revision(),
+        changes: vec![FileChange::Upsert(second_entry(&second, "b.toy"))],
+    };
+    rig.worker
+        .sync_view(&cx(), view, delta, Arc::new(second))
+        .await
+        .unwrap();
+    let started = Instant::now();
+    release.send(()).unwrap();
+
+    // The retry opens b.toy with revision 2's text, not after the five-second wait.
+    let b_uri = file_uri(&root.0.join("b.toy"));
+    let opened = server.wait_for(0, |m| {
+        m["method"] == "textDocument/didOpen" && m["params"]["textDocument"]["uri"] == b_uri
+    });
+    assert_eq!(opened["params"]["textDocument"]["text"], "two");
+    server.notify(
+        "textDocument/publishDiagnostics",
+        json!({"uri": b_uri, "version": opened["params"]["textDocument"]["version"],
+        "diagnostics": []}),
+    );
+    let report = pending.await.unwrap().unwrap();
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
+        "took {:?}",
+        started.elapsed()
+    );
+    assert_eq!(report.revision.sequence, 2);
+    assert_eq!(report.coverage, Coverage::Complete);
+}
