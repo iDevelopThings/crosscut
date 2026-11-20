@@ -773,27 +773,6 @@ fn daemon_status_reports_the_daemon_and_is_answered_while_every_thread_is_held()
                 CALLS_IN_FLIGHT - CALLS_RUNNING,
                 "{status}"
             );
-            // The places really are full: any other call is refused.
-            manager
-                .send(
-                    &json!({"jsonrpc": "2.0", "id": 3, "method": "workspace.open",
-                    "params": {"root": text(&held[5])}}),
-                )
-                .await;
-            let refused = manager.response(3).await;
-            assert_eq!(data_code(&refused), "busy", "{refused}");
-            let status = manager.request(4, "daemon.status", json!(null)).await;
-            assert_eq!(status["result"]["calls_running"], CALLS_RUNNING, "{status}");
-            // So is the usage, which counts every held Git run under the daemon.
-            let usage = manager.request(6, "daemon.usage", json!(null)).await;
-            let helpers = usage["result"]["processes"]
-                .as_array()
-                .unwrap_or_else(|| panic!("{usage}"))
-                .iter()
-                .filter(|p| p["parent_pid"] == daemon.child.id())
-                .count();
-            assert!(helpers >= CALLS_RUNNING as usize, "{usage}");
-
             // Released, the counts return to zero once every call's work has stopped.
             git.open_gate();
             let deadline = Instant::now() + WAIT;

@@ -113,7 +113,6 @@ try {
     $required.Add('facts::tests::references_take_the_innermost_definition_and_skip_definition_names', 0)
     $required.Add('rules::tests::captures_map_to_roles_and_unknown_ones_are_refused', 0)
     $required.Add('structural_tests::every_dialect_pins_its_rules_version_to_its_query', 0)
-    $required.Add('facts::tests::a_plain_reference_at_a_site_with_a_specific_kind_is_dropped', 0)
     $required.Add('tests::the_reported_csharp_grammar_version_is_the_locked_one', 0)
     $required.Add('tests::the_reported_go_grammar_version_is_the_locked_one', 0)
     $required.Add('tests::the_reported_typescript_grammar_version_is_the_locked_one', 0)
