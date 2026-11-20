@@ -6,11 +6,11 @@ use std::pin::Pin;
 
 use crosscut_contracts::error::DomainError;
 use crosscut_contracts::resource::RequestContext;
-use crosscut_contracts::scope::ConnectionId;
+use crosscut_contracts::scope::{ConnectionId, WorkspaceId};
 use crosscut_contracts::workspace::WorkspaceLifecycle;
 use schemars::JsonSchema;
-use serde::Serialize;
 use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::error::WireError;
@@ -53,6 +53,34 @@ pub fn visit_operations(visitor: &mut impl OperationVisitor) {
         METHOD_RELEASE,
         "Release an attachment acquired by workspace.open. Releasing twice is not an error.",
     );
+}
+
+/// What a call names, before anything resolves it: the path an open names, or the workspace
+/// a status or release names. A transport shares a connection's threads fairly across scopes,
+/// so one repository's burst cannot hold up a call for another. Two spellings of one path, or
+/// an open and a status of the same checkout, are different scopes; the repository's own fair
+/// queues take over once the operation knows it.
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+pub enum CallScope {
+    Root(String),
+    Workspace(WorkspaceId),
+}
+
+/// The scope `method` names in `params`, or `None` when they do not parse, a call that fails
+/// at once. Parses the same request types [`dispatch`] does.
+pub fn scope_of(method: &str, params: &Value) -> Option<CallScope> {
+    match method {
+        METHOD_OPEN => OpenRequest::deserialize(params)
+            .ok()
+            .map(|request| CallScope::Root(request.root)),
+        METHOD_STATUS => StatusRequest::deserialize(params)
+            .ok()
+            .map(|request| CallScope::Workspace(request.workspace_id.0)),
+        METHOD_RELEASE => ReleaseRequest::deserialize(params)
+            .ok()
+            .map(|request| CallScope::Workspace(request.workspace_id.0)),
+        _ => None,
+    }
 }
 
 /// The calls of one connection, as a transport runs them. Dropping the returned future

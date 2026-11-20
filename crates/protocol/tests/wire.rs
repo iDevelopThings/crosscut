@@ -1357,6 +1357,53 @@ fn the_operation_list_and_dispatch_name_the_same_methods() {
 }
 
 #[test]
+fn every_listed_operation_names_its_scope_and_malformed_params_name_none() {
+    struct Methods(Vec<&'static str>);
+    impl OperationVisitor for Methods {
+        fn operation<Request, Response>(&mut self, method: &'static str, _summary: &'static str)
+        where
+            Request: schemars::JsonSchema + 'static,
+            Response: schemars::JsonSchema + 'static,
+        {
+            self.0.push(method);
+        }
+    }
+    let workspace = "ws_000000000000000000000000000000a1";
+    let attachment = "att_000000000000000000000000000000b2";
+    let named = [
+        (
+            METHOD_OPEN,
+            json!({"root": "C:/src/one"}),
+            CallScope::Root("C:/src/one".into()),
+        ),
+        (
+            METHOD_STATUS,
+            json!({"workspace_id": workspace}),
+            CallScope::Workspace(WorkspaceId(0xa1)),
+        ),
+        (
+            METHOD_RELEASE,
+            json!({"workspace_id": workspace, "attachment_id": attachment}),
+            CallScope::Workspace(WorkspaceId(0xa1)),
+        ),
+    ];
+    // A new operation must say what it names, or its calls would all share one turn.
+    let mut listed = Methods(Vec::new());
+    visit_operations(&mut listed);
+    let covered: Vec<_> = named.iter().map(|(method, ..)| *method).collect();
+    assert_eq!(listed.0, covered);
+    for (method, params, scope) in named {
+        assert_eq!(scope_of(method, &params), Some(scope), "{method}");
+        assert_eq!(scope_of(method, &json!({})), None, "{method}");
+    }
+    assert_eq!(
+        scope_of(METHOD_STATUS, &json!({"workspace_id": attachment})),
+        None
+    );
+    assert_eq!(scope_of("connect", &json!({"root": "C:/src/one"})), None);
+}
+
+#[test]
 fn dispatch_does_not_expose_connection_or_maintenance_calls() {
     let lifecycle = Fake::default();
     let cx = RequestContext::interactive();

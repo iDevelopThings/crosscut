@@ -11,7 +11,8 @@ pub mod message;
 pub mod rpc;
 
 pub use dispatch::{
-    Calls, METHOD_OPEN, METHOD_RELEASE, METHOD_STATUS, OperationVisitor, dispatch, visit_operations,
+    CallScope, Calls, METHOD_OPEN, METHOD_RELEASE, METHOD_STATUS, OperationVisitor, dispatch,
+    scope_of, visit_operations,
 };
 pub use error::{
     AmbiguousData, DetailData, ErrorData, InvalidRootData, RPC_INVALID_PARAMS, RPC_INVALID_REQUEST,

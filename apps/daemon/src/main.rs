@@ -7,6 +7,7 @@
 mod pipe;
 mod plugins;
 mod server;
+mod turns;
 
 use std::process::ExitCode;
 use std::sync::Arc;

@@ -7,16 +7,17 @@
 //! cancel it. The connection closes when its read side ends, at once, without waiting for
 //! the calls still running, which are cancelled and attach nothing.
 //!
-//! One connection runs at most [`CALLS_RUNNING`] calls on threads and holds at most
-//! [`CALLS_IN_FLIGHT`] at all; past that a call is answered `busy` at once, so one client
-//! cannot take the blocking pool from the others.
+//! One connection runs at most [`CALLS_RUNNING`](crate::turns::CALLS_RUNNING) calls on
+//! threads and holds at most [`CALLS_IN_FLIGHT`] at all; past that a call is answered `busy`
+//! at once, so one client cannot take the blocking pool from the others. Within a connection,
+//! the scope each call names gets its fair turn ([`crate::turns`]).
 
 use std::collections::HashMap;
 use std::future::Future;
 use std::io;
 use std::path::Path;
 use std::pin::Pin;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
 use std::time::Duration;
@@ -37,15 +38,12 @@ use tokio::sync::{Semaphore, mpsc, oneshot, watch};
 use tokio_util::sync::CancellationToken;
 
 use crate::pipe::{self, Security};
+use crate::turns::{CALLS_IN_FLIGHT, Turns};
 
 /// The longest preamble line accepted, and how long a client may take to send it.
 const PREAMBLE_LIMIT: u64 = 64 * 1024;
 const PREAMBLE_WAIT: Duration = Duration::from_secs(10);
 
-/// Calls of one connection running on the blocking pool at once.
-pub const CALLS_RUNNING: usize = 16;
-/// Calls of one connection running or waiting for a thread; one more is answered `busy`.
-pub const CALLS_IN_FLIGHT: usize = 256;
 /// Direct-mode responses queued for the writer. A request holds its place among
 /// [`CALLS_IN_FLIGHT`] until its response is queued, and a refusal waits for queue space, so a
 /// client that does not read stops being read instead of growing the daemon.
@@ -228,8 +226,7 @@ async fn serve_connection(daemon: Arc<Daemon>, stream: NamedPipeServer, _active:
         connection: id,
         closed: closed.clone(),
         activity: daemon.activity.clone(),
-        threads: Arc::new(Semaphore::new(CALLS_RUNNING)),
-        in_flight: Arc::new(AtomicUsize::new(0)),
+        turns: Turns::default(),
     });
     // The buffered preamble reader stays underneath, so bytes sent with the preamble are kept.
     let read = BufReader::new(CancelAtEnd {
@@ -339,7 +336,10 @@ async fn direct<R, W>(
     // generation keeps a finished request from removing a later one that reused its id.
     let running: Arc<Mutex<HashMap<String, (u64, CancellationToken)>>> = Arc::default();
     let mut generation = 0u64;
-    // A request's place, held from reading it until its response is queued.
+    // A request's place, held from reading it until its response is queued. The scheduler's
+    // place ends with the call's thread, before the answer is queued; this one also covers
+    // the queueing, so a client that does not read stops being read. It is why the
+    // scheduler's connection-wide refusal never fires in direct mode, only in MCP.
     let places = Arc::new(Semaphore::new(CALLS_IN_FLIGHT));
     let mut line = Vec::new();
     loop {
@@ -441,19 +441,8 @@ struct ConnectionCalls {
     connection: ConnectionId,
     closed: CancellationToken,
     activity: Activity,
-    /// [`CALLS_RUNNING`] permits, one held by each call's thread.
-    threads: Arc<Semaphore>,
-    /// Calls running or waiting for a permit.
-    in_flight: Arc<AtomicUsize>,
-}
-
-/// Counts one call in flight until dropped.
-struct InFlight(Arc<AtomicUsize>);
-
-impl Drop for InFlight {
-    fn drop(&mut self) {
-        self.0.fetch_sub(1, Ordering::SeqCst);
-    }
+    /// The connection's places and threads, shared fairly across scopes.
+    turns: Turns,
 }
 
 /// A cancellation token as the domain's signal.
@@ -475,12 +464,12 @@ impl Calls for ConnectionCalls {
         method: &str,
         params: Value,
     ) -> Pin<Box<dyn Future<Output = Result<Value, WireError>> + Send + 'static>> {
-        if self.in_flight.fetch_add(1, Ordering::SeqCst) >= CALLS_IN_FLIGHT {
-            self.in_flight.fetch_sub(1, Ordering::SeqCst);
+        let Some(place) = self
+            .turns
+            .admit(crosscut_protocol::scope_of(method, &params))
+        else {
             return Box::pin(std::future::ready(Err(DomainError::Busy.into())));
-        }
-        let in_flight = InFlight(self.in_flight.clone());
-        let threads = self.threads.clone();
+        };
         let token = self.closed.child_token();
         let mut cx = RequestContext::interactive();
         cx.cancel = Arc::new(Signal(token.clone()));
@@ -494,17 +483,14 @@ impl Calls for ConnectionCalls {
         Box::pin(async move {
             let _cancel_on_drop = cancel_on_drop;
             let thread = tokio::select! {
-                permit = threads.acquire_owned() => permit,
+                thread = place.thread() => thread,
                 () = token.cancelled() => return Err(DomainError::Cancelled.into()),
             };
-            let Ok(thread) = thread else {
-                return Err(DomainError::Internal("the call limit closed".into()).into());
-            };
-            // The permit and the count stay with the thread until it stops, cancelled or not.
+            // The place and the thread stay with the work until it stops, cancelled or not.
             let work = tokio::task::spawn_blocking(move || {
                 let _active = active;
                 let _thread = thread;
-                let _in_flight = in_flight;
+                let _place = place;
                 crosscut_protocol::dispatch(&*lifecycle, &cx, connection, &method, params)
             });
             match work.await {

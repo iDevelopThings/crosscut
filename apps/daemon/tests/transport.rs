@@ -277,7 +277,8 @@ impl GatedGit {
                  if not errorlevel 1 if not exist \"%~dp0gate\" (\r\n\
                  echo started>\"%~dp0started.txt\"\r\n\
                  powershell.exe -NoProfile -NonInteractive -Command \
-                 \"while (-not (Test-Path -LiteralPath '%~dp0gate')) {{ Start-Sleep -Milliseconds 20 }}\"\r\n\
+                 \"New-Item -ItemType File -Path ('%~dp0held\\' + [guid]::NewGuid()) | Out-Null; \
+                 while (-not (Test-Path -LiteralPath '%~dp0gate')) {{ Start-Sleep -Milliseconds 20 }}\"\r\n\
                  )\r\n\
                  \"{}\" %*\r\n\
                  exit /b %ERRORLEVEL%\r\n",
@@ -285,11 +286,29 @@ impl GatedGit {
             ),
         )
         .unwrap();
+        std::fs::create_dir_all(dir.join("held")).unwrap();
         Self { dir }
     }
 
     fn script(&self) -> PathBuf {
         self.dir.join("git.cmd")
+    }
+
+    /// Waits until `count` runs are held at once behind the gate.
+    async fn wait_held(&self, count: usize) {
+        let deadline = Instant::now() + WAIT;
+        loop {
+            let held = std::fs::read_dir(self.dir.join("held")).unwrap().count();
+            if held >= count {
+                assert_eq!(held, count, "more runs held than expected");
+                return;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "{held} of {count} held Git runs started"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
     }
 
     async fn wait_started(&self) {
@@ -790,10 +809,13 @@ fn the_pipe_grants_access_to_the_current_user_alone() {
     });
 }
 
-/// The daemon's `CALLS_RUNNING` and `CALLS_IN_FLIGHT`, restated so a change to either is
-/// a deliberate change to this test too.
+/// The daemon's limits per connection and per scope, restated so a change to one is a
+/// deliberate change to this test too.
 const CALLS_RUNNING: i64 = 16;
 const CALLS_IN_FLIGHT: i64 = 256;
+const SCOPE_RUNNING: i64 = 8;
+const RESERVED_RUNNING: i64 = 4;
+const SCOPE_IN_FLIGHT: i64 = 128;
 
 #[test]
 fn a_direct_client_that_never_reads_is_no_longer_read_and_others_are_still_served() {
@@ -838,10 +860,13 @@ fn a_direct_client_that_never_reads_is_no_longer_read_and_others_are_still_serve
 }
 
 #[test]
-fn one_connection_runs_a_bounded_number_of_calls_and_is_answered_busy_past_its_limit() {
-    for_each_root("bounded", |scratch| {
-        let held = init_repository(&scratch.join("held-repo"));
+fn one_connection_shares_its_calls_fairly_across_repositories_within_its_limits() {
+    for_each_root("fair", |scratch| {
         let free = init_repository(&scratch.join("free-repo"));
+        let held: Vec<PathBuf> = (0..2 + RESERVED_RUNNING)
+            .map(|n| init_repository(&scratch.join(&format!("held-repo-{n}"))))
+            .collect();
+        let (held_a, held_b) = (&held[0], &held[1]);
         let git = GatedGit::new(scratch, "held-repo");
         let daemon = Daemon::start_with(scratch, 600, Some(&git.script()));
         block_on(async {
@@ -850,37 +875,87 @@ fn one_connection_runs_a_bounded_number_of_calls_and_is_answered_busy_past_its_l
                 .request(1, "workspace.open", json!({"root": text(&free)}))
                 .await;
             let status = json!({"workspace_id": opened["result"]["workspace_id"]});
-            let open_held = |id: i64| {
-                json!({"jsonrpc": "2.0", "id": id, "method": "workspace.open",
-                    "params": {"root": text(&held)}})
+            let status_call = |id: i64| {
+                json!({"jsonrpc": "2.0", "id": id, "method": "workspace.status",
+                    "params": status})
             };
+            let open = |id: i64, root: &Path| {
+                json!({"jsonrpc": "2.0", "id": id, "method": "workspace.open",
+                    "params": {"root": text(root)}})
+            };
+            let answered_now = async |client: &mut Client, id: i64, why: &str| {
+                let answer = client
+                    .next_within(Duration::from_secs(5))
+                    .await
+                    .unwrap_or_else(|| panic!("{why}"));
+                assert_eq!(answer["id"], id, "{answer}");
+                assert_eq!(answer["result"]["attachments"], 1, "{answer}");
+            };
+
+            // As many slow calls in one repository as the connection has threads...
             for id in 0..CALLS_RUNNING {
-                flood.send(&open_held(1000 + id)).await;
+                flood.send(&open(1000 + id, held_a)).await;
             }
-            git.wait_started().await;
-            // Every thread this connection may use is held, so its next call waits...
-            flood
-                .send(
-                    &json!({"jsonrpc": "2.0", "id": 2, "method": "workspace.status",
-                    "params": status}),
-                )
+            git.wait_held(SCOPE_RUNNING as usize).await;
+            // ...leave room for another repository's call on the same connection.
+            flood.send(&status_call(2)).await;
+            answered_now(
+                &mut flood,
+                2,
+                "a call in another repository waited behind one repository's calls",
+            )
+            .await;
+
+            // A second busy repository takes what busy repositories may share...
+            for id in 0..CALLS_RUNNING - SCOPE_RUNNING {
+                flood.send(&open(3000 + id, held_b)).await;
+            }
+            git.wait_held((CALLS_RUNNING - RESERVED_RUNNING) as usize)
                 .await;
+            // ...and a third repository's call still runs at once.
+            flood.send(&status_call(3)).await;
+            answered_now(
+                &mut flood,
+                3,
+                "a call in a third repository waited behind two busy repositories",
+            )
+            .await;
+
+            // One slow call in each of as many more repositories spends the reserve; now
+            // every thread is held and the next call waits...
+            for (n, root) in held[2..].iter().enumerate() {
+                flood.send(&open(4000 + n as i64, root)).await;
+            }
+            git.wait_held(CALLS_RUNNING as usize).await;
+            flood.send(&status_call(4)).await;
             assert_eq!(
                 flood.next_within(Duration::from_millis(500)).await,
                 None,
-                "a call past the running limit was answered while the limit was held"
+                "a call past the connection's running limit was answered while it was held"
             );
             // ...while another connection is served.
             let mut other = Client::connect(&daemon, "direct").await;
             let theirs = other.request(1, "workspace.status", status.clone()).await;
             assert_eq!(theirs["result"]["attachments"], 1, "{theirs}");
 
-            // Fill the in-flight limit, then one more is refused at once.
-            let filled = CALLS_RUNNING + 1;
-            for id in 0..CALLS_IN_FLIGHT - filled {
-                flood.send(&open_held(2000 + id)).await;
+            // One repository's burst fills its own places and is refused past them...
+            for id in CALLS_RUNNING..SCOPE_IN_FLIGHT {
+                flood.send(&open(1000 + id, held_a)).await;
             }
-            flood.send(&open_held(9999)).await;
+            flood.send(&open(9998, held_a)).await;
+            let refused = flood
+                .next_within(Duration::from_secs(5))
+                .await
+                .expect("one repository took more than its share of the connection's places");
+            assert_eq!(refused["id"], 9998, "{refused}");
+            assert_eq!(data_code(&refused), "busy", "{refused}");
+            // ...while another repository's calls are still admitted, up to the connection's
+            // places, and past those any call is refused.
+            let placed = SCOPE_IN_FLIGHT + (CALLS_RUNNING - SCOPE_RUNNING) + RESERVED_RUNNING + 1;
+            for id in 0..CALLS_IN_FLIGHT - placed {
+                flood.send(&open(5000 + id, held_b)).await;
+            }
+            flood.send(&status_call(9999)).await;
             let refused = flood.next().await.unwrap();
             assert_eq!(refused["id"], 9999, "{refused}");
             assert_eq!(data_code(&refused), "busy", "{refused}");
@@ -895,6 +970,61 @@ fn one_connection_runs_a_bounded_number_of_calls_and_is_answered_busy_past_its_l
                     .expect("an answer for every admitted call");
                 assert!(answer.get("result").is_some(), "{answer}");
                 answered += 1;
+            }
+        });
+    });
+}
+
+/// The `busy` refusal of a tool call: an error result whose structured content is the data.
+fn tool_busy(answer: &Value) -> bool {
+    answer["result"]["isError"] == json!(true)
+        && answer["result"]["structuredContent"]["code"] == json!("busy")
+}
+
+#[test]
+fn an_mcp_connection_refuses_a_call_past_its_places() {
+    // Direct mode also bounds a connection's calls with its reader's own places, so only MCP
+    // shows the scheduler's connection-wide refusal through the pipe. Its handlers start in
+    // no fixed order, so which call is refused is not fixed either: exactly one is.
+    for_each_root("mcp-places", |scratch| {
+        let held: Vec<PathBuf> = (0..3)
+            .map(|n| init_repository(&scratch.join(&format!("held-repo-{n}"))))
+            .collect();
+        let git = GatedGit::new(scratch, "held-repo");
+        let daemon = Daemon::start_with(scratch, 600, Some(&git.script()));
+        block_on(async {
+            let mut client = Client::mcp(&daemon).await;
+            // Two repositories' full shares, then one call in a third.
+            let mut id = 0;
+            for root in &held[..2] {
+                for _ in 0..SCOPE_IN_FLIGHT {
+                    id += 1;
+                    client
+                        .call_tool(id, "workspace_open", json!({"root": text(root)}))
+                        .await;
+                }
+            }
+            id += 1;
+            client
+                .call_tool(id, "workspace_open", json!({"root": text(&held[2])}))
+                .await;
+            let refused = client
+                .next_within(Duration::from_secs(5))
+                .await
+                .expect("every call was admitted past the connection's places");
+            assert!(tool_busy(&refused), "{refused}");
+            git.open_gate();
+            for _ in 0..CALLS_IN_FLIGHT {
+                let answer = client
+                    .next()
+                    .await
+                    .expect("an answer for every admitted call");
+                assert_ne!(answer["id"], refused["id"], "{answer}");
+                assert!(!tool_busy(&answer), "a second call was refused: {answer}");
+                assert!(
+                    answer["result"]["structuredContent"]["workspace_id"].is_string(),
+                    "{answer}"
+                );
             }
         });
     });
