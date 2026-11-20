@@ -38,6 +38,8 @@ Claude Code runs this checklist through the `reviewer` agent in `.claude/agents/
 - A copied data model, resolver or test helper.
 - Hand-written mirrors of a type with nothing to keep them in step.
 - Code with no caller and no named future consumer.
+- validate via codebase-memory `trace_path`, `search_graph`, `query_graph` etc (**load the tools**)
+  - You can execute the `/codebase-memory` skill for more information.
 
 **Contracts and evidence.**
 

@@ -6,7 +6,7 @@ These rules apply throughout the checkout. Claude Code imports this file through
 
 Read the **Handoff and first assignment** in [plan.md](plan.md) , [ADR 0001](docs/decisions/0001-service-boundaries.md) and [ADR 0002](docs/decisions/0002-identity-transport-and-backends.md). For an assigned ticket, locate its milestone, owning crate, public operation and acceptance scenario. For an unassigned implementation session, start with the first open assignment in the plan. Distinguish scaffolded packages from shipped capabilities.
 
-For structural exploration use the installed `codebase-memory` skill when available, bound to this checkout. If its index is stale, incomplete or unavailable, inspect the affected source directly. Compiler-backed references can verify semantic questions. Crosscut itself is under construction.
+For structural exploration/navigation/queries use the installed `/codebase-memory` skill(**you need to load its tools**), bound to this checkout. If its index is stale, incomplete or unavailable, inspect the affected source directly. You may need to index the code first. Compiler-backed references can verify semantic questions. Crosscut itself is under construction.
 
 ## Own the whole acceptance case
 
@@ -14,11 +14,12 @@ Before coding, identify each promised behavior and the observable result that wo
 
 The lead owns the original acceptance criteria through integration. When delegating, give each worker the target checkout, its behavior and shared owner, and the evidence to return. Assign cross-component verification to a named owner, defaulting to the lead. A worker who finds a gap outside its edit area reports the affected caller and consequence to the lead. The lead coordinates the shared fix and reruns the public case on the combined checkout. A solo agent carries both responsibilities.
 
-Fix in-scope gaps discovered during implementation or review. An unresolved requirement stays open even if the code compiles, a subagent finishes, or a follow-up ticket exists. At a handoff record the missing behavior, user-visible consequence, next owner and the test that would close it. Surface a genuine change to the user's promised outcome for a scope decision. Routine shared refactors are already authorized. Record unrelated debt separately only when it is concrete and actionable.
+Fix in-scope gaps discovered during implementation or review. An unresolved requirement stays open even if the code compiles, a subagent finishes, or a follow-up ticket exists. At a handoff record the missing behavior, user-visible consequence, next owner(validate via codebase-memory `trace_path`, `search_graph`, `query_graph` etc (**load the tools**)) and the test that would close it. Surface a genuine change to the user's promised outcome for a scope decision. Routine shared refactors are already authorized. Record unrelated debt separately only when it is concrete and actionable.
 
 ## Change the shared owner
 
 - A ticket includes the shared refactor and migration of all affected callers needed to implement its behavior correctly. Trace sibling call paths and fix the owner. A harness exception, duplicated resolver or copied data model requires a documented reason that survives the next milestone.
+  - validate via codebase-memory `trace_path`, `search_graph`, `query_graph` etc (**load the tools**)
 - An accepted future requirement can justify a shared interface or schema before all consumers exist. Name the planned consumer and the observable behavior it needs. Represent unavailable capabilities explicitly. Add new tools through the existing operation, capability and edit contracts.
 - Keep the domain and provider contracts independent of transport, SQLite and compiler implementations. Language rules and project discovery belong in the language plugin. Code outside `plugins/` never names or branches on a language. A plugin expresses a difference as data through the contracts. The daemon composes concrete implementations. The CLI and stdio bridge stay cheap to start.
 - If a boundary needs to change, amend the owning ADR and its acceptance fixture in the same change, then update all affected adapters. The Cargo dependency check encodes the accepted layer directions. Update it alongside an intentional architectural change.
