@@ -6,7 +6,7 @@ Support Claude Code CLI/Desktop and Codex CLI/Desktop. The initial language plug
 
 ## Handoff
 
-**State.** Branch `milestone-1`. Milestone 1 is checked. In milestone 2, the transport, the direct client, the language-server worker, the index walk, Tree-sitter extraction, the indexer, `graph.search_symbols` and the maintenance scheduler are shipped. Opening a workspace indexes it, symbol search reads the index and the daemon keeps the store collected, but the daemon starts no language server. **Next:** gate A in [section 5](#5-delivery-order-and-acceptance-gates), then the C# query; origin scoping is deferred until after gate A.
+**State.** Branch `milestone-1`. Milestone 1 is checked. In milestone 2, the transport, the direct client, the language-server worker, the index walk, Tree-sitter extraction, the indexer, `graph.search_symbols` and the maintenance scheduler are shipped. Opening a workspace indexes it, symbol search reads the index and the daemon keeps the store collected, but the daemon starts no language server. **Next:** in [section 5](#5-delivery-order-and-acceptance-gates), the project configuration design, then gate A, then the C# query; origin scoping is deferred until after gate A.
 
 Read [AGENTS.md](AGENTS.md), [the review checklist](docs/review.md) and ADRs [0001](docs/decisions/0001-service-boundaries.md), [0002](docs/decisions/0002-identity-transport-and-backends.md) and [0003](docs/decisions/0003-semantic-workers.md). Open work is every `- [ ]` line in this file: deliverables in section 5, the rest under [Follow-ups](#follow-ups).
 
@@ -261,6 +261,11 @@ This section is for work that is not a deliverable in [section 5](#5-delivery-or
 - [ ] gate A **Opening the requested file may trigger analysis.** Each request opens its file as a document, and Roslyn's `openFiles` scope then analyses it. Test: CPU time per definition, with and without that document open.
 - [ ] gate A **Unrelated progress may drop readiness.** Any work-done progress moves a notification-ready view to `Reloading`. Test: progress that is not a project load leaves the view `Ready`.
 - [ ] gate A **Requests retry while edits stream in.** A request whose state a sync replaced runs again, up to three times, so frequent syncs multiply server work. Test: retries per request under an editing workload.
+- [ ] gate B **gopls once took 15.5 s and 1.16 GiB cold.** A cold Go build cache is the likely cause. Record the cache state when measuring.
+- [ ] gate C **typescript-language-server has not run through `LspWorker`.** Test: definition on the overload fixture.
+- [ ] gate C **TypeScript on a base checkout is unverified.** It is unknown whether tsserver puts an opened file that is absent from disk into the configured project; if it does not, added files are missing from answers. No step provides `node_modules` in a sparse checkout. Tests:
+  - references and definition resolve across an added `.ts` file and the file that imports it;
+  - the base loads without errors.
 - [ ] origin scoping **Connections share the blocking pool first come, first served.** 32 busy connections fill tokio's 512 threads. Test: a cold scan in one repository across many connections leaves another repository's warm query within its target.
 - [ ] origin scoping **A call's scope is the path it names, not its repository.** Two worktrees of one repository, two spellings of a path, or an open and a status of one checkout each take a separate share. A client can widen its share up to the connection's limits. Test: opens of two worktrees of one repository share one half.
 - [ ] origin scoping **There are two fair schedulers.** `crates/sqlite/src/fair.rs` and `apps/daemon/src/turns.rs` both schedule fairly. Pick one owner for request admission instead of adding a third.
@@ -294,11 +299,6 @@ This section is for work that is not a deliverable in [section 5](#5-delivery-or
 
 ### Milestone 4
 
-- [ ] gate B **gopls once took 15.5 s and 1.16 GiB cold.** A cold Go build cache is the likely cause. Record the cache state when measuring.
-- [ ] gate C **typescript-language-server has not run through `LspWorker`.** Test: definition on the overload fixture.
-- [ ] gate C **TypeScript on a base checkout is unverified.** It is unknown whether tsserver puts an opened file that is absent from disk into the configured project; if it does not, added files are missing from answers. No step provides `node_modules` in a sparse checkout. Tests:
-  - references and definition resolve across an added `.ts` file and the file that imports it;
-  - the base loads without errors.
 - [ ] `crates/lsp`, TypeScript plugin **Workspace folder per view.** A package whose `node_modules` is not at the checkout root cannot be described. Test: a nested package resolves its own TypeScript.
 - [ ] `crates/lsp` **Project diagnostics in pull mode cover open documents only,** because `workspace/diagnostic` is unused. Test: a file with no open document is included or reported as a gap.
 - [ ] bridge, client **Both clients trust whoever owns the pipe name.** Another local user who creates the name first gets the traffic. Check the server's process owner with `GetNamedPipeServerProcessId` before daily use. Test: a pipe created under another account is refused.
@@ -439,7 +439,7 @@ Each milestone's deliverables are a checklist. Tick an item in the change that d
 - [x] The fact, hash-cache, view and name-lookup stores in SQLite, built ahead of the baseline ([SQLite stores](#sqlite-stores)).
 - [x] Part B: the baseline ([Baseline](#baseline)).
 
-**Milestone 2 — Prove routing and isolation end to end.** Deliver the daemon, the pipe, the byte-proxy bridge, MCP through `rmcp`, the direct TypeScript client, one Tree-sitter query and one C# semantic query. Run gate A from [ADR 0002](docs/decisions/0002-identity-transport-and-backends.md#5-semantic-sharing-strategy) before building the C# query, because it decides which backend that query uses. Exercise the scenarios below as their operations land. Gate milestone 2 on registration, structural query and definition. Run the cross-project edit and diagnostics assertions at milestone 4.
+**Milestone 2 — Prove routing and isolation end to end.** Deliver the daemon, the pipe, the byte-proxy bridge, MCP through `rmcp`, the direct TypeScript client, one Tree-sitter query and one C# semantic query. Run gate A from [ADR 0003 §5](docs/decisions/0003-semantic-workers.md#5-gates-moved-earlier) before building the C# query, because it decides which backend that query uses, and gates B and C from the same section. Exercise the scenarios below as their operations land. Gate milestone 2 on registration, structural query and definition. Run the cross-project edit and diagnostics assertions at milestone 4.
 
 - [x] The daemon, the pipe, direct mode, MCP through `rmcp` and the byte-proxy bridge, serving the workspace lifecycle with each connection shared fairly across the scopes its calls name ([Transport and fairness](#transport-and-fairness)).
 - [x] The direct TypeScript client: `CrosscutClient` manages the daemon (`daemon.status`, `daemon.usage`, start, stop) and `CrosscutConnection` calls the operations ([Direct client and daemon usage](#direct-client-and-daemon-usage)).
@@ -451,7 +451,9 @@ Each milestone's deliverables are a checklist. Tick an item in the change that d
 - [x] One Tree-sitter structural query through the shared MCP connection, reporting revision, provenance and coverage ([Symbol search](#symbol-search)).
 - [x] The maintenance scheduler: the daemon runs `maintain` off the request path, with the fact and base sweeps, and drains retired workspaces by calling both `forget_workspace`s for the IDs `retired_workspaces_before` lists (until it does, `maintain` fails on a retired record that still has an overlay map or stat rows). Test: a maintenance pass run by the scheduler over a retired workspace with revisions and stat rows, stopped between two batches and resumed.
 - [ ] Origin scoping: every store, budget and process call of a scoped operation uses `cx.for_repository`, and one owner admits requests. Test: a burst from one repository fills its own queue while another repository's calls succeed, through the pipe. The origin-scoping follow-ups close with it.
-- [ ] Gate A from [ADR 0002](docs/decisions/0002-identity-transport-and-backends.md#5-semantic-sharing-strategy) and [ADR 0003](docs/decisions/0003-semantic-workers.md#5-gates-moved-earlier), against the Roslyn baseline. It decides the C# backend; the C# `--daemon-mode` fallback stays open until then.
+- [ ] Project configuration, designed before gate A, which needs it to choose the C# solution (the follow-up under project configuration).
+- [ ] Gate A from [ADR 0003 §5](docs/decisions/0003-semantic-workers.md#5-gates-moved-earlier), against the Roslyn baseline. It decides the C# backend; the C# `--daemon-mode` fallback stays open until then. The gate A follow-ups close with it.
+- [ ] Gates B (Go) and C (TypeScript) from [ADR 0003 §5](docs/decisions/0003-semantic-workers.md#5-gates-moved-earlier). The gate B and gate C follow-ups close with them.
 - [ ] One C# semantic query (definition) through the backend gate A chose.
 - [ ] **Same connection, divergent worktrees.** Keep a C# caller byte-identical in A and B. Add an unstaged overload only in B. Concurrent queries through one MCP connection resolve differently. A reviewer attaching to B sees B’s result and creates no additional worker.
 - [ ] **Different sessions, different repositories.** Run GameEngine and Tracker concurrently with a lead and subagents in each. Give fixtures in both repositories the same symbol name and relative file path. Interleave searches, diagnostics, and rename previews. Each answer contains only evidence from its requested workspace. Applying a GameEngine edit plan with a Tracker ID fails before any write.
@@ -468,13 +470,12 @@ Keep Tree-sitter if it passes the correctness fixtures, yields the expected navi
 - [ ] Everyday navigation tasks replayed from each benchmark repository.
 - [ ] The provider decision, recorded with its evidence.
 
-**Milestone 4 — Complete the language tools and ship.** Deliver definitions, references, on-demand diagnostics, and preview/apply rename across all baseline languages. Verify provider restart, stale diagnostics, configuration-only edits, Unicode positions, cancellation, and edit recovery. Exercise Claude Code CLI/Desktop and Codex CLI/Desktop through their actual entry points, including standalone external worktree registration. Run the mixed-project workload through the coordinator’s direct TypeScript client as well. Run gates B and C from [ADR 0002](docs/decisions/0002-identity-transport-and-backends.md#5-semantic-sharing-strategy) for Go and TypeScript. Complete the eight-client benchmark before switching daily use.
+**Milestone 4 — Complete the language tools and ship.** Deliver definitions, references, on-demand diagnostics, and preview/apply rename across all baseline languages. Verify provider restart, stale diagnostics, configuration-only edits, Unicode positions, cancellation, and edit recovery. Exercise Claude Code CLI/Desktop and Codex CLI/Desktop through their actual entry points, including standalone external worktree registration. Run the mixed-project workload through the coordinator’s direct TypeScript client as well. Complete the eight-client benchmark before switching daily use.
 
 - [ ] Definitions, references, on-demand diagnostics, and preview/apply rename across all baseline languages.
 - [ ] Provider restart, stale diagnostics, configuration-only edits, Unicode positions, cancellation, and edit recovery.
 - [ ] Claude Code CLI/Desktop and Codex CLI/Desktop through their actual entry points, including standalone external worktree registration.
 - [ ] The mixed-project workload through the direct TypeScript client.
-- [ ] Gates B and C.
 - [ ] The eight-client benchmark.
 
 Broader architecture and impact analysis can then build on the typed graph edges. Add general graph queries when recorded agent tasks show which questions the existing operations cannot answer. Keep future LSP actions behind the existing capability and edit contracts.
