@@ -82,6 +82,8 @@ try {
     $required.Add('closing_a_direct_connection_with_a_call_in_flight_releases_at_once', 0)
     $required.Add('closing_an_mcp_connection_with_a_call_in_flight_releases_at_once', 0)
     $required.Add('one_connection_runs_a_bounded_number_of_calls_and_is_answered_busy_past_its_limit', 0)
+    $required.Add('a_direct_client_that_never_reads_is_no_longer_read_and_others_are_still_served', 0)
+    $required.Add('the_bridge_tries_again_when_a_daemon_closes_without_answering', 0)
     $required.Add('concurrent_first_bridges_start_one_daemon_and_each_gets_its_own_answer', 0)
     $required.Add('the_host_sees_end_of_file_when_stdin_closes_although_the_daemon_lives_on', 0)
     $required.Add('daemon_start_and_stop_manage_the_daemon_of_the_state_directory', 0)

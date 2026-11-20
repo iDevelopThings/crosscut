@@ -796,6 +796,48 @@ const CALLS_RUNNING: i64 = 16;
 const CALLS_IN_FLIGHT: i64 = 256;
 
 #[test]
+fn a_direct_client_that_never_reads_is_no_longer_read_and_others_are_still_served() {
+    for_each_root("no-read", |scratch| {
+        let daemon = Daemon::start(scratch, 600);
+        block_on(async {
+            let mut deaf = Client::connect(&daemon, "direct").await;
+            // Cheap calls that fail at once: only the unread answers can pile up.
+            let line = json!({"jsonrpc": "2.0", "id": 1, "method": "workspace.release",
+                "params": {"workspace_id": "x", "attachment_id": "y"}})
+            .to_string();
+            let mut written = 0;
+            let stalled = loop {
+                let bytes = format!("{line}\n");
+                let write = deaf.write.write_all(bytes.as_bytes());
+                match tokio::time::timeout(Duration::from_secs(2), write).await {
+                    Ok(result) => result.unwrap(),
+                    Err(_) => break true,
+                }
+                written += 1;
+                if written == 200_000 {
+                    break false;
+                }
+            };
+            // The bound is the in-flight limit plus the response queue, plus whatever the
+            // pipe's buffers hold on both sides.
+            assert!(
+                stalled,
+                "the daemon kept reading {written} requests nobody read"
+            );
+            assert!(
+                written < 20_000,
+                "{written} requests read before reading stopped"
+            );
+            let mut other = Client::connect(&daemon, "direct").await;
+            let answer = other
+                .request(1, "workspace.status", json!({"workspace_id": "x"}))
+                .await;
+            assert_eq!(answer["error"]["code"], -32602, "{answer}");
+        });
+    });
+}
+
+#[test]
 fn one_connection_runs_a_bounded_number_of_calls_and_is_answered_busy_past_its_limit() {
     for_each_root("bounded", |scratch| {
         let held = init_repository(&scratch.join("held-repo"));

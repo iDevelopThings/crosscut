@@ -259,3 +259,49 @@ fn a_refused_preamble_is_the_bridges_plain_error() {
         format!("crosscut: {message}")
     );
 }
+
+#[test]
+fn the_bridge_tries_again_when_a_daemon_closes_without_answering() {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    use tokio::net::windows::named_pipe::ServerOptions;
+
+    let home = Home::new("unanswered");
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()
+        .unwrap();
+    let name = endpoint::pipe_name(&home.0);
+    // A stand-in for a daemon that is exiting: it closes the first connection unanswered,
+    // as an exiting daemon does, then answers the next with a refusal the test can see.
+    let first = runtime.block_on(async {
+        ServerOptions::new()
+            .first_pipe_instance(true)
+            .create(&name)
+            .unwrap()
+    });
+    let message = "answered on the second attempt";
+    let served = runtime.spawn(async move {
+        first.connect().await.unwrap();
+        let mut second = ServerOptions::new().create(&name).unwrap();
+        drop(first);
+        second.connect().await.unwrap();
+        let mut reader = BufReader::new(&mut second);
+        let mut preamble = String::new();
+        reader.read_line(&mut preamble).await.unwrap();
+        let reply = json!({"crosscut": 1, "refused": message});
+        second
+            .write_all(format!("{reply}\n").as_bytes())
+            .await
+            .unwrap();
+    });
+    let output = home.run(&["mcp"]);
+    assert_eq!(
+        String::from_utf8_lossy(&output.stderr).trim(),
+        format!("crosscut: {message}")
+    );
+    runtime
+        .block_on(async { tokio::time::timeout(WAIT, served).await })
+        .expect("the stand-in served both connections")
+        .unwrap();
+}

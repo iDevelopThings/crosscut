@@ -46,7 +46,9 @@ const PREAMBLE_WAIT: Duration = Duration::from_secs(10);
 pub const CALLS_RUNNING: usize = 16;
 /// Calls of one connection running or waiting for a thread; one more is answered `busy`.
 pub const CALLS_IN_FLIGHT: usize = 256;
-/// Direct-mode responses queued for a client that is not reading; reading stops behind them.
+/// Direct-mode responses queued for the writer. A request holds its place among
+/// [`CALLS_IN_FLIGHT`] until its response is queued, and a refusal waits for queue space, so a
+/// client that does not read stops being read instead of growing the daemon.
 const RESPONSES_QUEUED: usize = 64;
 /// Attempts to create the next pipe instance before the listener gives up.
 const CREATE_ATTEMPTS: u32 = 20;
@@ -337,6 +339,8 @@ async fn direct<R, W>(
     // generation keeps a finished request from removing a later one that reused its id.
     let running: Arc<Mutex<HashMap<String, (u64, CancellationToken)>>> = Arc::default();
     let mut generation = 0u64;
+    // A request's place, held from reading it until its response is queued.
+    let places = Arc::new(Semaphore::new(CALLS_IN_FLIGHT));
     let mut line = Vec::new();
     loop {
         line.clear();
@@ -385,6 +389,14 @@ async fn direct<R, W>(
             daemon.stop.cancel();
             break;
         }
+        let Ok(place) = places.clone().try_acquire_owned() else {
+            // Waits for queue space, so reading stops while the client is not reading.
+            let busy = rpc::response(id, Err(DomainError::Busy.into()));
+            if lines.send((busy, None)).await.is_err() {
+                break;
+            }
+            continue;
+        };
         let key = id.to_string();
         let token = closed.child_token();
         generation += 1;
@@ -412,6 +424,7 @@ async fn direct<R, W>(
                 }
             }
             let _ = lines.send((rpc::response(id, outcome), None)).await;
+            drop(place);
         });
     }
     // The loop has ended: by end of stream (which `CancelAtEnd` has already turned into a
