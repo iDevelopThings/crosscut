@@ -2,11 +2,24 @@
 
 These rules apply throughout the checkout. Claude Code imports this file through the root `CLAUDE.md`. Keep durable instructions here so Claude and Codex receive the same contract.
 
+
+## Available tools and mcps that should be used during your work:
+- `docs-rs` - for searching crates and their documentation.
+- `crates` - for searching crates, info, versions, deps & docs.
+- `codebase-memory` - for structural exploration/navigation/queries of the codebase. (**Note:** this is usually prefered over grepping the codebase directly)
+  - You can execute the `/codebase-memory` skill for more information.
+
+Do not decide to not use them just because they're not loaded, load them and then decide.
+
 ## Start a session
 
 Read the **Handoff and first assignment** in [plan.md](plan.md) , [ADR 0001](docs/decisions/0001-service-boundaries.md) and [ADR 0002](docs/decisions/0002-identity-transport-and-backends.md). For an assigned ticket, locate its milestone, owning crate, public operation and acceptance scenario. For an unassigned implementation session, start with the first open assignment in the plan. Distinguish scaffolded packages from shipped capabilities.
 
 For structural exploration/navigation/queries use the installed `/codebase-memory` skill(**you need to load its tools**), bound to this checkout. If its index is stale, incomplete or unavailable, inspect the affected source directly. You may need to index the code first. Compiler-backed references can verify semantic questions. Crosscut itself is under construction.
+
+## Dependencies & Crates
+- Before hand-rolling parsers, protocol clients, CLI helpers, or standard utilities (this list is not exhaustive), search for crates using the `docs-rs` or `crates` mcp(you probably need to load the tools first). Don't always assume that a crate is not the right choice, ask the project owner before deciding one doesn't apply. It is preferred to use them where possible, because it means less code in this project to maintain and review.
+- Always check the crate's README, latest version, and docs.rs item signatures before adding it to `Cargo.toml` or writing code against it.
 
 ## Own the whole acceptance case
 

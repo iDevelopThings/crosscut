@@ -8,6 +8,12 @@
         "@nuskey8/docs-rs-mcp@latest"
       ],
       "env": {}
+    },
+    "crates": {
+      "type": "stdio",
+      "command": "C:\\Users\\Sam8t\\.cargo\\bin\\crates-mcp.exe",
+      "args": [],
+      "env": {}
     }
   }
 }
