@@ -71,7 +71,7 @@ async fn open_own(
             &cx(),
             spec(&root.0, anchor, false),
             Arc::new(snapshot),
-            ViewSource::Own,
+            ViewSource::Own(quiet()),
         )
         .await
         .expect("the view opens")
@@ -229,7 +229,7 @@ async fn requests_correlate_out_of_order_and_an_interrupted_request_is_cancelled
             &cx(),
             spec(&root.0, None, false),
             Arc::new(FakeSnapshot::new(1, &root.0, &[("a.toy", text)])),
-            ViewSource::Own,
+            ViewSource::Own(quiet()),
         )
         .await;
     assert!(matches!(second, Err(DomainError::Internal(_))));
@@ -725,7 +725,7 @@ async fn a_base_checkout_is_refused_before_anything_starts_when_it_cannot_serve_
                 &cx(),
                 spec(&root.0, None, false),
                 Arc::new(wrong),
-                ViewSource::Own,
+                ViewSource::Own(quiet()),
             )
             .await;
         assert!(
@@ -1177,7 +1177,7 @@ async fn a_server_that_exits_stops_the_worker_with_its_exit_code_and_stderr() {
             &cx(),
             spec(&root.0, None, false),
             Arc::new(FakeSnapshot::new(1, &root.0, &[])),
-            ViewSource::Own,
+            ViewSource::Own(quiet()),
         )
         .await;
     assert!(refused.is_err());
@@ -1736,7 +1736,7 @@ async fn an_abandoned_open_ends_its_process_and_frees_its_place() {
         &context,
         spec(&root.0, None, false),
         Arc::new(FakeSnapshot::new(1, &root.0, &[("a.toy", "a")])),
-        ViewSource::Own,
+        ViewSource::Own(quiet()),
     );
     assert!(
         tokio::time::timeout(Duration::from_millis(300), open)
@@ -1756,4 +1756,80 @@ async fn an_abandoned_open_ends_its_process_and_frees_its_place() {
         None,
     )
     .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_own_checkout_answer_is_partial_while_the_disk_is_ahead_of_its_revision() {
+    let root = TempDir::new("disk");
+    let texts = [("a.toy", "call()"), ("b.toy", "fn call")];
+    files(&root, &texts);
+    let target = root.0.join("b.toy");
+    let fake = Fake::new(move |_, method, _| match method {
+        "textDocument/definition" => Reply::After(
+            Duration::from_millis(200),
+            json!([{"uri": file_uri(&target), "range": range(0, 3, 0, 7)}]),
+        ),
+        _ => Reply::Error(-32601, "unscripted".into()),
+    });
+    let rig = rig(&fake, Toy::per_view());
+    let disk = quiet();
+    let view = rig
+        .worker
+        .open_view(
+            &cx(),
+            spec(&root.0, Some("a.toy"), false),
+            Arc::new(FakeSnapshot::new(1, &root.0, &texts)),
+            ViewSource::Own(disk.clone()),
+        )
+        .await
+        .unwrap();
+    let changed =
+        |coverage: &Coverage| partial_reasons(coverage).contains(&GapReason::CheckoutChanged);
+    let answer = rig
+        .worker
+        .definition(&cx(), view, at("a.toy", 0))
+        .await
+        .unwrap();
+    assert_eq!(answer.coverage, Coverage::Complete);
+
+    // A change the watcher reports while the request runs counts: b.toy, which the answer
+    // names, and any file it does not, may now differ from what revision 1 describes.
+    let moving = disk.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        moving.moved_to(2);
+    });
+    let answer = rig
+        .worker
+        .definition(&cx(), view, at("a.toy", 1))
+        .await
+        .unwrap();
+    assert_eq!(answer.revision.sequence, 1);
+    assert!(changed(&answer.coverage), "{:?}", answer.coverage);
+    // A cached result is marked too: the mark belongs to the moment of answering.
+    let answer = rig
+        .worker
+        .definition(&cx(), view, at("a.toy", 0))
+        .await
+        .unwrap();
+    assert!(changed(&answer.coverage), "{:?}", answer.coverage);
+
+    // Once the view is synced to the revision the disk reached, answers are complete again.
+    let second = FakeSnapshot::new(2, &root.0, &[("a.toy", "call()"), ("b.toy", "fn call ")]);
+    let delta = RevisionDelta {
+        from: first_revision(),
+        to: second.revision(),
+        changes: vec![FileChange::Upsert(second_entry(&second, "b.toy"))],
+    };
+    rig.worker
+        .sync_view(&cx(), view, delta, Arc::new(second))
+        .await
+        .unwrap();
+    let answer = rig
+        .worker
+        .definition(&cx(), view, at("a.toy", 0))
+        .await
+        .unwrap();
+    assert_eq!(answer.revision.sequence, 2);
+    assert_eq!(answer.coverage, Coverage::Complete);
 }

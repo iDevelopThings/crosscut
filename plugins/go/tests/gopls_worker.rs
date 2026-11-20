@@ -23,7 +23,8 @@ use crosscut_contracts::resource::{
 use crosscut_contracts::revision::{FileChange, FileEntry, Snapshot, SnapshotBase, SnapshotError};
 use crosscut_contracts::scope::{ProjectContextId, RepositoryId, WorkspaceId, WorkspaceRevision};
 use crosscut_contracts::semantic::{
-    DiagnosticScope, Readiness, ResolvedFile, SemanticWorker, ViewId, ViewSource, ViewSpec,
+    CheckoutActivity, DiagnosticScope, Readiness, ResolvedFile, SemanticWorker, ViewId, ViewSource,
+    ViewSpec,
 };
 use crosscut_contracts::source::{ContentId, SourcePosition, WorkspacePath};
 use crosscut_lang_go::server::Gopls;
@@ -98,6 +99,15 @@ impl ProcessHost for StdHost {
             self.spawned.lock().unwrap().push(process.clone());
             Ok(process as Arc<dyn ManagedProcess>)
         })
+    }
+}
+
+/// A checkout nothing writes to while the test runs.
+struct Quiet;
+
+impl CheckoutActivity for Quiet {
+    fn changed_after(&self, _: WorkspaceRevision) -> bool {
+        false
     }
 }
 
@@ -269,7 +279,7 @@ async fn one_gopls_daemon_resolves_the_same_call_differently_in_two_checkouts() 
             &cx,
             spec(&a, 1),
             Arc::new(DiskSnapshot::new(&a, 1)),
-            ViewSource::Own,
+            ViewSource::Own(Arc::new(Quiet)),
         )
         .await
         .expect("view A opens");
@@ -278,7 +288,7 @@ async fn one_gopls_daemon_resolves_the_same_call_differently_in_two_checkouts() 
             &cx,
             spec(&b, 2),
             Arc::new(DiskSnapshot::new(&b, 2)),
-            ViewSource::Own,
+            ViewSource::Own(Arc::new(Quiet)),
         )
         .await
         .expect("view B opens");

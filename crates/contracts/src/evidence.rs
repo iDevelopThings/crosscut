@@ -34,6 +34,9 @@ pub enum GapReason {
     OutsideProject,
     /// The backend stopped early at a limit.
     LimitReached,
+    /// The checkout changed on disk after the answer's revision, and the backend reads it
+    /// from disk, so the answer may come from newer bytes than the revision describes.
+    CheckoutChanged,
     Other,
 }
 

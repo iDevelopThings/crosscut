@@ -25,7 +25,7 @@ use crate::plugin::LanguageId;
 use crate::project::{InputFingerprint, ProjectCandidate};
 use crate::resource::{ProcessHost, RequestContext};
 use crate::revision::{RevisionDelta, Snapshot, TreeId};
-use crate::scope::{ProjectContextId, RepositoryId, WorkspaceId};
+use crate::scope::{ProjectContextId, RepositoryId, WorkspaceId, WorkspaceRevision};
 use crate::source::{ByteRange, SourcePosition, WorkspacePath};
 
 /// One workspace interpreted in one project context.
@@ -135,14 +135,28 @@ pub struct WorkerPolicy {
     pub idle_stop: Option<Duration>,
 }
 
+/// What the service knows about a live checkout beyond the revisions it has published.
+/// The service owns the checkout's watcher and its revisions, so only it can tell a worker
+/// that the disk has moved on.
+pub trait CheckoutActivity: Send + Sync {
+    /// Whether the checkout may hold bytes newer than `revision`: the watcher has reported a
+    /// change under it since that revision was captured (published in a later revision or
+    /// not), or events were lost and a rescan is pending. `false` means every file is as
+    /// `revision` describes it, as far as the watcher has reported. Cheap: workers ask it
+    /// once per answer.
+    fn changed_after(&self, revision: WorkspaceRevision) -> bool;
+}
+
 /// Where a worker reads a view's files, as the service hands it to [`SemanticWorker::open_view`].
 #[derive(Clone)]
 pub enum ViewSource {
     /// The snapshot's root, as it is on disk. A backend reads files it has not been given as
     /// documents from disk, which can be ahead of the snapshot until the service publishes
-    /// and syncs the next revision. Such a view's answers are therefore exact only for the
-    /// files the worker has open; this is why a view with a shareable base reads the base.
-    Own,
+    /// and syncs the next revision; this is why a view with a shareable base reads the base.
+    /// The worker asks the checkout's activity when it answers, and marks an answer partial
+    /// with [`GapReason::CheckoutChanged`](crate::evidence::GapReason::CheckoutChanged) when
+    /// the checkout changed after the answer's revision.
+    Own(Arc<dyn CheckoutActivity>),
     /// A prepared base checkout of the snapshot's base. The worker reads unchanged files from
     /// it and applies the snapshot's [`Snapshot::differences`] as in-memory documents.
     /// Holding the reference keeps the checkout on disk.
@@ -152,7 +166,7 @@ pub enum ViewSource {
 impl std::fmt::Debug for ViewSource {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Own => f.write_str("Own"),
+            Self::Own(_) => f.write_str("Own"),
             Self::Base(checkout) => f.debug_tuple("Base").field(&checkout.root()).finish(),
         }
     }

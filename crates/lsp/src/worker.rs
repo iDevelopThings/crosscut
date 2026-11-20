@@ -524,7 +524,7 @@ impl LspWorker {
         }
         check_snapshot(&spec, snapshot.as_ref())?;
         let server_root = match &source {
-            ViewSource::Own => spec.root.clone(),
+            ViewSource::Own(_) => spec.root.clone(),
             ViewSource::Base(checkout) => {
                 check_base(
                     self.server.as_ref(),
@@ -669,7 +669,7 @@ impl LspWorker {
                     }
                 }
             }
-            ViewSource::Own => {
+            ViewSource::Own(_) => {
                 let changes: HashMap<&WorkspacePath, &FileChange> = delta
                     .map(|delta| {
                         delta
@@ -880,6 +880,18 @@ impl LspWorker {
         value: T,
     ) -> Answer<T> {
         gaps.extend(state.unsent.values().cloned());
+        // Asked as the answer is made, after the server replied: a change reported while the
+        // request ran counts. Never cached with a result.
+        let revision = state.snapshot.revision();
+        if let ViewSource::Own(activity) = &view.source
+            && activity.changed_after(revision)
+        {
+            gaps.push(CoverageGap {
+                reason: GapReason::CheckoutChanged,
+                path: None,
+                detail: "the checkout changed on disk after this revision, and the server reads files it was not given from disk".into(),
+            });
+        }
         Answer {
             revision: state.snapshot.revision(),
             provenance: self.provenance(view),
@@ -1404,7 +1416,7 @@ async fn end_view(view: Arc<View>, grace: Duration) {
 fn base_root(view: &View) -> Option<PathBuf> {
     match &view.source {
         ViewSource::Base(checkout) => Some(checkout.root().to_path_buf()),
-        ViewSource::Own => None,
+        ViewSource::Own(_) => None,
     }
 }
 

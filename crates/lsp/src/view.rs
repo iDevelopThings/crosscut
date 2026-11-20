@@ -349,7 +349,7 @@ impl View {
             Err(other) => Err(snapshot_error(other)),
         };
         match &self.source {
-            ViewSource::Own => from_snapshot(),
+            ViewSource::Own(_) => from_snapshot(),
             ViewSource::Base(checkout) => {
                 if state.differences.contains_key(path) {
                     return from_snapshot();
@@ -530,7 +530,7 @@ impl View {
                 }
                 Lookup::Superseded => {
                     gaps.push(gap(
-                        GapReason::Other,
+                        GapReason::CheckoutChanged,
                         inside,
                         "the file changed on disk after the revision, so the server may have read newer text",
                     ));

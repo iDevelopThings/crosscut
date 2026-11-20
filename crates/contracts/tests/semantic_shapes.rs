@@ -26,10 +26,10 @@ use crosscut_contracts::revision::{
 };
 use crosscut_contracts::scope::{ProjectContextId, RepositoryId, WorkspaceId, WorkspaceRevision};
 use crosscut_contracts::semantic::{
-    BaseCheckoutSpec, CheckoutChoice, DiagnosticReport, DiagnosticScope, PathMap, Placement,
-    PrepareStep, Readiness, RenamePreview, ResolvedFile, ResolvedLocation, SemanticBackend,
-    SemanticResult, SemanticWorker, SharingKey, ViewBase, ViewId, ViewSource, ViewSpec, WorkerKey,
-    WorkerPolicy,
+    BaseCheckoutSpec, CheckoutActivity, CheckoutChoice, DiagnosticReport, DiagnosticScope, PathMap,
+    Placement, PrepareStep, Readiness, RenamePreview, ResolvedFile, ResolvedLocation,
+    SemanticBackend, SemanticResult, SemanticWorker, SharingKey, ViewBase, ViewId, ViewSource,
+    ViewSpec, WorkerKey, WorkerPolicy,
 };
 use crosscut_contracts::source::{ByteRange, SourcePosition, WorkspacePath};
 use crosscut_contracts::store::BaseMapKey;
@@ -87,6 +87,15 @@ impl Snapshot for FixedSnapshot {
     }
     fn read(&self, _: &RequestContext, path: &WorkspacePath) -> Result<Arc<[u8]>, SnapshotError> {
         Err(SnapshotError::NotInRevision(path.clone()))
+    }
+}
+
+/// A checkout nothing writes to.
+struct Quiet;
+
+impl CheckoutActivity for Quiet {
+    fn changed_after(&self, _: WorkspaceRevision) -> bool {
+        false
     }
 }
 
@@ -248,7 +257,7 @@ impl SemanticWorker for FakeWorker {
                 return Err(DomainError::Internal("the worker is full".into()));
             }
             let server_root = match &source {
-                ViewSource::Own => snapshot.root().to_path_buf(),
+                ViewSource::Own(_) => snapshot.root().to_path_buf(),
                 ViewSource::Base(checkout) => {
                     let base = snapshot.base();
                     let matches = checkout.repository() == spec.repository
@@ -470,7 +479,7 @@ impl Router {
             sharing: placement.sharing_key,
         };
         let source = match placement.checkout {
-            CheckoutChoice::Own => ViewSource::Own,
+            CheckoutChoice::Own => ViewSource::Own(Arc::new(Quiet)),
             CheckoutChoice::SharedBase(base_spec) => {
                 let base = spec
                     .base

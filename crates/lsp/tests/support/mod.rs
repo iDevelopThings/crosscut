@@ -32,7 +32,7 @@ use crosscut_contracts::revision::{
     FileChange, FileEntry, Snapshot, SnapshotBase, SnapshotError, TreeId,
 };
 use crosscut_contracts::scope::{ProjectContextId, RepositoryId, WorkspaceId, WorkspaceRevision};
-use crosscut_contracts::semantic::{ViewBase, ViewSpec, WorkerPolicy};
+use crosscut_contracts::semantic::{CheckoutActivity, ViewBase, ViewSpec, WorkerPolicy};
 use crosscut_contracts::source::{ContentId, PositionEncoding, WorkspacePath};
 use crosscut_contracts::store::BaseMapKey;
 use crosscut_lsp::{
@@ -818,6 +818,29 @@ pub fn spec(root: &Path, anchor: Option<&str>, base: bool) -> ViewSpec {
             inputs_changed: false,
         }),
     }
+}
+
+/// A checkout's disk as the service reports it: the revision sequence the disk has reached,
+/// zero for one that has not moved since any revision.
+#[derive(Default)]
+pub struct Disk(AtomicU64);
+
+impl Disk {
+    /// The watcher reported changes that the revision `sequence` captures.
+    pub fn moved_to(&self, sequence: u64) {
+        self.0.store(sequence, Ordering::SeqCst);
+    }
+}
+
+impl CheckoutActivity for Disk {
+    fn changed_after(&self, revision: WorkspaceRevision) -> bool {
+        self.0.load(Ordering::SeqCst) > revision.sequence
+    }
+}
+
+/// A checkout nothing writes to.
+pub fn quiet() -> Arc<Disk> {
+    Arc::default()
 }
 
 /// A cancellation signal the test fires.

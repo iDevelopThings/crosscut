@@ -9,6 +9,11 @@ try {
     cargo clippy --workspace --all-targets --locked -- -D warnings
     if ($LASTEXITCODE -ne 0) { throw 'Clippy failed.' }
 
+    # Without test targets, so a dependency feature enabled only for tests cannot hide a
+    # library that does not build on its own.
+    cargo check --workspace --locked
+    if ($LASTEXITCODE -ne 0) { throw 'The workspace does not build without its test targets.' }
+
     # Gate these contracts even when the test runner exits successfully after a skip.
     # Required names are fully qualified within their test binary and unique in the workspace.
     $required = [System.Collections.Generic.Dictionary[string, int]]::new([StringComparer]::Ordinal)
@@ -50,6 +55,7 @@ try {
     $required.Add('pushed_diagnostics_after_a_sync_wait_for_a_publication_made_after_it', 0)
     $required.Add('shutdown_ends_every_view_at_once', 0)
     $required.Add('an_abandoned_open_ends_its_process_and_frees_its_place', 0)
+    $required.Add('an_own_checkout_answer_is_partial_while_the_disk_is_ahead_of_its_revision', 0)
     $required.Add('server::tests::the_gopls_description_is_consistent', 0)
     $required.Add('server::tests::the_typescript_language_server_description_is_consistent', 0)
     $required.Add('server::tests::the_roslyn_description_is_consistent_and_opens_the_views_anchor_under_the_server_root', 0)
