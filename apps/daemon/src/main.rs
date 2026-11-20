@@ -71,6 +71,8 @@ fn main() -> ExitCode {
         }
     };
     let name = endpoint::pipe_name(&state);
+    // The listening instance, held until the process ends.
+    let mut held = None;
     let code = runtime.block_on(async {
         let (first, security) = match server::claim(&name) {
             Ok(claimed) => claimed,
@@ -109,18 +111,22 @@ fn main() -> ExitCode {
             state.display()
         );
         match server::run(&name, first, security, registry, idle).await {
-            Ok(Exit::Idle) => {
-                eprintln!("crosscutd: idle for {idle:?}, exiting");
+            Ok((exit, listening)) => {
+                if matches!(exit, Exit::Idle) {
+                    eprintln!("crosscutd: idle for {idle:?}, exiting");
+                }
+                held = Some(listening);
                 ExitCode::SUCCESS
             }
-            Ok(Exit::Stopped) => ExitCode::SUCCESS,
             Err(e) => {
                 eprintln!("crosscutd: the listener failed: {e}");
                 ExitCode::FAILURE
             }
         }
     });
-    // Calls still on the blocking pool were cancelled; give them a moment to notice.
+    // Calls still on the blocking pool were cancelled; give them a moment to notice. The
+    // pipe name stays claimed until they have, so no new daemon opens the database early.
     runtime.shutdown_timeout(Duration::from_secs(5));
+    drop(held);
     code
 }

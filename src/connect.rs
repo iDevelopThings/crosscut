@@ -23,6 +23,9 @@ use windows_sys::Win32::System::Threading::{
 const CONNECT_WAIT: Duration = Duration::from_secs(15);
 /// The daemon answers a preamble at once; a daemon that does not is wedged.
 const REPLY_WAIT: Duration = Duration::from_secs(10);
+/// Connections a daemon closed without answering before the client gives up. A daemon
+/// closes them while it exits, idle or stopped, and its successor answers the next.
+const UNANSWERED_ATTEMPTS: u32 = 5;
 const ERROR_PIPE_BUSY: i32 = 231;
 /// The daemon's exit code when another daemon already owns the pipe.
 const ALREADY_RUNNING: i32 = 3;
@@ -55,6 +58,44 @@ impl From<String> for Failure {
 /// Connects to the daemon of `state`, starting it first when `start` is set and none
 /// answers, and completes the preamble.
 pub async fn open(state: &Path, mode: Mode, start: bool) -> Result<Connection, Failure> {
+    let mut attempt = 1;
+    loop {
+        match greet(state, mode, start).await {
+            Err(Greeting::Unanswered(_)) if attempt < UNANSWERED_ATTEMPTS => {
+                attempt += 1;
+                tokio::time::sleep(Duration::from_millis(200)).await;
+            }
+            Err(Greeting::Unanswered(why)) => {
+                return Err(Failure::Other(format!(
+                    "{why}; see {}",
+                    log_path(state).display()
+                )));
+            }
+            Err(Greeting::Failed(failure)) => return Err(failure),
+            Ok(connection) => return Ok(connection),
+        }
+    }
+}
+
+enum Greeting {
+    /// The daemon went away without answering: it was exiting. Worth another attempt.
+    Unanswered(String),
+    Failed(Failure),
+}
+
+impl From<Failure> for Greeting {
+    fn from(failure: Failure) -> Self {
+        Self::Failed(failure)
+    }
+}
+
+impl From<String> for Greeting {
+    fn from(message: String) -> Self {
+        Self::Failed(Failure::Other(message))
+    }
+}
+
+async fn greet(state: &Path, mode: Mode, start: bool) -> Result<Connection, Greeting> {
     let pipe = reach(state, start).await?;
     let (read, mut write) = tokio::io::split(pipe);
     let mut read = BufReader::new(read);
@@ -67,23 +108,22 @@ pub async fn open(state: &Path, mode: Mode, start: bool) -> Result<Connection, F
     write
         .write_all(line.as_bytes())
         .await
-        .map_err(|e| format!("cannot write the preamble: {e}"))?;
+        .map_err(|e| Greeting::Unanswered(format!("the daemon closed the connection: {e}")))?;
     let mut answer = String::new();
     match tokio::time::timeout(REPLY_WAIT, read.read_line(&mut answer)).await {
         Ok(Ok(0)) => {
-            return Err(Failure::Other(format!(
-                "the daemon closed the connection without answering; see {}",
-                log_path(state).display()
-            )));
+            return Err(Greeting::Unanswered(
+                "the daemon closed the connection without answering".into(),
+            ));
         }
         Ok(Ok(_)) => {}
         Ok(Err(e)) => {
-            return Err(Failure::Other(format!(
+            return Err(Greeting::Unanswered(format!(
                 "the daemon did not answer the preamble: {e}"
             )));
         }
         Err(_) => {
-            return Err(Failure::Other(format!(
+            return Err(Greeting::from(format!(
                 "the daemon did not answer the preamble within {REPLY_WAIT:?}; stop it with \
                  `crosscut daemon stop`"
             )));
@@ -96,7 +136,7 @@ pub async fn open(state: &Path, mode: Mode, start: bool) -> Result<Connection, F
         )
     })?;
     if let Some(refused) = reply.refused {
-        return Err(Failure::Other(refused));
+        return Err(Greeting::from(refused));
     }
     Ok((read, write))
 }

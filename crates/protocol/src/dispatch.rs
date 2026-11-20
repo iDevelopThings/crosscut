@@ -34,15 +34,20 @@ pub trait OperationVisitor {
         Response: JsonSchema + 'static;
 }
 
-/// Visits every operation [`dispatch`] serves, in a stable order.
+/// Visits every operation [`dispatch`] serves, in a stable order. This list is authoritative:
+/// `dispatch` refuses a method that is not on it, so no transport serves a method another
+/// does not list.
 pub fn visit_operations(visitor: &mut impl OperationVisitor) {
     visitor.operation::<OpenRequest, OpenResponse>(
         METHOD_OPEN,
-        "Register the Git checkout containing an absolute path and attach to it. Returns the          workspace ID that every other call names, its current revision, and an attachment          that lasts until workspace.release or until this connection closes.",
+        "Register the Git checkout containing an absolute path and attach to it. Returns the \
+         workspace ID that every other call names, its repository and canonical root, and an \
+         attachment that lasts until workspace.release or until this connection closes.",
     );
     visitor.operation::<StatusRequest, StatusResponse>(
         METHOD_STATUS,
-        "Describe a registered workspace: its checkout, revision, live attachments and which          operations each language supports, with the reason when one is unavailable.",
+        "Describe a registered workspace: its checkout, live attachments and which \
+         operations each language supports, with the reason when one is unavailable.",
     );
     visitor.operation::<ReleaseRequest, ReleaseResponse>(
         METHOD_RELEASE,
@@ -58,6 +63,23 @@ pub trait Calls: Send + Sync {
         method: &str,
         params: Value,
     ) -> Pin<Box<dyn Future<Output = Result<Value, WireError>> + Send + 'static>>;
+}
+
+/// Whether `method` is on the operation list.
+fn listed(method: &str) -> bool {
+    struct Find<'a>(&'a str, bool);
+    impl OperationVisitor for Find<'_> {
+        fn operation<Request, Response>(&mut self, method: &'static str, _summary: &'static str)
+        where
+            Request: JsonSchema + 'static,
+            Response: JsonSchema + 'static,
+        {
+            self.1 |= method == self.0;
+        }
+    }
+    let mut find = Find(method, false);
+    visit_operations(&mut find);
+    find.1
 }
 
 fn parse<T: DeserializeOwned>(params: Value) -> Result<T, WireError> {
@@ -77,6 +99,9 @@ pub fn dispatch(
     method: &str,
     params: Value,
 ) -> Result<Value, WireError> {
+    if !listed(method) {
+        return Err(WireError::unknown_method(method));
+    }
     match method {
         METHOD_OPEN => {
             let request: OpenRequest = parse(params)?;

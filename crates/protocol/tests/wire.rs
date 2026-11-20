@@ -1319,7 +1319,9 @@ fn dispatch_rejects_unknown_methods_and_malformed_params() {
     assert!(lifecycle.status_deadlines.lock().unwrap().is_empty());
 }
 
-/// Every operation the transports list is one `dispatch` serves, and the reverse.
+/// Every operation the transports list is one `dispatch` serves. The reverse holds by
+/// construction: `dispatch` refuses a method that is not listed. Summaries are prose a model
+/// reads, so a line break in the source must not leave a run of spaces in them.
 #[test]
 fn the_operation_list_and_dispatch_name_the_same_methods() {
     struct Methods(Vec<&'static str>);
@@ -1330,6 +1332,7 @@ fn the_operation_list_and_dispatch_name_the_same_methods() {
             Response: schemars::JsonSchema + 'static,
         {
             assert!(!summary.is_empty(), "{method} has no summary");
+            assert!(!summary.contains("  "), "{method}: {summary}");
             self.0.push(method);
         }
     }

@@ -202,6 +202,16 @@ impl Client {
             .unwrap();
     }
 
+    /// The next line if one arrives within `wait`.
+    async fn next_within(&mut self, wait: Duration) -> Option<Value> {
+        let line = tokio::time::timeout(wait, self.lines.next_line())
+            .await
+            .ok()?
+            .ok()
+            .flatten()?;
+        Some(serde_json::from_str(&line).unwrap())
+    }
+
     /// The next line, or `None` at end of stream.
     async fn next(&mut self) -> Option<Value> {
         let line = tokio::time::timeout(WAIT, self.lines.next_line())
@@ -264,7 +274,7 @@ impl GatedGit {
             format!(
                 "@echo off\r\n\
                  echo %* | findstr /C:\"{held}\" >nul\r\n\
-                 if not errorlevel 1 (\r\n\
+                 if not errorlevel 1 if not exist \"%~dp0gate\" (\r\n\
                  echo started>\"%~dp0started.txt\"\r\n\
                  powershell.exe -NoProfile -NonInteractive -Command \
                  \"while (-not (Test-Path -LiteralPath '%~dp0gate')) {{ Start-Sleep -Milliseconds 20 }}\"\r\n\
@@ -536,6 +546,7 @@ fn one_mcp_connection_serves_two_repositories_at_once_each_with_its_own_answer()
 fn a_cancelled_direct_request_answers_cancelled_while_its_git_is_still_held() {
     for_each_root("direct-cancel", |scratch| {
         let held = init_repository(&scratch.join("held-repo"));
+        let free = init_repository(&scratch.join("free-repo"));
         let git = GatedGit::new(scratch, "held-repo");
         let daemon = Daemon::start_with(scratch, 600, Some(&git.script()));
         block_on(async {
@@ -558,8 +569,106 @@ fn a_cancelled_direct_request_answers_cancelled_while_its_git_is_still_held() {
                 !scratch.join("gated-git").join("gate").exists(),
                 "answered before the gate opened"
             );
+            // The connection's other work carries on.
+            let other = client
+                .request(1, "workspace.open", json!({"root": text(&free)}))
+                .await;
+            assert_eq!(other["result"]["root"], text(&free), "{other}");
+            // The cancelled open acquired nothing, even once its Git could finish.
+            git.open_gate();
+            let again = client
+                .request(2, "workspace.open", json!({"root": text(&held)}))
+                .await;
+            let status = client
+                .request(
+                    3,
+                    "workspace.status",
+                    json!({"workspace_id": again["result"]["workspace_id"]}),
+                )
+                .await;
+            assert_eq!(status["result"]["attachments"], 1, "{status}");
         });
     });
+}
+
+/// A connection closes with one call held in Git. Its attachments are released at once,
+/// while Git is still held, and the held call acquires nothing when Git finishes.
+fn closing_with_a_call_in_flight(scenario: &str, mode: &str) {
+    for_each_root(scenario, |scratch| {
+        let held = init_repository(&scratch.join("held-repo"));
+        let free = init_repository(&scratch.join("free-repo"));
+        let git = GatedGit::new(scratch, "held-repo");
+        let daemon = Daemon::start_with(scratch, 600, Some(&git.script()));
+        block_on(async {
+            let mut leaving = if mode == "mcp" {
+                Client::mcp(&daemon).await
+            } else {
+                Client::connect(&daemon, mode).await
+            };
+            let open = |root: &Path| json!({"root": text(root)});
+            let workspace = if mode == "mcp" {
+                leaving.call_tool(1, "workspace_open", open(&free)).await;
+                leaving.response(1).await["result"]["structuredContent"]["workspace_id"].clone()
+            } else {
+                leaving.request(1, "workspace.open", open(&free)).await["result"]["workspace_id"]
+                    .clone()
+            };
+            assert!(workspace.is_string());
+            if mode == "mcp" {
+                leaving.call_tool(2, "workspace_open", open(&held)).await;
+            } else {
+                leaving
+                    .send(
+                        &json!({"jsonrpc": "2.0", "id": 2, "method": "workspace.open",
+                        "params": open(&held)}),
+                    )
+                    .await;
+            }
+            git.wait_started().await;
+            drop(leaving);
+
+            let mut observer = Client::connect(&daemon, "direct").await;
+            let status = json!({"workspace_id": workspace});
+            let deadline = Instant::now() + Duration::from_secs(2);
+            let mut id = 10;
+            loop {
+                let now = observer
+                    .request(id, "workspace.status", status.clone())
+                    .await;
+                if now["result"]["attachments"] == 0 {
+                    break;
+                }
+                assert!(
+                    Instant::now() < deadline,
+                    "the closed connection still holds its attachment: {now}"
+                );
+                tokio::time::sleep(Duration::from_millis(20)).await;
+                id += 1;
+            }
+            assert!(!scratch.join("gated-git").join("gate").exists());
+
+            git.open_gate();
+            let mine = observer.request(1, "workspace.open", open(&held)).await;
+            let held_status = observer
+                .request(
+                    2,
+                    "workspace.status",
+                    json!({"workspace_id": mine["result"]["workspace_id"]}),
+                )
+                .await;
+            assert_eq!(held_status["result"]["attachments"], 1, "{held_status}");
+        });
+    });
+}
+
+#[test]
+fn closing_a_direct_connection_with_a_call_in_flight_releases_at_once() {
+    closing_with_a_call_in_flight("direct-close-busy", "direct");
+}
+
+#[test]
+fn closing_an_mcp_connection_with_a_call_in_flight_releases_at_once() {
+    closing_with_a_call_in_flight("mcp-close-busy", "mcp");
 }
 
 #[test]
@@ -678,5 +787,73 @@ fn the_pipe_grants_access_to_the_current_user_alone() {
         // One protected entry: full access for this user. No administrators, no SYSTEM, no
         // Everyone, nothing inherited.
         assert_eq!(sddl, format!("D:P(A;;FA;;;{})", current_user_sid()));
+    });
+}
+
+/// The daemon's `CALLS_RUNNING` and `CALLS_IN_FLIGHT`, restated so a change to either is
+/// a deliberate change to this test too.
+const CALLS_RUNNING: i64 = 16;
+const CALLS_IN_FLIGHT: i64 = 256;
+
+#[test]
+fn one_connection_runs_a_bounded_number_of_calls_and_is_answered_busy_past_its_limit() {
+    for_each_root("bounded", |scratch| {
+        let held = init_repository(&scratch.join("held-repo"));
+        let free = init_repository(&scratch.join("free-repo"));
+        let git = GatedGit::new(scratch, "held-repo");
+        let daemon = Daemon::start_with(scratch, 600, Some(&git.script()));
+        block_on(async {
+            let mut flood = Client::connect(&daemon, "direct").await;
+            let opened = flood
+                .request(1, "workspace.open", json!({"root": text(&free)}))
+                .await;
+            let status = json!({"workspace_id": opened["result"]["workspace_id"]});
+            let open_held = |id: i64| {
+                json!({"jsonrpc": "2.0", "id": id, "method": "workspace.open",
+                    "params": {"root": text(&held)}})
+            };
+            for id in 0..CALLS_RUNNING {
+                flood.send(&open_held(1000 + id)).await;
+            }
+            git.wait_started().await;
+            // Every thread this connection may use is held, so its next call waits...
+            flood
+                .send(
+                    &json!({"jsonrpc": "2.0", "id": 2, "method": "workspace.status",
+                    "params": status}),
+                )
+                .await;
+            assert_eq!(
+                flood.next_within(Duration::from_millis(500)).await,
+                None,
+                "a call past the running limit was answered while the limit was held"
+            );
+            // ...while another connection is served.
+            let mut other = Client::connect(&daemon, "direct").await;
+            let theirs = other.request(1, "workspace.status", status.clone()).await;
+            assert_eq!(theirs["result"]["attachments"], 1, "{theirs}");
+
+            // Fill the in-flight limit, then one more is refused at once.
+            let filled = CALLS_RUNNING + 1;
+            for id in 0..CALLS_IN_FLIGHT - filled {
+                flood.send(&open_held(2000 + id)).await;
+            }
+            flood.send(&open_held(9999)).await;
+            let refused = flood.next().await.unwrap();
+            assert_eq!(refused["id"], 9999, "{refused}");
+            assert_eq!(data_code(&refused), "busy", "{refused}");
+
+            // Released, every call that was admitted is answered.
+            git.open_gate();
+            let mut answered = 0;
+            while answered < CALLS_IN_FLIGHT {
+                let answer = flood
+                    .next()
+                    .await
+                    .expect("an answer for every admitted call");
+                assert!(answer.get("result").is_some(), "{answer}");
+                answered += 1;
+            }
+        });
     });
 }

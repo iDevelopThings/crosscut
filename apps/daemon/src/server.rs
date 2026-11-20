@@ -4,15 +4,21 @@
 //! call and disconnected when the stream ends, which releases its attachments. Calls run on
 //! the blocking pool, concurrently within and across connections, each under its own
 //! cancellation: the client's cancel, the connection closing and the daemon stopping all
-//! cancel it.
+//! cancel it. The connection closes when its read side ends, at once, without waiting for
+//! the calls still running, which are cancelled and attach nothing.
+//!
+//! One connection runs at most [`CALLS_RUNNING`] calls on threads and holds at most
+//! [`CALLS_IN_FLIGHT`] at all; past that a call is answered `busy` at once, so one client
+//! cannot take the blocking pool from the others.
 
 use std::collections::HashMap;
 use std::future::Future;
 use std::io;
 use std::path::Path;
 use std::pin::Pin;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
+use std::task::{Context, Poll};
 use std::time::Duration;
 
 use crosscut_contracts::BoxFuture;
@@ -23,9 +29,11 @@ use crosscut_contracts::workspace::WorkspaceLifecycle;
 use crosscut_protocol::rpc::{self, CancelParams, METHOD_CANCEL, METHOD_DAEMON_STOP};
 use crosscut_protocol::{Calls, Mode, PROTOCOL_VERSION, Preamble, PreambleReply, WireError};
 use serde_json::{Value, json};
-use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
+use tokio::io::{
+    AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader, ReadBuf,
+};
 use tokio::net::windows::named_pipe::NamedPipeServer;
-use tokio::sync::{mpsc, oneshot, watch};
+use tokio::sync::{Semaphore, mpsc, oneshot, watch};
 use tokio_util::sync::CancellationToken;
 
 use crate::pipe::{self, Security};
@@ -33,6 +41,15 @@ use crate::pipe::{self, Security};
 /// The longest preamble line accepted, and how long a client may take to send it.
 const PREAMBLE_LIMIT: u64 = 64 * 1024;
 const PREAMBLE_WAIT: Duration = Duration::from_secs(10);
+
+/// Calls of one connection running on the blocking pool at once.
+pub const CALLS_RUNNING: usize = 16;
+/// Calls of one connection running or waiting for a thread; one more is answered `busy`.
+pub const CALLS_IN_FLIGHT: usize = 256;
+/// Direct-mode responses queued for a client that is not reading; reading stops behind them.
+const RESPONSES_QUEUED: usize = 64;
+/// Attempts to create the next pipe instance before the listener gives up.
+const CREATE_ATTEMPTS: u32 = 20;
 
 /// Connections and calls still running. The daemon is idle when there are none.
 #[derive(Clone)]
@@ -105,14 +122,17 @@ pub enum ClaimError {
     Failed(io::Error),
 }
 
-/// Serves until the daemon has been idle for `idle` or a client asks it to stop.
+/// Serves until the daemon has been idle for `idle` or a client asks it to stop. Returns the
+/// listening instance with the exit, for the caller to hold until the process ends: while it
+/// exists no second daemon can claim the name, so two never share the database. A client
+/// that connects to it meanwhile is never answered and retries.
 pub async fn run(
     name: &str,
     first: NamedPipeServer,
     security: Security,
     lifecycle: Arc<dyn WorkspaceLifecycle>,
     idle: Duration,
-) -> io::Result<Exit> {
+) -> io::Result<(Exit, NamedPipeServer)> {
     let daemon = Arc::new(Daemon {
         lifecycle,
         activity: Activity::new(),
@@ -122,12 +142,14 @@ pub async fn run(
     let mut listening = first;
     let exit = loop {
         tokio::select! {
+            // A client already waiting is served before an idle exit is considered.
+            biased;
             connected = listening.connect() => {
                 // A client that connected and left at once is not an error of the listener.
                 let ready = connected.is_ok();
                 // The next instance exists before this one is handed off, so a client never
                 // finds the name missing while the daemon runs.
-                let next = pipe::create(name, &security, false)?;
+                let next = next_instance(name, &security).await?;
                 let connection = std::mem::replace(&mut listening, next);
                 if ready {
                     let active = daemon.activity.enter();
@@ -139,7 +161,47 @@ pub async fn run(
         }
     };
     daemon.stop.cancel();
-    Ok(exit)
+    Ok((exit, listening))
+}
+
+/// A failure to create one instance is retried briefly before it ends the daemon.
+async fn next_instance(name: &str, security: &Security) -> io::Result<NamedPipeServer> {
+    let mut attempt = 1;
+    loop {
+        match pipe::create(name, security, false) {
+            Ok(server) => return Ok(server),
+            Err(e) if attempt < CREATE_ATTEMPTS => {
+                eprintln!("crosscutd: creating a pipe instance failed, retrying: {e}");
+                attempt += 1;
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            Err(e) => return Err(e),
+        }
+    }
+}
+
+/// Cancels the connection when its stream ends or fails, so the calls still running stop at
+/// once instead of when the mode's own reader notices.
+struct CancelAtEnd<R> {
+    inner: R,
+    closed: CancellationToken,
+}
+
+impl<R: AsyncRead + Unpin> AsyncRead for CancelAtEnd<R> {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        let before = buf.filled().len();
+        let polled = Pin::new(&mut self.inner).poll_read(cx, buf);
+        if let Poll::Ready(result) = &polled
+            && (result.is_err() || (buf.remaining() > 0 && buf.filled().len() == before))
+        {
+            self.closed.cancel();
+        }
+        polled
+    }
 }
 
 async fn serve_connection(daemon: Arc<Daemon>, stream: NamedPipeServer, _active: Active) {
@@ -164,9 +226,18 @@ async fn serve_connection(daemon: Arc<Daemon>, stream: NamedPipeServer, _active:
         connection: id,
         closed: closed.clone(),
         activity: daemon.activity.clone(),
+        threads: Arc::new(Semaphore::new(CALLS_RUNNING)),
+        in_flight: Arc::new(AtomicUsize::new(0)),
+    });
+    // The buffered preamble reader stays underneath, so bytes sent with the preamble are kept.
+    let read = BufReader::new(CancelAtEnd {
+        inner: read,
+        closed: closed.clone(),
     });
     match preamble.mode {
         Mode::Mcp => {
+            // rmcp waits for its handlers after end of stream; the cancelled token ends this
+            // connection at once instead, and the handlers' calls with it.
             tokio::select! {
                 served = crosscut_mcp::serve(calls, read, write) => {
                     if let Err(e) = served {
@@ -250,7 +321,8 @@ async fn direct<R, W>(
 {
     // One writer, so concurrent responses never interleave within a line. A sender that
     // passes an acknowledgement learns when its line has been written.
-    let (lines, mut queue) = mpsc::unbounded_channel::<(Value, Option<oneshot::Sender<()>>)>();
+    let (lines, mut queue) =
+        mpsc::channel::<(Value, Option<oneshot::Sender<()>>)>(RESPONSES_QUEUED);
     let writer = tokio::spawn(async move {
         while let Some((value, written)) = queue.recv().await {
             if write_line(&mut write, &value).await.is_err() {
@@ -261,8 +333,10 @@ async fn direct<R, W>(
             }
         }
     });
-    // Running requests by their id's JSON text, to find the one a cancel names.
-    let running: Arc<Mutex<HashMap<String, CancellationToken>>> = Arc::default();
+    // Running requests by their id's JSON text, to find the one a cancel names. The
+    // generation keeps a finished request from removing a later one that reused its id.
+    let running: Arc<Mutex<HashMap<String, (u64, CancellationToken)>>> = Arc::default();
+    let mut generation = 0u64;
     let mut line = Vec::new();
     loop {
         line.clear();
@@ -281,13 +355,19 @@ async fn direct<R, W>(
             Ok(request) => request,
             Err(rejected) => {
                 let rpc::Rejected { id, error } = *rejected;
-                let _ = lines.send((rpc::response(id, Err(error)), None));
+                if lines
+                    .send((rpc::response(id, Err(error)), None))
+                    .await
+                    .is_err()
+                {
+                    break;
+                }
                 continue;
             }
         };
         if request.method == METHOD_CANCEL {
             if let Ok(CancelParams { id }) = serde_json::from_value(request.params)
-                && let Some(token) = running.lock().unwrap().get(&id.to_string())
+                && let Some((_, token)) = running.lock().unwrap().get(&id.to_string())
             {
                 token.cancel();
             }
@@ -297,7 +377,9 @@ async fn direct<R, W>(
         let Some(id) = request.id else { continue };
         if request.method == METHOD_DAEMON_STOP {
             let (written, done) = oneshot::channel();
-            let _ = lines.send((rpc::response(id, Ok(json!({}))), Some(written)));
+            let _ = lines
+                .send((rpc::response(id, Ok(json!({}))), Some(written)))
+                .await;
             let _ = done.await;
             eprintln!("crosscutd: stopping at a client's request");
             daemon.stop.cancel();
@@ -305,7 +387,12 @@ async fn direct<R, W>(
         }
         let key = id.to_string();
         let token = closed.child_token();
-        running.lock().unwrap().insert(key.clone(), token.clone());
+        generation += 1;
+        let mine = generation;
+        running
+            .lock()
+            .unwrap()
+            .insert(key.clone(), (mine, token.clone()));
         let call = calls.call(&request.method, request.params);
         let lines = lines.clone();
         let running = running.clone();
@@ -315,12 +402,23 @@ async fn direct<R, W>(
                 outcome = call => outcome,
                 () = token.cancelled() => Err(WireError::from(DomainError::Cancelled)),
             };
-            running.lock().unwrap().remove(&key);
-            let _ = lines.send((rpc::response(id, outcome), None));
+            {
+                let mut running = running.lock().unwrap();
+                if running
+                    .get(&key)
+                    .is_some_and(|(generation, _)| *generation == mine)
+                {
+                    running.remove(&key);
+                }
+            }
+            let _ = lines.send((rpc::response(id, outcome), None)).await;
         });
     }
+    // The loop has ended: by end of stream (which `CancelAtEnd` has already turned into a
+    // cancel), a read error or a stop. Cancel what still runs now, not when it finishes.
+    closed.cancel();
     drop(lines);
-    // Responses already queued still go out; a closed stream ends the writer at once.
+    // The cancelled calls answer at once; a closed stream ends the writer at once.
     let _ = writer.await;
 }
 
@@ -330,6 +428,19 @@ struct ConnectionCalls {
     connection: ConnectionId,
     closed: CancellationToken,
     activity: Activity,
+    /// [`CALLS_RUNNING`] permits, one held by each call's thread.
+    threads: Arc<Semaphore>,
+    /// Calls running or waiting for a permit.
+    in_flight: Arc<AtomicUsize>,
+}
+
+/// Counts one call in flight until dropped.
+struct InFlight(Arc<AtomicUsize>);
+
+impl Drop for InFlight {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
 }
 
 /// A cancellation token as the domain's signal.
@@ -351,6 +462,12 @@ impl Calls for ConnectionCalls {
         method: &str,
         params: Value,
     ) -> Pin<Box<dyn Future<Output = Result<Value, WireError>> + Send + 'static>> {
+        if self.in_flight.fetch_add(1, Ordering::SeqCst) >= CALLS_IN_FLIGHT {
+            self.in_flight.fetch_sub(1, Ordering::SeqCst);
+            return Box::pin(std::future::ready(Err(DomainError::Busy.into())));
+        }
+        let in_flight = InFlight(self.in_flight.clone());
+        let threads = self.threads.clone();
         let token = self.closed.child_token();
         let mut cx = RequestContext::interactive();
         cx.cancel = Arc::new(Signal(token.clone()));
@@ -360,11 +477,21 @@ impl Calls for ConnectionCalls {
         // Held by the work itself, so a cancelled call keeps the daemon awake until its
         // thread has actually stopped.
         let active = self.activity.enter();
-        let cancel_on_drop = token.drop_guard();
+        let cancel_on_drop = token.clone().drop_guard();
         Box::pin(async move {
             let _cancel_on_drop = cancel_on_drop;
+            let thread = tokio::select! {
+                permit = threads.acquire_owned() => permit,
+                () = token.cancelled() => return Err(DomainError::Cancelled.into()),
+            };
+            let Ok(thread) = thread else {
+                return Err(DomainError::Internal("the call limit closed".into()).into());
+            };
+            // The permit and the count stay with the thread until it stops, cancelled or not.
             let work = tokio::task::spawn_blocking(move || {
                 let _active = active;
+                let _thread = thread;
+                let _in_flight = in_flight;
                 crosscut_protocol::dispatch(&*lifecycle, &cx, connection, &method, params)
             });
             match work.await {
