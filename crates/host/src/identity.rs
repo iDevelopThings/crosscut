@@ -93,7 +93,7 @@ fn read_identity_with(
 }
 
 /// Queries one fixed-size information class from an open handle.
-fn query<T: Copy>(file: &File, class: FILE_INFO_BY_HANDLE_CLASS) -> io::Result<T> {
+pub(crate) fn query<T: Copy>(file: &File, class: FILE_INFO_BY_HANDLE_CLASS) -> io::Result<T> {
     let mut value = MaybeUninit::<T>::uninit();
     let size = u32::try_from(size_of::<T>()).map_err(io::Error::other)?;
     // SAFETY: the handle is open for the lifetime of `file`; the buffer is exactly `size`

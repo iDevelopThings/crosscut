@@ -784,24 +784,8 @@ pub trait SymbolIndex: Send + Sync {
 }
 
 // ---------------------------------------------------------------------------------------
-// Hash caches
+// Stat cache
 // ---------------------------------------------------------------------------------------
-
-/// A Git blob as checked out under one set of conversion settings (line-ending and filter
-/// configuration). The pair determines the working-tree bytes, and so the [`ContentId`].
-#[derive(Clone, Debug, Eq, Hash, PartialEq)]
-pub struct BlobKey {
-    /// The object ID bytes, 20 or 32 of them.
-    pub blob: Vec<u8>,
-    /// Hash of the conversion settings, computed by the indexer.
-    pub conversion: [u8; 32],
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct KnownContent {
-    pub content: ContentId,
-    pub size: u64,
-}
 
 /// What a file looked like when it was last hashed. Unchanged values mean unchanged bytes.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -816,36 +800,12 @@ pub struct StatRecord {
     pub content: ContentId,
 }
 
-/// What lets an indexing pass avoid re-reading files: every [`ContentId`] here was learned by
-/// hashing working bytes once, never assumed from a blob ID.
+/// What lets an indexing pass avoid re-reading files: a stat cache per workspace. Every
+/// [`ContentId`] here was learned by hashing the file's working bytes once, never taken from
+/// Git's index, whose blob IDs do not prove the bytes on disk.
 pub trait HashCacheStore: Send + Sync {
-    /// One result per key, in order. For tracked files Git's index reports clean. At most
-    /// [`PAGE_LIMIT`] keys.
-    fn blob_contents(
-        &self,
-        cx: &RequestContext,
-        keys: &[BlobKey],
-    ) -> StoreResult<Vec<Option<KnownContent>>>;
-
-    fn record_blobs(
-        &self,
-        cx: &RequestContext,
-        known: Vec<(BlobKey, KnownContent)>,
-    ) -> StoreResult<()>;
-
-    /// Examines up to `limit` blob records, continuing after `after`, and deletes those
-    /// whose content no file map refers to and that were recorded before `recorded_before`.
-    /// The same rule and the same bound as [`FactStore::collect_unreferenced`].
-    fn collect_blobs(
-        &self,
-        cx: &RequestContext,
-        recorded_before: Timestamp,
-        after: Option<SweepCursor>,
-        limit: u32,
-    ) -> StoreResult<Sweep>;
-
-    /// One result per path, in order. For untracked and modified files of one workspace. At
-    /// most [`PAGE_LIMIT`] paths.
+    /// One result per path, in order, for any file of one workspace. At most [`PAGE_LIMIT`]
+    /// paths.
     fn stats(
         &self,
         cx: &RequestContext,

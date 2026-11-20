@@ -1,0 +1,123 @@
+//! The index walk: every file of a workspace view, as the host lists it for the indexer.
+
+use std::path::Path;
+use std::sync::Arc;
+
+use crate::host::ProbeError;
+use crate::plugin::{LanguageId, LanguagePlugin};
+use crate::resource::RequestContext;
+use crate::revision::TreeId;
+use crate::scope::NestedKind;
+use crate::source::WorkspacePath;
+
+/// Size and times of a file, read without following a link.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct FileStat {
+    pub size: u64,
+    /// Last write time in 100 ns ticks since 1601, as Windows reports it.
+    pub modified_ticks: u64,
+    /// Metadata change time in the same ticks, which a tool that restores timestamps cannot
+    /// set back.
+    pub changed_ticks: u64,
+}
+
+/// A file of the walked tree. Its content is learned by reading it: a Git index entry that
+/// looks clean does not prove the bytes, since a file checked out under earlier line-ending
+/// settings stays clean to Git's stat check after they change (ADR 0002 §7).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct WalkedFile {
+    /// Relative to the walked root, also for a file of a nested checkout.
+    pub path: WorkspacePath,
+    /// Position of its checkout in [`WalkSummary::checkouts`].
+    pub checkout: usize,
+    /// The first plugin, in the order given to the walk, that recognizes the file. `None` for
+    /// a file no plugin owns, such as a project or configuration file, which is still listed.
+    pub language: Option<LanguageId>,
+    pub stat: FileStat,
+}
+
+/// Why part of the tree was not listed.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum WalkGapReason {
+    /// A symbolic link or junction. The walk does not follow links.
+    Link,
+    /// The name cannot be a [`WorkspacePath`]: not valid Unicode, or containing `:`.
+    UnrepresentableName,
+    /// Neither a file nor a directory, such as a socket.
+    NotAFile,
+    /// It could not be read; the text is the operating system's or Git's.
+    Unreadable(String),
+}
+
+/// Something under the root the walk saw but did not list.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct WalkGap {
+    /// Relative to the walked root, with forward slashes; lossy where the name is not Unicode.
+    /// Empty for the walked root itself.
+    pub path: String,
+    pub reason: WalkGapReason,
+}
+
+pub enum WalkEvent {
+    File(WalkedFile),
+    Gap(WalkGap),
+}
+
+/// What Git says about one checkout of the walk.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct WalkedGit {
+    /// The tree `HEAD` names. `None` before the first commit.
+    pub head_tree: Option<TreeId>,
+    /// Hash of everything that decides how a blob's bytes are converted when checked out: the
+    /// line-ending and filter configuration (`core.autocrlf`, `core.eol`, `core.symlinks`,
+    /// every `filter.*` key) and every attributes source: each `.gitattributes` in the index,
+    /// each one on disk in a directory the walk enters (ignored or not), `info/attributes`, and
+    /// the user's, system and Git installation's attributes files. One beneath a skipped
+    /// directory counts only through the index, as Git would check it out. A source that cannot
+    /// be read contributes bytes unique to this walk. One value per checkout, so two checkouts
+    /// share it only when those inputs are equal; it keys a base checkout's bytes
+    /// ([`SnapshotBase`](crate::revision::SnapshotBase)).
+    pub conversion: [u8; 32],
+}
+
+/// One checkout the walk covered.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct WalkedCheckout {
+    /// `None` for the walked root itself.
+    pub relative_root: Option<WorkspacePath>,
+    /// `None` for the walked root itself.
+    pub nested: Option<NestedKind>,
+    /// `None` for a directory without Git.
+    pub git: Option<WalkedGit>,
+}
+
+/// Every checkout the walk covered: the root first, then each nested checkout it entered.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct WalkSummary {
+    pub checkouts: Vec<WalkedCheckout>,
+}
+
+pub trait TreeWalker: Send + Sync {
+    /// Lists every file of the workspace view rooted at `root` (ADR 0002 §1): the root's
+    /// checkout and every submodule and nested repository beneath it that its parent does not
+    /// ignore, each under its own ignore rules. Another checkout of the root's own repository
+    /// placed beneath it (a linked worktree) is a workspace of its own and is not entered.
+    /// A file absent from disk is absent from the listing, so a deleted tracked file is not
+    /// listed. `plugins` decide what is excluded, as
+    /// [`LanguagePlugin::walk_exclusions`] describes. Reads no source file's content, only
+    /// Git's own: configuration, the index, `HEAD`, and ignore and attributes files.
+    ///
+    /// `visit` is called once per file and per gap, in no particular order. Stops with
+    /// [`ProbeError::Interrupted`] once the request is interrupted, checking before each
+    /// directory entry; a Git read under way (opening a repository, loading its index, reading
+    /// one directory) finishes first. Fails with [`ProbeError::NotFound`] when the root is
+    /// gone at the start or the end, and with another error when the root itself cannot be
+    /// listed, so an empty success always means an empty tree.
+    fn walk(
+        &self,
+        cx: &RequestContext,
+        root: &Path,
+        plugins: &[Arc<dyn LanguagePlugin>],
+        visit: &mut dyn FnMut(WalkEvent),
+    ) -> Result<WalkSummary, ProbeError>;
+}

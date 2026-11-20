@@ -4,7 +4,7 @@
 //! queues ([`db`], [`fair`]), with schema migration ([`migrate`]), column codecs ([`codec`])
 //! and row mapping ([`rows`]) shared by every store. Each store declares only its tables and
 //! queries on top of them, as further `impl`s on [`SqliteStore`]: the registry
-//! ([`registry`], which owns its tables); extraction facts ([`facts`]), the hash caches
+//! ([`registry`], which owns its tables); extraction facts ([`facts`]), the stat cache
 //! ([`hashes`]), the view store ([`views`], over [`entries`], [`postings`] and [`collect`])
 //! and the name lookups ([`lookup`]), all over the tables of [`mod@schema`]. Schema version
 //! 1 is both sets of tables, applied as one step.

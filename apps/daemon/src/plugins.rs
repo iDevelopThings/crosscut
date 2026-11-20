@@ -11,3 +11,58 @@ pub fn all() -> Vec<Arc<dyn LanguagePlugin>> {
         Arc::new(crosscut_lang_typescript::TypeScriptPlugin),
     ]
 }
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+    use std::fs;
+
+    use crosscut_contracts::resource::RequestContext;
+    use crosscut_contracts::walk::{TreeWalker, WalkEvent};
+    use crosscut_host::CheckoutWalker;
+
+    /// The shipped plugins' exclusions, through the real walk: dependency and build-output
+    /// trees are skipped for every file, and Go's `vendor` only for Go files.
+    #[test]
+    fn the_shipped_plugins_skip_dependency_and_build_trees() {
+        let root =
+            std::env::temp_dir().join(format!("crosscut-plugin-trees-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let files = [
+            "node_modules/pkg/index.js",
+            "node_modules/pkg/index.ts",
+            "dist/app.js",
+            "App/bin/Debug/App.dll",
+            "App/obj/project.assets.json",
+            "App/obj/Generated.cs",
+            "vendor/example.com/mod/mod.go",
+            "vendor/modules.txt",
+            "App/Program.cs",
+            "web/main.ts",
+        ];
+        for file in files {
+            let path = root.join(file);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(&path, "x\n").unwrap();
+        }
+        let mut listed = BTreeSet::new();
+        CheckoutWalker::new()
+            .walk(
+                &RequestContext::interactive(),
+                &root,
+                &super::all(),
+                &mut |event| {
+                    if let WalkEvent::File(file) = event {
+                        listed.insert(file.path.as_str().to_owned());
+                    }
+                },
+            )
+            .unwrap();
+        let _ = fs::remove_dir_all(&root);
+        let expected: BTreeSet<String> = ["vendor/modules.txt", "App/Program.cs", "web/main.ts"]
+            .into_iter()
+            .map(String::from)
+            .collect();
+        assert_eq!(listed, expected);
+    }
+}

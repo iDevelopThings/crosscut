@@ -6,13 +6,14 @@ pub mod server;
 
 use crosscut_contracts::capability::CapabilitySet;
 use crosscut_contracts::graph::StructuralRules;
-use crosscut_contracts::plugin::{LanguageId, LanguagePlugin};
+use crosscut_contracts::plugin::{LanguageId, LanguagePlugin, WalkExclusion};
 use crosscut_contracts::project::ProjectDiscovery;
 use crosscut_contracts::semantic::SemanticBackend;
 use crosscut_contracts::source::WorkspacePath;
 
 const EXTENSIONS: &[&str] = &[".go"];
-const WALK_EXCLUSIONS: &[&str] = &["vendor"];
+/// Vendored modules: Go source, but not this module's, and other tools may read it.
+const OWN_FILES: &[&str] = &["vendor"];
 
 /// Registered by the daemon. Every operation is unavailable until its backend lands.
 pub struct GoPlugin;
@@ -39,10 +40,10 @@ impl LanguagePlugin for GoPlugin {
         Vec::new()
     }
 
-    fn walk_exclusions(&self) -> Vec<String> {
-        WALK_EXCLUSIONS
+    fn walk_exclusions(&self) -> Vec<WalkExclusion> {
+        OWN_FILES
             .iter()
-            .map(|&name| name.to_owned())
+            .map(|&name| WalkExclusion::OwnFiles(name.to_owned()))
             .collect()
     }
 

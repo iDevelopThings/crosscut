@@ -3,8 +3,9 @@
 //!
 //! Implements the host interfaces from `crosscut-contracts`. Root identity is the 128-bit
 //! `FILE_ID_INFO` value, never the 64-bit file index. Each Git process runs in its own job
-//! object so it can be stopped with its descendants. Walking, watching and the general process
-//! host arrive in later milestones. This crate builds for Windows only.
+//! object so it can be stopped with its descendants. The index walk lists a workspace view's
+//! files and their stat under Git's ignore rules, and takes no content from Git's index.
+//! Watching and the general process host arrive later. This crate builds for Windows only.
 
 mod clock;
 mod identity;
@@ -12,8 +13,10 @@ mod ids;
 mod probe;
 mod process;
 mod usage;
+mod walk;
 
 pub use clock::SystemClock;
 pub use ids::RandomIds;
 pub use probe::GitCheckoutProbe;
 pub use usage::ProcessTreeMeter;
+pub use walk::CheckoutWalker;

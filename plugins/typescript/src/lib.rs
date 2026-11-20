@@ -6,13 +6,13 @@ pub mod server;
 
 use crosscut_contracts::capability::CapabilitySet;
 use crosscut_contracts::graph::StructuralRules;
-use crosscut_contracts::plugin::{LanguageId, LanguagePlugin};
+use crosscut_contracts::plugin::{LanguageId, LanguagePlugin, WalkExclusion};
 use crosscut_contracts::project::ProjectDiscovery;
 use crosscut_contracts::semantic::SemanticBackend;
 use crosscut_contracts::source::WorkspacePath;
 
 const EXTENSIONS: &[&str] = &[".ts", ".tsx", ".mts", ".cts"];
-const WALK_EXCLUSIONS: &[&str] = &["node_modules", "dist"];
+const TREES: &[&str] = &["node_modules", "dist"];
 
 /// Registered by the daemon. Every operation is unavailable until its backend lands.
 pub struct TypeScriptPlugin;
@@ -39,10 +39,10 @@ impl LanguagePlugin for TypeScriptPlugin {
         Vec::new()
     }
 
-    fn walk_exclusions(&self) -> Vec<String> {
-        WALK_EXCLUSIONS
+    fn walk_exclusions(&self) -> Vec<WalkExclusion> {
+        TREES
             .iter()
-            .map(|&name| name.to_owned())
+            .map(|&name| WalkExclusion::Tree(name.to_owned()))
             .collect()
     }
 

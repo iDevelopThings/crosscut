@@ -652,8 +652,10 @@ impl LanguagePlugin for ToyPlugin {
     fn structural_rules(&self) -> Vec<StructuralRules> {
         Vec::new()
     }
-    fn walk_exclusions(&self) -> Vec<String> {
-        vec!["toy-out".into()]
+    fn walk_exclusions(&self) -> Vec<crosscut_contracts::plugin::WalkExclusion> {
+        vec![crosscut_contracts::plugin::WalkExclusion::OwnFiles(
+            "toy-out".into(),
+        )]
     }
     fn projects(&self) -> Option<&dyn ProjectDiscovery> {
         None

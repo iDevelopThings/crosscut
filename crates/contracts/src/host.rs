@@ -41,8 +41,8 @@ pub struct ProbedCheckout {
     pub repository_anchor_identity: RootIdentity,
     /// Top level of the superproject checkout, for a submodule.
     pub superproject_root: Option<PathBuf>,
-    /// Submodules registered beneath the root. Nested independent repositories are found
-    /// later by the index walk.
+    /// Submodules registered beneath the root. Nested independent repositories are found by
+    /// the [`TreeWalker`](crate::walk::TreeWalker).
     pub nested: Vec<NestedCheckout>,
 }
 
@@ -54,26 +54,6 @@ pub trait CheckoutProbe: Send + Sync {
     /// Current identity of a directory. `None` when it no longer exists. A single filesystem
     /// query, cheap enough to run on every scoped call.
     fn identity(&self, directory: &Path) -> Result<Option<RootIdentity>, ProbeError>;
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct WalkedFile {
-    pub path: PathBuf,
-    pub size: u64,
-    /// Last write time in 100 ns ticks, for the stat cache.
-    pub modified_ticks: u64,
-}
-
-pub trait TreeWalker: Send + Sync {
-    /// Visits every file under `root` that is not ignored or matched by `exclusions`, and
-    /// stops with [`ProbeError::Interrupted`] when the request is.
-    fn walk(
-        &self,
-        cx: &RequestContext,
-        root: &Path,
-        exclusions: &[String],
-        visit: &mut dyn FnMut(WalkedFile),
-    ) -> Result<(), ProbeError>;
 }
 
 pub trait ChangeSink: Send + Sync {

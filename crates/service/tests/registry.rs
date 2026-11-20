@@ -1839,7 +1839,7 @@ impl LanguagePlugin for Toy {
     fn structural_rules(&self) -> Vec<StructuralRules> {
         Vec::new()
     }
-    fn walk_exclusions(&self) -> Vec<String> {
+    fn walk_exclusions(&self) -> Vec<crosscut_contracts::plugin::WalkExclusion> {
         Vec::new()
     }
     fn projects(&self) -> Option<&dyn ProjectDiscovery> {

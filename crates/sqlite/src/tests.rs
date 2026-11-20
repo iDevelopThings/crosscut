@@ -397,17 +397,6 @@ fn negative_controls() -> Vec<(&'static str, String)> {
                 .into(),
         ),
         (
-            "negative control (blob sweep without entries_by_content)",
-            "DELETE FROM blobs WHERE id > ?1 AND id <= ?2 AND recorded_at < ?3 \
-             AND NOT EXISTS (SELECT 1 FROM entries NOT INDEXED \
-             WHERE entries.content = blobs.content)"
-                .into(),
-        ),
-        (
-            "negative control (blob by conversion alone)",
-            "SELECT content FROM blobs WHERE conversion = ?1".into(),
-        ),
-        (
             "negative control (postings by name across every map)",
             "SELECT file, idx FROM defs WHERE fold = ?1".into(),
         ),
@@ -512,9 +501,6 @@ fn populate_and_analyze(tx: &Connection) {
          WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 20000)
          INSERT INTO refs
          SELECT 1 + i % 44, 'N' || (i % 500), 1 + i % 10000, i, 'calls', 3, 4, NULL FROM n;
-         WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 4000)
-         INSERT INTO blobs (blob, conversion, content, size, recorded_at)
-         SELECT randomblob(20), zeroblob(32), randomblob(32), i, i FROM n;
          WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 4000)
          INSERT INTO stats
          SELECT CAST(printf('w%015d', 1 + i % 40) AS BLOB), 'p/' || i,
@@ -623,15 +609,13 @@ fn every_statement_of_every_store_is_served_by_an_index_with_and_without_statist
             "{retired:?}"
         );
         // Each swept row is probed through `entries_by_content`.
-        for sweep in ["fact_sweep_delete", "blob_sweep_delete"] {
-            let steps = steps_of(sweep);
-            assert!(
-                steps
-                    .iter()
-                    .any(|s| s.contains("INDEX entries_by_content ")),
-                "{sweep}: {steps:?}"
-            );
-        }
+        let steps = steps_of("fact_sweep_delete");
+        assert!(
+            steps
+                .iter()
+                .any(|s| s.contains("INDEX entries_by_content ")),
+            "fact_sweep_delete: {steps:?}"
+        );
         // The view store and the lookups, each by the index the design names.
         let expected: &[(&str, &[&str])] = &[
             // The postings seeks: the primary key, the row-value cursor as the lower
@@ -742,7 +726,7 @@ fn every_statement_of_every_store_is_served_by_an_index_with_and_without_statist
     assert!(registry::statements().len() >= 17);
     assert_eq!(profiles::statements().len(), 3);
     assert_eq!(facts::statements().len(), 6);
-    assert_eq!(hashes::statements().len(), 9);
+    assert_eq!(hashes::statements().len(), 5);
     assert_eq!(entries::statements().len(), 6);
     assert_eq!(views::statements().len(), 14);
     assert_eq!(postings::statements().len(), 8);

@@ -6,11 +6,11 @@ Support Claude Code CLI/Desktop and Codex CLI/Desktop. The initial language plug
 
 ## Handoff
 
-**State.** Branch `milestone-1`. Milestone 1 is checked. In milestone 2, the transport, the direct client and the language-server worker are shipped. Nothing indexes yet, so nothing writes the stores outside tests, and the daemon starts no language server. **Next:** the first unticked milestone 2 item in [section 5](#5-delivery-order-and-acceptance-gates), the index walk. Run gate A before the C# query.
+**State.** Branch `milestone-1`. Milestone 1 is checked. In milestone 2, the transport, the direct client, the language-server worker and the index walk are shipped. Nothing indexes yet, so nothing writes the stores outside tests, and the daemon starts no language server. **Next:** the first unticked milestone 2 item in [section 5](#5-delivery-order-and-acceptance-gates), the indexer that drives the stores from the walk. Run gate A before the C# query.
 
 Read [AGENTS.md](AGENTS.md), [the review checklist](docs/review.md) and ADRs [0001](docs/decisions/0001-service-boundaries.md), [0002](docs/decisions/0002-identity-transport-and-backends.md) and [0003](docs/decisions/0003-semantic-workers.md). Open work is every `- [ ]` line in this file: deliverables in section 5, the rest under [Follow-ups](#follow-ups).
 
-**Check.** `.\scripts\check.ps1 -Harness`. To cover both filesystems, first set `CROSSCUT_TEST_ROOTS` to a semicolon-separated list of scratch directories, for example one under `target\` on the ReFS Dev Drive and the NTFS temp directory. Last run (2026-11-20): exit 0; 407 Rust tests passed and 2 were ignored; each of the 267 required tests passed once; 5 scripted-client cases and 19 TypeScript client cases passed. `scripts/check.ps1` lists the required tests by name, and a missing or ignored one fails the check.
+**Check.** `.\scripts\check.ps1 -Harness`. To cover both filesystems, first set `CROSSCUT_TEST_ROOTS` to a semicolon-separated list of scratch directories, for example one under `target\` on the ReFS Dev Drive and the NTFS temp directory. Last run (2026-11-20): exit 0; 421 Rust tests passed and 3 were ignored; each of the 287 required tests passed once; 5 scripted-client cases and 19 TypeScript client cases passed. `scripts/check.ps1` lists the required tests by name, and a missing or ignored one fails the check.
 
 ## Shipped
 
@@ -63,6 +63,27 @@ The registry in `crates/service`, the Git probe in `crates/host`, and the regist
     - sixteen concurrent opens;
     - disconnect and cancellation while Git runs, with no process surviving.
   - The replaced inputs are the clock, the cancellation signal, and a wrapper that holds the real `git.exe` behind a gate file.
+
+### Index walk
+
+`crosscut_host::CheckoutWalker` implements `walk::TreeWalker` (`crates/contracts/src/walk.rs`). It lists every file of a workspace view with its stat, owning checkout and plugin, and a per-checkout summary: HEAD's tree and the conversion-settings hash. It traverses with `walkdir` and asks `gix` whether a path is ignored and whether the index tracks it, matching case as `core.ignorecase` says. It takes no content from Git's index. Submodules and nested repositories are walked under their own rules; one that cannot be read is a gap. The design is [ADR 0002 §1](docs/decisions/0002-identity-transport-and-backends.md#1-roots-repositories-and-incarnations), [§7](docs/decisions/0002-identity-transport-and-backends.md#7-index-storage-details) and [§8](docs/decisions/0002-identity-transport-and-backends.md#8-libraries).
+
+- **Evidence:** `crates/host/tests/walk.rs` uses real Git on NTFS and ReFS, with toy plugins. It covers:
+  - modified, untracked, staged and deleted files, with their stat;
+  - files that are ignored, beneath an ignored directory (tracked or untracked), excluded by one plugin, excluded by every plugin, or beneath a tree one plugin declares;
+  - a root that is missing, removed or replaced before or during the walk, not a directory or impossible to list, reported as an error;
+  - an in-tree `.gitignore`, `info/exclude` or `core.excludesFile` that is denied or locked, reported as a gap;
+  - tracked files whose directory differs in case from the index, matched with `core.ignorecase` and not matched without it;
+  - a conflict;
+  - a submodule, a nested repository with its own ignore rules, one inside a directory the parent tracks, an ignored one, two broken ones and one that cannot be listed, and linked worktrees of the root inside the checkout and inside a nested repository, neither entered;
+  - a plain directory containing a repository;
+  - junctions and non-Unicode names reported as gaps, in both kinds of directory;
+  - conversion hashes, including `core.symlinks`, an ignored attributes file and one only in the index;
+  - cancellation, in both kinds of directory.
+
+  `plugins::tests::the_shipped_plugins_skip_dependency_and_build_trees` in `apps/daemon` walks with the shipped plugins: `bin`, `obj`, `node_modules` and `dist` are skipped for every file, and `vendor` only for Go files.
+- **Measured:** the ignored `walk_a_named_checkout` on GameEngine (clean, 13,465 tracked files), release mode: the walk lists 13,465 files in about 145 ms warm; reading and hashing all of them (1.11 GB) takes about 0.5 s warm and 2.8 s on the first run. `CheckoutWalker::new` runs the two Git lookups `gix` makes once per process to locate the installation, so a walker built at daemon start keeps them off every walk.
+- **Not proven:** nothing calls the walk yet.
 
 ### SQLite stores
 
@@ -136,8 +157,8 @@ This section is for work that is not a deliverable in [section 5](#5-delivery-or
 
 ### Milestone 2
 
-- [ ] `crates/host` **Nested independent repositories are not listed.** Only submodules from `.gitmodules` are listed. Closes with the index walk. Test: status of a workspace that contains a nested repository lists it.
-- [ ] `crates/host` **A Git run costs about 23 ms; a bare spawn costs 12.5 ms.** The cause is unknown, and it matters once the index walk runs Git often. Test: the same measurement before and after a fix, with the cause named.
+- [ ] indexer **Status does not list nested independent repositories.** The walk finds them (`WalkSummary::checkouts`), but status lists only the submodules the probe read from `.gitmodules` until the indexer records what the walk found. Closes with the indexer. Test: status of a workspace that contains a nested repository lists it.
+- [ ] indexer, `crates/host` **Nothing produces a base's contents.** A base keyed by a Git tree must hold the tree's bytes as Git checks them out under its conversion settings ([ADR 0002 §7](docs/decisions/0002-identity-transport-and-backends.md#7-index-storage-details)), and the walk reports only working files. Closes with the indexer, through an in-process `gix` filter pipeline in `crates/host` or a hashed fresh checkout. Test: a base built while a worktree has unstaged edits holds the tree's bytes, and that worktree's overlay lists the edited files.
 - [ ] `crates/host` **There is no `ProcessHost` for long-lived processes, so CPU classes do nothing.** `set_cpu_class` has no implementation. Test: after a tree moves to `Background`, a child started later has below-normal priority.
 - [ ] `crates/host` **Nothing the daemon starts may break away from its job.** Neither the daemon's job nor the Git jobs allow breakaway, so a helper started with `CREATE_BREAKAWAY_FROM_JOB` fails to start. Test: a `ProcessHost` helper and its children appear in `daemon.usage`.
 - [ ] `crates/host` **There are no base checkouts.** `BaseCheckouts` ([ADR 0003 §4](docs/decisions/0003-semantic-workers.md#4-contracts)) is unimplemented, and no disk budget counts its checkouts. Tests:
@@ -163,6 +184,7 @@ This section is for work that is not a deliverable in [section 5](#5-delivery-or
 - [ ] origin scoping **Connections share the blocking pool first come, first served.** 32 busy connections fill tokio's 512 threads. Test: a cold scan in one repository across many connections leaves another repository's warm query within its target.
 - [ ] origin scoping **A call's scope is the path it names, not its repository.** Two worktrees of one repository, two spellings of a path, or an open and a status of one checkout each take a separate share. A client can widen its share up to the connection's limits. Test: opens of two worktrees of one repository share one half.
 - [ ] origin scoping **There are two fair schedulers.** `crates/sqlite/src/fair.rs` and `apps/daemon/src/turns.rs` both schedule fairly. Pick one owner for request admission instead of adding a third.
+- [ ] project configuration **A project cannot configure Crosscut.** There is no per-project file like `cclsp.json` or `.cbmexclude`. Needed for: language-server settings per project (which solution or workspace to load, arguments, settings added or removed), and forcing paths in or out of the walk by glob, beyond Git's ignore rules and plugin exclusions. It must be one file, read through the plugin and walk contracts as data, and part of the inputs that key a semantic answer. Design it before gate A, which needs the C# solution choice (`.lsp/Kiln.All.slnx` in GameEngine). Test: a checkout's file selects the solution its C# view loads and excludes a path the walk would otherwise list.
 - [ ] measurement **The direct client's overhead is unmeasured.** Test: eight Bun clients attached to one active checkout, recording their private commit, with no added index, watcher or worker.
 
 ### Milestone 3
@@ -200,6 +222,8 @@ Every management ability is a direct-mode method on `CrosscutClient` with typed 
 - [ ] `crates/host` **The identity fallback is untested on a real volume.** It applies only to errors 1, 50 and 87, and no FAT, exFAT or SMB volume was tried. On such a volume two directories differ only by creation time. Closes when one is first used.
 - [ ] semantic overlay **No design yet for persisting compiler-resolved edges.**
 - [ ] `crates/lsp` **Pushed diagnostics can take a publication made just before a change.** Only a version on every publication fixes this, and only `PushAfterChange` exposes one. Owner: the first plugin to declare `PushAfterChange`. Test: a delayed publication for a file the sync left unchanged is not taken as the new revision's.
+- [ ] `crates/host` **The walk skips symbolic links and junctions.** Each one is reported as a coverage gap, so a junctioned `node_modules` or a linked source directory is not indexed. Decide whether to follow a link whose target is inside the same checkout, which brings cycle and duplicate handling. Test: a junction to a directory inside the checkout lists its files once under the junction's path, or stays a reported gap.
+- [ ] `crates/host` **A Git run costs about 23 ms; a bare spawn costs 12.5 ms.** The cause is unknown. The walk reads Git through `gix` and starts no process, so this costs only registration. Test: the same measurement before and after a fix, with the cause named.
 - [ ] daemon **`daemon.log` grows without bound.** Closes when the log carries more than start and stop lines.
 - [ ] registry **A retired record's `current` hint can be stale.** `resolve` names whatever record is live at the root without checking its directory against the disk.
 - [ ] protocol **Paths in the `no_checkout` worktree list are converted lossily onto the wire.**
@@ -214,6 +238,9 @@ Every management ability is a direct-mode method on `CrosscutClient` with typed 
 - `CrosscutClient.stop` waits on the daemon's process ID, since Bun has no process handle. If Windows reuses the ID during the wait, the call throws at its deadline.
 - `rmcp` ignores an MCP line it cannot parse. Both CLIs send well-formed JSON.
 - A `daemon.usage` request cannot be cancelled. Summed working sets count shared pages more than once.
+- A new worktree reads every one of its files once, since Git's index cannot prove a file's bytes ([ADR 0002 §7](docs/decisions/0002-identity-transport-and-backends.md#7-index-storage-details)). For GameEngine that is 1.11 GB, about 0.5 s warm (the `walk_a_named_checkout` measurement with `CROSSCUT_WALK_READ`); parsing is shared by content.
+- A declared tree drops every file beneath a directory of its name, tracked source included, such as a TypeScript `bin/cli.ts`, until project configuration can force a path back in.
+- `gix` locates the Git installation through the `git` on `PATH`, which may differ from `CROSSCUT_GIT`. The configuration paths could be taken from `CROSSCUT_GIT` (`gix::open::Options`); the system attributes path could not.
 
 ## 1. Background and original Claude proposal
 
@@ -317,10 +344,10 @@ Each milestone's deliverables are a checklist. Tick an item in the change that d
 - [x] The direct TypeScript client: `CrosscutClient` manages the daemon (`daemon.status`, `daemon.usage`, start, stop) and `CrosscutConnection` calls the operations ([Direct client and daemon usage](#direct-client-and-daemon-usage)).
 - [x] Semantic worker contracts ([ADR 0003](docs/decisions/0003-semantic-workers.md#4-contracts)) and `LspWorker`, driven through gopls ([Contracts](#contracts-and-language-neutrality), [Language-server worker](#language-server-worker)).
 - [x] The scripted CLI launchers point at the real Crosscut bridge, and the fixture-only smoke test is kept. Desktop acceptance is recorded at milestone 4.
-- [ ] The index walk in `crates/host`: a workspace's files, with unstaged edits, untracked source and deletions, excluding ordinary dependency and build-output trees.
+- [x] The index walk in `crates/host`: a workspace's files, with unstaged edits, untracked source and deletions, excluding ordinary dependency and build-output trees ([Index walk](#index-walk)).
 - [ ] The indexer drives the stores: extract with Tree-sitter, store facts, publish revisions and run `index_names`, keeping each store's obligations: store file entries before asking `FactStore::present`; run `collect_revisions` after every publication; build a new base before an overlay reaches 1024 files; on `BaseMapState::Deleting`, drive `collect_bases` until the base is gone, then rebuild it; re-ask `get_many` for the keys a bounded answer left out. Test: the public multi-worktree fixture indexes two worktrees of one repository and a second repository through the daemon, and a lookup in one examines none of the other's candidates.
 - [ ] One Tree-sitter structural query through the shared MCP connection, reporting revision, provenance and coverage.
-- [ ] The maintenance scheduler: the daemon runs `maintain` off the request path, with the fact, blob and base sweeps, and drains retired workspaces by calling both `forget_workspace`s for the IDs `retired_workspaces_before` lists (until it does, `maintain` fails on a retired record that still has an overlay map or stat rows). Test: a maintenance pass run by the scheduler over a retired workspace with revisions and stat rows, stopped between two batches and resumed.
+- [ ] The maintenance scheduler: the daemon runs `maintain` off the request path, with the fact and base sweeps, and drains retired workspaces by calling both `forget_workspace`s for the IDs `retired_workspaces_before` lists (until it does, `maintain` fails on a retired record that still has an overlay map or stat rows). Test: a maintenance pass run by the scheduler over a retired workspace with revisions and stat rows, stopped between two batches and resumed.
 - [ ] Origin scoping: every store, budget and process call of a scoped operation uses `cx.for_repository`, and one owner admits requests. Test: a burst from one repository fills its own queue while another repository's calls succeed, through the pipe. The origin-scoping follow-ups close with it.
 - [ ] Gate A from [ADR 0002](docs/decisions/0002-identity-transport-and-backends.md#5-semantic-sharing-strategy) and [ADR 0003](docs/decisions/0003-semantic-workers.md#5-gates-moved-earlier), against the Roslyn baseline. It decides the C# backend; the C# `--daemon-mode` fallback stays open until then.
 - [ ] One C# semantic query (definition) through the backend gate A chose.

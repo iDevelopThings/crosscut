@@ -28,7 +28,6 @@ use crate::rows::{execute, query_values};
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum Scope {
     Facts = 1,
-    Blobs = 2,
 }
 
 /// The cursor as the ID it continues after. `None` is before every ID. The cast is a

@@ -1,5 +1,5 @@
 //! The store tables beside the registry's: extraction facts, file maps, name postings and the
-//! hash caches. Version 1 of the schema is the registry tables followed by these.
+//! stat cache. Version 1 of the schema is the registry tables followed by these.
 //!
 //! # File maps
 //!
@@ -195,16 +195,6 @@ CREATE TABLE refs (
     enclosing INTEGER,
     PRIMARY KEY (map, name, file, idx)
 ) STRICT, WITHOUT ROWID;
-
-CREATE TABLE blobs (
-    id INTEGER PRIMARY KEY,
-    blob BLOB NOT NULL,
-    conversion BLOB NOT NULL CHECK (length(conversion) = 32),
-    content BLOB NOT NULL CHECK (length(content) = 32),
-    size INTEGER NOT NULL,
-    recorded_at INTEGER NOT NULL,
-    UNIQUE (blob, conversion)
-) STRICT;
 
 CREATE TABLE stats (
     workspace BLOB NOT NULL REFERENCES workspaces (id),

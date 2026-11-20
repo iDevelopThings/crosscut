@@ -1,84 +1,27 @@
-//! The hash caches: what a Git blob's working bytes hash to under one set of conversion
-//! settings (`blobs`), and what each untracked or modified file of a workspace looked like
-//! when it was last hashed (`stats`).
+//! The stat cache: what each file of a workspace looked like when it was last hashed
+//! (`stats`). Every file's content is learned by hashing its working bytes; none is taken
+//! from Git's index.
 //!
 //! Index behind each operation:
 //!
 //! | Operation | Index |
 //! |---|---|
-//! | `blob_contents`, `record_blobs` | `UNIQUE (blob, conversion)`, one probe or upsert per key |
-//! | `collect_blobs` | primary-key range for the page; `entries_by_content` prefix (content) for each row's reference probe |
 //! | `stats`, `record_stats` | `stats` primary key (workspace, path), one probe, upsert or delete per path |
 //! | `forget_workspace` | `workspaces` primary key for the live check; `stats` primary-key range for the page, its delete and the probe for what is left |
 
 use std::sync::LazyLock;
 
 use crosscut_contracts::resource::RequestContext;
-use crosscut_contracts::scope::{Timestamp, WorkspaceId};
+use crosscut_contracts::scope::WorkspaceId;
 use crosscut_contracts::source::WorkspacePath;
 use crosscut_contracts::store::{
-    BATCH_LIMIT, BlobKey, HashCacheStore, KnownContent, PAGE_LIMIT, StatRecord, StoreError,
-    StoreResult, Sweep, SweepCursor,
+    BATCH_LIMIT, HashCacheStore, PAGE_LIMIT, StatRecord, StoreError, StoreResult,
 };
 
-use crate::codec::{Bits64, Hash32, Id, Millis, RelativePath};
+use crate::codec::{Bits64, Hash32, Id, RelativePath};
 use crate::db::check_batch;
 use crate::rows::{self, Columns, Record, Shape, execute, query_one, query_value, select, upsert};
-use crate::{SqliteStore, registry, sweep};
-
-/// A blob record, as written.
-struct BlobRow {
-    blob: Vec<u8>,
-    conversion: Hash32,
-    content: Hash32,
-    size: Bits64,
-    recorded_at: Millis,
-}
-
-impl Shape for BlobRow {
-    const TABLE: &'static str = "blobs";
-    const COLUMNS: &'static [&'static str] =
-        &["blob", "conversion", "content", "size", "recorded_at"];
-
-    fn decode(c: &mut Columns<'_, '_>) -> rusqlite::Result<Self> {
-        Ok(Self {
-            blob: c.next()?,
-            conversion: c.next()?,
-            content: c.next()?,
-            size: c.next()?,
-            recorded_at: c.next()?,
-        })
-    }
-}
-
-impl Record for BlobRow {
-    /// The natural key; `id` is assigned on insert and kept by an upsert.
-    const KEY: &'static [&'static str] = &["blob", "conversion"];
-
-    type Values<'a> = (&'a [u8], Hash32, Hash32, Bits64, Millis);
-
-    fn values(&self) -> Self::Values<'_> {
-        (
-            &self.blob,
-            self.conversion,
-            self.content,
-            self.size,
-            self.recorded_at,
-        )
-    }
-}
-
-impl Shape for KnownContent {
-    const TABLE: &'static str = "blobs";
-    const COLUMNS: &'static [&'static str] = &["content", "size"];
-
-    fn decode(c: &mut Columns<'_, '_>) -> rusqlite::Result<Self> {
-        Ok(Self {
-            content: c.next::<Hash32>()?.into(),
-            size: c.next::<Bits64>()?.0,
-        })
-    }
-}
+use crate::{SqliteStore, registry};
 
 /// A stat record of one workspace, as written.
 struct StatRow {
@@ -140,16 +83,6 @@ impl Record for StatRow {
     }
 }
 
-static BLOB_LOOKUP: LazyLock<String> =
-    LazyLock::new(|| select::<KnownContent>("WHERE blob = ?1 AND conversion = ?2"));
-/// An upsert refreshes `recorded_at`, so a blob learned again is not collected as old.
-static BLOB_UPSERT: LazyLock<String> = LazyLock::new(upsert::<BlobRow>);
-const BLOB_SWEEP_PAGE: &str = "SELECT id FROM blobs WHERE id > ?1 ORDER BY id LIMIT ?2";
-/// A blob record is in use while any entry, of any map, profile or retained revision, has
-/// its content.
-const BLOB_SWEEP_DELETE: &str = "DELETE FROM blobs WHERE id > ?1 AND id <= ?2 \
-     AND recorded_at < ?3 \
-     AND NOT EXISTS (SELECT 1 FROM entries WHERE entries.content = blobs.content)";
 static STAT_LOOKUP: LazyLock<String> =
     LazyLock::new(|| select::<StatRecord>("WHERE workspace = ?1 AND path = ?2"));
 static STAT_UPSERT: LazyLock<String> = LazyLock::new(upsert::<StatRow>);
@@ -164,27 +97,12 @@ const STATS_LEFT: &str = "SELECT 1 FROM stats WHERE workspace = ?1 LIMIT 1";
 #[cfg(test)]
 pub(crate) fn statements() -> Vec<(&'static str, String)> {
     vec![
-        ("blob_lookup", BLOB_LOOKUP.clone()),
-        ("blob_upsert", BLOB_UPSERT.clone()),
-        ("blob_sweep_page", BLOB_SWEEP_PAGE.to_owned()),
-        ("blob_sweep_delete", BLOB_SWEEP_DELETE.to_owned()),
         ("stat_lookup", STAT_LOOKUP.clone()),
         ("stat_upsert", STAT_UPSERT.clone()),
         ("stat_delete", STAT_DELETE.to_owned()),
         ("stats_forget", STATS_FORGET.to_owned()),
         ("stats_left", STATS_LEFT.to_owned()),
     ]
-}
-
-/// A Git object ID is 20 bytes (SHA-1) or 32 (SHA-256). Anything else is refused rather than
-/// stored under a key no lookup would make.
-fn object_id(key: &BlobKey) -> StoreResult<&[u8]> {
-    match key.blob.len() {
-        20 | 32 => Ok(&key.blob),
-        other => Err(StoreError::Unrepresentable(format!(
-            "a Git object ID of {other} bytes"
-        ))),
-    }
 }
 
 /// Refuses a key list longer than [`PAGE_LIMIT`].
@@ -196,70 +114,6 @@ fn check_keys(len: usize) -> StoreResult<()> {
 }
 
 impl HashCacheStore for SqliteStore {
-    fn blob_contents(
-        &self,
-        cx: &RequestContext,
-        keys: &[BlobKey],
-    ) -> StoreResult<Vec<Option<KnownContent>>> {
-        check_keys(keys.len())?;
-        for key in keys {
-            object_id(key)?;
-        }
-        self.db.read(cx, |conn| {
-            keys.iter()
-                .map(|key| query_one(conn, &BLOB_LOOKUP, (&key.blob, Hash32(key.conversion))))
-                .collect()
-        })
-    }
-
-    fn record_blobs(
-        &self,
-        cx: &RequestContext,
-        known: Vec<(BlobKey, KnownContent)>,
-    ) -> StoreResult<()> {
-        check_batch(known.len())?;
-        let recorded_at = Millis(self.now());
-        let rows = known
-            .into_iter()
-            .map(|(key, content)| {
-                object_id(&key)?;
-                Ok(BlobRow {
-                    blob: key.blob,
-                    conversion: Hash32(key.conversion),
-                    content: Hash32::from(content.content),
-                    size: Bits64(content.size),
-                    recorded_at,
-                })
-            })
-            .collect::<StoreResult<Vec<_>>>()?;
-        self.db.write(cx, move |tx| {
-            for row in &rows {
-                rows::write(tx, &BLOB_UPSERT, row)?;
-            }
-            Ok(())
-        })
-    }
-
-    fn collect_blobs(
-        &self,
-        cx: &RequestContext,
-        recorded_before: Timestamp,
-        after: Option<SweepCursor>,
-        limit: u32,
-    ) -> StoreResult<Sweep> {
-        self.db.write(cx, move |tx| {
-            sweep::step(
-                tx,
-                sweep::Scope::Blobs,
-                BLOB_SWEEP_PAGE,
-                BLOB_SWEEP_DELETE,
-                recorded_before,
-                after,
-                limit,
-            )
-        })
-    }
-
     fn stats(
         &self,
         cx: &RequestContext,

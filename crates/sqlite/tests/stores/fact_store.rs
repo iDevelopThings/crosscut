@@ -446,6 +446,28 @@ fn a_sweep_over_records_all_in_use_examines_limit_deletes_none_and_ends_in_ceil_
 }
 
 #[test]
+fn a_sweep_cursor_of_another_sweep_is_refused_and_its_own_continues() {
+    let scratch = Scratch::new("facts-sweep-cursor-scope");
+    let store = scratch.facts();
+    let records: Vec<(FactKey, FileFacts)> = (0..3)
+        .map(|n| (key(n, "x"), FileFacts::default()))
+        .collect();
+    put(store, records).unwrap();
+    // A cutoff before everything: the sweep examines and keeps.
+    let own = sweep(store, 0, None, 1).next.expect("more facts");
+    let foreign = SweepCursor {
+        scope: own.scope.wrapping_add(1),
+        position: own.position,
+    };
+    let outcome = store.collect_unreferenced(&cx(), Timestamp(0), Some(foreign), 1);
+    assert!(
+        matches!(outcome, Err(StoreError::Constraint(_))),
+        "{outcome:?}"
+    );
+    assert!(sweep(store, 0, Some(own), 1).next.is_some());
+}
+
+#[test]
 fn a_sweep_deletes_only_unreferenced_records_stored_before_the_cutoff() {
     let scratch = Scratch::new("facts-sweep-rule");
     let store = scratch.facts();

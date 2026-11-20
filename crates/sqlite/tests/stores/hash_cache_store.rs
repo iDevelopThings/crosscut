@@ -3,50 +3,16 @@
 //!
 //! [`RegistryStore`]: crosscut_contracts::store::RegistryStore
 
-use crosscut_contracts::graph::FileFacts;
 use crosscut_contracts::scope::{Timestamp, WorkspaceId};
 use crosscut_contracts::source::{ContentId, WorkspacePath};
-use crosscut_contracts::store::{
-    BATCH_LIMIT, BlobKey, HashCacheStore, KnownContent, PAGE_LIMIT, StatRecord, StoreError, Sweep,
-    SweepCursor,
-};
+use crosscut_contracts::store::{BATCH_LIMIT, HashCacheStore, PAGE_LIMIT, StatRecord, StoreError};
 
-use crosscut_contracts::revision::{FileChange, FileEntry};
-
-use crate::support::{
-    START, Scratch, amend, base_key, cx, interrupted, profile, register, replace, sealed_base,
-};
-
-/// A file with no extraction profile whose bytes are content `n`.
-fn file_of(at: &str, n: u32) -> FileEntry {
-    FileEntry {
-        path: path(at),
-        content: ContentId(content(n)),
-        size: 1,
-        extraction: None,
-    }
-}
-
-fn blob(n: u32, len: usize) -> BlobKey {
-    let mut id = vec![0xb0; len];
-    id[..4].copy_from_slice(&n.to_be_bytes());
-    BlobKey {
-        blob: id,
-        conversion: [1; 32],
-    }
-}
+use crate::support::{START, Scratch, cx, interrupted, register};
 
 fn content(n: u32) -> [u8; 32] {
     let mut bytes = [0xc1; 32];
     bytes[..4].copy_from_slice(&n.to_be_bytes());
     bytes
-}
-
-fn known(n: u32, size: u64) -> KnownContent {
-    KnownContent {
-        content: ContentId(content(n)),
-        size,
-    }
 }
 
 fn path(text: &str) -> WorkspacePath {
@@ -61,25 +27,6 @@ fn stat(text: &str, n: u64) -> StatRecord {
         changed_ticks: n + 2,
         content: ContentId(content(u32::try_from(n % 1000).unwrap())),
     }
-}
-
-fn lookup(store: &dyn HashCacheStore, keys: &[BlobKey]) -> Vec<Option<KnownContent>> {
-    store.blob_contents(&cx(), keys).unwrap()
-}
-
-fn sweep(store: &dyn HashCacheStore, before: u64, after: Option<SweepCursor>, limit: u32) -> Sweep {
-    store
-        .collect_blobs(&cx(), Timestamp(before), after, limit)
-        .unwrap()
-}
-
-fn sweep_all(store: &dyn HashCacheStore, before: u64, limit: u32) -> Vec<Sweep> {
-    let mut steps = vec![sweep(store, before, None, limit)];
-    while let Some(next) = steps.last().unwrap().next {
-        steps.push(sweep(store, before, Some(next), limit));
-        assert!(steps.len() < 10_000, "the sweep does not end");
-    }
-    steps
 }
 
 fn stats_of(
@@ -101,200 +48,6 @@ fn fill_stats(store: &dyn HashCacheStore, workspace: u128, from: u64, n: u64) {
             .record_stats(&cx(), WorkspaceId(workspace), chunk.to_vec(), Vec::new())
             .unwrap();
     }
-}
-
-#[test]
-fn blob_contents_answers_one_result_per_key_in_key_order_for_both_object_id_lengths() {
-    let scratch = Scratch::new("blobs-order");
-    let store = scratch.hashes();
-    let mut other_conversion = blob(1, 20);
-    other_conversion.conversion = [2; 32];
-    store
-        .record_blobs(
-            &cx(),
-            vec![(blob(2, 32), known(2, 20)), (blob(1, 20), known(1, 10))],
-        )
-        .unwrap();
-    let keys = [
-        blob(1, 20),
-        blob(9, 20),
-        blob(2, 32),
-        other_conversion,
-        blob(2, 20),
-        blob(1, 20),
-    ];
-    assert_eq!(
-        lookup(store, &keys),
-        [
-            Some(known(1, 10)),
-            None,
-            Some(known(2, 20)),
-            None,
-            None,
-            Some(known(1, 10))
-        ]
-    );
-    assert!(lookup(store, &[]).is_empty());
-}
-
-#[test]
-fn record_blobs_replaces_a_known_blob_and_keeps_u64_sizes_exactly() {
-    let scratch = Scratch::new("blobs-upsert");
-    let store = scratch.hashes();
-    store
-        .record_blobs(
-            &cx(),
-            vec![
-                (blob(1, 20), known(1, 5)),
-                (blob(2, 20), known(2, u64::MAX)),
-            ],
-        )
-        .unwrap();
-    store
-        .record_blobs(&cx(), vec![(blob(1, 20), known(7, (1 << 63) + 1))])
-        .unwrap();
-    assert_eq!(
-        lookup(store, &[blob(1, 20), blob(2, 20)]),
-        [Some(known(7, (1 << 63) + 1)), Some(known(2, u64::MAX))]
-    );
-}
-
-#[test]
-fn an_object_id_of_another_length_is_unrepresentable_and_nothing_is_written() {
-    let scratch = Scratch::new("blobs-length");
-    let store = scratch.hashes();
-    for len in [0, 1, 19, 21, 31, 33, 64] {
-        let odd = BlobKey {
-            blob: vec![0xb0; len],
-            conversion: [1; 32],
-        };
-        // A valid record first, so a refusal that wrote it would show.
-        let outcome = store.record_blobs(
-            &cx(),
-            vec![(blob(1, 20), known(1, 1)), (odd.clone(), known(2, 2))],
-        );
-        assert!(
-            matches!(outcome, Err(StoreError::Unrepresentable(_))),
-            "{len}: {outcome:?}"
-        );
-        let refused = store.blob_contents(&cx(), &[blob(1, 20), odd]);
-        assert!(
-            matches!(refused, Err(StoreError::Unrepresentable(_))),
-            "{len}: {refused:?}"
-        );
-    }
-    assert_eq!(lookup(store, &[blob(1, 20)]), [None]);
-}
-
-#[test]
-fn blob_key_lists_and_batches_are_answered_at_their_limits_and_refused_one_past() {
-    let scratch = Scratch::new("blobs-bounds");
-    let store = scratch.hashes();
-    let page = PAGE_LIMIT as usize;
-    let keys: Vec<BlobKey> = (0..u32::try_from(page + 1).unwrap())
-        .map(|n| blob(n, 20))
-        .collect();
-    assert_eq!(lookup(store, &keys[..page]).len(), page);
-    assert_eq!(
-        store.blob_contents(&cx(), &keys),
-        Err(StoreError::BatchTooLarge { items: page + 1 })
-    );
-
-    let batch = |from: u32, n: usize| -> Vec<(BlobKey, KnownContent)> {
-        (from..from + u32::try_from(n).unwrap())
-            .map(|i| (blob(i, 32), known(i, u64::from(i))))
-            .collect()
-    };
-    store.record_blobs(&cx(), batch(0, BATCH_LIMIT)).unwrap();
-    let stored: Vec<BlobKey> = batch(0, BATCH_LIMIT).into_iter().map(|(k, _)| k).collect();
-    assert!(lookup(store, &stored).iter().all(Option::is_some));
-    assert_eq!(
-        store.record_blobs(&cx(), batch(5_000, BATCH_LIMIT + 1)),
-        Err(StoreError::BatchTooLarge {
-            items: BATCH_LIMIT + 1
-        })
-    );
-    let refused: Vec<BlobKey> = batch(5_000, BATCH_LIMIT)
-        .into_iter()
-        .map(|(k, _)| k)
-        .collect();
-    assert!(lookup(store, &refused).iter().all(Option::is_none));
-}
-
-#[test]
-fn a_blob_sweep_deletes_only_unreferenced_records_recorded_before_the_cutoff() {
-    let scratch = Scratch::new("blobs-sweep-rule");
-    let store = scratch.hashes();
-    let views = scratch.views();
-    // At START: 1 unreferenced; 2 referenced by an entry with no profile; 3 recorded at
-    // START and recorded again at the cutoff; 4 recorded at the cutoff; 5 after it.
-    store
-        .record_blobs(&cx(), (1..=3).map(|n| (blob(n, 20), known(n, 1))).collect())
-        .unwrap();
-    register(&scratch, 7, None);
-    replace(
-        views,
-        7,
-        1,
-        None,
-        vec![FileChange::Upsert(file_of("o/2", 2))],
-    )
-    .unwrap();
-    let cutoff = START + 100;
-    scratch.set_time(cutoff);
-    store
-        .record_blobs(
-            &cx(),
-            vec![(blob(3, 20), known(3, 1)), (blob(4, 20), known(4, 1))],
-        )
-        .unwrap();
-    scratch.set_time(cutoff + 1);
-    store
-        .record_blobs(&cx(), vec![(blob(5, 20), known(5, 1))])
-        .unwrap();
-
-    let deleted: u32 = sweep_all(store, cutoff, 2).iter().map(|s| s.deleted).sum();
-    assert_eq!(deleted, 1);
-    let keys: Vec<BlobKey> = (1..=5).map(|n| blob(n, 20)).collect();
-    let left: Vec<bool> = lookup(store, &keys).iter().map(Option::is_some).collect();
-    assert_eq!(left, [false, true, true, true, true]);
-
-    // Unreferenced and old, record 2 goes with its entry, once the revision that held it
-    // is collected.
-    amend(views, 7, 1, 2, vec![FileChange::Remove(path("o/2"))]).unwrap();
-    assert!(
-        views
-            .collect_revisions(&cx(), WorkspaceId(7), 2, 10)
-            .unwrap()
-    );
-    let later = cutoff + 10;
-    assert_eq!(sweep_all(store, later, 100)[0].deleted, 4);
-    assert!(lookup(store, &keys).iter().all(Option::is_none));
-}
-
-#[test]
-fn a_blob_sweep_over_records_all_in_use_examines_limit_deletes_none_and_ends_in_ceil_n_over_limit_calls()
- {
-    let scratch = Scratch::new("blobs-sweep-in-use");
-    let store = scratch.hashes();
-    store
-        .record_blobs(&cx(), (0..10).map(|n| (blob(n, 20), known(n, 1))).collect())
-        .unwrap();
-    let files: Vec<FileEntry> = (0..10).map(|n| file_of(&format!("p/{n}"), n)).collect();
-    sealed_base(scratch.views(), base_key(1), &files);
-    for (limit, calls) in [(3, 4), (5, 2), (10, 1), (1, 10)] {
-        let steps = sweep_all(store, START + 1, limit);
-        assert_eq!(steps.len(), calls, "limit {limit}: {steps:?}");
-        assert!(steps.iter().all(|s| s.deleted == 0), "{steps:?}");
-    }
-    let first = sweep(store, START + 1, None, u32::MAX);
-    assert_eq!(
-        first,
-        Sweep {
-            deleted: 0,
-            next: None
-        }
-    );
 }
 
 #[test]
@@ -556,9 +309,6 @@ fn calls_with_an_interrupted_context_run_nothing() {
     let scratch = Scratch::new("hashes-interrupted");
     let store = scratch.hashes();
     register(&scratch, 1, None);
-    store
-        .record_blobs(&cx(), vec![(blob(1, 20), known(1, 1))])
-        .unwrap();
     fill_stats(store, 1, 0, 2);
     register(&scratch, 1, Some(START));
     scratch.set_time(START + 10);
@@ -569,13 +319,6 @@ fn calls_with_an_interrupted_context_run_nothing() {
                 "{outcome:?}"
             );
         };
-        refused(store.record_blobs(&context, vec![(blob(2, 20), known(2, 2))]));
-        refused(store.blob_contents(&context, &[blob(1, 20)]).map(drop));
-        refused(
-            store
-                .collect_blobs(&context, Timestamp(START + 100), None, 10)
-                .map(drop),
-        );
         refused(
             store
                 .stats(&context, WorkspaceId(1), &[path("a")])
@@ -594,53 +337,8 @@ fn calls_with_an_interrupted_context_run_nothing() {
         );
     }
     assert_eq!(
-        lookup(store, &[blob(1, 20), blob(2, 20)]),
-        [Some(known(1, 1)), None]
-    );
-    assert_eq!(
         stats_of(store, 1, &["f/000000", "f/000001", "new"]),
         [Some(stat("f/000000", 0)), Some(stat("f/000001", 1)), None]
-    );
-}
-
-#[test]
-fn a_sweep_cursor_is_refused_by_the_other_sweep() {
-    let scratch = Scratch::new("sweep-cursor-scope");
-    let store = scratch.hashes();
-    let facts = scratch.facts();
-    store
-        .record_blobs(&cx(), (0..3).map(|n| (blob(n, 20), known(n, 1))).collect())
-        .unwrap();
-    let records = (0..3)
-        .map(|n| {
-            let f = crate::support::file(&format!("f{n}"), n, Some(profile("x")));
-            (f.fact_key().unwrap(), FileFacts::default())
-        })
-        .collect();
-    facts.put_many(&cx(), records).unwrap();
-    // A cutoff before everything: the sweeps examine and keep.
-    let blobs = sweep(store, 0, None, 1).next.expect("more blobs");
-    let fact_cursor = facts
-        .collect_unreferenced(&cx(), Timestamp(0), None, 1)
-        .unwrap()
-        .next
-        .expect("more facts");
-    let refused = |outcome: Result<Sweep, StoreError>| {
-        assert!(
-            matches!(outcome, Err(StoreError::Constraint(_))),
-            "{outcome:?}"
-        );
-    };
-    refused(facts.collect_unreferenced(&cx(), Timestamp(0), Some(blobs), 1));
-    refused(store.collect_blobs(&cx(), Timestamp(0), Some(fact_cursor), 1));
-    // Each continues with its own.
-    assert!(sweep(store, 0, Some(blobs), 1).next.is_some());
-    assert!(
-        facts
-            .collect_unreferenced(&cx(), Timestamp(0), Some(fact_cursor), 1)
-            .unwrap()
-            .next
-            .is_some()
     );
 }
 

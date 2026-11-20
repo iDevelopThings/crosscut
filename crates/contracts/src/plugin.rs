@@ -18,6 +18,19 @@ impl fmt::Display for LanguageId {
     }
 }
 
+/// A directory name a plugin asks the walk to leave out.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum WalkExclusion {
+    /// A dependency or build-output tree, such as a package manager's install directory.
+    /// Nothing beneath a directory of this name is listed, whichever plugin owns the file.
+    Tree(String),
+    /// Only this plugin's files beneath a directory of this name are left out, unless every
+    /// plugin excludes the name, which skips the directory. Otherwise another plugin's source
+    /// there is still listed, and so is a file no plugin recognizes. For a
+    /// name that can hold source other tools read, such as a vendored copy of dependencies.
+    OwnFiles(String),
+}
+
 pub trait LanguagePlugin: Send + Sync {
     fn id(&self) -> LanguageId;
 
@@ -32,11 +45,11 @@ pub trait LanguagePlugin: Send + Sync {
     /// Extraction rules, one per dialect. Empty when the plugin has no structural support.
     fn structural_rules(&self) -> Vec<StructuralRules>;
 
-    /// Directory names beneath which this plugin's files are not indexed, such as build
-    /// output. They apply to this plugin's files only: another plugin's source in a
-    /// directory of the same name is still indexed. The walk skips a directory outright
-    /// only when the checkout ignores it or every plugin excludes it.
-    fn walk_exclusions(&self) -> Vec<String>;
+    /// Directory names the walk leaves out, compared without regard to case. The walk skips
+    /// a directory outright when any plugin declares its name a [`WalkExclusion::Tree`], when
+    /// every plugin excludes its name, or when the checkout ignores it and tracks nothing
+    /// beneath it.
+    fn walk_exclusions(&self) -> Vec<WalkExclusion>;
 
     fn projects(&self) -> Option<&dyn ProjectDiscovery>;
 

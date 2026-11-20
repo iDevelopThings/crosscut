@@ -17,6 +17,7 @@ pub mod scope;
 pub mod semantic;
 pub mod source;
 pub mod store;
+pub mod walk;
 pub mod workspace;
 
 use std::future::Future;
