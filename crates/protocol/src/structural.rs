@@ -7,7 +7,9 @@ use crosscut_contracts::graph::{Symbol, SymbolKind, SymbolQuery};
 use crosscut_contracts::scope::WorkspaceRevision;
 use crosscut_contracts::source::{ByteRange, WorkspacePath};
 use crosscut_contracts::store::NameMatch;
-use schemars::JsonSchema;
+use std::borrow::Cow;
+
+use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
 use serde::{Deserialize, Serialize};
 
 use crate::error::WireError;
@@ -39,7 +41,7 @@ pub struct SearchSymbolsRequest {
     /// Only definitions of these kinds, such as `type`, `function` or `method`, or a kind a
     /// language declares. Every kind when empty or absent.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub kinds: Vec<String>,
+    pub kinds: Vec<WireSymbolKind>,
     /// Only definitions in files beneath this directory, a forward-slash path relative to
     /// the workspace root.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -52,6 +54,51 @@ pub struct SearchSymbolsRequest {
     pub cursor: Option<String>,
 }
 
+/// A kind of symbol: one every language shares, or one a language declares.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct WireSymbolKind(pub String);
+
+impl JsonSchema for WireSymbolKind {
+    fn schema_name() -> Cow<'static, str> {
+        Cow::Borrowed("WireSymbolKind")
+    }
+
+    /// The built-in words are listed, so a client can offer them; any other word is a kind
+    /// a language declares.
+    fn json_schema(_: &mut SchemaGenerator) -> Schema {
+        let built_in: Vec<&str> = SymbolKind::BUILT_IN.iter().map(SymbolKind::word).collect();
+        json_schema!({
+            "description": "A kind every language shares, or one a language declares.",
+            "anyOf": [
+                { "type": "string", "enum": built_in },
+                { "type": "string" }
+            ]
+        })
+    }
+}
+
+impl From<&str> for WireSymbolKind {
+    fn from(word: &str) -> Self {
+        Self(word.to_owned())
+    }
+}
+
+impl From<&SymbolKind> for WireSymbolKind {
+    fn from(kind: &SymbolKind) -> Self {
+        Self(kind.word().to_owned())
+    }
+}
+
+/// Lines of a file, numbered from 1, first and last included.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct WireLines {
+    #[schemars(range(min = 1))]
+    pub first: u32,
+    #[schemars(range(min = 1))]
+    pub last: u32,
+}
+
 /// A half-open range of bytes in a file.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct WireRange {
@@ -62,14 +109,23 @@ pub struct WireRange {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct WireSymbol {
     pub name: String,
-    pub kind: String,
+    /// The names of the definitions it is inside, outermost first, then its own, joined by
+    /// `.` whatever the language's own notation: `Widget.Size`.
+    pub qualified_name: String,
+    pub kind: WireSymbolKind,
     /// Opaque identifier of the language whose rules found it.
     pub language: String,
     /// Forward-slash path relative to the workspace root.
     pub path: String,
-    /// Where the name is, which identifies the symbol within the answer's revision.
+    /// The line the name is on, numbered from 1.
+    #[schemars(range(min = 1))]
+    pub line: u32,
+    /// The lines the whole definition spans, numbered from 1.
+    pub body_lines: WireLines,
+    /// Where the name is, in bytes, which identifies the symbol within the answer's
+    /// revision.
     pub name_range: WireRange,
-    /// The whole definition.
+    /// The whole definition, in bytes.
     pub body: WireRange,
 }
 
@@ -156,7 +212,7 @@ impl SearchSymbolsRequest {
             kinds: self
                 .kinds
                 .iter()
-                .map(|kind| SymbolKind::from_word(kind))
+                .map(|kind| SymbolKind::from_word(&kind.0))
                 .collect(),
             under,
             page: PageRequest { limit, after },
@@ -241,9 +297,21 @@ impl From<&Answer<Page<Symbol>>> for SearchSymbolsResponse {
                 .iter()
                 .map(|symbol| WireSymbol {
                     name: symbol.name.clone(),
-                    kind: symbol.kind.word().to_owned(),
+                    qualified_name: symbol
+                        .containers
+                        .iter()
+                        .chain([&symbol.name])
+                        .map(String::as_str)
+                        .collect::<Vec<_>>()
+                        .join("."),
+                    kind: (&symbol.kind).into(),
                     language: symbol.language.0.clone(),
                     path: symbol.handle.path.as_str().to_owned(),
+                    line: symbol.name_line.saturating_add(1),
+                    body_lines: WireLines {
+                        first: symbol.body_lines.first.saturating_add(1),
+                        last: symbol.body_lines.last.saturating_add(1),
+                    },
                     name_range: range(symbol.handle.name_range),
                     body: range(symbol.body),
                 })

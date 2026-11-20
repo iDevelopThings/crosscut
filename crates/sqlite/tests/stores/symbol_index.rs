@@ -49,6 +49,11 @@ fn facts(
                     start: i * 10,
                     end: i * 10 + 9,
                 },
+                name_line: i * 3 + 1,
+                body_lines: crosscut_contracts::source::LineSpan {
+                    first: i * 3,
+                    last: i * 3 + 2,
+                },
                 container: i.checked_sub(1),
             })
             .collect(),
@@ -337,6 +342,37 @@ fn an_exact_lookup_matches_the_name_exactly_and_not_a_case_variant() {
     }
     let refs = all_references(index, rev(1, 1), "foo", &[], 10);
     assert!(refs.is_empty());
+}
+
+/// A hit is the fact as stored, lines included, with the names of the definitions it is
+/// inside, whatever characters they hold.
+#[test]
+fn a_definition_hit_carries_its_lines_and_containers() {
+    let mut world = World::new("lookup-containers");
+    let stored = facts(
+        &[
+            ("Outer", SymbolKind::Type),
+            ("1:x", SymbolKind::Type),
+            ("ß", SymbolKind::Type),
+            ("Leaf", SymbolKind::Method),
+        ],
+        &[],
+        0,
+    );
+    let f = world.file("a", 1, Some(stored.clone()));
+    publish_alone(&world, &[f]);
+    let index = world.index();
+    let hit = |name: &str| {
+        let page = index
+            .definitions(&cx(), rev(1, 1), &exact(name), &[], None, None, 10)
+            .unwrap();
+        assert_eq!(page.hits.len(), 1, "{name}");
+        page.hits.into_iter().next().unwrap()
+    };
+    let leaf = hit("Leaf");
+    assert_eq!(leaf.definition, stored.definitions[3]);
+    assert_eq!(leaf.containers, ["Outer", "1:x", "ß"]);
+    assert!(hit("Outer").containers.is_empty());
 }
 
 /// Publishes `files` as workspace 1's revision 1 with no base, all posted.

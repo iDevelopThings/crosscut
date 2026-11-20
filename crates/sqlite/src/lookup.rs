@@ -43,7 +43,7 @@ use crosscut_contracts::store::{
 use rusqlite::{Connection, ToSql};
 
 use crate::SqliteStore;
-use crate::codec::{Below, Hash32, RelativePath};
+use crate::codec::{Below, Containers, Hash32, RelativePath};
 use crate::db::page_limit;
 use crate::entries::{View, view};
 use crate::error::SqlResultExt;
@@ -94,6 +94,7 @@ pub(crate) trait Posting: Shape {
 struct DefRow {
     head: Head,
     definition: DefinitionFact,
+    containers: Containers,
 }
 
 impl Shape for DefRow {
@@ -114,13 +115,18 @@ impl Shape for DefRow {
         "x.name_end",
         "x.body_start",
         "x.body_end",
+        "x.name_line",
+        "x.body_first_line",
+        "x.body_last_line",
         "x.container",
+        "x.containers",
     ];
 
     fn decode(c: &mut Columns<'_, '_>) -> rusqlite::Result<Self> {
         Ok(Self {
             head: Head::decode(c)?,
             definition: DefinitionFact::decode(c)?,
+            containers: c.next()?,
         })
     }
 }
@@ -461,6 +467,7 @@ fn definition_hit(row: DefRow) -> StoreResult<DefinitionHit> {
         language: LanguageId(row.head.language),
         index: index(row.head.idx)?,
         definition: row.definition,
+        containers: row.containers.0,
     })
 }
 

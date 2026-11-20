@@ -265,14 +265,21 @@ fn two_worktrees_and_a_second_repository_index_and_search_through_one_mcp_connec
                     .collect();
                 let reports = client.concurrently(&indexes).await;
 
-                // One search of each workspace at once, on the same connection.
-                let searches: Vec<_> = ids
+                // One search of each workspace at once, on the same connection, and one
+                // more of the first for its members.
+                let mut searches: Vec<_> = ids
                     .iter()
                     .map(|id| {
                         let search = json!({"workspace_id": id, "name": "Widget"});
                         ("graph.search_symbols", search)
                     })
                     .collect();
+                let members = json!({
+                    "workspace_id": ids[0],
+                    "name": named("members_prefix"),
+                    "matching": "prefix",
+                });
+                searches.push(("graph.search_symbols", members));
                 (ids, reports, client.concurrently(&searches).await)
             });
 
@@ -312,6 +319,22 @@ fn two_worktrees_and_a_second_repository_index_and_search_through_one_mcp_connec
             found.sort();
             assert_eq!(found, *expected, "{search}");
         }
+        // A symbol names its containers and its lines, numbered from 1.
+        let mut members: Vec<serde_json::Value> = searches[3]["symbols"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|symbol| {
+                json!({
+                    "path": symbol["path"],
+                    "qualified_name": symbol["qualified_name"],
+                    "line": symbol["line"],
+                    "body_lines": [symbol["body_lines"]["first"], symbol["body_lines"]["last"]],
+                })
+            })
+            .collect();
+        members.sort_by_key(|member| member["path"].as_str().unwrap().to_owned());
+        assert_eq!(serde_json::Value::Array(members), case("members"));
 
         daemon.stop();
         let store = SqliteStore::open(&daemon.home.join("crosscut.db")).unwrap();

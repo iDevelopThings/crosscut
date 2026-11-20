@@ -20,6 +20,7 @@ import {
   type ClientOptions,
   type DaemonUsage,
   type SearchSymbolsRequest,
+  type WireSymbolKind,
   type WireError,
   type WorkspaceIdStr,
 } from "../src/index.ts";
@@ -220,6 +221,21 @@ describe("wire contract", () => {
   test("the generated wire types match the protocol's schema", async () => {
     const generated = await generateWire(await Bun.file(SCHEMA_PATH).text());
     expect(generated).toBe(await Bun.file(OUTPUT_PATH).text());
+  });
+
+  test("each schema definition is one generated type, and an open set keeps its words", async () => {
+    const schema = JSON.parse(await Bun.file(SCHEMA_PATH).text()) as { $defs: object };
+    const defs = new Set(Object.keys(schema.$defs));
+    const generated = await generateWire(await Bun.file(SCHEMA_PATH).text());
+    const exported = [...generated.matchAll(/^export (?:interface|type) (\w+)/gm)].map((m) => m[1]!);
+    // A copy of a definition is its name with a number after it, such as `WireRange1`.
+    const copies = exported.filter((name) => !defs.has(name) && defs.has(name.replace(/\d+$/, "")));
+    expect(copies).toEqual([]);
+    // Were `WireSymbolKind` widened to `string`, extracting a word would give `never`, and
+    // this would not compile.
+    const method: Extract<WireSymbolKind, "method"> = "method";
+    const request: SearchSymbolsRequest["kinds"] = [method, "type_parameter"];
+    expect(request).toHaveLength(2);
   });
 });
 

@@ -17,7 +17,7 @@ const GRAMMAR_CRATE: &str = "tree-sitter-c-sharp";
 const GRAMMAR_VERSION: &str = "0.24.0";
 const TAGS_QUERY: &str = include_str!("../queries/tags.scm");
 /// Bump when `queries/tags.scm` changes.
-const RULES_VERSION: u32 = 1;
+const RULES_VERSION: u32 = 2;
 const EXTENSIONS: &[&str] = &[".cs"];
 const TREES: &[&str] = &["bin", "obj"];
 

@@ -9,7 +9,7 @@ use crate::plugin::LanguageId;
 use crate::resource::{Interruption, RequestContext};
 use crate::revision::Snapshot;
 use crate::scope::{WorkspaceId, WorkspaceRevision};
-use crate::source::{ByteRange, ContentId, SourceLocation, WorkspacePath};
+use crate::source::{ByteRange, ContentId, LineSpan, SourceLocation, WorkspacePath};
 use crate::store::NameMatch;
 
 /// Entry point of a compiled grammar, kept opaque so this crate needs no parser dependency.
@@ -151,7 +151,13 @@ pub struct DefinitionFact {
     pub kind: SymbolKind,
     pub name_range: ByteRange,
     pub body_range: ByteRange,
-    /// Index of the enclosing definition in the same file.
+    /// The zero-based line the name starts on, as [`LineIndex`](crate::source::LineIndex)
+    /// counts lines.
+    pub name_line: u32,
+    /// The lines of `body_range`.
+    pub body_lines: LineSpan,
+    /// Index of the enclosing definition in the same file, which comes before this one, so
+    /// a chain of containers always ends.
     pub container: Option<u32>,
 }
 
@@ -232,10 +238,15 @@ pub struct SymbolHandle {
 pub struct Symbol {
     pub handle: SymbolHandle,
     pub name: String,
-    pub qualified_name: Option<String>,
+    /// The names of the definitions it is inside, outermost first.
+    pub containers: Vec<String>,
     pub kind: SymbolKind,
     pub language: LanguageId,
     pub body: ByteRange,
+    /// The zero-based line the name starts on.
+    pub name_line: u32,
+    /// The lines of `body`.
+    pub body_lines: LineSpan,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]

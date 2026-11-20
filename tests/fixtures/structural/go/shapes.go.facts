@@ -1,17 +1,17 @@
-def Module shapes at 1:9 in -
-def Constant Pi at 9:7 in -
-def Variable registry at 11:5 in -
-def Variable defaultShape at 14:2 in -
-def Variable count at 15:2 in -
-def Variable limit at 15:9 in -
-def Interface Shape at 18:6 in -
-def Method Area at 19:2 in Shape
-def Type Circle at 23:6 in -
-def Field Radius at 26:2 in Circle
-def Type Radius at 29:6 in -
-def Function NewCircle at 31:6 in -
-def Method Area at 37:18 in -
-def Function register at 41:6 in -
+def Module shapes at 1:9 lines 1-1 in -
+def Constant Pi at 9:7 lines 9-9 in -
+def Variable registry at 11:5 lines 11-11 in -
+def Variable defaultShape at 14:2 lines 14-14 in -
+def Variable count at 15:2 lines 15-15 in -
+def Variable limit at 15:9 lines 15-15 in -
+def Interface Shape at 18:6 lines 18-21 in -
+def Method Area at 19:2 lines 19-19 in Shape
+def Type Circle at 23:6 lines 23-27 in -
+def Field Radius at 26:2 lines 26-26 in Circle
+def Type Radius at 29:6 lines 29-29 in -
+def Function NewCircle at 31:6 lines 31-35 in -
+def Method Area at 37:18 lines 37-39 in -
+def Function register at 41:6 lines 41-44 in -
 ref Imports fmt at 4:3 in -
 ref Imports math at 5:5 in -
 ref References Shape at 11:27 in registry

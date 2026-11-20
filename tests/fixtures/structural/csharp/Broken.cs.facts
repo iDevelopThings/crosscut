@@ -1,7 +1,7 @@
-def Namespace Demo at 1:11 in -
-def Type Broken at 3:18 in Demo
-def Method Fine at 5:21 in Broken
-def Property Bad at 6:21 in Broken
+def Namespace Demo at 1:11 lines 1-10 in -
+def Type Broken at 3:18 lines 3-9 in Demo
+def Method Fine at 5:21 lines 5-5 in Broken
+def Property Bad at 6:21 lines 6-6 in Broken
 ref Calls Call at 5:30 in Fine
 ref References Size at 8:16 in Broken
 error at 6:24

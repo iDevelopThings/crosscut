@@ -41,6 +41,8 @@ pub(crate) fn defs(name: &str, n: usize) -> FileFacts {
                 kind: SymbolKind::Function,
                 name_range: range,
                 body_range: range,
+                name_line: 0,
+                body_lines: crosscut_contracts::source::LineSpan { first: 0, last: 0 },
                 container: None,
             })
             .collect(),

@@ -126,6 +126,14 @@ pub struct LinePosition {
     pub character: u32,
 }
 
+/// Zero-based lines of a range, as [`LineIndex`] counts them: the line its first byte is
+/// on and the line its last byte is on. An empty range is on one line.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub struct LineSpan {
+    pub first: u32,
+    pub last: u32,
+}
+
 /// Maps between byte offsets and line/column positions for one text.
 ///
 /// Lines end at `\n`, `\r\n` or a lone `\r`, as language servers define them.
@@ -137,8 +145,13 @@ pub struct LineIndex {
 impl LineIndex {
     /// Returns `None` for text longer than `u32::MAX` bytes.
     pub fn new(text: &str) -> Option<Self> {
-        u32::try_from(text.len()).ok()?;
-        let bytes = text.as_bytes();
+        Self::of_bytes(text.as_bytes())
+    }
+
+    /// The lines of bytes that need not be UTF-8: the terminators are ASCII, so they are
+    /// found alike. Returns `None` for more than `u32::MAX` bytes.
+    pub fn of_bytes(bytes: &[u8]) -> Option<Self> {
+        u32::try_from(bytes.len()).ok()?;
         let mut starts = vec![0u32];
         let mut i = 0;
         while i < bytes.len() {
@@ -158,6 +171,19 @@ impl LineIndex {
             }
         }
         Some(Self { starts })
+    }
+
+    /// Zero-based line of a byte offset. An offset past the end is on the last line.
+    pub fn line(&self, offset: u32) -> u32 {
+        (self.starts.partition_point(|&start| start <= offset) - 1) as u32
+    }
+
+    /// The lines `range` spans.
+    pub fn span(&self, range: ByteRange) -> LineSpan {
+        LineSpan {
+            first: self.line(range.start),
+            last: self.line(range.end.saturating_sub(1).max(range.start)),
+        }
     }
 
     /// Position of a byte offset. `None` when the offset is past the end or inside a character.
@@ -247,6 +273,22 @@ mod tests {
 
         assert_eq!(index.offset(text, utf8, PositionEncoding::Utf8), Some(x));
         assert_eq!(index.offset(text, utf16, PositionEncoding::Utf16), Some(x));
+    }
+
+    /// A range's lines are those of its first and last bytes, under every terminator, in
+    /// bytes that are not UTF-8.
+    #[test]
+    fn a_span_is_the_lines_of_its_first_and_last_bytes() {
+        let bytes = b"a\rb\r\nc\xff\nd";
+        let index = LineIndex::of_bytes(bytes).unwrap();
+        let at = |byte: u8| bytes.iter().position(|&b| b == byte).unwrap() as u32;
+        let span = |start, end| index.span(ByteRange::new(start, end).unwrap());
+        assert_eq!(index.line(at(b'b')), 1, "a lone CR ends a line");
+        assert_eq!(index.line(at(b'd')), 3);
+        // `b` through its CRLF ends on b's line, not the next.
+        assert_eq!(span(at(b'b'), at(b'c')), LineSpan { first: 1, last: 1 });
+        assert_eq!(span(at(b'a'), at(b'd') + 1), LineSpan { first: 0, last: 3 });
+        assert_eq!(span(at(b'c'), at(b'c')), LineSpan { first: 2, last: 2 });
     }
 
     #[test]

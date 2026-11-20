@@ -42,6 +42,8 @@ fn facts(tag: &str, definitions: usize, references: usize) -> FileFacts {
                 },
                 name_range: range(10, 14),
                 body_range: range(0, 90),
+                name_line: 1,
+                body_lines: crosscut_contracts::source::LineSpan { first: 0, last: 6 },
                 container: n.checked_sub(1).map(|p| u32::try_from(p).unwrap()),
             })
             .collect(),

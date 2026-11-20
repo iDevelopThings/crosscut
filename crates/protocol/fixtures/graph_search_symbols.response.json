@@ -24,28 +24,40 @@
         "end": 160,
         "start": 114
       },
+      "body_lines": {
+        "first": 13,
+        "last": 15
+      },
       "kind": "type",
       "language": "toy",
+      "line": 13,
       "name": "Widget",
       "name_range": {
         "end": 126,
         "start": 120
       },
-      "path": "src/widget.toy"
+      "path": "src/widget.toy",
+      "qualified_name": "Widget"
     },
     {
       "body": {
         "end": 340,
         "start": 294
       },
+      "body_lines": {
+        "first": 31,
+        "last": 33
+      },
       "kind": "rule",
       "language": "toy",
+      "line": 31,
       "name": "widget_count",
       "name_range": {
         "end": 312,
         "start": 300
       },
-      "path": "src/widget.toy"
+      "path": "src/widget.toy",
+      "qualified_name": "Widget.widget_count"
     }
   ]
 }

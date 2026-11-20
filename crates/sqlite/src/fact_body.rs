@@ -2,9 +2,11 @@
 //!
 //! ```text
 //! body       = version:u8  count definition*  count reference*  count range*
-//! definition = string symbol-kind range range option        (name, name, body, container)
+//! definition = string symbol-kind range range varint lines option
+//!                                         (name, kind, name, body, name line, body lines, container)
 //! reference  = string edge-kind range option                 (name, kind, range, enclosing)
 //! range      = varint start  varint length                   (end = start + length)
+//! lines      = varint first  varint count                    (last = first + count)
 //! option     = varint 0 for None, n + 1 for Some(n)
 //! string     = varint byte-length, UTF-8 bytes
 //! symbol-kind = varint code; code OTHER is followed by a string
@@ -19,18 +21,18 @@
 //! format: a change to them, or to the layout, is a new version.
 
 use crosscut_contracts::graph::{DefinitionFact, EdgeKind, FileFacts, ReferenceFact, SymbolKind};
-use crosscut_contracts::source::ByteRange;
+use crosscut_contracts::source::{ByteRange, LineSpan};
 use crosscut_contracts::store::{FACT_ROW_LIMIT, StoreError, StoreResult};
 
 /// The layout this build writes and the only one it reads.
-pub(crate) const VERSION: u8 = 1;
+pub(crate) const VERSION: u8 = 2;
 
 /// Code of [`SymbolKind::Other`]; the built-in kinds are 0 to 9.
 const OTHER: u64 = 10;
 
 /// Fewest bytes each element can occupy, which bounds how many a body of a given length can
-/// hold: a definition is an empty name, a kind, two ranges and an option.
-const MIN_DEFINITION: usize = 1 + 1 + 2 + 2 + 1;
+/// hold: a definition is an empty name, a kind, two ranges, a line, lines and an option.
+const MIN_DEFINITION: usize = 1 + 1 + 2 + 2 + 1 + 2 + 1;
 /// An empty name, a kind, a range and an option.
 const MIN_REFERENCE: usize = 1 + 1 + 2 + 1;
 const MIN_RANGE: usize = 2;
@@ -64,22 +66,11 @@ fn edge_code(kind: EdgeKind) -> u64 {
 
 /// Encodes `facts`. Refuses, as [`StoreError::Unrepresentable`], a record that is not well
 /// formed: a range whose end is before its start, which [`ByteRange::new`] never builds but
-/// its public fields allow, or a `container` or `enclosing` that is not the index of one of
-/// the record's definitions.
+/// its public fields allow, a `container` that is not the index of a definition before its
+/// own, or an `enclosing` that is not the index of one of the record's definitions.
 pub(crate) fn encode(facts: &FileFacts) -> StoreResult<Vec<u8>> {
-    let indexes = facts
-        .definitions
-        .iter()
-        .map(|definition| definition.container)
-        .chain(facts.references.iter().map(|reference| reference.enclosing));
-    if let Some(index) = indexes
-        .flatten()
-        .find(|i| !is_definition(*i, facts.definitions.len()))
-    {
-        return Err(StoreError::Unrepresentable(format!(
-            "definition index {index} in a record of {} definitions",
-            facts.definitions.len()
-        )));
+    if let Some(problem) = misplaced(&facts.definitions, &facts.references) {
+        return Err(StoreError::Unrepresentable(problem));
     }
     let mut out = Writer(Vec::with_capacity(estimate(facts)));
     out.0.push(VERSION);
@@ -92,6 +83,8 @@ pub(crate) fn encode(facts: &FileFacts) -> StoreResult<Vec<u8>> {
         }
         out.range(definition.name_range)?;
         out.range(definition.body_range)?;
+        out.varint(u64::from(definition.name_line));
+        out.lines(definition.body_lines)?;
         out.option(definition.container);
     }
     out.count(facts.references.len());
@@ -118,14 +111,39 @@ fn estimate(facts: &FileFacts) -> usize {
         .sum::<usize>()
         + facts.references.iter().map(|r| r.name.len()).sum::<usize>();
     16 + names
-        + facts.definitions.len() * 12
+        + facts.definitions.len() * 16
         + facts.references.len() * 8
         + facts.error_ranges.len() * 4
 }
 
-/// Whether `index` names one of `definitions` definitions.
+/// Whether `index` names one of the first `definitions` definitions.
 fn is_definition(index: u32, definitions: usize) -> bool {
     usize::try_from(index).is_ok_and(|index| index < definitions)
+}
+
+/// What is wrong with the record's indexes, if anything. A container comes before what it
+/// holds, so every chain of containers ends and can be followed in one pass.
+fn misplaced(definitions: &[DefinitionFact], references: &[ReferenceFact]) -> Option<String> {
+    let container = definitions.iter().enumerate().find_map(|(at, d)| {
+        d.container
+            .filter(|&c| !is_definition(c, at))
+            .map(|c| (at, c))
+    });
+    if let Some((at, container)) = container {
+        return Some(format!(
+            "definition {at} has container {container}, which is not before it"
+        ));
+    }
+    references
+        .iter()
+        .filter_map(|reference| reference.enclosing)
+        .find(|&i| !is_definition(i, definitions.len()))
+        .map(|index| {
+            format!(
+                "definition index {index} in a record of {} definitions",
+                definitions.len()
+            )
+        })
 }
 
 /// Decodes a body written by [`encode`]. Any other input is `Corrupt`, so what it returns
@@ -152,6 +170,8 @@ pub(crate) fn decode(bytes: &[u8]) -> StoreResult<FileFacts> {
             kind,
             name_range: input.range()?,
             body_range: input.range()?,
+            name_line: input.u32()?,
+            body_lines: input.lines()?,
             container: input.option()?,
         });
     }
@@ -181,18 +201,8 @@ pub(crate) fn decode(bytes: &[u8]) -> StoreResult<FileFacts> {
     for _ in 0..count {
         error_ranges.push(input.range()?);
     }
-    let indexes = definitions
-        .iter()
-        .map(|definition| definition.container)
-        .chain(references.iter().map(|reference| reference.enclosing));
-    if let Some(index) = indexes
-        .flatten()
-        .find(|i| !is_definition(*i, definitions.len()))
-    {
-        return Err(corrupt(format!(
-            "definition index {index} in a record of {} definitions",
-            definitions.len()
-        )));
+    if let Some(problem) = misplaced(&definitions, &references) {
+        return Err(corrupt(problem));
     }
     if input.at != bytes.len() {
         return Err(corrupt(format!(
@@ -273,6 +283,18 @@ impl Writer {
         })?;
         self.varint(u64::from(range.start));
         self.varint(u64::from(length));
+        Ok(())
+    }
+
+    fn lines(&mut self, lines: LineSpan) -> StoreResult<()> {
+        let count = lines.last.checked_sub(lines.first).ok_or_else(|| {
+            StoreError::Unrepresentable(format!(
+                "lines end at {} before they start at {}",
+                lines.last, lines.first
+            ))
+        })?;
+        self.varint(u64::from(lines.first));
+        self.varint(u64::from(count));
         Ok(())
     }
 
@@ -358,6 +380,15 @@ impl Reader<'_> {
         Ok(ByteRange { start, end })
     }
 
+    fn lines(&mut self) -> StoreResult<LineSpan> {
+        let first = self.u32()?;
+        let count = self.u32()?;
+        let last = first
+            .checked_add(count)
+            .ok_or_else(|| corrupt(format!("lines from {first} for {count} overflow")))?;
+        Ok(LineSpan { first, last })
+    }
+
     fn option(&mut self) -> StoreResult<Option<u32>> {
         match self.varint()? {
             0 => Ok(None),
@@ -382,6 +413,8 @@ mod tests {
             kind,
             name_range: range(3, 7),
             body_range: range(0, 40),
+            name_line: 1,
+            body_lines: LineSpan { first: 0, last: 3 },
             container,
         }
     }
@@ -413,7 +446,7 @@ mod tests {
             SymbolKind::Other("Ünïcödé 種類 🦀".into()),
             Some(0),
         ));
-        definitions.push(definition("", SymbolKind::Function, Some(12)));
+        definitions.push(definition("", SymbolKind::Function, Some(11)));
         let references = [
             EdgeKind::Calls,
             EdgeKind::References,
@@ -459,7 +492,12 @@ mod tests {
                 kind: SymbolKind::Type,
                 name_range: range(u32::MAX, u32::MAX),
                 body_range: range(0, u32::MAX),
-                container: Some(0),
+                name_line: u32::MAX,
+                body_lines: LineSpan {
+                    first: 0,
+                    last: u32::MAX,
+                },
+                container: None,
             }],
             references: vec![ReferenceFact {
                 name: "y".into(),
@@ -477,7 +515,10 @@ mod tests {
         let half = FACT_ROW_LIMIT / 2;
         let facts = FileFacts {
             definitions: (0..half)
-                .map(|n| definition(&format!("name{n}"), SymbolKind::Method, Some(n as u32)))
+                .map(|n| {
+                    let container = (n as u32).checked_sub(1);
+                    definition(&format!("name{n}"), SymbolKind::Method, container)
+                })
                 .collect(),
             references: (0..FACT_ROW_LIMIT - half)
                 .map(|n| reference(&format!("ref{n}"), EdgeKind::Calls, None))
@@ -488,49 +529,69 @@ mod tests {
     }
 
     #[test]
-    fn a_backwards_range_is_unrepresentable() {
-        let facts = FileFacts {
+    fn a_backwards_range_or_lines_are_unrepresentable() {
+        let range = FileFacts {
             error_ranges: vec![range(5, 4)],
             ..FileFacts::default()
         };
-        assert!(matches!(
-            encode(&facts),
-            Err(StoreError::Unrepresentable(_))
-        ));
+        let mut backwards = definition("a", SymbolKind::Type, None);
+        backwards.body_lines = LineSpan { first: 4, last: 3 };
+        let lines = FileFacts {
+            definitions: vec![backwards],
+            ..FileFacts::default()
+        };
+        for facts in [range, lines] {
+            assert!(matches!(
+                encode(&facts),
+                Err(StoreError::Unrepresentable(_))
+            ));
+        }
     }
 
     #[test]
-    fn an_index_that_names_no_definition_is_unrepresentable() {
-        // A container one past the last definition, and an enclosing in a record of none.
-        let container = FileFacts {
-            definitions: vec![definition("a", SymbolKind::Type, Some(1))],
+    fn an_index_that_names_no_definition_or_a_container_not_before_it_is_unrepresentable() {
+        // A container one past the last definition, its own, and a later one, which would
+        // let a chain of containers loop; and an enclosing in a record of none.
+        let containers = |of: &[Option<u32>]| FileFacts {
+            definitions: of
+                .iter()
+                .map(|&c| definition("a", SymbolKind::Type, c))
+                .collect(),
             ..FileFacts::default()
         };
         let enclosing = FileFacts {
             references: vec![reference("r", EdgeKind::Calls, Some(0))],
             ..FileFacts::default()
         };
-        for facts in [container, enclosing] {
+        for facts in [
+            containers(&[Some(1)]),
+            containers(&[Some(0)]),
+            containers(&[Some(1), None]),
+            enclosing,
+        ] {
             let outcome = encode(&facts);
             assert!(
                 matches!(outcome, Err(StoreError::Unrepresentable(_))),
                 "{outcome:?}"
             );
         }
-        // The last definition's own index is accepted.
+        // A container just before, and an enclosing of the last definition, are accepted.
         round_trip(&FileFacts {
-            definitions: vec![definition("a", SymbolKind::Type, Some(0))],
-            references: vec![reference("r", EdgeKind::Calls, Some(0))],
+            definitions: vec![
+                definition("a", SymbolKind::Type, None),
+                definition("b", SymbolKind::Type, Some(0)),
+            ],
+            references: vec![reference("r", EdgeKind::Calls, Some(1))],
             error_ranges: Vec::new(),
         });
     }
 
-    /// A body with one definition named `name`, kind `kind_bytes`, and two ranges.
+    /// A body with one definition named `name`, kind `kind_bytes`, two ranges and lines.
     fn one_definition(name: &[u8], kind_bytes: &[u8]) -> Vec<u8> {
         let mut bytes = vec![VERSION, 1, name.len() as u8];
         bytes.extend_from_slice(name);
         bytes.extend_from_slice(kind_bytes);
-        bytes.extend_from_slice(&[0, 1, 0, 1, 0]);
+        bytes.extend_from_slice(&[0, 1, 0, 1, 0, 0, 0, 0]);
         bytes.extend_from_slice(&[0, 0]);
         bytes
     }
@@ -548,7 +609,7 @@ mod tests {
             let mut w = Writer(vec![VERSION]);
             w.count(definitions);
             for _ in 0..definitions {
-                w.0.extend_from_slice(&[0, 4, 0, 0, 0, 0, 0]);
+                w.0.extend_from_slice(&[0, 4, 0, 0, 0, 0, 0, 0, 0, 0]);
             }
             w.count(references);
             for _ in 0..references {
@@ -615,12 +676,22 @@ mod tests {
                 vec![VERSION, 0, 0, 1, 0x80, 0x80, 0x80, 0x80, 0x10, 0],
             ),
             (
+                "last line beyond u32::MAX",
+                vec![
+                    VERSION, 1, 0, 4, 0, 0, 0, 0, 0, 0xff, 0xff, 0xff, 0xff, 0x0f, 1, 0, 0, 0,
+                ],
+            ),
+            (
                 "index beyond u32::MAX",
                 vec![VERSION, 0, 1, 0, 0, 0, 0, 0x81, 0x80, 0x80, 0x80, 0x10, 0],
             ),
             (
                 "container that names no definition",
-                vec![VERSION, 1, 0, 4, 0, 0, 0, 0, 2, 0, 0],
+                vec![VERSION, 1, 0, 4, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0],
+            ),
+            (
+                "container that is the definition itself",
+                vec![VERSION, 1, 0, 4, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0],
             ),
             (
                 "enclosing that names no definition",

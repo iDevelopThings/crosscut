@@ -4,6 +4,9 @@ and bytes, so their bases differ and a lookup in one can be checked against the 
 `cases.json` names, for the tests, which files they edit, the bytes in `edits/` they write,
 and where each scenario's `Widget` definitions are, so no test names a language's files.
 
+`members` are repo-a's definitions that `members_prefix` finds, each with its qualified name
+and the lines, numbered from 1, of its name and body.
+
 `edits/broken-source` defines a `Widget` after a member the parser cannot read, for the search
 tests' parse-error gap. `unusable_extension` names the extension whose rules one search test
 makes unusable.

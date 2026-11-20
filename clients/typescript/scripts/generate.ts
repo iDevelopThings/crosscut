@@ -46,6 +46,42 @@ function camel(snake: string): string {
   return snake.replace(/_([a-z])/g, (_, letter: string) => letter.toUpperCase());
 }
 
+/**
+ * json-schema-to-typescript makes a `$ref` with sibling keywords, such as the field's own
+ * `description`, into a numbered copy of the type it names (`WireRange1`). Moving each such
+ * reference into `allOf` keeps the keywords for the field and the one shared type. A sibling
+ * `default` would then be read as a second type (`WireNameMatch & string`), so it is dropped;
+ * the field's description states it.
+ */
+function shareReferences(node: unknown): void {
+  if (Array.isArray(node)) {
+    node.forEach(shareReferences);
+    return;
+  }
+  if (node === null || typeof node !== "object") return;
+  const object = node as Record<string, unknown>;
+  Object.values(object).forEach(shareReferences);
+  if (typeof object.$ref === "string" && Object.keys(object).length > 1) {
+    object.allOf = [{ $ref: object.$ref }];
+    delete object.$ref;
+    delete object.default;
+  }
+}
+
+/**
+ * The known words of an open set of strings, `anyOf: [{ enum: words }, { type: "string" }]`,
+ * or `undefined` for any other definition. The library would widen it to `string`.
+ */
+function openWords(def: JSONSchema): string[] | undefined {
+  const branches = def.anyOf;
+  if (!Array.isArray(branches) || branches.length !== 2) return undefined;
+  const words = branches.find((b) => Array.isArray(b.enum))?.enum;
+  const any = branches.find((b) => !Array.isArray(b.enum));
+  const plainString = any?.type === "string" && Object.keys(any).length === 1;
+  if (!plainString || !words?.every((w) => typeof w === "string")) return undefined;
+  return words as string[];
+}
+
 /** The generated module for `schemaText`. */
 export async function generateWire(schemaText: string): Promise<string> {
   const schema = JSON.parse(schemaText) as WireSchema;
@@ -57,6 +93,13 @@ export async function generateWire(schemaText: string): Promise<string> {
   for (const [name, def] of branded) {
     def.tsType = `string & { readonly __brand: "${name}" }`;
   }
+  // An open set keeps its known words for completion; `string & {}` admits any other word
+  // without absorbing them into `string`.
+  for (const def of Object.values(defs)) {
+    const words = openWords(def);
+    if (words) def.tsType = [...words.map((w) => JSON.stringify(w)), "(string & {})"].join(" | ");
+  }
+  shareReferences(defs);
   const types = await compile(
     { title: "WireTypes", type: "object", additionalProperties: false, $defs: defs },
     "WireTypes",

@@ -16,13 +16,13 @@
 use std::sync::LazyLock;
 
 use crosscut_contracts::graph::{DefinitionFact, EdgeKind, FileFacts, ReferenceFact};
-use crosscut_contracts::source::ByteRange;
+use crosscut_contracts::source::{ByteRange, LineSpan};
 use crosscut_contracts::store::{
     IndexCursor, IndexProgress, IndexTarget, PAGE_LIMIT, POSTING_ROW_BATCH, StoreError, StoreResult,
 };
 use rusqlite::{Connection, Transaction};
 
-use crate::codec::{Code, Hash32, SymbolCode};
+use crate::codec::{Code, Containers, Hash32, SymbolCode};
 use crate::facts::{fact_body, fact_meta};
 use crate::rows::{self, Columns, Record, Shape, execute, insert, query_many, select};
 use crate::schema::state;
@@ -46,6 +46,9 @@ impl Shape for DefinitionFact {
         "name_end",
         "body_start",
         "body_end",
+        "name_line",
+        "body_first_line",
+        "body_last_line",
         "container",
     ];
 
@@ -60,6 +63,11 @@ impl Shape for DefinitionFact {
             body_range: ByteRange {
                 start: c.next()?,
                 end: c.next()?,
+            },
+            name_line: c.next()?,
+            body_lines: LineSpan {
+                first: c.next()?,
+                last: c.next()?,
             },
             container: c.next()?,
         })
@@ -90,6 +98,7 @@ struct DefPosting {
     file: i64,
     idx: u32,
     definition: DefinitionFact,
+    containers: Containers,
 }
 
 impl Shape for DefPosting {
@@ -105,7 +114,11 @@ impl Shape for DefPosting {
         "name_end",
         "body_start",
         "body_end",
+        "name_line",
+        "body_first_line",
+        "body_last_line",
         "container",
+        "containers",
     ];
 
     fn decode(c: &mut Columns<'_, '_>) -> rusqlite::Result<Self> {
@@ -116,6 +129,7 @@ impl Shape for DefPosting {
             file: c.next()?,
             idx: c.next()?,
             definition: DefinitionFact::decode(c)?,
+            containers: c.next()?,
         })
     }
 }
@@ -134,7 +148,11 @@ impl Record for DefPosting {
         u32,
         u32,
         u32,
+        u32,
+        u32,
+        u32,
         Option<u32>,
+        &'a Containers,
     );
 
     fn values(&self) -> Self::Values<'_> {
@@ -150,7 +168,11 @@ impl Record for DefPosting {
             d.name_range.end,
             d.body_range.start,
             d.body_range.end,
+            d.name_line,
+            d.body_lines.first,
+            d.body_lines.last,
             d.container,
+            &self.containers,
         )
     }
 }
@@ -298,12 +320,14 @@ pub(crate) fn statements() -> Vec<(&'static str, String)> {
 
 /// Writes one posting row per definition and reference of `facts`, for entry `file`.
 fn write_postings(tx: &Transaction<'_>, map: i64, file: i64, facts: FileFacts) -> StoreResult<()> {
-    for (idx, definition) in (0..).zip(facts.definitions) {
+    let containers = containers(&facts.definitions);
+    for ((idx, definition), containers) in (0..).zip(facts.definitions).zip(containers) {
         let row = DefPosting {
             map,
             file,
             idx,
             definition,
+            containers,
         };
         rows::write(tx, &INSERT_DEF, &row)?;
     }
@@ -317,6 +341,27 @@ fn write_postings(tx: &Transaction<'_>, map: i64, file: i64, facts: FileFacts) -
         rows::write(tx, &INSERT_REF, &row)?;
     }
     Ok(())
+}
+
+/// Each definition's containers, outermost first: its container's, then its container. A
+/// stored record's container comes before what it holds, so that one is already built.
+fn containers(definitions: &[DefinitionFact]) -> Vec<Containers> {
+    let mut built: Vec<Containers> = Vec::with_capacity(definitions.len());
+    for definition in definitions {
+        let chain = match definition.container.and_then(|at| {
+            let at = at as usize;
+            Some((built.get(at)?, &definitions[at].name))
+        }) {
+            Some((outer, name)) => {
+                let mut names = outer.0.clone();
+                names.push(name.clone());
+                Containers(names)
+            }
+            None => Containers::default(),
+        };
+        built.push(chain);
+    }
+    built
 }
 
 /// Deletes the posting rows `facts` gave entry `file`, each by its primary key.

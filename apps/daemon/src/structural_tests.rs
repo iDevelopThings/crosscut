@@ -115,7 +115,8 @@ fn position(bytes: &[u8], at: u32) -> String {
     format!("{row}:{column}")
 }
 
-/// The facts as text, checking that every name is the text at its range.
+/// The facts as text, checking that every name is the text at its range and on its line.
+/// A definition shows the lines its body spans, numbered from 1.
 fn render(bytes: &[u8], facts: &FileFacts) -> String {
     let mut out = String::new();
     let name_of = |index: Option<u32>| {
@@ -132,12 +133,23 @@ fn render(bytes: &[u8], facts: &FileFacts) -> String {
         assert!(
             definition.body_range.start <= range.start && range.end <= definition.body_range.end
         );
+        let at = position(bytes, range.start);
+        assert_eq!(
+            at.split(':').next(),
+            Some((definition.name_line + 1).to_string().as_str()),
+            "{}'s line",
+            definition.name
+        );
+        let lines = definition.body_lines;
+        assert!(lines.first <= definition.name_line && definition.name_line <= lines.last);
         writeln!(
             out,
-            "def {:?} {} at {} in {}",
+            "def {:?} {} at {} lines {}-{} in {}",
             definition.kind,
             definition.name,
-            position(bytes, range.start),
+            at,
+            lines.first + 1,
+            lines.last + 1,
             name_of(definition.container)
         )
         .unwrap();

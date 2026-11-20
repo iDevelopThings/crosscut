@@ -1043,7 +1043,7 @@
         "kinds": {
           "description": "Only definitions of these kinds, such as `type`, `function` or `method`, or a kind a\nlanguage declares. Every kind when empty or absent.",
           "items": {
-            "type": "string"
+            "$ref": "#/$defs/WireSymbolKind"
           },
           "type": "array"
         },
@@ -1496,6 +1496,26 @@
       ],
       "type": "object"
     },
+    "WireLines": {
+      "description": "Lines of a file, numbered from 1, first and last included.",
+      "properties": {
+        "first": {
+          "format": "uint32",
+          "minimum": 1,
+          "type": "integer"
+        },
+        "last": {
+          "format": "uint32",
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "first",
+        "last"
+      ],
+      "type": "object"
+    },
     "WireNameMatch": {
       "description": "How a search matches `name`.",
       "oneOf": [
@@ -1599,36 +1619,76 @@
       "properties": {
         "body": {
           "$ref": "#/$defs/WireRange",
-          "description": "The whole definition."
+          "description": "The whole definition, in bytes."
+        },
+        "body_lines": {
+          "$ref": "#/$defs/WireLines",
+          "description": "The lines the whole definition spans, numbered from 1."
         },
         "kind": {
-          "type": "string"
+          "$ref": "#/$defs/WireSymbolKind"
         },
         "language": {
           "description": "Opaque identifier of the language whose rules found it.",
           "type": "string"
+        },
+        "line": {
+          "description": "The line the name is on, numbered from 1.",
+          "format": "uint32",
+          "minimum": 1,
+          "type": "integer"
         },
         "name": {
           "type": "string"
         },
         "name_range": {
           "$ref": "#/$defs/WireRange",
-          "description": "Where the name is, which identifies the symbol within the answer's revision."
+          "description": "Where the name is, in bytes, which identifies the symbol within the answer's\nrevision."
         },
         "path": {
           "description": "Forward-slash path relative to the workspace root.",
+          "type": "string"
+        },
+        "qualified_name": {
+          "description": "The names of the definitions it is inside, outermost first, then its own, joined by\n`.` whatever the language's own notation: `Widget.Size`.",
           "type": "string"
         }
       },
       "required": [
         "name",
+        "qualified_name",
         "kind",
         "language",
         "path",
+        "line",
+        "body_lines",
         "name_range",
         "body"
       ],
       "type": "object"
+    },
+    "WireSymbolKind": {
+      "anyOf": [
+        {
+          "enum": [
+            "namespace",
+            "module",
+            "type",
+            "interface",
+            "function",
+            "method",
+            "field",
+            "property",
+            "variable",
+            "constant"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ],
+      "description": "A kind every language shares, or one a language declares."
     },
     "WireWorkspaceRevision": {
       "description": "A workspace revision as it appears in error data.",

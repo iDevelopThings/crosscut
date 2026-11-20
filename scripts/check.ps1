@@ -131,6 +131,7 @@ try {
     $required.Add('search_tests::a_search_waits_for_the_first_pass_and_names_its_revision_provider_and_coverage', 0)
     $required.Add('search_tests::a_search_during_the_first_pass_waits_for_it_and_starts_no_other', 0)
     $required.Add('search_tests::a_prefix_ignores_case_and_kinds_and_a_directory_narrow_the_search', 0)
+    $required.Add('search_tests::a_symbol_carries_its_qualified_name_and_lines', 0)
     $required.Add('search_tests::pages_continue_by_cursor_and_another_workspace_cannot_present_one', 0)
     $required.Add('search_tests::a_cursor_whose_revision_a_later_pass_collected_is_refused_as_expired', 0)
     $required.Add('search_tests::a_file_that_does_not_parse_makes_the_answer_partial_and_names_it', 0)
@@ -183,6 +184,7 @@ try {
     $required.Add('server::tests::the_typescript_language_server_description_is_consistent', 0)
     $required.Add('server::tests::the_roslyn_description_is_consistent_and_opens_the_views_anchor_under_the_server_root', 0)
     $required.Add('source::tests::positions_after_non_ascii_text_differ_by_encoding_and_round_trip', 0)
+    $required.Add('source::tests::a_span_is_the_lines_of_its_first_and_last_bytes', 0)
     # Wire (crates/protocol): JSON-RPC error objects with typed data, schemas, dispatch surface.
     $required.Add('every_error_code_has_a_fixture', 0)
     $required.Add('id::tests::revision_sequence_round_trips_u64_max_as_a_string', 0)
@@ -229,6 +231,7 @@ try {
     $required.Add('view_collection::an_unreferenced_old_base_is_deleted_with_its_postings_over_several_bounded_calls', 0)
     $required.Add('symbol_index::paging_through_a_name_in_both_streams_with_any_limit_yields_exactly_the_models_hits', 0)
     $required.Add('symbol_index::a_cursor_of_another_revision_or_list_or_a_malformed_one_is_refused', 0)
+    $required.Add('symbol_index::a_definition_hit_carries_its_lines_and_containers', 0)
     $required.Add('view_collection::a_workspace_revived_after_forget_finished_cannot_reuse_a_sequence', 0)
     $required.Add('view_collection::prune_fails_while_the_overlay_holds_revisions_or_entries_and_takes_the_emptied_map_with_it', 0)
     $required.Add('view_store::an_index_cursor_is_refused_with_any_target_but_the_one_that_issued_it', 0)

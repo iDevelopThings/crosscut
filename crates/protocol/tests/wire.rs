@@ -19,7 +19,7 @@ use crosscut_contracts::plugin::LanguageId;
 use crosscut_contracts::project::ProjectCandidate;
 use crosscut_contracts::resource::{Interruption, RequestContext};
 use crosscut_contracts::scope::*;
-use crosscut_contracts::source::{ByteRange, WorkspacePath};
+use crosscut_contracts::source::{ByteRange, LineSpan, WorkspacePath};
 use crosscut_contracts::store::{BaseMapKey, IndexCounts, NameMatch, StoreError};
 use crosscut_contracts::workspace::*;
 use crosscut_protocol::*;
@@ -135,17 +135,23 @@ fn revision() -> WorkspaceRevision {
 
 /// A page of two symbols with more to come, missing one file that did not parse.
 fn answer() -> Answer<Page<Symbol>> {
-    let symbol = |path: &str, name: &str, kind: SymbolKind, at: u32| Symbol {
+    let symbol = |path: &str, containers: &[&str], name: &str, kind: SymbolKind, at: u32| Symbol {
         handle: SymbolHandle {
             revision: revision(),
             path: WorkspacePath::new(path).unwrap(),
             name_range: ByteRange::new(at, at + name.len() as u32).unwrap(),
         },
         name: name.into(),
-        qualified_name: None,
+        containers: containers.iter().map(|&c| c.to_owned()).collect(),
         kind,
         language: LanguageId("toy".into()),
         body: ByteRange::new(at - 6, at + 40).unwrap(),
+        // Zero-based in the domain; the wire numbers lines from 1.
+        name_line: at / 10,
+        body_lines: LineSpan {
+            first: at / 10,
+            last: at / 10 + 2,
+        },
     };
     Answer {
         revision: revision(),
@@ -163,9 +169,10 @@ fn answer() -> Answer<Page<Symbol>> {
         }]),
         value: Page {
             items: vec![
-                symbol("src/widget.toy", "Widget", SymbolKind::Type, 120),
+                symbol("src/widget.toy", &[], "Widget", SymbolKind::Type, 120),
                 symbol(
                     "src/widget.toy",
+                    &["Widget"],
                     "widget_count",
                     SymbolKind::Other("rule".into()),
                     300,

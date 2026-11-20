@@ -281,6 +281,41 @@ fn a_search_during_the_first_pass_waits_for_it_and_starts_no_other() {
     });
 }
 
+/// A symbol names the definitions it is inside and the lines of its name and body, as the
+/// fixture's files hold them.
+#[test]
+fn a_symbol_carries_its_qualified_name_and_lines() {
+    for_each_root("search-lines", |scratch| {
+        let harness = Harness::new(scratch);
+        let a = harness.open(&committed("repo-a", &scratch.join("a")));
+        let found = harness
+            .search(a, query(NameMatch::Prefix(named("members_prefix")), 100))
+            .unwrap();
+        let mut got: Vec<serde_json::Value> = found
+            .value
+            .items
+            .iter()
+            .map(|symbol| {
+                let qualified = symbol
+                    .containers
+                    .iter()
+                    .chain([&symbol.name])
+                    .cloned()
+                    .collect::<Vec<_>>()
+                    .join(".");
+                serde_json::json!({
+                    "path": symbol.handle.path.as_str(),
+                    "qualified_name": qualified,
+                    "line": symbol.name_line + 1,
+                    "body_lines": [symbol.body_lines.first + 1, symbol.body_lines.last + 1],
+                })
+            })
+            .collect();
+        got.sort_by_key(|member| member["path"].as_str().unwrap().to_owned());
+        assert_eq!(serde_json::Value::Array(got), case("members"));
+    });
+}
+
 #[test]
 fn a_prefix_ignores_case_and_kinds_and_a_directory_narrow_the_search() {
     for_each_root("search-narrow", |scratch| {

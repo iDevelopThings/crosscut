@@ -5,7 +5,7 @@ use std::ops::ControlFlow;
 
 use crosscut_contracts::graph::{DefinitionFact, EdgeKind, ExtractError, FileFacts, ReferenceFact};
 use crosscut_contracts::resource::RequestContext;
-use crosscut_contracts::source::ByteRange;
+use crosscut_contracts::source::{ByteRange, LineIndex};
 use tree_sitter::{Node, QueryCursor, QueryCursorOptions, StreamingIterator, Tree};
 
 use crate::rules::{Compiled, Role};
@@ -20,6 +20,8 @@ pub(crate) fn extract(
 ) -> Result<FileFacts, ExtractError> {
     let mut definitions = Vec::new();
     let mut references = Vec::new();
+    // Lines as language servers count them; Tree-sitter's rows do not end at a lone CR.
+    let lines = LineIndex::of_bytes(bytes).ok_or(ExtractError::TooLarge)?;
     let mut cursor = QueryCursor::new();
     let mut stop = |_: &_| {
         if cx.interruption().is_some() {
@@ -63,16 +65,22 @@ pub(crate) fn extract(
         }
         let text = String::from_utf8_lossy(&bytes[name.byte_range()]).into_owned();
         match role {
-            Role::Definition(kind) => definitions.push((
-                found.pattern_index,
-                DefinitionFact {
-                    name: text,
-                    kind,
-                    name_range: range(name)?,
-                    body_range: range(node)?,
-                    container: None,
-                },
-            )),
+            Role::Definition(kind) => {
+                let name_range = range(name)?;
+                let body_range = range(node)?;
+                definitions.push((
+                    found.pattern_index,
+                    DefinitionFact {
+                        name: text,
+                        kind,
+                        name_range,
+                        body_range,
+                        name_line: lines.line(name_range.start),
+                        body_lines: lines.span(body_range),
+                        container: None,
+                    },
+                ));
+            }
             Role::Reference(kind) => references.push(ReferenceFact {
                 name: text,
                 kind,
@@ -241,6 +249,7 @@ fn error_ranges(root: Node<'_>) -> Vec<ByteRange> {
 mod tests {
     use super::*;
     use crosscut_contracts::graph::SymbolKind;
+    use crosscut_contracts::source::LineSpan;
 
     fn definition(name: &str, body: (u32, u32), at: u32) -> DefinitionFact {
         DefinitionFact {
@@ -248,6 +257,8 @@ mod tests {
             kind: SymbolKind::Function,
             name_range: ByteRange::new(at, at + name.len() as u32).unwrap(),
             body_range: ByteRange::new(body.0, body.1).unwrap(),
+            name_line: 0,
+            body_lines: LineSpan { first: 0, last: 0 },
             container: None,
         }
     }

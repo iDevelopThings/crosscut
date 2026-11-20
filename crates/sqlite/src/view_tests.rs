@@ -52,6 +52,8 @@ fn facts(defs: u32, refs: u32, name: impl Fn(u32) -> String) -> FileFacts {
                 kind: SymbolKind::Function,
                 name_range: range(i * 4),
                 body_range: range(i * 4),
+                name_line: i,
+                body_lines: crosscut_contracts::source::LineSpan { first: i, last: i },
                 container: None,
             })
             .collect(),

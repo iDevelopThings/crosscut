@@ -47,6 +47,10 @@
 //! by case. Either is one range seek per map, in key order, with no sort, and never touches
 //! another map's rows.
 //!
+//! A `defs` row also holds `containers`, the names of the definitions it is inside, found
+//! from the facts when the row is written, so a hit needs no read to give its qualified
+//! name.
+//!
 //! Postings are derived from the entry's facts, so deleting an entry's postings needs no
 //! index by file: decode the facts and delete each row by its primary key. `defs_by_file`
 //! exists for one read, the definition a reference occurs in.
@@ -179,7 +183,11 @@ CREATE TABLE defs (
     name_end INTEGER NOT NULL,
     body_start INTEGER NOT NULL,
     body_end INTEGER NOT NULL,
+    name_line INTEGER NOT NULL,
+    body_first_line INTEGER NOT NULL,
+    body_last_line INTEGER NOT NULL,
     container INTEGER,
+    containers TEXT NOT NULL,
     PRIMARY KEY (map, fold, name, file, idx)
 ) STRICT, WITHOUT ROWID;
 CREATE INDEX defs_by_file ON defs (file, idx);

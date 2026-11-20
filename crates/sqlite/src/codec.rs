@@ -16,6 +16,8 @@
 //!   [`SymbolKind`] as TEXT. It cannot be a [`TextCode`], since `Other` carries a string.
 //! - [`Hash32`]: a 32-byte hash, such as a [`ContentId`], as a 32-byte BLOB.
 //! - [`Below`]: the exclusive upper bound of a TEXT range, or no bound.
+//! - [`Containers`]: the names a definition is inside, outermost first, as TEXT: each name
+//!   as its byte length in decimal, a colon and its bytes, so any name reads back intact.
 
 use std::borrow::Cow;
 use std::fmt::Debug;
@@ -318,6 +320,41 @@ impl FromSql for SymbolCode {
         symbol_kind_from_code(text)
             .map(Self)
             .ok_or_else(|| undecodable(format!("unknown symbol kind {text:?}")))
+    }
+}
+
+/// The names a definition is inside, outermost first. `"6:Widget4:Size"` is `Widget`, `Size`.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub(crate) struct Containers(pub Vec<String>);
+
+impl ToSql for Containers {
+    fn to_sql(&self) -> rusqlite::Result<ToSqlOutput<'_>> {
+        let mut text = String::new();
+        for name in &self.0 {
+            text.push_str(&name.len().to_string());
+            text.push(':');
+            text.push_str(name);
+        }
+        Ok(ToSqlOutput::Owned(Value::Text(text)))
+    }
+}
+
+impl FromSql for Containers {
+    fn column_result(value: ValueRef<'_>) -> FromSqlResult<Self> {
+        let mut rest = value.as_str()?;
+        let mut names = Vec::new();
+        while !rest.is_empty() {
+            let name = rest
+                .split_once(':')
+                .and_then(|(length, tail)| {
+                    let length = length.parse::<usize>().ok()?;
+                    tail.get(..length).map(|name| (name, &tail[length..]))
+                })
+                .ok_or_else(|| undecodable(format!("malformed containers {rest:?}")))?;
+            names.push(name.0.to_owned());
+            rest = name.1;
+        }
+        Ok(Self(names))
     }
 }
 

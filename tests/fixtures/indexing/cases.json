@@ -9,6 +9,11 @@
   "broken_source": "src/Broken.cs",
   "broken_source_bytes": "edits/broken-source",
   "unusable_extension": "go",
+  "members_prefix": "si",
+  "members": [
+    { "path": "src/Widget.cs", "qualified_name": "Shop.Widget.Size", "line": 5, "body_lines": [5, 5] },
+    { "path": "web/widget.ts", "qualified_name": "Widget.size", "line": 2, "body_lines": [2, 4] }
+  ],
   "widgets": {
     "a": ["src/Widget.cs", "web/widget.ts"],
     "a_with_extra": ["src/Extra.cs", "src/Widget.cs", "web/widget.ts"],

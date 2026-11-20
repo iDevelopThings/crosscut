@@ -497,7 +497,7 @@ fn populate_and_analyze(tx: &Connection) {
          WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 20000)
          INSERT INTO defs
          SELECT 1 + i % 44, 'n' || (i % 500), 1 + i % 10000, i, 'N' || (i % 500), 'function',
-                1, 2, 0, 9, NULL FROM n;
+                1, 2, 0, 9, 0, 0, 1, NULL, '' FROM n;
          WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 20000)
          INSERT INTO refs
          SELECT 1 + i % 44, 'N' || (i % 500), 1 + i % 10000, i, 'calls', 3, 4, NULL FROM n;

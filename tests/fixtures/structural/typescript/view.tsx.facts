@@ -1,6 +1,6 @@
-def Function View at 4:17 in -
-def Property shape at 4:31 in View
-def Function format at 15:7 in -
+def Function View at 4:17 lines 4-13 in -
+def Property shape at 4:31 lines 4-4 in View
+def Function format at 15:7 lines 15-15 in -
 ref References Card at 1:8 in -
 ref Imports ./card at 1:19 in -
 ref References Circle at 2:10 in -

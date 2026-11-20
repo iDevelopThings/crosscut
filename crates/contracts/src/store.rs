@@ -676,6 +676,9 @@ pub struct DefinitionHit {
     /// Position in the file's [`FileFacts::definitions`].
     pub index: u32,
     pub definition: DefinitionFact,
+    /// The names of the definitions it is inside, following `container` outward; outermost
+    /// first. Stored with the posting, so a hit costs no further read.
+    pub containers: Vec<String>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]

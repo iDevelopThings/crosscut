@@ -1,0 +1,4 @@
+def Namespace Demo.Scoped at 3:11 lines 1-8 in -
+def Type Holder at 5:14 lines 5-8 in Demo.Scoped
+def Method Hold at 7:17 lines 7-7 in Holder
+ref Imports System at 1:7 in Demo.Scoped

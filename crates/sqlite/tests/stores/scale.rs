@@ -89,6 +89,11 @@ fn facts(rng: &mut Rng) -> FileFacts {
                     start: i * 100,
                     end: i * 100 + 90,
                 },
+                name_line: i * 5,
+                body_lines: crosscut_contracts::source::LineSpan {
+                    first: i * 5,
+                    last: i * 5 + 4,
+                },
                 container: None,
             })
             .collect(),

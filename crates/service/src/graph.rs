@@ -74,10 +74,12 @@ impl StoredGraph {
                     name_range: hit.definition.name_range,
                 },
                 name: hit.definition.name,
-                qualified_name: None,
+                containers: hit.containers,
                 kind: hit.definition.kind,
                 language: hit.language,
                 body: hit.definition.body_range,
+                name_line: hit.definition.name_line,
+                body_lines: hit.definition.body_lines,
             })
             .collect();
         let next = page.next.map(|next| Cursor {
