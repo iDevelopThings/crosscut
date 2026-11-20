@@ -270,11 +270,15 @@ impl View {
         self.docs.lock().unwrap().get(path).map(|doc| doc.version)
     }
 
-    /// Holds `path` open as a document with `text` while a request runs, when the server
-    /// could otherwise read other bytes from disk, or when `always`. Dropping the guard closes
-    /// a document the request opened once no other request holds it.
+    /// Holds `path` open as a document with `text`, as of `state`, while a request runs,
+    /// when the server could otherwise read other bytes from disk, or when `always`.
+    /// Dropping the guard closes a document the request opened once no other request holds
+    /// it. A request whose state a sync has replaced shows the server nothing: its text could
+    /// overwrite what a request on the current state is being answered from, and its own
+    /// answer is computed again anyway.
     pub(crate) fn hold(
         &self,
+        state: &Arc<ViewState>,
         path: &WorkspacePath,
         text: &Arc<Text>,
         always: bool,
@@ -282,6 +286,11 @@ impl View {
         // A file the server takes no document for is read from disk.
         self.session.state.server().language_id(path)?;
         let mut docs = self.docs.lock().unwrap();
+        // `install` holds the documents while it replaces the state, so this is decided
+        // against the state as it stands until the guard is made.
+        if !self.is_current(state) {
+            return None;
+        }
         if docs.get(path).is_some_and(|doc| doc.persistent) {
             return None;
         }

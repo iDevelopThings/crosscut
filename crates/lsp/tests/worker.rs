@@ -1833,3 +1833,199 @@ async fn an_own_checkout_answer_is_partial_while_the_disk_is_ahead_of_its_revisi
     assert_eq!(answer.revision.sequence, 2);
     assert_eq!(answer.coverage, Coverage::Complete);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_answer_that_straddles_the_end_of_loading_is_partial_and_not_reused() {
+    let root = TempDir::new("straddle");
+    files(&root, &[("a.toy", "call()")]);
+    let target = root.0.join("a.toy");
+    let fake = Fake::new(move |_, method, _| match method {
+        "textDocument/definition" => Reply::After(
+            Duration::from_millis(300),
+            json!([{"uri": file_uri(&target), "range": range(0, 0, 0, 4)}]),
+        ),
+        _ => Reply::Error(-32601, "unscripted".into()),
+    });
+    let rig = rig(
+        &fake,
+        Toy {
+            ready: ReadyWhen::Notification("toy/ready".into()),
+            ..Toy::per_view()
+        },
+    );
+    let view = open_own(
+        &rig,
+        &root,
+        FakeSnapshot::new(1, &root.0, &[("a.toy", "call()")]),
+        None,
+    )
+    .await;
+    let server = fake.session(0);
+    assert_eq!(rig.worker.readiness(view), Readiness::Loading);
+    // The server finishes loading while it answers.
+    let finishing = server.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        finishing.notify("toy/ready", Value::Null);
+    });
+    let answer = rig
+        .worker
+        .definition(&cx(), view, at("a.toy", 0))
+        .await
+        .unwrap();
+    assert_eq!(rig.worker.readiness(view), Readiness::Ready);
+    assert!(
+        partial_reasons(&answer.coverage).contains(&GapReason::BackendLoading),
+        "{:?}",
+        answer.coverage
+    );
+    // The same call is asked again, and answered complete now the server was ready
+    // throughout.
+    let answer = rig
+        .worker
+        .definition(&cx(), view, at("a.toy", 0))
+        .await
+        .unwrap();
+    assert_eq!(answer.coverage, Coverage::Complete);
+    assert_eq!(
+        server
+            .methods()
+            .iter()
+            .filter(|m| *m == "textDocument/definition")
+            .count(),
+        2
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn concurrent_requests_on_threads_keep_their_file_open_until_each_is_answered() {
+    let root = TempDir::new("threads");
+    // Large, so each open and change takes long enough on the wire for requests to overlap.
+    let big: String = "x".repeat(256 * 1024);
+    let texts = [("a.toy", "anchor"), ("b.toy", big.as_str())];
+    files(&root, &texts);
+    let b = root.0.join("b.toy");
+    let target = b.clone();
+    let fake = Fake::new(move |_, method, _| match method {
+        "textDocument/definition" => {
+            Reply::Result(json!([{"uri": file_uri(&target), "range": range(0, 0, 0, 1)}]))
+        }
+        _ => Reply::Error(-32601, "unscripted".into()),
+    });
+    let rig = Arc::new(rig(&fake, Toy::per_view()));
+    let view = open_own(
+        &rig,
+        &root,
+        FakeSnapshot::new(1, &root.0, &texts),
+        Some("a.toy"),
+    )
+    .await;
+    let server = fake.session(0);
+    server.wait_method("textDocument/didOpen");
+    let mark = server.received().len();
+    // Distinct offsets, so no two requests share a result and each holds the document.
+    let mut tasks = Vec::new();
+    for offset in 0..64u32 {
+        let worker = rig.worker.clone();
+        tasks.push(tokio::spawn(async move {
+            worker.definition(&cx(), view, at("b.toy", offset)).await
+        }));
+    }
+    for task in tasks {
+        assert_eq!(task.await.unwrap().unwrap().coverage, Coverage::Complete);
+    }
+    let b_uri = file_uri(&b);
+    eventually("the last holder closes the document", || {
+        !server.docs().contains_key(&b_uri)
+            && server
+                .received()
+                .last()
+                .is_some_and(|m| m["method"] == "textDocument/didClose")
+    })
+    .await;
+    // Every request reached the server while its file was open, and opens and closes
+    // alternate: no second open of an open document, no close of a closed one.
+    let mut open = false;
+    let mut opens = 0;
+    for message in server.received().split_off(mark) {
+        let about_b = message["params"]["textDocument"]["uri"] == b_uri;
+        match message["method"].as_str() {
+            Some("textDocument/didOpen") if about_b => {
+                assert!(!open, "opened twice");
+                open = true;
+                opens += 1;
+            }
+            Some("textDocument/didClose") if about_b => {
+                assert!(open, "closed while closed");
+                open = false;
+            }
+            Some("textDocument/definition") => assert!(open, "asked about a closed file"),
+            _ => {}
+        }
+    }
+    assert!(!open);
+    assert!(opens >= 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_request_on_a_replaced_revision_never_changes_a_document_a_newer_one_is_using() {
+    let root = TempDir::new("stale");
+    files(&root, &[("a.toy", "anchor"), ("b.toy", "two")]);
+    let b = root.0.join("b.toy");
+    let target = b.clone();
+    let fake = Fake::new(move |_, method, _| match method {
+        "textDocument/definition" => Reply::After(
+            Duration::from_millis(300),
+            json!([{"uri": file_uri(&target), "range": range(0, 0, 0, 1)}]),
+        ),
+        _ => Reply::Error(-32601, "unscripted".into()),
+    });
+    let rig = Arc::new(rig(&fake, Toy::per_view()));
+    let (release, gate) = std::sync::mpsc::channel();
+    let first = FakeSnapshot::new(1, &root.0, &[("a.toy", "anchor"), ("b.toy", "one")]);
+    *first.gate.lock().unwrap() = Some((wp("b.toy"), gate));
+    let view = open_own(&rig, &root, first, Some("a.toy")).await;
+    let server = fake.session(0);
+    server.wait_method("textDocument/didOpen");
+
+    // X starts on revision 1 and is held while reading b.toy.
+    let worker = rig.worker.clone();
+    let x = tokio::spawn(async move { worker.definition(&cx(), view, at("b.toy", 0)).await });
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    let second = FakeSnapshot::new(2, &root.0, &[("a.toy", "anchor"), ("b.toy", "two")]);
+    let delta = RevisionDelta {
+        from: first_revision(),
+        to: second.revision(),
+        changes: vec![FileChange::Upsert(second_entry(&second, "b.toy"))],
+    };
+    rig.worker
+        .sync_view(&cx(), view, delta, Arc::new(second))
+        .await
+        .unwrap();
+    // Y, on revision 2, opens b.toy with its text and waits for the server.
+    let worker = rig.worker.clone();
+    let y = tokio::spawn(async move { worker.definition(&cx(), view, at("b.toy", 1)).await });
+    let b_uri = file_uri(&b);
+    let mark = server.received().len();
+    server.wait_for(0, |m| {
+        m["method"] == "textDocument/didOpen" && m["params"]["textDocument"]["uri"] == b_uri
+    });
+    release.send(()).unwrap();
+
+    let (x, y) = (x.await.unwrap().unwrap(), y.await.unwrap().unwrap());
+    assert_eq!(y.revision.sequence, 2);
+    assert_eq!(y.coverage, Coverage::Complete);
+    assert_eq!(
+        x.revision.sequence, 2,
+        "X computed again on the current revision"
+    );
+    let changed_back = server.received().split_off(mark).into_iter().any(|m| {
+        m["method"] == "textDocument/didChange"
+            && m["params"]["textDocument"]["uri"] == b_uri
+            && m["params"]["contentChanges"][0]["text"] == "one"
+    });
+    assert!(
+        !changed_back,
+        "revision 1's text replaced the document revision 2 is using"
+    );
+}

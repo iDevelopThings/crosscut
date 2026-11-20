@@ -30,7 +30,8 @@ pub(crate) struct SessionState {
     server: Arc<dyn LspServer>,
     spec: ViewSpec,
     paths: PathMap,
-    readiness: watch::Sender<Readiness>,
+    /// Readiness, and how many times it has changed.
+    readiness: watch::Sender<(Readiness, u64)>,
     /// Work-done progress tokens in flight, with their titles.
     progress: Mutex<HashMap<String, String>>,
     /// Registrations by ID: the method and its options.
@@ -46,7 +47,7 @@ impl SessionState {
             server,
             spec,
             paths,
-            readiness: watch::channel(Readiness::Loading).0,
+            readiness: watch::channel((Readiness::Loading, 0)).0,
             progress: Mutex::default(),
             registrations: Mutex::default(),
             diagnostics: Mutex::default(),
@@ -55,7 +56,7 @@ impl SessionState {
     }
 
     pub(crate) fn readiness(&self) -> Readiness {
-        self.readiness.borrow().clone()
+        self.readiness.borrow().0.clone()
     }
 
     pub(crate) fn server(&self) -> &dyn LspServer {
@@ -68,12 +69,13 @@ impl SessionState {
     }
 
     pub(crate) fn set_readiness(&self, readiness: Readiness) {
-        self.readiness.send_if_modified(|current| {
+        self.readiness.send_if_modified(|(current, changes)| {
             // A failure is final.
             if matches!(current, Readiness::Failed { .. }) || *current == readiness {
                 return false;
             }
             *current = readiness;
+            *changes += 1;
             true
         });
     }
@@ -436,9 +438,16 @@ impl Session {
 
     /// Readiness, failed once the connection has ended.
     pub(crate) fn readiness(&self) -> Readiness {
+        self.mark().0
+    }
+
+    /// Readiness with a count of its changes, so a caller can tell whether it changed
+    /// between two readings.
+    pub(crate) fn mark(&self) -> (Readiness, u64) {
+        let (readiness, changes) = self.state.readiness.borrow().clone();
         match self.connection.closed_reason() {
-            Some(reason) => Readiness::Failed { reason },
-            None => self.state.readiness(),
+            Some(reason) => (Readiness::Failed { reason }, u64::MAX),
+            None => (readiness, changes),
         }
     }
 }

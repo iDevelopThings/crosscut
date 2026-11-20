@@ -996,9 +996,10 @@ impl LspWorker {
         &self,
         cx: &RequestContext,
         view: &View,
-        state: &ViewState,
+        state: &Arc<ViewState>,
         scope: &DiagnosticScope,
     ) -> Result<Computed<Vec<Diagnostic>>, DomainError> {
+        let before = view.session.mark();
         let mut gaps = Vec::new();
         let mut found = Vec::new();
         let mut volatile = false;
@@ -1057,7 +1058,7 @@ impl LspWorker {
             }
         }
         found.sort_by(|a, b| location_order(&a.location, &b.location));
-        Ok(computed(view, found, gaps, volatile))
+        Ok(computed(view, &before, found, gaps, volatile))
     }
 
     /// One file's diagnostics as of `state`, by the server's mode.
@@ -1065,11 +1066,11 @@ impl LspWorker {
         &self,
         cx: &RequestContext,
         view: &View,
-        state: &ViewState,
+        state: &Arc<ViewState>,
         path: &WorkspacePath,
         text: &Arc<Text>,
     ) -> Result<FileReport, DomainError> {
-        let _open = view.hold(path, text, true);
+        let _open = view.hold(state, path, text, true);
         let version = view.version_of(path);
         let uri = view.session.uri(path);
         let session = &view.session.state;
@@ -1218,11 +1219,12 @@ impl LspWorker {
 async fn find_definition(
     cx: &RequestContext,
     view: &View,
-    state: &ViewState,
+    state: &Arc<ViewState>,
     at: &SourcePosition,
 ) -> Result<Computed<Vec<ResolvedLocation>>, DomainError> {
+    let before = view.session.mark();
     let (text, position) = blocking(|| view.position(cx, state, at))?;
-    let _open = view.hold(&at.path, &text, false);
+    let _open = view.hold(state, &at.path, &text, false);
     let result = view
         .call(
             cx,
@@ -1235,18 +1237,22 @@ async fn find_definition(
     let mut locations = blocking(|| view.locations(cx, state, &result, &mut gaps))?;
     locations.sort_by(location_order);
     locations.dedup();
-    Ok(computed(view, locations, gaps, false))
+    // Gaps here come from reading the disk or from the checkout having moved, both of which
+    // depend on when the call was made, so a partial answer is not kept.
+    let volatile = !gaps.is_empty();
+    Ok(computed(view, &before, locations, gaps, volatile))
 }
 
 async fn find_references(
     cx: &RequestContext,
     view: &View,
-    state: &ViewState,
+    state: &Arc<ViewState>,
     at: &SourcePosition,
     include_declaration: bool,
 ) -> Result<Computed<Vec<ResolvedLocation>>, DomainError> {
+    let before = view.session.mark();
     let (text, position) = blocking(|| view.position(cx, state, at))?;
-    let _open = view.hold(&at.path, &text, false);
+    let _open = view.hold(state, &at.path, &text, false);
     let result = view
         .call(
             cx,
@@ -1263,18 +1269,22 @@ async fn find_references(
     let mut locations = blocking(|| view.locations(cx, state, &result, &mut gaps))?;
     locations.sort_by(location_order);
     locations.dedup();
-    Ok(computed(view, locations, gaps, false))
+    // Gaps here come from reading the disk or from the checkout having moved, both of which
+    // depend on when the call was made, so a partial answer is not kept.
+    let volatile = !gaps.is_empty();
+    Ok(computed(view, &before, locations, gaps, volatile))
 }
 
 async fn find_rename(
     cx: &RequestContext,
     view: &View,
-    state: &ViewState,
+    state: &Arc<ViewState>,
     at: &SourcePosition,
     new_name: &str,
 ) -> Result<Computed<RenamePreview>, DomainError> {
+    let before = view.session.mark();
     let (text, position) = blocking(|| view.position(cx, state, at))?;
-    let _open = view.hold(&at.path, &text, false);
+    let _open = view.hold(state, &at.path, &text, false);
     let edit = view
         .call(
             cx,
@@ -1295,21 +1305,37 @@ async fn find_rename(
     let operations = blocking(|| view.operations(cx, state, &edit))?;
     Ok(computed(
         view,
+        &before,
         RenamePreview { operations },
         Vec::new(),
         true,
     ))
 }
 
-/// A computed result, with a gap when the server was still loading.
-fn computed<T>(view: &View, value: T, mut gaps: Vec<CoverageGap>, volatile: bool) -> Computed<T> {
-    let loading = match view.session.readiness() {
-        Readiness::Ready => None,
-        other => Some(CoverageGap {
+/// A computed result, with a gap unless the server was ready throughout: from `before`,
+/// read as the computation began, to now. A server that finished loading while it answered
+/// may have answered from a partial load.
+fn computed<T>(
+    view: &View,
+    before: &(Readiness, u64),
+    value: T,
+    mut gaps: Vec<CoverageGap>,
+    volatile: bool,
+) -> Computed<T> {
+    let after = view.session.mark();
+    let loading = if before.0 == Readiness::Ready && after == *before {
+        None
+    } else {
+        Some(CoverageGap {
             reason: GapReason::BackendLoading,
             path: None,
-            detail: format!("the language server is {other:?}"),
-        }),
+            detail: match &after.0 {
+                Readiness::Ready => {
+                    "the language server finished loading while this was computed".into()
+                }
+                other => format!("the language server is {other:?}"),
+            },
+        })
     };
     let keep = loading.is_none() && !volatile;
     gaps.extend(loading);

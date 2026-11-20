@@ -641,6 +641,8 @@ pub struct FakeSnapshot {
     pub superseded: HashSet<WorkspacePath>,
     /// Files whose reads fail with an I/O error.
     pub failing: HashSet<WorkspacePath>,
+    /// A file whose first read waits until the test sends on the channel.
+    pub gate: Mutex<Option<(WorkspacePath, mpsc::Receiver<()>)>>,
 }
 
 impl FakeSnapshot {
@@ -659,6 +661,7 @@ impl FakeSnapshot {
             differences: Vec::new(),
             superseded: HashSet::new(),
             failing: HashSet::new(),
+            gate: Mutex::default(),
         }
     }
 
@@ -748,6 +751,19 @@ impl Snapshot for FakeSnapshot {
     fn read(&self, _: &RequestContext, path: &WorkspacePath) -> Result<Arc<[u8]>, SnapshotError> {
         if self.superseded.contains(path) {
             return Err(SnapshotError::Superseded(path.clone()));
+        }
+        let gated = {
+            let mut gate = self.gate.lock().unwrap();
+            match gate.take() {
+                Some((gated, wait)) if &gated == path => Some(wait),
+                other => {
+                    *gate = other;
+                    None
+                }
+            }
+        };
+        if let Some(wait) = gated {
+            let _ = wait.recv();
         }
         if self.failing.contains(path) {
             return Err(SnapshotError::Io(format!(
