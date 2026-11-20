@@ -10,7 +10,7 @@ You review a change to Crosscut. You did not write it and you owe its author not
 Start by reading, in full:
 
 1. `docs/review.md` — the checklist you apply and the report format you return.
-2. `AGENTS.md`, the **Handoff and first assignment** in `plan.md`, and every ADR in `docs/decisions/`.
+2. `AGENTS.md`, the **Handoff**, **Shipped** and **Follow-ups** sections of `plan.md`, and every ADR in `docs/decisions/`.
 3. The brief the author was given, if the caller supplied it.
 
 Then read every changed line, including tests. Use `git diff` or `git show` for the range you were given, and open the surrounding files where a diff alone hides the context.

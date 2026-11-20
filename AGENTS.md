@@ -13,7 +13,7 @@ Do not decide to not use them just because they're not loaded, load them and the
 
 ## Start a session
 
-Read the **Handoff and first assignment** in [plan.md](plan.md) , [ADR 0001](docs/decisions/0001-service-boundaries.md) and [ADR 0002](docs/decisions/0002-identity-transport-and-backends.md). For an assigned ticket, locate its milestone, owning crate, public operation and acceptance scenario. For an unassigned implementation session, start with the first open assignment in the plan. Distinguish scaffolded packages from shipped capabilities.
+Read the **Handoff** in [plan.md](plan.md) and the ADRs in [docs/decisions](docs/decisions). For an assigned ticket, locate its milestone, owning crate, public operation and acceptance scenario. For an unassigned implementation session, start with the first unticked item of the current milestone in section 5 of the plan. Only what is under **Shipped** is a shipped capability; the rest is scaffolding.
 
 For structural exploration/navigation/queries use the installed `/codebase-memory` skill(**you need to load its tools**), bound to this checkout. If its index is stale, incomplete or unavailable, inspect the affected source directly. You may need to index the code first. Compiler-backed references can verify semantic questions. Crosscut itself is under construction.
 
@@ -46,13 +46,26 @@ Fix in-scope gaps discovered during implementation or review. An unresolved requ
 - Report revision, provenance and relevant coverage. Distinguish an inferred candidate, a resolved reference, an incomplete search and a complete empty result. Apply every source mutation through the edit service, including future code actions.
 - Design concurrency at machine scope. Coalesce duplicate work, honor cancellation without abandoning other waiters, and keep active work in one repository from starving another. Include helper processes in resource measurements.
 
+## Keep plan.md current, not historical
+
+`plan.md` is read at the start of every session, so it holds the current state and nothing else:
+
+- **Handoff:** the state, the next item, the check command and its last result.
+- **Shipped:** one `###` entry per shipped capability, giving what exists and where, the tests that prove it, and what they do not prove.
+- **Section 5:** each milestone's deliverables as a checklist.
+- **Follow-ups:** deferred gaps and concrete debt, filed by milestone and area. Each item gives the consequence and the closing test.
+
+Find open work by searching for `- [ ]` lines. Update entries in place. When shipped work changes, rewrite its entry instead of adding a dated paragraph. Keep each entry as short as its facts allow.
+
+Leave out anything an ADR already states; link the section instead. Leave out history too: earlier versions, review findings and how they were fixed, and negative-control runs. That evidence belongs in the commit message and the review report. Design decisions belong in the owning ADR, not the plan.
+
 ## Validate and hand off
 
 For changes to the Claude or Codex integration, extend the [scripted harness](tests/fake-model/README.md) and run `.\scripts\check.ps1 -Harness`. Assert the tool result returned to the client. Use the real Crosscut bridge for product acceptance and identify any test double in the evidence.
 
 Reproduce a reported bug through the public operation before fixing it. For routing, persistence, scheduling and edit changes, run the affected public multi-worktree or multi-repository fixture as it becomes available. If the change first enables an acceptance scenario, implement its executable check in that change. The C# compiler oracle only establishes fixture behavior.
 
-Run `.\scripts\check.ps1` from the checkout root plus the relevant milestone checks. Record exact commands, observed outcomes and any checks unavailable in the current environment. Back performance claims with the same recorded workload before and after, including the cost to other repositories. When a milestone advances, update the handoff in `plan.md` with the evidence and next open assignment. Track what is open and done in `plan.md` alone: each milestone's deliverables are a checklist in its section 5, ticked in the change that delivers them; a gap deferred from implementation or review, and concrete debt, is a checkbox under **Follow-ups**, filed by milestone and area with its consequence, owner and closing test.
+Run `.\scripts\check.ps1` from the checkout root plus the relevant milestone checks. Record exact commands, observed outcomes and any checks unavailable in the current environment. Back performance claims with the same recorded workload before and after, including the cost to other repositories. When a milestone advances, update the handoff in `plan.md` with the evidence and next open assignment.
 
 For each acceptance criterion, report the observed result and its reproducer, or mark it **open** with the reason. Verify the intended tests actually executed. A stub, ignored fixture, mocked provider or empty-success fallback cannot substantiate a claim about a real provider. For example, the C# oracle proves overload selection. Proving Crosscut routing also requires concurrent calls through the shared MCP connection.
 
