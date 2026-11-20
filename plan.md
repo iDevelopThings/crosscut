@@ -6,11 +6,11 @@ Support Claude Code CLI/Desktop and Codex CLI/Desktop. The initial language plug
 
 ## Handoff
 
-**State.** Branch `milestone-1`. Milestone 1 is checked. In milestone 2, the transport, the direct client, the language-server worker and the index walk are shipped. Nothing indexes yet, so nothing writes the stores outside tests, and the daemon starts no language server. **Next:** the first unticked milestone 2 item in [section 5](#5-delivery-order-and-acceptance-gates), the indexer that drives the stores from the walk. Run gate A before the C# query.
+**State.** Branch `milestone-1`. Milestone 1 is checked. In milestone 2, the transport, the direct client, the language-server worker, the index walk and Tree-sitter extraction are shipped. Nothing indexes yet, so nothing writes the stores outside tests, and the daemon starts no language server. **Next:** the first unticked milestone 2 item in [section 5](#5-delivery-order-and-acceptance-gates), the indexer that drives the stores from the walk. Run gate A before the C# query.
 
 Read [AGENTS.md](AGENTS.md), [the review checklist](docs/review.md) and ADRs [0001](docs/decisions/0001-service-boundaries.md), [0002](docs/decisions/0002-identity-transport-and-backends.md) and [0003](docs/decisions/0003-semantic-workers.md). Open work is every `- [ ]` line in this file: deliverables in section 5, the rest under [Follow-ups](#follow-ups).
 
-**Check.** `.\scripts\check.ps1 -Harness`. To cover both filesystems, first set `CROSSCUT_TEST_ROOTS` to a semicolon-separated list of scratch directories, for example one under `target\` on the ReFS Dev Drive and the NTFS temp directory. Last run (2026-11-20): exit 0; 421 Rust tests passed and 3 were ignored; each of the 287 required tests passed once; 5 scripted-client cases and 19 TypeScript client cases passed. `scripts/check.ps1` lists the required tests by name, and a missing or ignored one fails the check.
+**Check.** `.\scripts\check.ps1 -Harness`. To cover both filesystems, first set `CROSSCUT_TEST_ROOTS` to a semicolon-separated list of scratch directories, for example one under `target\` on the ReFS Dev Drive and the NTFS temp directory. Last run (2026-11-20): exit 0; 436 Rust tests passed and 4 were ignored; each of the 302 required tests passed once; 5 scripted-client cases and 19 TypeScript client cases passed. `scripts/check.ps1` lists the required tests by name, and a missing or ignored one fails the check.
 
 ## Shipped
 
@@ -84,6 +84,30 @@ The registry in `crates/service`, the Git probe in `crates/host`, and the regist
   `plugins::tests::the_shipped_plugins_skip_dependency_and_build_trees` in `apps/daemon` walks with the shipped plugins: `bin`, `obj`, `node_modules` and `dist` are skipped for every file, and `vendor` only for Go files.
 - **Measured:** the ignored `walk_a_named_checkout` on GameEngine (clean, 13,465 tracked files), release mode: the walk lists 13,465 files in about 145 ms warm; reading and hashing all of them (1.11 GB) takes about 0.5 s warm and 2.8 s on the first run. `CheckoutWalker::new` runs the two Git lookups `gix` makes once per process to locate the installation, so a walker built at daemon start keeps them off every walk.
 - **Not proven:** nothing calls the walk yet.
+
+### Tree-sitter extraction
+
+`crosscut_graph_tree_sitter::TreeSitterExtractor` implements `graph::FactExtractor` (`crates/contracts/src/graph.rs`). It turns a file's bytes into `FileFacts` under the plugin's `StructuralRules`, written in the capture vocabulary documented on `StructuralRules::tags_query`. Each plugin ships its own query in `plugins/<plugin>/queries/`. Given the content the path held before, it parses incrementally from that content's cached tree. A parse with errors neither starts from a tree nor leaves one to start from, so the facts never depend on history. The design is [ADR 0002 §7](docs/decisions/0002-identity-transport-and-backends.md#7-index-storage-details).
+
+- **Evidence:** `apps/daemon/src/structural_tests.rs` runs the shipped plugins through the real extractor, without naming a language:
+  - every dialect compiles, and each fixture in `tests/fixtures/structural/<plugin>/` yields its recorded `.facts`, including non-ASCII names, syntax errors and a missing token the grammar hides;
+  - each dialect's rules version is pinned to a hash of its query in `<dialect>.rules`, so a changed query cannot keep the version its facts are stored under;
+  - 1,018 fuzzed versions across the seven fixtures yield exactly what a fresh parse does; 327 of them start from the previous version's tree, and 279 keep it;
+  - a tree with errors is not kept; under a budget that holds any two of the clean fixtures' large trees, the kept trees stay within Tree-sitter's measured heap plus their source after every extraction, the newest is reused, and the evicted oldest means a fresh parse with the same facts;
+  - a cancellation lands mid-parse, and the next parse of another file is unaffected;
+  - rules with an unknown capture, an unsupported predicate or a query that does not compile are unavailable with the reason, while other plugins' rules still apply.
+
+  `edits::tests` replays each computed edit against the text, checking every position. `facts::tests` covers nesting, enclosing and the dropped duplicate references. Each plugin checks that its reported grammar version is the locked one.
+- **Measured:** the ignored `measure_incremental_extraction`, release mode, a one-byte edit (medians):
+
+  | File | Size | Fresh extraction (parse) | Incremental extraction (parse) |
+  |---|---|---|---|
+  | `XAudio2Output.cs` | 45 KB | 7.0 ms (5.2 ms) | 1.5 ms (0.07 ms) |
+  | a Go file | 211 KB | 14.0 ms (9.0 ms) | 4.5 ms (0.11 ms) |
+  | a TypeScript file | 71 KB | 9.9 ms (6.1 ms) | 3.4 ms (0.07 ms) |
+
+  After an edit, the query over the whole tree is most of the cost.
+- **Not proven:** nothing calls the extractor yet, and the indexer does not yet pass the previous content. The queries are checked against the fixtures only. The allocator hook aborts when memory runs out, which no test reaches.
 
 ### SQLite stores
 
@@ -185,6 +209,10 @@ This section is for work that is not a deliverable in [section 5](#5-delivery-or
 - [ ] origin scoping **A call's scope is the path it names, not its repository.** Two worktrees of one repository, two spellings of a path, or an open and a status of one checkout each take a separate share. A client can widen its share up to the connection's limits. Test: opens of two worktrees of one repository share one half.
 - [ ] origin scoping **There are two fair schedulers.** `crates/sqlite/src/fair.rs` and `apps/daemon/src/turns.rs` both schedule fairly. Pick one owner for request admission instead of adding a third.
 - [ ] project configuration **A project cannot configure Crosscut.** There is no per-project file like `cclsp.json` or `.cbmexclude`. Needed for: language-server settings per project (which solution or workspace to load, arguments, settings added or removed), and forcing paths in or out of the walk by glob, beyond Git's ignore rules and plugin exclusions. It must be one file, read through the plugin and walk contracts as data, and part of the inputs that key a semantic answer. Design it before gate A, which needs the C# solution choice (`.lsp/Kiln.All.slnx` in GameEngine). Test: a checkout's file selects the solution its C# view loads and excludes a path the walk would otherwise list.
+- [ ] `crates/graph-tree-sitter` **The tree cache takes no share of the memory budget.** It is bounded by a byte count the daemon passes, because no `MemoryBudget` is implemented. The count it evicts against is the whole process's Tree-sitter heap, so a parse in flight or another repository's trees push out this cache's. Test: with the budget nearly claimed, the cache keeps fewer trees, and its share appears in the budget's claimed bytes.
+- [ ] `crates/graph-tree-sitter` **After an edit, the query runs over the whole tree.** That is 1.4 of 1.5 ms on a 45 KB file. Restricting it to `Tree::changed_ranges` and shifting the old facts needs proof that no match outside those ranges can change, which a pattern over siblings can break. Test: the fuzzed incremental equivalence test, with the restricted query, on every shipped dialect.
+- [ ] `crates/graph-tree-sitter` **`EXTRACTOR_VERSION` is bumped by hand.** Facts are stored under it, and nothing refuses a change to how captures become facts that keeps the version, as the rules pin does for queries. Test: a change to the extractor's output on the fixtures without a new `EXTRACTOR_VERSION` fails the check.
+- [ ] plugins **Source that is not UTF-8 parses as errors.** Tree-sitter reads UTF-8, so a UTF-16 file yields error ranges and few facts. Test: a UTF-16 file is reported as a coverage gap naming its encoding, or decoded before parsing with ranges mapped back.
 - [ ] measurement **The direct client's overhead is unmeasured.** Test: eight Bun clients attached to one active checkout, recording their private commit, with no added index, watcher or worker.
 
 ### Milestone 3
@@ -345,7 +373,8 @@ Each milestone's deliverables are a checklist. Tick an item in the change that d
 - [x] Semantic worker contracts ([ADR 0003](docs/decisions/0003-semantic-workers.md#4-contracts)) and `LspWorker`, driven through gopls ([Contracts](#contracts-and-language-neutrality), [Language-server worker](#language-server-worker)).
 - [x] The scripted CLI launchers point at the real Crosscut bridge, and the fixture-only smoke test is kept. Desktop acceptance is recorded at milestone 4.
 - [x] The index walk in `crates/host`: a workspace's files, with unstaged edits, untracked source and deletions, excluding ordinary dependency and build-output trees ([Index walk](#index-walk)).
-- [ ] The indexer drives the stores: extract with Tree-sitter, store facts, publish revisions and run `index_names`, keeping each store's obligations: store file entries before asking `FactStore::present`; run `collect_revisions` after every publication; build a new base before an overlay reaches 1024 files; on `BaseMapState::Deleting`, drive `collect_bases` until the base is gone, then rebuild it; re-ask `get_many` for the keys a bounded answer left out. Test: the public multi-worktree fixture indexes two worktrees of one repository and a second repository through the daemon, and a lookup in one examines none of the other's candidates.
+- [x] Tree-sitter extraction in `crates/graph-tree-sitter`, with each plugin's rules and incremental parsing from the path's previous content ([Tree-sitter extraction](#tree-sitter-extraction)).
+- [ ] The indexer drives the stores: extract through `FactExtractor`, naming each changed path's previous content so it parses incrementally, store facts, publish revisions and run `index_names`, keeping each store's obligations: store file entries before asking `FactStore::present`; run `collect_revisions` after every publication; build a new base before an overlay reaches 1024 files; on `BaseMapState::Deleting`, drive `collect_bases` until the base is gone, then rebuild it; re-ask `get_many` for the keys a bounded answer left out. Test: the public multi-worktree fixture indexes two worktrees of one repository and a second repository through the daemon, and a lookup in one examines none of the other's candidates.
 - [ ] One Tree-sitter structural query through the shared MCP connection, reporting revision, provenance and coverage.
 - [ ] The maintenance scheduler: the daemon runs `maintain` off the request path, with the fact and base sweeps, and drains retired workspaces by calling both `forget_workspace`s for the IDs `retired_workspaces_before` lists (until it does, `maintain` fails on a retired record that still has an overlay map or stat rows). Test: a maintenance pass run by the scheduler over a retired workspace with revisions and stat rows, stopped between two batches and resumed.
 - [ ] Origin scoping: every store, budget and process call of a scoped operation uses `cx.for_repository`, and one owner admits requests. Test: a burst from one repository fills its own queue while another repository's calls succeed, through the pipe. The origin-scoping follow-ups close with it.

@@ -1,3 +1,330 @@
-//! Tree-sitter graph extraction and navigation over shared file facts.
+//! Tree-sitter extraction: a file's bytes to [`FileFacts`] under a plugin's rules.
 //!
-//! Consume language-specific extraction rules and publish evidence with its coverage and workspace revision.
+//! Each dialect's grammar and query are compiled once and shared by every extraction.
+//! Parsers are pooled. The tree of each extraction is kept in a cache bounded by measured
+//! bytes, keyed by content and dialect, so when a path's content changes and the caller names
+//! what it held before, the new bytes are parsed incrementally from the old tree, edited by
+//! the exact byte differences. The facts are the same either way; only the parse is cheaper.
+//! Code with syntax errors is the exception Tree-sitter leaves open: its error recovery can
+//! depend on the nodes it reused, so a tree with errors is always parsed afresh.
+
+mod edits;
+mod facts;
+mod heap;
+mod rules;
+
+use std::collections::{BTreeMap, HashMap};
+use std::ops::ControlFlow;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
+
+use crosscut_contracts::graph::{
+    ExtractError, ExtractInput, ExtractionProfile, FactExtractor, FileFacts, ProfileChoice,
+};
+use crosscut_contracts::plugin::{LanguageId, LanguagePlugin};
+use crosscut_contracts::resource::RequestContext;
+use crosscut_contracts::source::{ContentId, WorkspacePath};
+use tree_sitter::{ParseOptions, ParseState, Parser, Point, Tree};
+
+use crate::rules::Compiled;
+
+/// Version of how this crate interprets a tags query's captures. Part of every
+/// [`ExtractionProfile`], so a change here never serves facts the old interpretation made.
+pub const EXTRACTOR_VERSION: u32 = 1;
+
+/// What the extractor has done and holds, for status and tests.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct ExtractorStats {
+    /// Parses with no earlier tree to start from.
+    pub fresh_parses: u64,
+    /// Parses that started from the tree of the path's previous content.
+    pub incremental_parses: u64,
+    /// Incremental parses whose tree had errors, so the file was parsed afresh as well.
+    pub recovered_parses: u64,
+    /// Time spent parsing, and turning trees into facts, across every extraction.
+    pub parse_time: Duration,
+    pub query_time: Duration,
+    pub cached_trees: usize,
+    /// Bytes of source the cached trees were parsed from, kept to diff against.
+    pub cached_source_bytes: usize,
+    /// What Tree-sitter holds on the heap in this process: every tree, parser and query.
+    pub tree_sitter_heap_bytes: usize,
+}
+
+struct Dialect {
+    profile: ExtractionProfile,
+    compiled: Compiled,
+}
+
+pub struct TreeSitterExtractor {
+    dialects: Vec<Dialect>,
+    by_profile: HashMap<ExtractionProfile, usize>,
+    /// By plugin and lower-case extension: a dialect, or why its rules cannot be used.
+    by_extension: HashMap<(LanguageId, String), Result<usize, String>>,
+    parsers: Mutex<Vec<Parser>>,
+    cache: Mutex<TreeCache>,
+    fresh_parses: AtomicU64,
+    incremental_parses: AtomicU64,
+    recovered_parses: AtomicU64,
+    parse_nanos: AtomicU64,
+    query_nanos: AtomicU64,
+}
+
+impl TreeSitterExtractor {
+    /// Compiles every plugin's rules. Rules that do not compile are kept as the reason their
+    /// files cannot be extracted. Kept trees, with the source they were parsed from, are
+    /// evicted least recently used first while Tree-sitter's heap and that source together
+    /// exceed `tree_cache_bytes`; zero keeps none, so every parse is fresh.
+    pub fn new(plugins: &[Arc<dyn LanguagePlugin>], tree_cache_bytes: usize) -> Self {
+        heap::install();
+        let mut dialects = Vec::new();
+        let mut by_profile = HashMap::new();
+        let mut by_extension = HashMap::new();
+        for plugin in plugins {
+            let language = plugin.id();
+            for rules in plugin.structural_rules() {
+                let chosen = rules::compile(&rules).map(|compiled| {
+                    let profile = ExtractionProfile {
+                        language: language.clone(),
+                        dialect: rules.dialect.clone(),
+                        grammar_version: rules.grammar_version.clone(),
+                        rules_version: rules.rules_version,
+                        extractor_version: EXTRACTOR_VERSION,
+                    };
+                    by_profile.insert(profile.clone(), dialects.len());
+                    dialects.push(Dialect { profile, compiled });
+                    dialects.len() - 1
+                });
+                let chosen = chosen.map_err(|reason| {
+                    format!("the {} rules of {language}: {reason}", rules.dialect)
+                });
+                for extension in &rules.extensions {
+                    // The first dialect to claim an extension keeps it.
+                    by_extension
+                        .entry((language.clone(), extension.to_lowercase()))
+                        .or_insert_with(|| chosen.clone());
+                }
+            }
+        }
+        Self {
+            dialects,
+            by_profile,
+            by_extension,
+            parsers: Mutex::new(Vec::new()),
+            cache: Mutex::new(TreeCache::new(tree_cache_bytes)),
+            fresh_parses: AtomicU64::new(0),
+            incremental_parses: AtomicU64::new(0),
+            recovered_parses: AtomicU64::new(0),
+            parse_nanos: AtomicU64::new(0),
+            query_nanos: AtomicU64::new(0),
+        }
+    }
+
+    pub fn stats(&self) -> ExtractorStats {
+        let cache = lock(&self.cache);
+        ExtractorStats {
+            fresh_parses: self.fresh_parses.load(Ordering::Relaxed),
+            incremental_parses: self.incremental_parses.load(Ordering::Relaxed),
+            recovered_parses: self.recovered_parses.load(Ordering::Relaxed),
+            parse_time: Duration::from_nanos(self.parse_nanos.load(Ordering::Relaxed)),
+            query_time: Duration::from_nanos(self.query_nanos.load(Ordering::Relaxed)),
+            cached_trees: cache.entries.len(),
+            cached_source_bytes: cache.source_bytes,
+            tree_sitter_heap_bytes: heap::live_bytes(),
+        }
+    }
+
+    fn parse(
+        &self,
+        cx: &RequestContext,
+        dialect: &Dialect,
+        bytes: &[u8],
+        old: Option<&Tree>,
+    ) -> Result<Tree, ExtractError> {
+        let mut parser = lock(&self.parsers).pop().unwrap_or_default();
+        // Setting the language also resets the parser, so one a cancelled parse left part-way
+        // starts this input from the beginning.
+        parser
+            .set_language(&dialect.compiled.language)
+            .expect("checked when the rules were compiled");
+        let mut stop = |_: &ParseState| {
+            if cx.interruption().is_some() {
+                ControlFlow::Break(())
+            } else {
+                ControlFlow::Continue(())
+            }
+        };
+        let tree = parser.parse_with_options(
+            &mut |offset: usize, _: Point| bytes.get(offset..).unwrap_or_default(),
+            old,
+            Some(ParseOptions::new().progress_callback(&mut stop)),
+        );
+        lock(&self.parsers).push(parser);
+        match tree {
+            Some(tree) => Ok(tree),
+            None => Err(match cx.interruption() {
+                Some(interruption) => ExtractError::Interrupted(interruption),
+                None => ExtractError::Incomplete("the parser returned no tree".into()),
+            }),
+        }
+    }
+}
+
+impl FactExtractor for TreeSitterExtractor {
+    fn profile(&self, language: &LanguageId, path: &WorkspacePath) -> ProfileChoice {
+        let name = path.as_str().rsplit('/').next().unwrap_or_default();
+        let Some((_, extension)) = name.rsplit_once('.') else {
+            return ProfileChoice::NoRules;
+        };
+        match self
+            .by_extension
+            .get(&(language.clone(), extension.to_lowercase()))
+        {
+            None => ProfileChoice::NoRules,
+            Some(Ok(at)) => ProfileChoice::Rules(self.dialects[*at].profile.clone()),
+            Some(Err(reason)) => ProfileChoice::Unavailable(reason.clone()),
+        }
+    }
+
+    fn extract(
+        &self,
+        cx: &RequestContext,
+        profile: &ExtractionProfile,
+        input: ExtractInput<'_>,
+    ) -> Result<FileFacts, ExtractError> {
+        let &at = self
+            .by_profile
+            .get(profile)
+            .ok_or(ExtractError::UnknownProfile)?;
+        let dialect = &self.dialects[at];
+        if u32::try_from(input.bytes.len()).is_err() {
+            return Err(ExtractError::TooLarge);
+        }
+        cx.check().map_err(ExtractError::Interrupted)?;
+
+        let old = input
+            .previous
+            .filter(|previous| *previous != input.content)
+            .and_then(|previous| lock(&self.cache).get(previous, at))
+            // A tree with errors is not reused: what it gives may differ from a fresh parse,
+            // which would then run as well.
+            .filter(|(_, tree)| !tree.root_node().has_error())
+            .map(|(old_bytes, mut tree)| {
+                for edit in edits::edits(&old_bytes, input.bytes) {
+                    tree.edit(&edit);
+                }
+                tree
+            });
+        let started = Instant::now();
+        let mut tree = self.parse(cx, dialect, input.bytes, old.as_ref())?;
+        if old.is_some() && tree.root_node().has_error() {
+            // Error recovery depends on which old nodes the parser could reuse, so an
+            // incremental parse of broken code can recover differently from a fresh one. The
+            // facts are cached by content alone, so they must not depend on the path's
+            // history: broken code is parsed afresh.
+            self.recovered_parses.fetch_add(1, Ordering::Relaxed);
+            tree = self.parse(cx, dialect, input.bytes, None)?;
+            self.fresh_parses.fetch_add(1, Ordering::Relaxed);
+        } else if old.is_some() {
+            self.incremental_parses.fetch_add(1, Ordering::Relaxed);
+        } else {
+            self.fresh_parses.fetch_add(1, Ordering::Relaxed);
+        }
+        drop(old);
+        let parsed = Instant::now();
+        add_nanos(&self.parse_nanos, parsed - started);
+
+        let facts = facts::extract(cx, &dialect.compiled, &tree, input.bytes)?;
+        add_nanos(&self.query_nanos, parsed.elapsed());
+        // A tree with errors is never the start of a parse, so it would only take the budget.
+        if !tree.root_node().has_error() {
+            lock(&self.cache).insert(input.content, at, input.bytes, tree);
+        }
+        Ok(facts)
+    }
+}
+
+fn add_nanos(counter: &AtomicU64, elapsed: Duration) {
+    counter.fetch_add(
+        u64::try_from(elapsed.as_nanos()).unwrap_or(u64::MAX),
+        Ordering::Relaxed,
+    );
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(|held| held.into_inner())
+}
+
+/// Trees by content and dialect, least recently used first out.
+struct TreeCache {
+    budget: usize,
+    entries: HashMap<(ContentId, usize), Cached>,
+    /// Use order: tick to key.
+    order: BTreeMap<u64, (ContentId, usize)>,
+    tick: u64,
+    source_bytes: usize,
+}
+
+struct Cached {
+    bytes: Arc<[u8]>,
+    tree: Tree,
+    used: u64,
+}
+
+impl TreeCache {
+    fn new(budget: usize) -> Self {
+        Self {
+            budget,
+            entries: HashMap::new(),
+            order: BTreeMap::new(),
+            tick: 0,
+            source_bytes: 0,
+        }
+    }
+
+    fn touch(&mut self, key: (ContentId, usize)) -> u64 {
+        self.tick += 1;
+        self.order.insert(self.tick, key);
+        self.tick
+    }
+
+    /// The source and a copy of the tree, which shares the cached tree's nodes until edited.
+    fn get(&mut self, content: ContentId, dialect: usize) -> Option<(Arc<[u8]>, Tree)> {
+        let key = (content, dialect);
+        let used = self.entries.get(&key)?.used;
+        self.order.remove(&used);
+        let used = self.touch(key);
+        let cached = self.entries.get_mut(&key).expect("present");
+        cached.used = used;
+        Some((cached.bytes.clone(), cached.tree.clone()))
+    }
+
+    fn insert(&mut self, content: ContentId, dialect: usize, bytes: &[u8], tree: Tree) {
+        if self.budget == 0 {
+            return;
+        }
+        let key = (content, dialect);
+        if let Some(previous) = self.entries.remove(&key) {
+            self.order.remove(&previous.used);
+            self.source_bytes -= previous.bytes.len();
+        }
+        let used = self.touch(key);
+        self.source_bytes += bytes.len();
+        self.entries.insert(
+            key,
+            Cached {
+                bytes: bytes.into(),
+                tree,
+                used,
+            },
+        );
+        while heap::live_bytes() + self.source_bytes > self.budget {
+            let Some((_, oldest)) = self.order.pop_first() else {
+                break;
+            };
+            let evicted = self.entries.remove(&oldest).expect("ordered entries exist");
+            self.source_bytes -= evicted.bytes.len();
+        }
+    }
+}

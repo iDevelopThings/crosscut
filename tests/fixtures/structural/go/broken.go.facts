@@ -1,0 +1,5 @@
+def Module broken at 1:9 in -
+def Function Fine at 3:6 in -
+def Function Bad at 5:6 in -
+ref Calls call at 3:15 in Fine
+error at 5:10

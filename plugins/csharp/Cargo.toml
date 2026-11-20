@@ -8,3 +8,4 @@ publish.workspace = true
 crosscut-contracts = { path = "../../crates/contracts" }
 crosscut-lsp = { path = "../../crates/lsp" }
 serde_json = "1.0.154"
+tree-sitter-c-sharp = "0.24.0"

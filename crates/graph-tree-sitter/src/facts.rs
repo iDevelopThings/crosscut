@@ -1,0 +1,331 @@
+//! Turns a tree and its query matches into [`FileFacts`].
+
+use std::collections::HashSet;
+use std::ops::ControlFlow;
+
+use crosscut_contracts::graph::{DefinitionFact, EdgeKind, ExtractError, FileFacts, ReferenceFact};
+use crosscut_contracts::resource::RequestContext;
+use crosscut_contracts::source::ByteRange;
+use tree_sitter::{Node, QueryCursor, QueryCursorOptions, StreamingIterator, Tree};
+
+use crate::rules::{Compiled, Role};
+
+/// The facts of `tree`, parsed from `bytes`, under `rules`. Deterministic: the same tree
+/// shape over the same bytes gives the same facts in the same order, however it was parsed.
+pub(crate) fn extract(
+    cx: &RequestContext,
+    rules: &Compiled,
+    tree: &Tree,
+    bytes: &[u8],
+) -> Result<FileFacts, ExtractError> {
+    let mut definitions = Vec::new();
+    let mut references = Vec::new();
+    let mut cursor = QueryCursor::new();
+    let mut stop = |_: &_| {
+        if cx.interruption().is_some() {
+            ControlFlow::Break(())
+        } else {
+            ControlFlow::Continue(())
+        }
+    };
+    let mut matches = cursor.matches_with_options(
+        &rules.query,
+        tree.root_node(),
+        bytes,
+        QueryCursorOptions::new().progress_callback(&mut stop),
+    );
+    while let Some(found) = matches.next() {
+        let mut role = None;
+        let mut name = None;
+        for capture in found.captures() {
+            match &rules.roles[capture.index as usize] {
+                Role::Name => name = Some(capture.node),
+                Role::Helper => {}
+                other => {
+                    if role.replace((other.clone(), capture.node)).is_some() {
+                        return Err(ExtractError::Incomplete(format!(
+                            "pattern {} captures two definitions or references",
+                            found.pattern_index
+                        )));
+                    }
+                }
+            }
+        }
+        let (Some((role, node)), Some(name)) = (role, name) else {
+            return Err(ExtractError::Incomplete(format!(
+                "pattern {} matched without both a role and @name",
+                found.pattern_index
+            )));
+        };
+        // Error recovery can supply a missing name, which names nothing.
+        if name.is_missing() || name.byte_range().is_empty() {
+            continue;
+        }
+        let text = String::from_utf8_lossy(&bytes[name.byte_range()]).into_owned();
+        match role {
+            Role::Definition(kind) => definitions.push((
+                found.pattern_index,
+                DefinitionFact {
+                    name: text,
+                    kind,
+                    name_range: range(name)?,
+                    body_range: range(node)?,
+                    container: None,
+                },
+            )),
+            Role::Reference(kind) => references.push(ReferenceFact {
+                name: text,
+                kind,
+                range: range(name)?,
+                enclosing: None,
+            }),
+            Role::Name | Role::Helper => unreachable!("only roles are kept"),
+        }
+    }
+    drop(matches);
+    if let Some(interruption) = cx.interruption() {
+        return Err(ExtractError::Interrupted(interruption));
+    }
+    if cursor.did_exceed_match_limit() {
+        return Err(ExtractError::Incomplete(
+            "the query exceeded its match limit".into(),
+        ));
+    }
+    // One name defines one thing, as the pattern first in the query says.
+    definitions.sort_by_key(|(pattern, d)| (d.name_range.start, d.name_range.end, *pattern));
+    definitions.dedup_by(|b, a| a.1.name_range == b.1.name_range);
+    let definitions = nest(definitions.into_iter().map(|(_, d)| d).collect());
+    let references = enclose(references, &definitions);
+    Ok(FileFacts {
+        definitions,
+        references,
+        error_ranges: error_ranges(tree.root_node()),
+    })
+}
+
+fn range(node: Node<'_>) -> Result<ByteRange, ExtractError> {
+    let start = u32::try_from(node.start_byte()).map_err(|_| ExtractError::TooLarge)?;
+    let end = u32::try_from(node.end_byte()).map_err(|_| ExtractError::TooLarge)?;
+    Ok(ByteRange::new(start, end).expect("a node ends where it starts or later"))
+}
+
+fn contains(outer: ByteRange, inner: ByteRange) -> bool {
+    outer.start <= inner.start && inner.end <= outer.end
+}
+
+/// Sorts definitions by position, outer before inner, drops a definition two patterns found
+/// alike, and gives each the innermost definition whose body holds it.
+fn nest(mut definitions: Vec<DefinitionFact>) -> Vec<DefinitionFact> {
+    definitions.sort_by(|a, b| {
+        (
+            a.body_range.start,
+            std::cmp::Reverse(a.body_range.end),
+            a.name_range.start,
+        )
+            .cmp(&(
+                b.body_range.start,
+                std::cmp::Reverse(b.body_range.end),
+                b.name_range.start,
+            ))
+            .then_with(|| a.name.cmp(&b.name))
+            .then_with(|| a.kind.cmp(&b.kind))
+    });
+    definitions.dedup_by(|b, a| {
+        a.kind == b.kind && a.name_range == b.name_range && a.body_range == b.body_range
+    });
+    let mut open: Vec<usize> = Vec::new();
+    for at in 0..definitions.len() {
+        while let Some(&top) = open.last() {
+            // Definitions with one body, such as fields declared together, are siblings.
+            let outer = definitions[top].body_range;
+            if outer != definitions[at].body_range && contains(outer, definitions[at].body_range) {
+                break;
+            }
+            open.pop();
+        }
+        definitions[at].container = open.last().map(|&top| top as u32);
+        open.push(at);
+    }
+    definitions
+}
+
+/// Sorts references by position, drops one at a definition's own name, one two patterns
+/// found alike and a plain `References` one at a site with a more specific kind, and gives
+/// each the innermost definition whose body holds it. Linear after sorting, with
+/// `definitions` in [`nest`]'s order.
+fn enclose(
+    mut references: Vec<ReferenceFact>,
+    definitions: &[DefinitionFact],
+) -> Vec<ReferenceFact> {
+    let names: HashSet<ByteRange> = definitions.iter().map(|d| d.name_range).collect();
+    references.retain(|reference| !names.contains(&reference.range));
+    references.sort_by(|a, b| {
+        (a.range.start, a.range.end, a.kind).cmp(&(b.range.start, b.range.end, b.kind))
+    });
+    references.dedup_by(|b, a| a.kind == b.kind && a.range == b.range);
+    let specific: HashSet<ByteRange> = references
+        .iter()
+        .filter(|r| r.kind != EdgeKind::References)
+        .map(|r| r.range)
+        .collect();
+    references.retain(|r| r.kind != EdgeKind::References || !specific.contains(&r.range));
+
+    // One sweep in position order with the chain of open definitions. Syntax nodes nest or
+    // are disjoint, so a definition that does not hold this reference holds no later one.
+    let mut open: Vec<usize> = Vec::new();
+    let mut next = 0;
+    for reference in &mut references {
+        while next < definitions.len()
+            && definitions[next].body_range.start <= reference.range.start
+        {
+            let body = definitions[next].body_range;
+            // Of two with one body the later ends on top, as `nest` orders them.
+            while open
+                .last()
+                .is_some_and(|&top| !contains(definitions[top].body_range, body))
+            {
+                open.pop();
+            }
+            open.push(next);
+            next += 1;
+        }
+        while open
+            .last()
+            .is_some_and(|&top| !contains(definitions[top].body_range, reference.range))
+        {
+            open.pop();
+        }
+        reference.enclosing = open.last().map(|&top| top as u32);
+    }
+    references
+}
+
+/// The ranges of every error and missing node, not descending into an error. A missing
+/// token a grammar hides, which no cursor visits, is reported as the visible node holding it,
+/// unless another child of that node has an error: then only that child is reported.
+fn error_ranges(root: Node<'_>) -> Vec<ByteRange> {
+    let mut ranges = Vec::new();
+    if !root.has_error() {
+        return ranges;
+    }
+    let mut cursor = root.walk();
+    let mut children = root.walk();
+    loop {
+        let node = cursor.node();
+        let descend = if node.is_error()
+            || node.is_missing()
+            || (node.has_error() && !node.children(&mut children).any(|c| c.has_error()))
+        {
+            if let Ok(found) = range(node) {
+                ranges.push(found);
+            }
+            false
+        } else {
+            node.has_error()
+        };
+        if descend && cursor.goto_first_child() {
+            continue;
+        }
+        loop {
+            if cursor.goto_next_sibling() {
+                break;
+            }
+            if !cursor.goto_parent() {
+                return ranges;
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crosscut_contracts::graph::SymbolKind;
+
+    fn definition(name: &str, body: (u32, u32), at: u32) -> DefinitionFact {
+        DefinitionFact {
+            name: name.into(),
+            kind: SymbolKind::Function,
+            name_range: ByteRange::new(at, at + name.len() as u32).unwrap(),
+            body_range: ByteRange::new(body.0, body.1).unwrap(),
+            container: None,
+        }
+    }
+
+    #[test]
+    fn definitions_nest_by_their_bodies_and_duplicates_collapse() {
+        let nested = nest(vec![
+            definition("inner", (10, 20), 11),
+            definition("after", (30, 40), 31),
+            definition("outer", (0, 50), 1),
+            definition("inner", (10, 20), 11),
+            definition("deeper", (12, 18), 13),
+            definition("sibling", (12, 18), 15),
+        ]);
+        let shape: Vec<_> = nested
+            .iter()
+            .map(|d| (d.name.as_str(), d.container))
+            .collect();
+        assert_eq!(
+            shape,
+            [
+                ("outer", None),
+                ("inner", Some(0)),
+                ("deeper", Some(1)),
+                ("sibling", Some(1)),
+                ("after", Some(0)),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_plain_reference_at_a_site_with_a_specific_kind_is_dropped() {
+        let at = |kind, start: u32| ReferenceFact {
+            name: "x".into(),
+            kind,
+            range: ByteRange::new(start, start + 1).unwrap(),
+            enclosing: None,
+        };
+        let kept = enclose(
+            vec![
+                at(EdgeKind::References, 3),
+                at(EdgeKind::Inherits, 3),
+                at(EdgeKind::References, 7),
+            ],
+            &[],
+        );
+        let shape: Vec<_> = kept.iter().map(|r| (r.kind, r.range.start)).collect();
+        assert_eq!(shape, [(EdgeKind::Inherits, 3), (EdgeKind::References, 7)]);
+    }
+
+    #[test]
+    fn references_take_the_innermost_definition_and_skip_definition_names() {
+        let definitions = nest(vec![
+            definition("outer", (0, 50), 1),
+            definition("inner", (10, 20), 11),
+        ]);
+        let reference = |at: u32| ReferenceFact {
+            name: "x".into(),
+            kind: EdgeKind::Calls,
+            range: ByteRange::new(at, at + 1).unwrap(),
+            enclosing: None,
+        };
+        let mut at_name = reference(11);
+        at_name.range = definitions[1].name_range;
+        let enclosed = enclose(
+            vec![
+                reference(15),
+                reference(60),
+                reference(5),
+                at_name,
+                reference(15),
+            ],
+            &definitions,
+        );
+        let shape: Vec<_> = enclosed
+            .iter()
+            .map(|r| (r.range.start, r.enclosing))
+            .collect();
+        assert_eq!(shape, [(5, Some(0)), (15, Some(1)), (60, None)]);
+    }
+}

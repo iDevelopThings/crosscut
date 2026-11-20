@@ -1,0 +1,17 @@
+def Function View at 4:17 in -
+def Property shape at 4:31 in View
+def Function format at 15:7 in -
+ref References Card at 1:8 in -
+ref Imports ./card at 1:19 in -
+ref References Circle at 2:10 in -
+ref References Badge at 2:18 in -
+ref Imports ./shapes at 2:39 in -
+ref References Circle at 4:38 in shape
+ref Calls area at 5:29 in View
+ref Calls toFixed at 5:36 in View
+ref References Card at 7:6 in View
+ref References Body at 7:11 in View
+ref Calls format at 8:31 in View
+ref References Tag at 9:8 in View
+ref References _Hidden at 10:8 in View
+ref Calls trim at 15:39 in format

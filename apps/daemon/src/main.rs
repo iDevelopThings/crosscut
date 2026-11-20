@@ -7,6 +7,8 @@
 mod pipe;
 mod plugins;
 mod server;
+#[cfg(test)]
+mod structural_tests;
 mod turns;
 mod usage;
 

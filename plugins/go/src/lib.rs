@@ -5,12 +5,19 @@
 pub mod server;
 
 use crosscut_contracts::capability::CapabilitySet;
-use crosscut_contracts::graph::StructuralRules;
+use crosscut_contracts::graph::{GrammarEntry, StructuralRules};
 use crosscut_contracts::plugin::{LanguageId, LanguagePlugin, WalkExclusion};
 use crosscut_contracts::project::ProjectDiscovery;
 use crosscut_contracts::semantic::SemanticBackend;
 use crosscut_contracts::source::WorkspacePath;
 
+/// The grammar crate the rules parse with, and its version as locked.
+#[cfg(test)]
+const GRAMMAR_CRATE: &str = "tree-sitter-go";
+const GRAMMAR_VERSION: &str = "0.25.0";
+const TAGS_QUERY: &str = include_str!("../queries/tags.scm");
+/// Bump when `queries/tags.scm` changes.
+const RULES_VERSION: u32 = 1;
 const EXTENSIONS: &[&str] = &[".go"];
 /// Vendored modules: Go source, but not this module's, and other tools may read it.
 const OWN_FILES: &[&str] = &["vendor"];
@@ -37,7 +44,14 @@ impl LanguagePlugin for GoPlugin {
     }
 
     fn structural_rules(&self) -> Vec<StructuralRules> {
-        Vec::new()
+        vec![StructuralRules {
+            dialect: "go".to_owned(),
+            extensions: vec!["go".to_owned()],
+            grammar: GrammarEntry(tree_sitter_go::LANGUAGE.into_raw()),
+            grammar_version: GRAMMAR_VERSION.to_owned(),
+            tags_query: TAGS_QUERY.to_owned(),
+            rules_version: RULES_VERSION,
+        }]
     }
 
     fn walk_exclusions(&self) -> Vec<WalkExclusion> {
@@ -60,6 +74,20 @@ impl LanguagePlugin for GoPlugin {
 mod tests {
     use super::*;
     use crosscut_contracts::capability::{Availability, Operation};
+
+    /// The grammar version the rules report is the one Cargo built, so upgrading the grammar
+    /// cannot keep serving facts the old one produced.
+    #[test]
+    fn the_reported_go_grammar_version_is_the_locked_one() {
+        let lock =
+            std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../Cargo.lock"))
+                .expect("the workspace lock file");
+        let entry = format!("name = \"{GRAMMAR_CRATE}\"\nversion = \"{GRAMMAR_VERSION}\"");
+        assert!(
+            lock.replace("\r\n", "\n").contains(&entry),
+            "{entry} is not locked"
+        );
+    }
 
     #[test]
     fn stub_recognizes_its_files_and_reports_every_operation_unavailable_with_a_reason() {

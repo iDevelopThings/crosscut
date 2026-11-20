@@ -6,7 +6,7 @@ use crate::BoxFuture;
 use crate::error::DomainError;
 use crate::evidence::{Answer, Confidence, CoverageGap, Page, PageRequest};
 use crate::plugin::LanguageId;
-use crate::resource::RequestContext;
+use crate::resource::{Interruption, RequestContext};
 use crate::revision::Snapshot;
 use crate::scope::WorkspaceRevision;
 use crate::source::{ByteRange, ContentId, SourceLocation, WorkspacePath};
@@ -26,13 +26,32 @@ pub struct StructuralRules {
     /// Version of the compiled grammar, as the plugin's build reports it. Part of the fact
     /// cache key, so upgrading a grammar never serves facts the old one produced.
     pub grammar_version: String,
-    /// Query that captures definitions and references.
+    /// Query that captures definitions and references, in this vocabulary:
+    ///
+    /// - `@definition.<kind>` on a definition's whole node, its body; `<kind>` is a
+    ///   [`SymbolKind`] in lower case (`type`, `function`, ...), or any other word for
+    ///   [`SymbolKind::Other`].
+    /// - `@reference.<kind>` on a reference's node; `<kind>` is an [`EdgeKind`] in lower case
+    ///   (`calls`, `references`, `imports`, `inherits`, `implements`, `contains`).
+    /// - `@name` once in the same match: the name of the definition or reference, whose
+    ///   text is its name and whose range is its site.
+    /// - A capture whose name starts with `_` is free for the query's own predicates.
+    ///
+    /// One name defines one thing: of definitions at the same name, the one whose pattern
+    /// comes first in the query is kept, so a general pattern can follow a specific one.
+    /// A reference at a definition's own name is dropped, and so is a `references` one at a
+    /// site another kind of reference also captures, so a catch-all pattern for type names
+    /// does not repeat an `inherits` or `implements` site.
+    ///
+    /// Text predicates (`#eq?`, `#match?`, `#any-of?` and their negations) are honoured. Any
+    /// other capture name or predicate makes the rules unusable, so a mistake is reported
+    /// rather than ignored.
     pub tags_query: String,
     /// Bump when the query or its interpretation changes.
     pub rules_version: u32,
 }
 
-#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+#[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub enum SymbolKind {
     Namespace,
     Module,
@@ -48,7 +67,7 @@ pub enum SymbolKind {
     Other(String),
 }
 
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub enum EdgeKind {
     Calls,
     References,
@@ -108,6 +127,53 @@ pub struct FileFacts {
     pub references: Vec<ReferenceFact>,
     /// Ranges the parser could not make sense of.
     pub error_ranges: Vec<ByteRange>,
+}
+
+/// One file to extract.
+#[derive(Clone, Copy, Debug)]
+pub struct ExtractInput<'a> {
+    pub content: ContentId,
+    pub bytes: &'a [u8],
+    /// What the same path held when last extracted under the same profile, if known. An
+    /// extractor may start from what it kept of that extraction, such as a syntax tree it
+    /// parses incrementally from; the facts are those a fresh extraction would give.
+    pub previous: Option<ContentId>,
+}
+
+/// Which rules apply to a file.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum ProfileChoice {
+    Rules(ExtractionProfile),
+    /// The plugin has no rules for this file.
+    NoRules,
+    /// The plugin has rules for this file, but they cannot be used. A coverage gap.
+    Unavailable(String),
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum ExtractError {
+    Interrupted(Interruption),
+    /// More than `u32::MAX` bytes, beyond what a [`ByteRange`] can address.
+    TooLarge,
+    /// No rules of this extractor have this profile.
+    UnknownProfile,
+    /// The rules ran out of an internal limit, so the facts would be incomplete. A coverage
+    /// gap.
+    Incomplete(String),
+}
+
+/// Turns a file's bytes into [`FileFacts`] under a plugin's [`StructuralRules`]. CPU work
+/// that does not wait: call it off the async runtime. Honours `cx` while it runs.
+pub trait FactExtractor: Send + Sync {
+    /// The rules for a file `language` owns at `path`, chosen by its extension.
+    fn profile(&self, language: &LanguageId, path: &WorkspacePath) -> ProfileChoice;
+
+    fn extract(
+        &self,
+        cx: &RequestContext,
+        profile: &ExtractionProfile,
+        input: ExtractInput<'_>,
+    ) -> Result<FileFacts, ExtractError>;
 }
 
 /// Identifies a symbol inside the revision that returned it.

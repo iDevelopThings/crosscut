@@ -1,0 +1,8 @@
+def Namespace Demo at 1:11 in -
+def Type Broken at 3:18 in Demo
+def Method Fine at 5:21 in Broken
+def Property Bad at 6:21 in Broken
+ref Calls Call at 5:30 in Fine
+ref References Size at 8:16 in Broken
+error at 6:24
+error at 8:20
