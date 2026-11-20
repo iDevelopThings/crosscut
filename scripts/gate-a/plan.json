@@ -1,0 +1,27 @@
+{
+  "about": "Gate A (ADR 0003 §5). The probes are the baseline's GameEngine reference probes (scripts/baseline/queries.json). Each fork is one simulated worktree with five edits in its tier's projects: leaf sample games, mid-level engine projects, or Kiln.Foundation, which 26 of the solution's 66 projects depend on. The diagnosed files are answered in the base, in every fork and in the base again after the forks: the first two each have a CS0282 that a generator's suppressor removes; the other three call Scalar.DampFactor, whose signature the last fork's break changes, so they have errors in that fork alone.",
+  "root": "F:/global-agents/crosscut-gate-a/base",
+  "solution": ".lsp/Kiln.All.slnx",
+  "edits_per_fork": 5,
+  "probes": [
+    {"name": "InvalidParams", "file": "src/Kiln.Editor.Contracts/Operations/Operation.cs", "find": "public new static OperationException InvalidParams(", "at": "InvalidParams"},
+    {"name": "StableId", "file": "src/Kiln.Foundation/StableId.cs", "find": "public readonly record struct StableId(", "at": "StableId"}
+  ],
+  "diagnose": [
+    "samples/Battle/Source/Battle.Game/Components.cs",
+    "tools/Kiln.SimBench/SpawnChurn/ChurnWorkload.cs",
+    "src/Kiln.Runtime/Networking/Presentation/VisualSmoothing.cs",
+    "src/Kiln.Runtime/Rendering/Particles/ParticleSimulation.cs",
+    "src/Kiln.Runtime.Contracts/Cameras/OrbitCameraRig.cs"
+  ],
+  "forks": [
+    {"tier": "leaf", "projects": ["Horde.Game"]},
+    {"tier": "leaf", "projects": ["Coop.Game"]},
+    {"tier": "leaf", "projects": ["HueCry.Game"]},
+    {"tier": "mid", "projects": ["Kiln.Runtime"]},
+    {"tier": "mid", "projects": ["Kiln.Runtime"]},
+    {"tier": "mid", "projects": ["Kiln.Editor.Contracts"]},
+    {"tier": "foundation", "projects": ["Kiln.Foundation"]},
+    {"tier": "foundation", "projects": ["Kiln.Foundation"], "break": {"file": "src/Kiln.Foundation/Mathematics/Scalar.cs", "find": "public static float DampFactor(float timeConstant, float deltaSeconds)", "replace": "public static float DampFactor(float timeConstant, float deltaSeconds, float scale)"}}
+  ]
+}

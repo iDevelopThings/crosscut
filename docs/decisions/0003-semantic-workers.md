@@ -23,10 +23,17 @@ Consequences:
 
 | | Base load | Overlay per worktree | Fallback |
 |---|---|---|---|
-| **C#** | A Crosscut .NET worker on the Roslyn Workspaces API (`MSBuildWorkspace`) loads the base solution and warms compilations. | A forked immutable `Solution`: `WithDocumentText`, `AddDocument`, `RemoveDocument`. Unchanged trees and compilations are shared; an edit recompiles its project and dependents, lazily. | A `roslyn-language-server` per view on its own checkout. Whether `--daemon-mode` sessions could replace it is open: they share only the runtime and metadata, the daemon detaches from the process that starts it, which defeats per-view accounting, and its session handshake is internal. Gate A decides. |
+| **C#** | A Crosscut .NET worker on the Roslyn Workspaces API (`MSBuildWorkspace`) loads the base solution and warms compilations. | A forked immutable `Solution`: `WithDocumentText`, `AddDocument`, `RemoveDocument`. Unchanged trees and compilations are shared; an edit recompiles its project and dependents, lazily. | A `roslyn-language-server` per view on its own checkout. Not `--daemon-mode` sessions: gate A measured 560 to 917 MiB per further session, close to a dedicated server's, and the daemon detaches from the process that starts it, which defeats per-view accounting. |
 | **Go** | One Crosscut-owned `gopls serve -listen=127.0.0.1:<port>` per machine, with a shared `GOPLSCACHE`. | One session per worktree, rooted at the base checkout, with the overlay sent as open documents (`didOpen`, including files absent from the base; a deleted file becomes a one-line `package` clause). Package keys hash URI and content, so unchanged packages hit the same memo and file cache in every session. | One session per worktree rooted at the worktree itself. |
 | **TypeScript ≥ 7** | `tsc --lsp`, rooted at the base. | One process per worktree, overlay as open documents. Starting is cheap. | — |
 | **TypeScript < 7** | `typescript-language-server` with the workspace's TypeScript, rooted at the base. | One process per worktree, overlay as open documents, `node_modules` from the base. | One process per worktree rooted at the worktree. |
+
+The C# worker answers as the language server does, so the two backends are interchangeable for a view ([gate A](../baseline/2026-11-20-gate-a.md#what-the-comparison-found)):
+
+- It adds the SDK's code-style analyzers (`codestyle/cs` of the SDK the checkout's `global.json` selects) to every project that does not reference them, as the server's built-in analyzers.
+- It runs the project's diagnostic suppressors over compiler diagnostics before reporting them.
+- It reports a location in a source-generated document by its project and the generator's hint name, not by an output path under `obj`.
+- A references search covers only projects that reference the symbol's project. Projects that reference its build output as a file, as GameEngine's samples reference the engine, are outside it, in the server too; the answer names them as not searched.
 
 Each row's sharing is a hypothesis until its gate passes (section 5). The contract supports all of them and the fallbacks, so a failed gate changes a plugin's placement data, not the service.
 
@@ -56,7 +63,7 @@ In `crates/lsp`, which plugins may use: the `LspServer` trait a plugin implement
 
 Each runs on GameEngine, Tracker or the coordinator with the [baseline harness](../../scripts/baseline/baseline.py), extended, against the baseline numbers.
 
-- **Gate A (C#), before the C# query in milestone 2.** Base solution loaded once and warmed; eight forks, each with five edits at realistic depths (a leaf project, a mid-level project, `Kiln.Foundation`); references and diagnostics in each. Pass: answers equal a dedicated `roslyn-language-server` on the same checkout, and the marginal private commit per fork is under 300 MiB except for `Kiln.Foundation` edits, whose cost is recorded. Also measure `--daemon-mode` sessions as the fallback's cost.
+- **Gate A (C#), before the C# query in milestone 2.** Base solution loaded once and warmed; eight forks, each with five edits at realistic depths (a leaf project, a mid-level project, `Kiln.Foundation`); references and diagnostics in each. Pass: answers equal a dedicated `roslyn-language-server` on the same checkout, and the marginal private commit per fork is under 300 MiB except for `Kiln.Foundation` edits, whose cost is recorded. Also measure `--daemon-mode` sessions as the fallback's cost. **Passed 2026-11-20** ([report](../baseline/2026-11-20-gate-a.md)): answers equal for the base and every fork, including a `Kiln.Foundation` signature change whose errors reach dependent projects in that fork alone; forks cost 83 to 249 MiB, `Kiln.Foundation` forks 236 and 178 MiB; the base and eight forks hold 2.8 GiB, against 6.9 GiB as `--daemon-mode` sessions.
 - **Gate B (Go), milestone 2 rather than 4.** One daemon, 1, 2, 4 and 8 sessions all rooted at the base with small overlays, against the same sessions rooted at separate worktrees. Pass: each session after the first adds under a quarter of a standalone server (about 125 MiB).
 - **Gate C (TypeScript), milestone 2 rather than 4.** One process per worktree rooted at the base with overlays, against processes rooted at the worktrees. This measures load time and correctness more than memory, since processes do not share.
 - **CPU.** For each, CPU seconds during load and during a 60 s idle period after it, with and without watchers and background analysis.
@@ -80,5 +87,5 @@ Each runs on GameEngine, Tracker or the coordinator with the [baseline harness](
 - A base checkout costs disk and preparation time once per (tree, inputs). Sparse patterns that miss an input give wrong answers; the plugin's input list is the source for both.
 - An edit to a low-level project in every worktree degrades C# toward one compilation set per worktree, with trees and metadata still shared.
 - Overlays beyond 1,024 files cannot happen: the indexer builds a new base first.
-- Build state written beneath a base checkout by a backend (Roslyn design-time builds write `obj` files) is shared by every worker reading that checkout. Gate A checks that two workers on one base do not disturb each other.
+- Build state written beneath a base checkout by a backend (Roslyn design-time builds write `obj` files) is shared by every worker reading that checkout. In gate A, neither one load nor two concurrent loads of GameEngine's base changed a file under `obj`; a backend whose loads do write there needs its own check.
 - A server path built from the view's paths but with a different spelling of the root (a `\\?\` prefix, a drive letter's case) maps back only where `PathMap` normalises it: the drive or UNC prefix's case, not a verbatim prefix.
