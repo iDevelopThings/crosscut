@@ -6,7 +6,7 @@ Support Claude Code CLI/Desktop and Codex CLI/Desktop. The initial language plug
 
 ## Handoff
 
-**State.** Branch `milestone-1`. Milestone 1 is checked. In milestone 2, the transport, the direct client, the language-server worker, the index walk, Tree-sitter extraction, the indexer, `graph.search_symbols`, the maintenance scheduler and the walk half of project configuration are shipped, and gate A passed: the C# backend is a worker that forks one base solution per worktree ([Gate A](#gate-a)). Opening a workspace indexes it under its `crosscut.toml`, symbol search reads the index and the daemon keeps the store collected, but the daemon starts no language server. **Next:** the C# query through that worker in [section 5](#5-delivery-order-and-acceptance-gates); origin scoping and gates B and C are open beside it.
+**State.** Branch `milestone-1`. Milestone 1 is checked. In milestone 2, the transport, the direct client, the language-server worker, the index walk, Tree-sitter extraction, the indexer, `graph.search_symbols`, the maintenance scheduler and the walk half of project configuration are shipped, and gate A passed: the C# backend is a worker that forks one base solution per worktree ([Gate A](#gate-a)). Opening a workspace indexes it under its `crosscut.toml`, symbol search reads the index and the daemon keeps the store collected, but the daemon starts no language server. **Next:** the C# query through that worker in [section 5](#5-delivery-order-and-acceptance-gates); origin scoping and gate C are open beside it, and gate B ran ([Gate B](#gate-b)).
 
 Read [AGENTS.md](AGENTS.md), [the review checklist](docs/review.md) and ADRs [0001](docs/decisions/0001-service-boundaries.md), [0002](docs/decisions/0002-identity-transport-and-backends.md) and [0003](docs/decisions/0003-semantic-workers.md). Open work is every `- [ ]` line in this file: deliverables in section 5, the rest under [Follow-ups](#follow-ups).
 
@@ -142,6 +142,16 @@ What it sets for the gates:
   - Each fork adds 83 to 249 MiB of private commit; the base and eight forks hold 2.8 GiB, daemon sessions 6.9 GiB.
   - One load or two concurrent loads of the base change no file under `obj`.
 - **Not proven:** fork memory after wider queries; added or removed documents; the worker's idle CPU; one run on one busy machine.
+
+### Gate B
+
+[docs/baseline/2026-11-21-gate-b.md](docs/baseline/2026-11-21-gate-b.md) holds the run, its inputs and how to reproduce it with [scripts/gate-b](scripts/gate-b), which speaks LSP to gopls directly. The Go backend is one `gopls serve` daemon with a session per view; what it must do on a base checkout is in [ADR 0003 §2](docs/decisions/0003-semantic-workers.md#2-per-language).
+
+- **Evidence:**
+  - Definitions, references and diagnostics are equal between eight sessions rooted at Tracker's base with overlays and eight rooted at worktrees with the same edits, and in the base after them. A signature change gives errors in its callers in another package, in its session alone. The same run asking diagnostics by `didSave` loses every added file (17 differences).
+  - With eight sessions open, each after the first adds 54 MiB of live heap, 54 MiB of commit and 80 MiB of job peak on average; the second alone adds 148 MiB of heap, a step that follows its overlay. Worktree-rooted sessions in one daemon cost about the same.
+  - Once quiet, a daemon spends no CPU, with or without watch registration; the first minute after a load costs 2.7 to 4.7 s.
+- **Not proven:** the worker on a base checkout; wider queries, `go.mod` edits, build tags; a cold Go build cache; concurrent sessions; one run on one busy machine.
 
 ### Language-server worker
 
@@ -289,7 +299,9 @@ This section is for work that is not a deliverable in [section 5](#5-delivery-or
 - [ ] C# fallback **Opening the requested file may trigger analysis.** Each request opens its file as a document, and Roslyn's `openFiles` scope then analyses it. Test: CPU time per definition, with and without that document open.
 - [ ] `crates/lsp` **Unrelated progress may drop readiness.** Any work-done progress moves a notification-ready view to `Reloading`. Test: progress that is not a project load leaves the view `Ready`.
 - [ ] `crates/lsp` **Requests retry while edits stream in.** A request whose state a sync replaced runs again, up to three times, so frequent syncs multiply server work. Test: retries per request under an editing workload.
-- [ ] gate B **gopls once took 15.5 s and 1.16 GiB cold.** A cold Go build cache is the likely cause. Record the cache state when measuring.
+- [ ] `crates/lsp`, Go plugin **A save takes a base-checkout overlay away from gopls.** `Diagnostics::PushAfterSave` sends `didSave`, which tells gopls the document is on disk. On a base checkout, an added file then leaves every package, so it is missing from every answer, and an edited file's imports are read from the base ([gate B](docs/baseline/2026-11-21-gate-b.md#what-the-comparison-found)). gopls's `gopls.diagnose_files` command diagnoses without a save; whether its publications carry the document version the worker waits for is unchecked. Test: through `LspWorker` on a base-checkout view, references after diagnostics include an added file, and a signature change reports errors in its callers in another package.
+- [ ] Go plugin **The daemon's claims and commit ceiling are unset.** A later Go view averaged 54 MiB of commit and 80 MiB of job peak at eight sessions, but one overlay added 301 MiB of commit, and a Go process commits about twice its live heap. `GOMEMLIMIT=1GiB` held nine sessions in 1.17 GiB of commit; it used the most CPU in both runs, but by how much is within the runs' spread. Test: a daemon launched with a limit derived from the budget stays within the sum of its views' claims with eight views open, with its CPU against an unlimited daemon over repeated runs.
+- [ ] Go plugin **A cold first view is unmeasured.** Gate B ran with a warm Go build cache; the baseline's one cold load took 15.5 s and 1.16 GiB. The first Go view's claim and load time rest on that one run. Test: a load through `LspWorker` with an empty `GOCACHE` and `GOPLSCACHE`, recording time, CPU and job peak, with the cache state.
 - [ ] gate C **typescript-language-server has not run through `LspWorker`.** Test: definition on the overload fixture.
 - [ ] gate C **TypeScript on a base checkout is unverified.** It is unknown whether tsserver puts an opened file that is absent from disk into the configured project; if it does not, added files are missing from answers. No step provides `node_modules` in a sparse checkout. Tests:
   - references and definition resolve across an added `.ts` file and the file that imports it;
@@ -481,7 +493,8 @@ Each milestone's deliverables are a checklist. Tick an item in the change that d
 - [ ] Origin scoping: every store, budget and process call of a scoped operation uses `cx.for_repository`, and one owner admits requests. Test: a burst from one repository fills its own queue while another repository's calls succeed, through the pipe. The origin-scoping follow-ups close with it.
 - [x] Project configuration, designed before gate A, which needs it to choose the C# solution: the file and the walk ([Project configuration](#project-configuration)); its semantic half is a follow-up.
 - [x] Gate A from [ADR 0003 §5](docs/decisions/0003-semantic-workers.md#5-gates-moved-earlier), against the Roslyn baseline: the C# backend is the forked-solution worker, and the fallback a dedicated server, not `--daemon-mode` ([Gate A](#gate-a)).
-- [ ] Gates B (Go) and C (TypeScript) from [ADR 0003 §5](docs/decisions/0003-semantic-workers.md#5-gates-moved-earlier). The gate B and gate C follow-ups close with them.
+- [x] Gate B (Go) from [ADR 0003 §5](docs/decisions/0003-semantic-workers.md#5-gates-moved-earlier) ([Gate B](#gate-b)).
+- [ ] Gate C (TypeScript) from [ADR 0003 §5](docs/decisions/0003-semantic-workers.md#5-gates-moved-earlier). The gate C follow-ups close with it.
 - [ ] One C# semantic query (definition) through the forked-solution worker, meeting [ADR 0003 §2](docs/decisions/0003-semantic-workers.md#2-per-language)'s C# requirements.
 - [ ] **Same connection, divergent worktrees.** Keep a C# caller byte-identical in A and B. Add an unstaged overload only in B. Concurrent queries through one MCP connection resolve differently. A reviewer attaching to B sees B’s result and creates no additional worker.
 - [ ] **Different sessions, different repositories.** Run GameEngine and Tracker concurrently with a lead and subagents in each. Give fixtures in both repositories the same symbol name and relative file path. Interleave searches, diagnostics, and rename previews. Each answer contains only evidence from its requested workspace. Applying a GameEngine edit plan with a Tracker ID fails before any write.

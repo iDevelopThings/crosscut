@@ -1,0 +1,17 @@
+{
+  "about": "Gate B (ADR 0003 §5). Eight simulated worktrees of Tracker, each a small overlay on one base checkout: a file absent from the base (it calls ErrorReport.AddValidation, so the references probe must find it), lines inserted into an existing file (which moves every location in it, probe files included), and in two sessions a deleted test file. Session 1 and session 7 edit the same file differently. Session 4 instead adds a parameter to domain.ValidateTaskTitle, whose callers in internal/app must then report errors in that session alone. The probes are Tracker's semantic probes in scripts/baseline/queries.json.",
+  "repository": "F:/Go/tracker",
+  "commit": "2b7324ddd6cbb0da2b5d59aa4487cc6d91572b7c",
+  "worktrees": "F:/global-agents/crosscut-gate-b",
+  "sessions": [
+    {"session": 1, "added": "internal/app", "shift": {"file": "internal/domain/error_report.go", "lines": 3}},
+    {"session": 2, "added": "internal/mcpapi", "shift": {"file": "internal/app/commits.go", "lines": 2}},
+    {"session": 3, "added": "internal/store", "shift": {"file": "internal/store/store.go", "lines": 4}, "delete": "internal/app/label_resolution_test.go"},
+    {"session": 4, "added": "internal/exporter", "break": {"file": "internal/domain/validation.go", "find": "func ValidateTaskTitle(title string) error {", "replace": "func ValidateTaskTitle(title string, limit int) error {"}},
+    {"session": 5, "added": "internal/freshness", "shift": {"file": "internal/app/batch.go", "lines": 5}},
+    {"session": 6, "added": "internal/cache", "shift": {"file": "internal/mcpapi/history_http.go", "lines": 2}, "delete": "internal/app/resolution_test.go"},
+    {"session": 7, "added": "internal/startup", "shift": {"file": "internal/domain/error_report.go", "lines": 7}},
+    {"session": 8, "added": "internal/config", "shift": {"file": "internal/app/request_validation.go", "lines": 1}}
+  ],
+  "break": {"session": 4, "callers": ["internal/app/batch.go", "internal/app/service_tasks.go"], "symbol": "ValidateTaskTitle"}
+}
