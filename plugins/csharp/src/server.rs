@@ -18,7 +18,6 @@ use crosscut_lsp::{
 };
 use serde_json::{Value, json};
 
-
 pub struct RoslynLanguageServer;
 
 impl LspServer for RoslynLanguageServer {
