@@ -14,7 +14,13 @@ The worker is a .NET program in `plugins/csharp/worker`, built on `Microsoft.Cod
 
 A purpose-built Rust worker speaking a private protocol was rejected: it would duplicate everything above, and the service would hold two worker models.
 
-The protocol layer is a library, not hand-written: [OmniSharp.Extensions.LanguageServer](https://www.nuget.org/packages/OmniSharp.Extensions.LanguageServer/) (0.19.11, MIT, maintained), one server instance per accepted connection over one shared workspace. Its README, current version and API are checked before it is added, as AGENTS.md requires; StreamJsonRpc with hand-declared messages is the alternative if it cannot serve several connections from one process.
+The protocol layer is a library, not hand-written: [OmniSharp.Extensions.LanguageServer](https://www.nuget.org/packages/OmniSharp.Extensions.LanguageServer/) (0.19.11, MIT). There is one server instance per accepted connection, over one shared workspace. The worker will answer more of the protocol as Crosscut adds operations, and OmniSharp already covers it.
+
+Upstream 0.19.11 has two behaviours the worker cannot use:
+- Its scheduler runs notifications serially behind in-flight requests, and by default cancels those requests with `ContentModified`. A `didChange` would then wait for a references search, or cancel it, where a fork keeps each request on its own snapshot.
+- Its handlers do not see the request id, which `$/crosscut/coverage` must carry (§8).
+
+Crosscut therefore carries a fork in `plugins/csharp/worker/third_party/omnisharp`, referenced as projects. It keeps upstream's license. `PATCHES.md` lists the upstream version, each change with its reason, and how to rebase. Each change has a worker test that fails on unpatched upstream, and configuration is used instead wherever it suffices. Hand-writing the protocol over StreamJsonRpc was rejected: it would grow with every operation added.
 
 The listener is on loopback, so any local process could connect and read the base, as with gopls ([ADR 0003 §2](0003-semantic-workers.md#2-per-language)); for a personal tool on one machine that is accepted.
 
