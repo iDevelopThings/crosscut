@@ -25,7 +25,7 @@ use crosscut_contracts::resource::RequestContext;
 use crosscut_contracts::scope::{RootIdentity, WorkspaceId, WorkspaceRevision};
 use crosscut_contracts::semantic::CheckoutActivity;
 use crosscut_contracts::source::WorkspacePath;
-use crosscut_contracts::store::WorkspaceRecord;
+use crosscut_contracts::store::{BATCH_LIMIT, WorkspaceRecord};
 use crosscut_contracts::walk::{SourceReader, StateFile, StateRole};
 
 /// How long after the last counted change the background pass runs.
@@ -90,11 +90,15 @@ impl Watches {
     /// Attaches a client to `record`'s checkout, watching it first when no one else does.
     /// The watch is established before this returns, so a pass whose capture begins after
     /// it misses nothing.
+    ///
+    /// A checkout that is unwatched stays so only until it is opened again (ADR 0006 §3):
+    /// opening it starts a new watch, which keeps the attachments of the old one.
     pub fn attach(&self, record: &WorkspaceRecord, rules: WatchRules) -> Arc<Checkout> {
         {
             let mut inner = lock(&self.inner);
             if let Some(entry) = inner.by_root.get_mut(&record.identity)
                 && entry.checkout.workspace == record.id
+                && entry.checkout.unwatched().is_none()
             {
                 entry.attachments += 1;
                 return entry.checkout.clone();
@@ -102,11 +106,20 @@ impl Watches {
         }
         let created = Checkout::start(record, &*self.watcher, rules, self.timer.clone());
         let mut inner = lock(&self.inner);
+        let mut attachments = 1;
         let replaced = match inner.by_root.get_mut(&record.identity) {
-            // Another attach won the race; this one's watch is dropped unused.
-            Some(entry) if entry.checkout.workspace == record.id => {
+            // Another attach won the race with a live watch; this one's is dropped unused.
+            Some(entry)
+                if entry.checkout.workspace == record.id
+                    && entry.checkout.unwatched().is_none() =>
+            {
                 entry.attachments += 1;
                 return entry.checkout.clone();
+            }
+            // The same workspace's watch was lost: the new one takes its attachments.
+            Some(entry) if entry.checkout.workspace == record.id => {
+                attachments += entry.attachments;
+                inner.by_root.remove(&record.identity)
             }
             Some(_) => inner.by_root.remove(&record.identity),
             None => None,
@@ -118,7 +131,7 @@ impl Watches {
             record.identity,
             Entry {
                 checkout: created.clone(),
-                attachments: 1,
+                attachments,
             },
         );
         inner.by_workspace.insert(record.id, record.identity);
@@ -171,12 +184,17 @@ impl Watches {
             return;
         }
         let mut state = lock(&checkout.state);
-        if state.repository.len() != recorded.len() {
-            // A pass recorded new ones meanwhile; they were stat as its walk began.
-            return;
-        }
         for (at, now) in moved {
-            let file = &mut state.repository[at];
+            // Another call may have applied this change meanwhile, or a pass recorded new
+            // files: apply it only to the same file still recorded with the old stat.
+            let was = &recorded[at];
+            let Some(file) = state
+                .repository
+                .iter_mut()
+                .find(|file| file.path == was.path && file.stat == was.stat)
+            else {
+                continue;
+            };
             file.stat = now;
             let role = file.role;
             let why = format!("{} changed", file.path.display());
@@ -359,6 +377,13 @@ impl Checkout {
             if state.pending_set.insert(path.clone()) {
                 state.pending.push(path);
             }
+        }
+        // More paths than a path pass takes: a walk costs less than they would.
+        if state.pending.len() > BATCH_LIMIT {
+            state.pending.clear();
+            state.pending_set.clear();
+            state.epoch += 1;
+            state.rescan = Some(format!("more than {BATCH_LIMIT} paths changed"));
         }
     }
 

@@ -153,6 +153,12 @@ try {
     # Read your own writes (ADR 0006): the watch (crates/host/tests/watch.rs), the composed service
     # (apps/daemon/src/freshness_tests.rs) and the real daemon over MCP (apps/daemon/tests/freshness.rs).
     $required.Add('a_barrier_returns_after_the_delayed_sink_has_every_earlier_change', 0)
+    $required.Add('a_barrier_never_joins_a_cookie_issued_before_it_arrived', 0)
+    $required.Add('freshness_tests::a_checkout_unwatched_by_three_timeouts_is_watched_again_once_reopened', 0)
+    $required.Add('freshness_tests::a_burst_past_the_path_limit_becomes_one_full_pass', 0)
+    $required.Add('indexer::slot_tests::an_interactive_flood_does_not_starve_background_work', 0)
+    $required.Add('indexer::slot_tests::interactive_work_goes_first', 0)
+    $required.Add('indexer::slot_tests::repositories_take_turns_within_a_class', 0)
     $required.Add('cookies_are_never_counted_and_leave_nothing_behind', 0)
     $required.Add('changes_are_classified_by_the_walks_rules_and_gits', 0)
     $required.Add('an_overflow_marks_a_rescan_and_resolves_waiting_barriers_and_the_watch_stays_live', 0)

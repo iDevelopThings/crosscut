@@ -1209,10 +1209,13 @@ impl StructuralQueries for Registry {
         let snapshot = Arc::new(snapshot);
         // The provider answers from the store without waiting on anything else, so its future
         // is driven on this thread, which the transport already runs off its runtime.
+        let held = snapshot.clone();
         let mut answer = futures_executor::block_on(graph.search_symbols(cx, snapshot, query))?;
+        // Kept while the snapshot still holds the revision, so no pass collects it between.
         if let Some(next) = &answer.value.next {
             indexer.keep_cursor(next.revision);
         }
+        drop(held);
         // Files no rules index have no facts, so the provider cannot see them.
         let mut uncovered = indexer.uncovered(workspace).unwrap_or_else(|| {
             vec![CoverageGap {

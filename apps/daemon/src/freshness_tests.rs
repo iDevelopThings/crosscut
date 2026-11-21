@@ -418,10 +418,10 @@ fn every_search_finds_the_name_written_just_before_it_although_the_watch_deliver
         let mut most = 0;
         for i in 0..200 {
             let name = format!("Fresh{i}");
-            define(&root, &source(&format!("web/fresh{i}")).as_str(), &name);
+            define(&root, source(&format!("web/fresh{i}")).as_str(), &name);
             found(
                 &harness.search(a, &name),
-                &source(&format!("web/fresh{i}")).as_str(),
+                source(&format!("web/fresh{i}")).as_str(),
             );
             let retained = harness.retained(a);
             most = most.max(retained);
@@ -507,7 +507,7 @@ fn a_burst_of_fifty_edits_costs_one_or_two_passes_and_the_query_sees_every_edit(
         for i in 0..50 {
             define(
                 &root,
-                &source(&format!("web/burst{i}")).as_str(),
+                source(&format!("web/burst{i}")).as_str(),
                 &format!("Burst{i}"),
             );
         }
@@ -521,6 +521,39 @@ fn a_burst_of_fifty_edits_costs_one_or_two_passes_and_the_query_sees_every_edit(
         let ran = harness.walker.passes() - passes;
         assert!((1..=2).contains(&ran), "{ran} passes for the burst");
         eprintln!("50 edits in {burst:?} cost {ran} passes");
+    });
+}
+
+/// More changed paths than a path pass takes become one full pass, not a pass of each path:
+/// a branch switch or a generator touching thousands of files costs one walk.
+#[test]
+fn a_burst_past_the_path_limit_becomes_one_full_pass() {
+    for_each_root("fresh-many", |scratch| {
+        let harness = Harness::new(scratch);
+        let root = committed("repo-a", &scratch.join("a"));
+        let a = harness.open(&root);
+        let (walks, path_walks) = (
+            harness.walker.walks.load(Ordering::SeqCst),
+            harness.walker.path_walks.load(Ordering::SeqCst),
+        );
+        let many = crosscut_contracts::store::BATCH_LIMIT + 100;
+        for i in 0..many {
+            define(
+                &root,
+                source(&format!("many/m{i}")).as_str(),
+                &format!("Many{i}"),
+            );
+        }
+        for i in [0, many / 2, many - 1] {
+            found(
+                &harness.search(a, &format!("Many{i}")),
+                source(&format!("many/m{i}")).as_str(),
+            );
+        }
+        std::thread::sleep(SETTLE);
+        assert_eq!(harness.walker.path_walks.load(Ordering::SeqCst), path_walks);
+        let full = harness.walker.walks.load(Ordering::SeqCst) - walks;
+        assert!((1..=2).contains(&full), "{full} full passes");
     });
 }
 
@@ -923,6 +956,38 @@ fn a_late_cookie_fails_the_barrier_at_a_second_and_marks_a_rescan() {
     });
 }
 
+/// Three barriers in a row that time out unwatch the checkout until it is opened again:
+/// opening it starts a new watch, and the next search is fresh (ADR 0006 §3).
+#[test]
+fn a_checkout_unwatched_by_three_timeouts_is_watched_again_once_reopened() {
+    for_each_root("fresh-reopen", |scratch| {
+        let harness = Harness::new(scratch);
+        let root = committed("repo-a", &scratch.join("a"));
+        let a = harness.open(&root);
+        harness.tap.delay(Duration::from_millis(1500));
+        for i in 0..3 {
+            define(
+                &root,
+                source(&format!("web/slow{i}")).as_str(),
+                &format!("Slow{i}"),
+            );
+            std::thread::sleep(Duration::from_millis(100));
+            let answer = harness.search(a, &format!("Slow{i}"));
+            assert!(!gaps(&answer).is_empty(), "{i}: {answer:?}");
+        }
+        assert_eq!(harness.indexer.unwatched(a), Some(Unwatched::TimedOut));
+        let answer = harness.search(a, "Widget");
+        assert_eq!(gaps(&answer), [GapReason::CheckoutUnwatched], "{answer:?}");
+
+        harness.tap.delay(Duration::ZERO);
+        let again = harness.open(&root);
+        assert_eq!(again, a);
+        assert_eq!(harness.indexer.unwatched(a), None, "watched again");
+        define(&root, source("web/back").as_str(), "Back");
+        found(&harness.search(a, "Back"), source("web/back").as_str());
+    });
+}
+
 /// An unwatched checkout answers `CheckoutUnwatched` and runs no pass; status says why.
 #[test]
 fn an_unwatched_checkout_answers_unwatched_without_a_pass() {
@@ -962,7 +1027,7 @@ fn a_catch_up_beside_eight_cold_passes_is_recorded() {
         for i in 0..400 {
             define(
                 &busy,
-                &source(&format!("gen/g{i}")).as_str(),
+                source(&format!("gen/g{i}")).as_str(),
                 &format!("Generated{i}"),
             );
         }
@@ -977,7 +1042,7 @@ fn a_catch_up_beside_eight_cold_passes_is_recorded() {
                 for j in 0..50 {
                     define(
                         &path,
-                        &source(&format!("own/o{j}")).as_str(),
+                        source(&format!("own/o{j}")).as_str(),
                         &format!("Own{i}x{j}"),
                     );
                 }
@@ -1183,4 +1248,41 @@ fn percentiles(samples: &mut [Duration]) -> String {
         at(95),
         samples[samples.len() - 1]
     )
+}
+
+/// Recorded on a large checkout: what one walk of a single changed path costs, against a
+/// whole walk, through the real walker.
+#[test]
+#[ignore = "a measurement on a checkout named by CROSSCUT_MEASURE_ROOT"]
+fn measure_a_walk_of_one_path_on_a_large_checkout() {
+    let root = PathBuf::from(std::env::var("CROSSCUT_MEASURE_ROOT").unwrap());
+    let file = WorkspacePath::new(&std::env::var("CROSSCUT_MEASURE_FILE").unwrap()).unwrap();
+    let plugins = crate::plugins::all();
+    let settings = crosscut_contracts::settings::WalkSettings::default();
+    let walker = CheckoutWalker::default();
+    let selection = || Selection {
+        plugins: &plugins,
+        settings: &settings,
+    };
+    let mut one = Vec::new();
+    for _ in 0..20 {
+        let at = Instant::now();
+        walker
+            .walk_paths(
+                &cx(),
+                &root,
+                selection(),
+                std::slice::from_ref(&file),
+                &mut |_| {},
+            )
+            .unwrap();
+        one.push(at.elapsed());
+    }
+    let at = Instant::now();
+    walker.walk(&cx(), &root, selection(), &mut |_| {}).unwrap();
+    eprintln!(
+        "walk of one path: {}; whole walk {:?}",
+        percentiles(&mut one),
+        at.elapsed()
+    );
 }

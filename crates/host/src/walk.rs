@@ -10,7 +10,7 @@
 //! Nested checkouts are walked after their parent, each under its own rules, and one that
 //! cannot be opened is a gap rather than a failed walk.
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::fs;
 use std::fs::OpenOptions;
 use std::hash::{BuildHasher, Hasher};
@@ -704,14 +704,40 @@ impl Walk<'_, '_> {
         self.file(absolute, path, checkout);
     }
 
-    /// Lists what a whole walk would list at or beneath each of `paths`.
+    /// Lists what a whole walk would list at or beneath each of `paths`. Each path's
+    /// checkout is found first; then each checkout's repository is opened, its index read
+    /// and its ignore stack prepared once for all of its paths, so a batch of changed paths
+    /// costs one index read per checkout, not one per path.
     fn run_paths(&mut self, root: &Path, paths: &[WorkspacePath]) -> Result<(), ProbeError> {
         let identity = root_identity(root)?;
+        let root_common = if has_git_marker(root) {
+            Some(open(root)?.common_dir().to_path_buf())
+        } else {
+            None
+        };
+        // Each checkout with its paths, in the order they were first met.
+        let mut groups: Vec<(Located, Vec<WorkspacePath>)> = Vec::new();
+        let mut entered = HashMap::new();
         for path in paths {
             if self.stopped() {
                 return Ok(());
             }
-            self.at_path(root, path)?;
+            let Some(located) = locate(root, root_common.as_deref(), path, &mut entered)? else {
+                continue;
+            };
+            match groups
+                .iter_mut()
+                .find(|(group, _)| group.dir == located.dir)
+            {
+                Some((_, paths)) => paths.push(path.clone()),
+                None => groups.push((located, vec![path.clone()])),
+            }
+        }
+        for (located, paths) in groups {
+            if self.stopped() {
+                return Ok(());
+            }
+            self.in_checkout(&located, &paths)?;
         }
         while let Some(next) = self.pending.pop_front() {
             if self.stopped() {
@@ -725,66 +751,21 @@ impl Walk<'_, '_> {
         Ok(())
     }
 
-    /// Lists what a whole walk would list at or beneath `path`: finds the checkout that
-    /// holds it, then decides each directory above it within that checkout, and the path
-    /// itself, as the whole walk does on its way down.
-    fn at_path(&mut self, root: &Path, path: &WorkspacePath) -> Result<(), ProbeError> {
-        let segments: Vec<&str> = path.as_str().split('/').collect();
-        let Some((last, above)) = segments.split_last() else {
-            return Ok(());
-        };
-        if segments.iter().any(|s| s.eq_ignore_ascii_case(".git")) {
-            return Ok(());
-        }
-        // The checkout holding the path: the deepest directory above it with a Git marker
-        // that the walk enters.
-        let mut checkout_dir = root.to_path_buf();
-        let mut checkout_at = 0;
-        let mut ancestors: Vec<PathBuf> = Vec::new();
-        if has_git_marker(root) {
-            ancestors.push(open(root)?.common_dir().to_path_buf());
-        }
-        let mut at = root.to_path_buf();
-        for (depth, segment) in above.iter().enumerate() {
-            at.push(segment);
-            if !has_git_marker(&at) {
-                continue;
-            }
-            let Ok(repository) = open(&at) else {
-                // The whole walk reports it as a gap; a walk of paths lists nothing in it.
-                return Ok(());
-            };
-            if ancestors
-                .iter()
-                .any(|above| same_directory(above, repository.common_dir()))
-            {
-                return Ok(());
-            }
-            // Whether the checkout above walks into it: a submodule, or not ignored.
-            let rel = above[checkout_at..=depth].join("/");
-            let entered = match open(&checkout_dir) {
-                Ok(parent) if has_git_marker(&checkout_dir) => {
-                    let index = parent.index_or_empty().map_err(git_error)?;
-                    let mut git = GitCheckout::prepare(&parent, &index, false)?;
-                    git.is_gitlink(&rel)
-                        || git.tracked_beneath(&rel)
-                        || !git.is_excluded(&rel, true)
-                }
-                // A plain directory above: nothing ignores it.
-                _ => true,
-            };
-            if !entered {
-                return Ok(());
-            }
-            ancestors.push(repository.common_dir().to_path_buf());
-            checkout_dir = at.clone();
-            checkout_at = depth + 1;
-        }
-        let prefix = (checkout_at > 0)
-            .then(|| WorkspacePath::new(&segments[..checkout_at].join("/")).ok())
+    /// Lists what a whole walk would list at or beneath each of `paths`, all held by the
+    /// checkout `located`.
+    fn in_checkout(
+        &mut self,
+        located: &Located,
+        paths: &[WorkspacePath],
+    ) -> Result<(), ProbeError> {
+        let prefix = (located.depth > 0)
+            .then(|| {
+                let above: Vec<&str> = paths[0].as_str().split('/').take(located.depth).collect();
+                WorkspacePath::new(&above.join("/")).ok()
+            })
             .flatten();
-        let repository = if has_git_marker(&checkout_dir) {
-            Some(open(&checkout_dir)?)
+        let repository = if has_git_marker(&located.dir) {
+            Some(open(&located.dir)?)
         } else {
             None
         };
@@ -804,27 +785,51 @@ impl Walk<'_, '_> {
             nested: None,
             git: None,
         });
-        // Each directory between the checkout and the path, as the walk meets it.
-        let mut at = checkout_dir.clone();
+        for path in paths {
+            if self.stopped() {
+                return Ok(());
+            }
+            self.at_path(located, prefix.as_ref(), path, git.as_mut(), checkout);
+        }
+        Ok(())
+    }
+
+    /// Lists what a whole walk would list at or beneath `path`: decides each directory
+    /// between its checkout and it, and the path itself, as the whole walk does on its way
+    /// down.
+    fn at_path(
+        &mut self,
+        located: &Located,
+        prefix: Option<&WorkspacePath>,
+        path: &WorkspacePath,
+        mut git: Option<&mut GitCheckout<'_>>,
+        checkout: usize,
+    ) {
+        let segments: Vec<&str> = path.as_str().split('/').collect();
+        let Some((last, above)) = segments.split_last() else {
+            return;
+        };
+        let checkout_at = located.depth;
+        let mut at = located.dir.clone();
         for (depth, segment) in above.iter().enumerate().skip(checkout_at) {
             at.push(segment);
             let rel = above[checkout_at..=depth].join("/");
             let Ok(directory) = WorkspacePath::new(&above[..=depth].join("/")) else {
-                return Ok(());
+                return;
             };
-            match self.directory(segment, &rel, &directory, git.as_mut(), &at) {
+            match self.directory(segment, &rel, &directory, git.as_deref_mut(), &at) {
                 Directory::Enter => {}
-                Directory::Skip | Directory::Nested(_) => return Ok(()),
+                Directory::Skip | Directory::Nested(_) => return,
             }
         }
         let target = at.join(last);
         let Ok(metadata) = fs::symlink_metadata(&target) else {
             // Gone: nothing to list.
-            return Ok(());
+            return;
         };
         let rel = segments[checkout_at..].join("/");
         if metadata.is_dir() {
-            match self.directory(last, &rel, path, git.as_mut(), &target) {
+            match self.directory(last, &rel, path, git.as_deref_mut(), &target) {
                 Directory::Skip => {}
                 Directory::Nested(kind) => {
                     if let Some(kind) = kind {
@@ -832,18 +837,18 @@ impl Walk<'_, '_> {
                             path: target,
                             relative_root: path.clone(),
                             kind,
-                            ancestors,
+                            ancestors: located.ancestors.clone(),
                         });
                     }
                 }
                 Directory::Enter => {
                     let listed = self.traverse(
-                        &checkout_dir,
+                        &located.dir,
                         &target,
-                        prefix.as_ref(),
+                        prefix,
                         checkout,
-                        git.as_mut(),
-                        &ancestors,
+                        git,
+                        &located.ancestors,
                     );
                     if let Err(error) = listed
                         && target.exists()
@@ -852,7 +857,7 @@ impl Walk<'_, '_> {
                     }
                 }
             }
-            return Ok(());
+            return;
         }
         self.entry(
             &target,
@@ -860,10 +865,9 @@ impl Walk<'_, '_> {
             path.clone(),
             path.as_str(),
             metadata.file_type(),
-            git.as_mut(),
+            git,
             checkout,
         );
-        Ok(())
     }
 
     /// Lists one file found on disk, with its stat.
@@ -1275,5 +1279,85 @@ pub(crate) fn read_file_stat(path: &Path) -> io::Result<Option<FileStat>> {
         size: u64::try_from(standard.EndOfFile).unwrap_or(0),
         modified_ticks: u64::try_from(basic.LastWriteTime).unwrap_or(0),
         changed_ticks: u64::try_from(basic.ChangeTime).unwrap_or(0),
+    }))
+}
+
+/// The checkout holding a path of a walk of paths: the deepest directory above it with a
+/// Git marker that the walk enters.
+struct Located {
+    dir: PathBuf,
+    /// How many of the path's segments lie above the checkout.
+    depth: usize,
+    /// The common directories of the repositories from the root down to it.
+    ancestors: Vec<PathBuf>,
+}
+
+/// Finds the checkout holding `path` as the whole walk would reach it, or `None` when the
+/// whole walk lists nothing there. `entered` remembers, per checkout above and directory,
+/// whether that checkout walks into the directory, so a batch decides each once.
+fn locate(
+    root: &Path,
+    root_common: Option<&Path>,
+    path: &WorkspacePath,
+    entered: &mut HashMap<(PathBuf, String), bool>,
+) -> Result<Option<Located>, ProbeError> {
+    let segments: Vec<&str> = path.as_str().split('/').collect();
+    let Some((_, above)) = segments.split_last() else {
+        return Ok(None);
+    };
+    if segments.iter().any(|s| s.eq_ignore_ascii_case(".git")) {
+        return Ok(None);
+    }
+    let mut dir = root.to_path_buf();
+    let mut depth = 0;
+    let mut ancestors: Vec<PathBuf> = root_common.map(Path::to_path_buf).into_iter().collect();
+    let mut at = root.to_path_buf();
+    for (index, segment) in above.iter().enumerate() {
+        at.push(segment);
+        if !has_git_marker(&at) {
+            continue;
+        }
+        let Ok(repository) = open(&at) else {
+            // The whole walk reports it as a gap; a walk of paths lists nothing in it.
+            return Ok(None);
+        };
+        if ancestors
+            .iter()
+            .any(|above| same_directory(above, repository.common_dir()))
+        {
+            return Ok(None);
+        }
+        // Whether the checkout above walks into it: a submodule, or not ignored.
+        let rel = above[depth..=index].join("/");
+        let key = (dir.clone(), rel);
+        let walks_in = match entered.get(&key) {
+            Some(known) => *known,
+            None => {
+                let known = match open(&dir) {
+                    Ok(parent) if has_git_marker(&dir) => {
+                        let index = parent.index_or_empty().map_err(git_error)?;
+                        let mut git = GitCheckout::prepare(&parent, &index, false)?;
+                        git.is_gitlink(&key.1)
+                            || git.tracked_beneath(&key.1)
+                            || !git.is_excluded(&key.1, true)
+                    }
+                    // A plain directory above: nothing ignores it.
+                    _ => true,
+                };
+                entered.insert(key, known);
+                known
+            }
+        };
+        if !walks_in {
+            return Ok(None);
+        }
+        ancestors.push(repository.common_dir().to_path_buf());
+        dir = at.clone();
+        depth = index + 1;
+    }
+    Ok(Some(Located {
+        dir,
+        depth,
+        ancestors,
     }))
 }

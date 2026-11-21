@@ -192,6 +192,42 @@ fn a_barrier_returns_after_the_delayed_sink_has_every_earlier_change() {
     });
 }
 
+/// A barrier that arrives while an earlier barrier's cookie is in flight never joins that
+/// cookie: a change made between the two is delivered before the later barrier returns.
+/// Calls arriving after a cookie's create was issued share the next one instead.
+#[test]
+fn a_barrier_never_joins_a_cookie_issued_before_it_arrived() {
+    for_each_root("watch-coalesce", |scratch| {
+        let repo = init_repository(&scratch.join("app"));
+        let sink = Recorder::delayed(Duration::from_millis(150));
+        let guard: Arc<dyn WatchGuard> = Arc::from(watch(&repo, sink.clone()));
+        // The classifier is busy with this delivery while the first cookie waits behind it.
+        write(
+            &repo.join("src/busy.alpha"),
+            "busy
+",
+        );
+        std::thread::sleep(Duration::from_millis(50));
+        let first = {
+            let guard = guard.clone();
+            std::thread::spawn(move || guard.barrier(&cx()))
+        };
+        std::thread::sleep(Duration::from_millis(50));
+        write(
+            &repo.join("src/between.alpha"),
+            "between
+",
+        );
+        guard.barrier(&cx()).expect("the later barrier passes");
+        assert!(
+            sink.changed().contains(&"src/between.alpha".to_owned()),
+            "the later barrier returned before a change made after the first cookie: {:?}",
+            sink.changed()
+        );
+        first.join().unwrap().expect("the first barrier passes");
+    });
+}
+
 /// A main checkout's cookie goes in `.git`, a linked worktree's in its root, and neither is
 /// ever handed to the sink nor left behind for `git status`.
 #[test]

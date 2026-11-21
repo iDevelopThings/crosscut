@@ -322,6 +322,9 @@ impl Indexer {
         let Some(checkout) = self.watches.get(workspace) else {
             return;
         };
+        // A branch switch counts its files and moves `HEAD`: learning the move here makes
+        // the background pass a full one that chooses the base again.
+        self.watches.check_state(&checkout);
         if checkout.has_work() {
             self.join(checkout.record().clone(), false, false);
         }
@@ -416,6 +419,16 @@ impl Indexer {
         target: u64,
     ) -> Result<(), DomainError> {
         while !checkout.reached(target) {
+            // Released meanwhile, passes no longer advance this watch's watermark.
+            if !self
+                .watches
+                .get(record.id)
+                .is_some_and(|live| std::ptr::eq(&*live, checkout))
+            {
+                return Err(DomainError::Internal(
+                    "the checkout's watch was released during the call".into(),
+                ));
+            }
             let waiters = {
                 let passes = lock(&self.passes);
                 passes.get(&record.id).and_then(|slot| {
@@ -1771,7 +1784,10 @@ impl Indexer {
                                 interrupted.store(true, Ordering::Relaxed);
                                 break;
                             }
-                            let _slot = self.slots.acquire(cx, class.clone());
+                            let Some(_slot) = self.slots.acquire(cx, class.clone()) else {
+                                interrupted.store(true, Ordering::Relaxed);
+                                break;
+                            };
                             let extracted =
                                 std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                                     self.extract_one(cx, job)
@@ -2158,25 +2174,7 @@ impl Slots {
         });
         loop {
             if state.free > 0 && state.choose() == Some(id) {
-                let at = state
-                    .waiting
-                    .iter()
-                    .position(|t| t.id == id)
-                    .expect("waiting");
-                let ticket = state.waiting.remove(at);
-                let interactive = ticket.interactive.load(Ordering::Relaxed);
-                let background_waits = state
-                    .waiting
-                    .iter()
-                    .any(|t| !t.interactive.load(Ordering::Relaxed));
-                state.interactive_run = if interactive && background_waits {
-                    state.interactive_run + 1
-                } else {
-                    0
-                };
-                state.grants += 1;
-                let grants = state.grants;
-                state.served.insert(ticket.repository, grants);
+                state.grant(id);
                 state.free -= 1;
                 // Another waiter may be next now.
                 self.returned.notify_all();
@@ -2210,6 +2208,103 @@ impl SlotState {
             // The repository served longest ago first, then arrival order.
             .min_by_key(|t| (self.served.get(&t.repository).copied().unwrap_or(0), t.id))
             .map(|t| t.id)
+    }
+
+    /// Removes the waiting ticket `id`, recording the grant for the turns that follow.
+    fn grant(&mut self, id: u64) {
+        let at = self
+            .waiting
+            .iter()
+            .position(|t| t.id == id)
+            .expect("waiting");
+        let ticket = self.waiting.remove(at);
+        let interactive = ticket.interactive.load(Ordering::Relaxed);
+        let background_waits = self
+            .waiting
+            .iter()
+            .any(|t| !t.interactive.load(Ordering::Relaxed));
+        self.interactive_run = if interactive && background_waits {
+            self.interactive_run + 1
+        } else {
+            0
+        };
+        self.grants += 1;
+        self.served.insert(ticket.repository, self.grants);
+    }
+}
+
+#[cfg(test)]
+mod slot_tests {
+    use super::*;
+
+    fn state() -> SlotState {
+        SlotState {
+            free: 1,
+            next_ticket: 0,
+            waiting: Vec::new(),
+            served: HashMap::new(),
+            grants: 0,
+            interactive_run: 0,
+        }
+    }
+
+    fn wait(state: &mut SlotState, repository: u128, interactive: bool) -> u64 {
+        let id = state.next_ticket;
+        state.next_ticket += 1;
+        state.waiting.push(Ticket {
+            id,
+            repository: Some(RepositoryId(repository)),
+            interactive: Arc::new(AtomicBool::new(interactive)),
+        });
+        id
+    }
+
+    fn next(state: &mut SlotState) -> u64 {
+        let id = state.choose().expect("a waiter");
+        state.grant(id);
+        id
+    }
+
+    /// An interactive flood that never ends still lets a waiting background extraction
+    /// through after [`INTERACTIVE_RUN`] grants.
+    #[test]
+    fn an_interactive_flood_does_not_starve_background_work() {
+        let mut state = state();
+        let background = wait(&mut state, 2, false);
+        for _ in 0..4 {
+            wait(&mut state, 1, true);
+        }
+        let mut granted = Vec::new();
+        while !granted.contains(&background) {
+            granted.push(next(&mut state));
+            wait(&mut state, 1, true);
+            assert!(granted.len() <= INTERACTIVE_RUN as usize + 1, "{granted:?}");
+        }
+        assert_eq!(granted.len(), INTERACTIVE_RUN as usize + 1);
+    }
+
+    /// Interactive work goes before background work that arrived earlier.
+    #[test]
+    fn interactive_work_goes_first() {
+        let mut state = state();
+        wait(&mut state, 1, false);
+        let interactive = wait(&mut state, 2, true);
+        assert_eq!(next(&mut state), interactive);
+    }
+
+    /// One repository's backlog of interactive extractions does not hold up another's: the
+    /// repository served longest ago goes next.
+    #[test]
+    fn repositories_take_turns_within_a_class() {
+        let mut state = state();
+        for _ in 0..10 {
+            wait(&mut state, 1, true);
+        }
+        assert_eq!(next(&mut state), 0);
+        let other = wait(&mut state, 2, true);
+        assert_eq!(next(&mut state), other, "the other repository is next");
+        let turns: Vec<u64> = (0..2).map(|_| next(&mut state)).collect();
+        assert!(turns.iter().all(|&id| id < 10), "{turns:?}");
     }
 }
 
