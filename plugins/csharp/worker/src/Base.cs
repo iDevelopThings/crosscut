@@ -1,0 +1,348 @@
+using System.Collections.Concurrent;
+using System.Collections.Immutable;
+using System.Diagnostics;
+using System.Reflection;
+using System.Runtime.Loader;
+using System.Text.RegularExpressions;
+using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
+using Microsoft.CodeAnalysis.Diagnostics;
+using Microsoft.CodeAnalysis.MSBuild;
+
+namespace Crosscut.CSharp.Worker;
+
+/// A coverage gap as `$/crosscut/coverage` carries it (ADR 0005 §8): the reason is a
+/// `GapReason` variant name, the path a server path.
+sealed record Gap(string Reason, string? Path, string Detail)
+{
+    public const string OutsideProject = "outside_project";
+    public const string NotSearched = "not_searched";
+    public const string Other = "other";
+}
+
+sealed class BaseLoadException(string message) : Exception(message);
+
+/// The analyzers a project's diagnostics run, and what failed to load among them.
+sealed record ProjectAnalyzers(
+    ImmutableArray<DiagnosticAnalyzer> Analyzers,
+    ImmutableArray<Gap> Gaps);
+
+/// The loaded base solution, never changed; every session forks it (ADR 0005 §5–6).
+sealed partial class Base
+{
+    // The workspace owns the solution's services and its BuildHost; it lives as long as the base.
+    readonly MSBuildWorkspace workspace;
+    readonly ConcurrentDictionary<ProjectId, Lazy<ProjectAnalyzers>> analyzers = new();
+    readonly HostAnalyzers host;
+
+    Base(MSBuildWorkspace workspace, Solution solution, ImmutableArray<Gap> failedProjects, HostAnalyzers host)
+    {
+        this.workspace = workspace;
+        Solution = solution;
+        FailedProjects = failedProjects;
+        this.host = host;
+        Directories = solution.Projects
+            .Where(p => p.FilePath is not null)
+            .Select(p => (Path.GetDirectoryName(Uris.Normal(p.FilePath!))!, p.Id))
+            .ToImmutableArray();
+        // Metadata references never change in a fork: projects never change.
+        BuiltFiles = solution.Projects
+            .Where(p => p.FilePath is not null)
+            .SelectMany(p => p.MetadataReferences.OfType<PortableExecutableReference>()
+                .Where(r => r.FilePath is not null)
+                .Select(r => (File: Path.GetFileName(r.FilePath!), p.Id, Path: r.FilePath!)))
+            .ToLookup(r => r.File, r => (r.Id, r.Path), StringComparer.OrdinalIgnoreCase);
+    }
+
+    public Solution Solution { get; }
+
+    /// The projects referencing each assembly file name as a built file, with its path.
+    public ILookup<string, (ProjectId Project, string Path)> BuiltFiles { get; }
+
+    /// Projects the solution names that did not load: a gap in every answer, since any of
+    /// them could have held or changed its results.
+    public ImmutableArray<Gap> FailedProjects { get; }
+
+    /// Each loaded project's directory.
+    public ImmutableArray<(string Directory, ProjectId Project)> Directories { get; }
+
+    public static async Task<Base> LoadAsync(string path)
+    {
+        var clock = Stopwatch.StartNew();
+        if (!File.Exists(path))
+            throw new BaseLoadException($"the solution {path} does not exist");
+        var workspace = MSBuildWorkspace.Create();
+        var problems = new ConcurrentQueue<WorkspaceDiagnostic>();
+        workspace.RegisterWorkspaceFailedHandler(e => problems.Enqueue(e.Diagnostic));
+        var attempted = new ConcurrentDictionary<string, byte>(Uris.PathComparer);
+        var progress = new Progress(p => attempted.TryAdd(Uris.Normal(p.FilePath), 0));
+        Solution solution;
+        try
+        {
+            var extension = Path.GetExtension(path);
+            solution = extension.Equals(".sln", StringComparison.OrdinalIgnoreCase)
+                || extension.Equals(".slnx", StringComparison.OrdinalIgnoreCase)
+                || extension.Equals(".slnf", StringComparison.OrdinalIgnoreCase)
+                ? await workspace.OpenSolutionAsync(path, progress: progress)
+                : (await workspace.OpenProjectAsync(path, progress: progress)).Solution;
+        }
+        catch (Exception error)
+        {
+            workspace.Dispose();
+            throw new BaseLoadException($"loading {path} failed: {error.Message}");
+        }
+        foreach (var problem in problems)
+            Log.Write($"load {problem.Kind}: {problem.Message}");
+        if (solution.ProjectIds.Count == 0)
+        {
+            workspace.Dispose();
+            var messages = problems.Where(p => p.Kind == WorkspaceDiagnosticKind.Failure).Select(p => p.Message).ToList();
+            throw new BaseLoadException(
+                $"no project of {path} loaded" + (messages.Count > 0 ? ": " + string.Join("; ", messages) : ""));
+        }
+        // A project failed when the solution named it and it is absent, or when a load failure
+        // names it: MSBuildWorkspace keeps an empty project for one it could not evaluate.
+        var loaded = solution.Projects.Where(p => p.FilePath is not null)
+            .Select(p => Uris.Normal(p.FilePath!)).ToHashSet(Uris.PathComparer);
+        var failing = new HashSet<string>(attempted.Keys.Where(p => !loaded.Contains(p)), Uris.PathComparer);
+        foreach (var problem in problems.Where(p => p.Kind == WorkspaceDiagnosticKind.Failure))
+        {
+            foreach (Match match in ProjectPath().Matches(problem.Message))
+            {
+                try
+                {
+                    failing.Add(Uris.Normal(match.Groups[1].Value));
+                }
+                catch (Exception)
+                {
+                    // Not a path after all.
+                }
+            }
+        }
+        var failed = failing.Order(Uris.PathComparer)
+            .Select(p =>
+            {
+                var name = Path.GetFileName(p);
+                var why = problems.Where(d => d.Message.Contains(name, Uris.PathComparison)).Select(d => d.Message).ToList();
+                return new Gap(Gap.OutsideProject, p,
+                    "the project did not load" + (why.Count > 0 ? ": " + string.Join("; ", why) : ""));
+            })
+            .ToImmutableArray();
+        var host = HostAnalyzers.Load(Path.GetDirectoryName(path)!);
+        Log.Write($"loaded {solution.ProjectIds.Count} projects in {clock.Elapsed.TotalSeconds:F1} s; {failed.Length} failed");
+        return new Base(workspace, solution, failed, host);
+    }
+
+    [GeneratedRegex(@"'([^']+\.[a-z]{1,3}proj)'", RegexOptions.IgnoreCase)]
+    private static partial Regex ProjectPath();
+
+    /// Realises every project's compilation and declaration diagnostics, four at a time,
+    /// starting none while a request is in flight (ADR 0005 §5).
+    public async Task WarmAsync(Worker worker)
+    {
+        var clock = Stopwatch.StartNew();
+        using var slots = new SemaphoreSlim(4);
+        var running = new List<Task>();
+        foreach (var project in Solution.Projects)
+        {
+            await slots.WaitAsync();
+            await worker.WhenIdle();
+            running.Add(Task.Run(async () =>
+            {
+                try
+                {
+                    // Analyzers first: their load failures are reported once, to whoever
+                    // listens when they load, and the compilation would load the generators.
+                    var found = Analyzers(project);
+                    var compilation = await project.GetCompilationAsync();
+                    compilation?.GetDeclarationDiagnostics();
+                    Log.Write($"warmed {project.Name}: {found.Analyzers.Length} analyzers, {found.Gaps.Length} load gaps");
+                }
+                catch (Exception error)
+                {
+                    Log.Write($"warming {project.Name}: {error.Message}");
+                }
+                finally
+                {
+                    slots.Release();
+                }
+            }));
+        }
+        await Task.WhenAll(running);
+        Log.Write($"warmed {running.Count} projects in {clock.Elapsed.TotalSeconds:F1} s");
+    }
+
+    /// The analyzers a project's diagnostics run: the compiler's own (so the project's
+    /// suppressors reach compiler diagnostics, as in the build), the project's analyzers, and
+    /// the SDK's code-style analyzers the project does not reference itself. Analyzer
+    /// references never change in a fork, so the answer is kept per project.
+    public ProjectAnalyzers Analyzers(Project project) =>
+        analyzers.GetOrAdd(project.Id, _ => new Lazy<ProjectAnalyzers>(() => Compute(project))).Value;
+
+    ProjectAnalyzers Compute(Project project)
+    {
+        var own = ImmutableArray.CreateBuilder<DiagnosticAnalyzer>();
+        var gaps = ImmutableArray.CreateBuilder<Gap>();
+        var projectPath = project.FilePath is null ? null : Uris.Normal(project.FilePath);
+        foreach (var reference in project.AnalyzerReferences)
+        {
+            if (reference is UnresolvedAnalyzerReference)
+            {
+                gaps.Add(new Gap(Gap.OutsideProject, projectPath,
+                    $"{project.Name}: the analyzer {reference.FullPath ?? reference.Display} was not found"));
+                continue;
+            }
+            var failures = new List<string>();
+            void Failed(object? sender, AnalyzerLoadFailureEventArgs e) =>
+                failures.Add(e.TypeName is null ? e.Message : $"{e.TypeName}: {e.Message}");
+            var file = reference as AnalyzerFileReference;
+            if (file is not null)
+                file.AnalyzerLoadFailed += Failed;
+            try
+            {
+                own.AddRange(reference.GetAnalyzers(LanguageNames.CSharp));
+                _ = reference.GetGenerators(LanguageNames.CSharp);
+            }
+            catch (Exception error)
+            {
+                failures.Add(error.Message);
+            }
+            finally
+            {
+                if (file is not null)
+                    file.AnalyzerLoadFailed -= Failed;
+            }
+            foreach (var failure in failures)
+                gaps.Add(new Gap(Gap.OutsideProject, projectPath,
+                    $"{project.Name}: an analyzer or generator in {reference.FullPath ?? reference.Display} did not load: {failure}"));
+        }
+        var names = own.Select(a => a.GetType().FullName).ToHashSet();
+        var all = ImmutableArray.CreateBuilder<DiagnosticAnalyzer>();
+        all.Add(host.Compiler);
+        all.AddRange(own);
+        all.AddRange(host.CodeStyle.Where(a => !names.Contains(a.GetType().FullName)));
+        if (host.Gap is { } hostGap)
+            gaps.Add(hostGap);
+        return new ProjectAnalyzers(all.ToImmutable(), gaps.ToImmutable());
+    }
+
+    sealed class Progress(Action<ProjectLoadProgress> report) : IProgress<ProjectLoadProgress>
+    {
+        public void Report(ProjectLoadProgress value) => report(value);
+    }
+}
+
+/// The analyzers the language server runs on every project besides the project's own: the
+/// compiler's diagnostic analyzer and the code-style analyzers of the SDK the base's
+/// `global.json` selects (gate A, "What the comparison found").
+sealed class HostAnalyzers
+{
+    HostAnalyzers(DiagnosticAnalyzer compiler, ImmutableArray<DiagnosticAnalyzer> codeStyle, Gap? gap)
+    {
+        Compiler = compiler;
+        CodeStyle = codeStyle;
+        Gap = gap;
+    }
+
+    public DiagnosticAnalyzer Compiler { get; }
+
+    public ImmutableArray<DiagnosticAnalyzer> CodeStyle { get; }
+
+    /// Set when the code-style analyzers could not be loaded.
+    public Gap? Gap { get; }
+
+    public static HostAnalyzers Load(string directory)
+    {
+        var compiler = CompilerAnalyzer();
+        try
+        {
+            var folder = Path.Combine(SdkDirectory(directory), "Sdks", "Microsoft.NET.Sdk", "codestyle", "cs");
+            var loader = new Loader(folder);
+            var failures = new List<string>();
+            var found = ImmutableArray.CreateBuilder<DiagnosticAnalyzer>();
+            foreach (var name in new[] { "Microsoft.CodeAnalysis.CodeStyle.dll", "Microsoft.CodeAnalysis.CSharp.CodeStyle.dll" })
+            {
+                var path = Path.Combine(folder, name);
+                if (!File.Exists(path))
+                {
+                    failures.Add($"{path} does not exist");
+                    continue;
+                }
+                var reference = new AnalyzerFileReference(path, loader);
+                reference.AnalyzerLoadFailed += (_, e) => failures.Add($"{path}: {e.Message}");
+                found.AddRange(reference.GetAnalyzers(LanguageNames.CSharp));
+            }
+            Log.Write($"{found.Count} code-style analyzers from {folder}");
+            return new HostAnalyzers(compiler, found.ToImmutable(), failures.Count == 0 ? null
+                : new Gap(Gap.Other, null, "the SDK's code-style analyzers did not load: " + string.Join("; ", failures)));
+        }
+        catch (Exception error)
+        {
+            return new HostAnalyzers(compiler, [], new Gap(Gap.Other, null,
+                $"the SDK's code-style analyzers did not load: {error.Message}"));
+        }
+    }
+
+    /// The compiler's diagnostic analyzer, which the language server runs so that a
+    /// project's suppressors apply to compiler diagnostics document by document. Roslyn does
+    /// not make it public; a Roslyn without it fails the load rather than answer otherwise.
+    static DiagnosticAnalyzer CompilerAnalyzer()
+    {
+        var type = typeof(CSharpCompilation).Assembly.GetTypes()
+            .SingleOrDefault(t => t.Name == "CSharpCompilerDiagnosticAnalyzer" && typeof(DiagnosticAnalyzer).IsAssignableFrom(t))
+            ?? throw new BaseLoadException("this Roslyn has no CSharpCompilerDiagnosticAnalyzer");
+        return (DiagnosticAnalyzer)Activator.CreateInstance(type, nonPublic: true)!;
+    }
+
+    /// The SDK `dotnet` selects in `directory`, which is the one MSBuildWorkspace's BuildHost
+    /// loads the base with: the installation this process runs from, under `global.json`.
+    static string SdkDirectory(string directory)
+    {
+        var root = Path.GetFullPath(Path.Combine(Path.GetDirectoryName(typeof(object).Assembly.Location)!, "..", "..", ".."));
+        var dotnet = Path.Combine(root, OperatingSystem.IsWindows() ? "dotnet.exe" : "dotnet");
+        var version = Run(dotnet, "--version", directory).Trim();
+        var sdk = Path.Combine(root, "sdk", version);
+        if (!Directory.Exists(sdk))
+            throw new DirectoryNotFoundException($"the SDK {version} is not under {root}");
+        return sdk;
+    }
+
+    static string Run(string program, string arguments, string directory)
+    {
+        var start = new ProcessStartInfo(program, arguments)
+        {
+            WorkingDirectory = directory,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            UseShellExecute = false,
+        };
+        using var process = Process.Start(start)!;
+        var error = process.StandardError.ReadToEndAsync();
+        var output = process.StandardOutput.ReadToEnd();
+        process.WaitForExit();
+        if (process.ExitCode != 0)
+            throw new InvalidOperationException($"{program} {arguments} exited with {process.ExitCode}: {error.Result.Trim()}");
+        return output;
+    }
+
+    /// Loads the code-style assemblies into their own context, resolving their dependencies
+    /// from their folder and Roslyn from this process.
+    sealed class Loader : IAnalyzerAssemblyLoader
+    {
+        readonly AssemblyLoadContext context;
+
+        public Loader(string folder)
+        {
+            context = new AssemblyLoadContext("code-style analyzers");
+            context.Resolving += (ctx, name) =>
+            {
+                var candidate = Path.Combine(folder, name.Name + ".dll");
+                return File.Exists(candidate) ? ctx.LoadFromAssemblyPath(candidate) : null;
+            };
+        }
+
+        public void AddDependencyLocation(string fullPath) { }
+
+        public Assembly LoadFromPath(string fullPath) => context.LoadFromAssemblyPath(fullPath);
+    }
+}

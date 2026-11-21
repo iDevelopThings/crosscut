@@ -1,0 +1,4 @@
+<Solution>
+  <Project Path="src/Crosscut.CSharp.Worker.csproj" />
+  <Project Path="tests/Crosscut.CSharp.Worker.Tests.csproj" />
+</Solution>

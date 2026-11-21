@@ -394,6 +394,42 @@ try {
         }
     }
 
+    # --- The C# worker (plugins/csharp/worker, ADR 0005): needs the .NET SDK. ---
+    # Built as it ships (Release), then its tests over the real LSP wire against the worker
+    # process, each required to pass exactly once.
+    if (-not (Get-Command dotnet -ErrorAction SilentlyContinue)) {
+        throw 'The .NET SDK (dotnet) is required to build and test the C# worker.'
+    }
+    dotnet build plugins/csharp/worker/CSharpWorker.slnx -c Release --nologo
+    if ($LASTEXITCODE -ne 0) { throw 'The C# worker does not build.' }
+    $report = Join-Path ([IO.Path]::GetTempPath()) ("crosscut-csharp-worker-" + [Guid]::NewGuid() + ".xml")
+    try {
+        dotnet exec plugins/csharp/worker/tests/bin/Release/net10.0/Crosscut.CSharp.Worker.Tests.dll -noColor -reporter verbose -result-xml $report
+        if ($LASTEXITCODE -ne 0) { throw 'C# worker tests failed.' }
+        [xml]$suite = Get-Content -LiteralPath $report -Raw
+        $passed = @($suite.SelectNodes("//test[@result='Pass']") | ForEach-Object { $_.GetAttribute('method') })
+        foreach ($case in @(
+                'Two_sessions_on_one_process_answer_definition_from_their_own_forks',
+                'An_added_file_joins_its_project_and_one_under_obj_or_outside_every_project_does_not',
+                'A_deleted_file_leaves_its_project_and_its_revert_restores_it',
+                'An_editorconfig_edit_creation_or_deletion_changes_that_sessions_diagnostics_only',
+                'Diagnostics_apply_a_suppressor_and_the_host_analyzers',
+                'Each_coverage_notification_names_its_request_and_precedes_its_response',
+                'An_edit_during_a_slow_references_request_neither_waits_for_it_nor_cancels_it',
+                'A_generated_location_names_its_generator_and_hint_and_its_text_is_readable',
+                'References_include_declarations_as_asked_and_follow_the_sessions_fork',
+                'References_name_a_project_using_the_searched_one_as_a_built_file_as_not_searched',
+                'A_project_or_analyzer_that_fails_to_load_is_a_gap_and_fails_nothing',
+                'A_failed_load_sends_crosscut_failed_and_the_worker_exits',
+                'Messages_before_the_load_apply_in_order_and_requests_wait_for_it')) {
+            if (@($passed -ceq $case).Count -ne 1) { throw "Missing passing C# worker case: $case" }
+        }
+    }
+    finally {
+        if (Test-Path -LiteralPath $report) { Remove-Item -LiteralPath $report }
+    }
+    # --- End of the C# worker. ---
+
     if ($Harness) {
         $report = Join-Path ([IO.Path]::GetTempPath()) ("crosscut-harness-" + [Guid]::NewGuid() + ".xml")
         try {

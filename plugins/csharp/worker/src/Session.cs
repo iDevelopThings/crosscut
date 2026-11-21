@@ -1,0 +1,532 @@
+using System.Collections.Immutable;
+using System.Net.Sockets;
+using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.Text;
+using Microsoft.Extensions.Logging;
+using Newtonsoft.Json.Linq;
+using OmniSharp.Extensions.JsonRpc;
+using OmniSharp.Extensions.LanguageServer.Protocol;
+using OmniSharp.Extensions.LanguageServer.Protocol.Document;
+using OmniSharp.Extensions.LanguageServer.Protocol.Models;
+using OmniSharp.Extensions.LanguageServer.Protocol.Server;
+using OmniSharp.Extensions.LanguageServer.Protocol.Server.Capabilities;
+using OmniSharp.Extensions.LanguageServer.Server;
+using TextDocument = Microsoft.CodeAnalysis.TextDocument;
+using Diagnostic = OmniSharp.Extensions.LanguageServer.Protocol.Models.Diagnostic;
+
+namespace Crosscut.CSharp.Worker;
+
+/// A session's view of the base: the base solution with the session's overlay applied.
+sealed record Fork(Base Base, Solution Solution, ImmutableHashSet<string> Outside);
+
+/// One connection: a language-server session holding a fork of the base (ADR 0005 §6).
+///
+/// Messages are taken in the order they arrive: OmniSharp starts each handler in arrival
+/// order on its reader, and every handler here only appends a step to the fork chain or
+/// captures its tail before its first await. A change derives the next fork from the
+/// previous one; a request answers from the fork as it stood when the request arrived.
+/// Before the base has loaded the chain waits on the load, so changes apply in order once it
+/// has and requests wait for it.
+sealed class Session : IDisposable
+{
+    static int sessions;
+    readonly Worker worker;
+    readonly TcpClient client;
+    readonly ConnectionStream stream;
+    readonly Serializer serializer = new();
+    readonly CancellationTokenSource ended = new();
+    readonly object gate = new();
+    readonly TaskCompletionSource completion = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    LanguageServer? server;
+    Task<Fork>? tail;
+    int disposed;
+
+    // The overlay, read and written only by steps of the chain, which run one at a time.
+    readonly Dictionary<string, SourceText> open = new(Uris.PathComparer);
+    readonly HashSet<string> deleted = new(Uris.PathComparer);
+    readonly Dictionary<string, ImmutableArray<DocumentId>> added = new(Uris.PathComparer);
+
+    public Session(Worker worker, TcpClient client)
+    {
+        Number = Interlocked.Increment(ref sessions);
+        this.worker = worker;
+        this.client = client;
+        stream = new ConnectionStream(client.GetStream());
+    }
+
+    public int Number { get; }
+
+    /// Completes when the session has ended.
+    public Task Completion => completion.Task;
+
+    public async Task RunAsync()
+    {
+        Log.Write($"session {Number} connected");
+        try
+        {
+            server = LanguageServer.Create(Configure);
+            var started = server.Initialize(ended.Token);
+            await Task.WhenAny(stream.Closed, server.WaitForExit, Task.Delay(Timeout.Infinite, ended.Token)).ConfigureAwait(false);
+            if (started.IsFaulted)
+                Log.Write($"session {Number}: did not start: {started.Exception!.GetBaseException().Message}");
+        }
+        finally
+        {
+            Log.Write($"session {Number} closed");
+            Dispose();
+            completion.TrySetResult();
+        }
+    }
+
+    public void Dispose()
+    {
+        if (Interlocked.Exchange(ref disposed, 1) != 0)
+            return;
+        server?.Dispose();
+        client.Dispose();
+        // Last: cancelling can run the end of RunAsync, which reports the session ended.
+        ended.Cancel();
+    }
+
+    /// Sends `crosscut/failed` and waits until it is written or the client has gone.
+    /// OmniSharp holds notifications sent before `initialized` until it arrives.
+    public async Task FailAsync(string reason)
+    {
+        if (server is null)
+            return;
+        var written = stream.Written("crosscut/failed");
+        server.SendNotification("crosscut/failed", new JObject { ["reason"] = reason });
+        await Task.WhenAny(written, stream.Closed, Task.Delay(TimeSpan.FromSeconds(10))).ConfigureAwait(false);
+    }
+
+    void Configure(LanguageServerOptions options)
+    {
+        var all = new TextDocumentSelector(
+            new TextDocumentFilter { Pattern = "**/*.cs" },
+            new TextDocumentFilter { Pattern = "**/.editorconfig" },
+            new TextDocumentFilter { Pattern = "**/*.globalconfig" });
+        options
+            .ConfigureLogging(logging => logging.AddProvider(new StderrLogging(Number)).SetMinimumLevel(LogLevel.Trace))
+            .WithInput(stream)
+            .WithOutput(stream)
+            .WithSerializer(serializer)
+            .WithRequestProcessIdentifier(new AlwaysParallel())
+            .WithContentModifiedSupport(false)
+            .WithActivityTracingStrategy(new RequestTracking(worker))
+            // No time limit: the client cancels. OmniSharp takes an infinite span as zero.
+            .WithMaximumRequestTimeout(TimeSpan.FromDays(1))
+            .WithServerInfo(new ServerInfo
+            {
+                Name = "crosscut-csharp-worker",
+                Version = typeof(Session).Assembly.GetName().Version?.ToString(),
+            })
+            .OnInitialize(Initialize)
+            .OnInitialized((_, _, result, _) =>
+            {
+                result.Capabilities.PositionEncoding = PositionEncodingKind.UTF16;
+                return Task.CompletedTask;
+            })
+            .OnStarted(StartedAsync)
+            .OnTextDocumentSync(TextDocumentSyncKind.Incremental,
+                uri => new TextDocumentAttributes(uri, "csharp"),
+                (parameters, _) => Opened(parameters),
+                (parameters, _) => Closed(parameters),
+                (parameters, _) => Changed(parameters),
+                (_, _) => Task.CompletedTask,
+                (_, _) => new TextDocumentSyncRegistrationOptions(TextDocumentSyncKind.Incremental)
+                {
+                    DocumentSelector = all,
+                    Save = new SaveOptions { IncludeText = false },
+                })
+            .OnNotification<DidChangeWatchedFilesParams>("workspace/didChangeWatchedFiles", WatchedFilesChanged)
+            .OnDefinition((request, cancel) =>
+                {
+                    var path = PathOf(request.TextDocument.Uri);
+                    return Answer<LocationOrLocationLinks?>(
+                        async (fork, gaps, token) => new LocationOrLocationLinks(
+                            (await Answers.Definition(fork, path, request.Position, gaps, token))
+                            .Select(location => new LocationOrLocationLink(location))),
+                        cancel);
+                },
+                (_, _) => new DefinitionRegistrationOptions { DocumentSelector = all })
+            .OnReferences((request, cancel) =>
+                {
+                    var path = PathOf(request.TextDocument.Uri);
+                    var declarations = request.Context?.IncludeDeclaration ?? true;
+                    return Answer<LocationContainer?>(
+                        async (fork, gaps, token) => new LocationContainer(
+                            await Answers.References(fork, path, request.Position, declarations, gaps, token)),
+                        cancel);
+                },
+                (_, _) => new ReferenceRegistrationOptions { DocumentSelector = all })
+            .OnDocumentDiagnostic((request, cancel) =>
+                {
+                    var path = PathOf(request.TextDocument.Uri);
+                    return Answer<RelatedDocumentDiagnosticReport>(
+                        async (fork, gaps, token) => new RelatedFullDocumentDiagnosticReport
+                        {
+                            Items = new Container<Diagnostic>(await Answers.Diagnostics(fork, path, gaps, token)),
+                        },
+                        cancel);
+                },
+                (_, _) => new DiagnosticsRegistrationOptions
+                {
+                    DocumentSelector = TextDocumentSelector.ForLanguage("csharp"),
+                    Identifier = "crosscut-csharp",
+                    InterFileDependencies = true,
+                    WorkspaceDiagnostics = false,
+                })
+            .OnJsonRequest("crosscut/generatedText", (parameters, cancel) =>
+                {
+                    var uri = parameters?["uri"]?.Value<string>()
+                        ?? throw new RpcErrorException(-32602, null!, "crosscut/generatedText needs a uri");
+                    var generated = Uris.ParseGenerated(uri)
+                        ?? throw new RpcErrorException(-32602, null!, $"not a generated-document URI: {uri}");
+                    return Answer<JToken>(
+                        async (fork, _, token) => new JObject { ["text"] = await Answers.GeneratedText(fork, generated, token) },
+                        cancel);
+                });
+    }
+
+    /// Reads the solution the session names and starts the base load, or joins it.
+    Task Initialize(ILanguageServer _, InitializeParams parameters, CancellationToken cancel)
+    {
+        // OmniSharp has just reset the serializer for the client's capabilities.
+        serializer.KeepSpellings();
+        var root = parameters.RootUri is { } rootUri ? Uris.FilePath(Serializer.Spelling(rootUri)) : null;
+        string? solution = null;
+        if (parameters.InitializationOptions is JObject options && options["solution"] is JValue { Type: JTokenType.String } named)
+        {
+            var path = named.Value<string>()!;
+            solution = Path.IsPathRooted(path) ? Uris.Normal(path)
+                : root is not null ? Uris.Normal(Path.Combine(root, path))
+                : null;
+        }
+        if (solution is null)
+            throw new RpcErrorException(-32602, null!, "initializationOptions.solution must name the solution, absolute or relative to rootUri");
+        Task<Base> load;
+        try
+        {
+            load = worker.Load(solution);
+        }
+        catch (ArgumentException error)
+        {
+            throw new RpcErrorException(-32602, null!, error.Message);
+        }
+        lock (gate)
+            tail = Start(load);
+        return Task.CompletedTask;
+    }
+
+    static async Task<Fork> Start(Task<Base> load)
+    {
+        var loaded = await load.ConfigureAwait(false);
+        return new Fork(loaded, loaded.Solution, ImmutableHashSet.Create<string>(Uris.PathComparer));
+    }
+
+    /// After `initialized`, once OmniSharp has sent the dynamic registrations: reports
+    /// readiness when the base has loaded. A failed load is reported by the worker instead.
+    async Task StartedAsync(ILanguageServer languageServer, CancellationToken cancel)
+    {
+        Task<Fork>? first;
+        lock (gate)
+            first = tail;
+        if (first is null)
+            return;
+        try
+        {
+            await first.ConfigureAwait(false);
+        }
+        catch (Exception)
+        {
+            return;
+        }
+        languageServer.SendNotification("crosscut/ready");
+    }
+
+    /// Appends a change to the chain. Called in arrival order.
+    void Change(Func<Fork, Task<Fork>> step)
+    {
+        lock (gate)
+        {
+            if (tail is not null)
+                tail = Chain(tail, step);
+        }
+    }
+
+    async Task<Fork> Chain(Task<Fork> previous, Func<Fork, Task<Fork>> step)
+    {
+        var fork = await previous.ConfigureAwait(false);
+        try
+        {
+            return await step(fork).ConfigureAwait(false);
+        }
+        catch (Exception error)
+        {
+            Log.Write($"session {Number}: a change failed and was skipped: {error}");
+            return fork;
+        }
+    }
+
+    /// Runs an answer from the fork as of the request's arrival, and sends its coverage
+    /// gaps, if any, before the response (ADR 0005 §8). Called in arrival order.
+    Task<T> Answer<T>(Func<Fork, List<Gap>, CancellationToken, Task<T>> answer, CancellationToken cancel)
+    {
+        Task<Fork> fork;
+        lock (gate)
+            fork = tail ?? throw new RpcErrorException(-32002, null!, "the session is not initialized");
+        var id = RequestTracking.CurrentRequest;
+        return Task.Run(async () =>
+        {
+            var gaps = new List<Gap>();
+            var result = await answer(await fork.ConfigureAwait(false), gaps, cancel).ConfigureAwait(false);
+            if (gaps.Count > 0 && id is not null)
+            {
+                server!.SendNotification("$/crosscut/coverage", new JObject
+                {
+                    ["id"] = JToken.FromObject(id),
+                    ["gaps"] = new JArray(gaps.Distinct().Select(gap => new JObject
+                    {
+                        ["reason"] = gap.Reason,
+                        ["path"] = gap.Path is null ? JValue.CreateNull() : new JValue(gap.Path),
+                        ["detail"] = gap.Detail,
+                    })),
+                });
+            }
+            return result;
+        }, cancel);
+    }
+
+    Task Opened(DidOpenTextDocumentParams parameters)
+    {
+        var path = PathOf(parameters.TextDocument.Uri);
+        var text = SourceText.From(parameters.TextDocument.Text);
+        Change(fork =>
+        {
+            open[path] = text;
+            return Reconcile(fork, path);
+        });
+        return Task.CompletedTask;
+    }
+
+    Task Changed(DidChangeTextDocumentParams parameters)
+    {
+        var path = PathOf(parameters.TextDocument.Uri);
+        var changes = parameters.ContentChanges.ToList();
+        Change(fork =>
+        {
+            if (!open.TryGetValue(path, out var text))
+                throw new InvalidOperationException($"{path} changed but is not open");
+            foreach (var change in changes)
+            {
+                if (change.Range is { } range)
+                {
+                    var start = Answers.Offset(text, range.Start);
+                    var end = Answers.Offset(text, range.End);
+                    text = text.WithChanges(new TextChange(TextSpan.FromBounds(start, end), change.Text));
+                }
+                else
+                {
+                    text = SourceText.From(change.Text);
+                }
+            }
+            open[path] = text;
+            return Reconcile(fork, path);
+        });
+        return Task.CompletedTask;
+    }
+
+    Task Closed(DidCloseTextDocumentParams parameters)
+    {
+        var path = PathOf(parameters.TextDocument.Uri);
+        Change(fork =>
+        {
+            open.Remove(path);
+            return Reconcile(fork, path);
+        });
+        return Task.CompletedTask;
+    }
+
+    /// A deletion removes a base file's documents without reading the disk; a creation of a
+    /// base path restores them. Changes to base files cannot happen: the base is fixed.
+    /// Taken as a plain notification so that OmniSharp registers no file watchers for it.
+    void WatchedFilesChanged(DidChangeWatchedFilesParams parameters)
+    {
+        foreach (var change in parameters.Changes)
+        {
+            var path = Uris.FilePath(Serializer.Spelling(change.Uri));
+            if (path is null || change.Type is not (FileChangeType.Created or FileChangeType.Deleted))
+                continue;
+            var deletion = change.Type == FileChangeType.Deleted;
+            Change(fork =>
+            {
+                if (deletion)
+                    deleted.Add(path);
+                else
+                    deleted.Remove(path);
+                return Reconcile(fork, path);
+            });
+        }
+    }
+
+    static string PathOf(DocumentUri uri)
+    {
+        var text = Serializer.Spelling(uri);
+        return Uris.FilePath(text) ?? throw new RpcErrorException(-32602, null!, $"not a file URI: {text}");
+    }
+
+    // The overlay rules of ADR 0005 §6. Each brings one path of the fork in line with the
+    // overlay: its open text, its deletion, or the base.
+
+    async Task<Fork> Reconcile(Fork fork, string path)
+    {
+        var baseSolution = fork.Base.Solution;
+        var solution = fork.Solution;
+        var outside = fork.Outside.Remove(path);
+        open.TryGetValue(path, out var target);
+        var baseIds = baseSolution.GetDocumentIdsWithFilePath(path);
+        if (baseIds.Length > 0)
+        {
+            var present = target is not null || !deleted.Contains(path);
+            foreach (var id in baseIds)
+            {
+                var original = TextDocumentOf(baseSolution, id)!;
+                var current = TextDocumentOf(solution, id);
+                if (!present)
+                {
+                    if (current is not null)
+                        solution = Remove(solution, original, id);
+                    continue;
+                }
+                if (target is null && current is not null
+                    && await current.GetTextVersionAsync().ConfigureAwait(false) == await original.GetTextVersionAsync().ConfigureAwait(false))
+                {
+                    continue;
+                }
+                var text = target ?? await original.GetTextAsync().ConfigureAwait(false);
+                solution = current is not null ? WithText(solution, original, id, text) : Add(solution, original, id, text);
+            }
+            return fork with { Solution = solution, Outside = outside };
+        }
+        added.Remove(path, out var previous);
+        if (target is null)
+        {
+            foreach (var id in previous.IsDefault ? [] : previous)
+            {
+                solution = solution.GetDocument(id) is not null ? solution.RemoveDocument(id)
+                    : solution.RemoveAnalyzerConfigDocument(id);
+            }
+            return fork with { Solution = solution, Outside = outside };
+        }
+        if (!previous.IsDefault)
+        {
+            foreach (var id in previous)
+            {
+                solution = solution.GetDocument(id) is not null ? solution.WithDocumentText(id, target, PreservationMode.PreserveIdentity)
+                    : solution.WithAnalyzerConfigDocumentText(id, target);
+            }
+            added[path] = previous;
+            return fork with { Solution = solution, Outside = outside };
+        }
+        var name = Path.GetFileName(path);
+        var ids = ImmutableArray.CreateBuilder<DocumentId>();
+        if (IsAnalyzerConfig(path))
+        {
+            foreach (var project in ConfigProjects(fork.Base, path))
+            {
+                var id = DocumentId.CreateNewId(project, name);
+                solution = solution.AddAnalyzerConfigDocument(id, name, target, filePath: path);
+                ids.Add(id);
+            }
+        }
+        else if (path.EndsWith(".cs", StringComparison.OrdinalIgnoreCase))
+        {
+            foreach (var (project, directory) in DeepestProjects(fork.Base, path))
+            {
+                var id = DocumentId.CreateNewId(project, name);
+                var folders = Path.GetRelativePath(directory, Path.GetDirectoryName(path)!)
+                    .Split(Path.DirectorySeparatorChar, StringSplitOptions.RemoveEmptyEntries)
+                    .Where(f => f != ".");
+                solution = solution.AddDocument(id, name, target, folders, path);
+                ids.Add(id);
+            }
+            if (ids.Count == 0)
+                outside = outside.Add(path);
+        }
+        if (ids.Count > 0)
+            added[path] = ids.ToImmutable();
+        return fork with { Solution = solution, Outside = outside };
+    }
+
+    static TextDocument? TextDocumentOf(Solution solution, DocumentId id) =>
+        solution.GetDocument(id) ?? solution.GetAdditionalDocument(id) ?? solution.GetAnalyzerConfigDocument(id);
+
+    static bool IsAnalyzerConfig(string path) =>
+        Path.GetFileName(path).Equals(".editorconfig", StringComparison.OrdinalIgnoreCase)
+        || path.EndsWith(".globalconfig", StringComparison.OrdinalIgnoreCase);
+
+    /// The projects whose directory is the deepest containing `path`, unless the path is
+    /// beneath that project's `bin` or `obj`.
+    static IEnumerable<(ProjectId, string)> DeepestProjects(Base loaded, string path)
+    {
+        var containing = loaded.Directories.Where(d => Beneath(path, d.Directory)).ToList();
+        if (containing.Count == 0)
+            return [];
+        var deepest = containing.Max(d => d.Directory.Length);
+        return containing.Where(d => d.Directory.Length == deepest)
+            .Where(d =>
+            {
+                var first = Path.GetRelativePath(d.Directory, path).Split(Path.DirectorySeparatorChar)[0];
+                return !first.Equals("bin", StringComparison.OrdinalIgnoreCase)
+                    && !first.Equals("obj", StringComparison.OrdinalIgnoreCase);
+            })
+            .Select(d => (d.Project, d.Directory));
+    }
+
+    /// The projects an analyzer configuration file created at `path` applies to: every
+    /// project at or beneath its directory and, for an `.editorconfig`, the projects whose
+    /// directory contains it, since it configures their files beneath it.
+    static IEnumerable<ProjectId> ConfigProjects(Base loaded, string path)
+    {
+        var directory = Path.GetDirectoryName(path)!;
+        var editorconfig = Path.GetFileName(path).Equals(".editorconfig", StringComparison.OrdinalIgnoreCase);
+        return loaded.Directories
+            .Where(d => Uris.PathComparer.Equals(d.Directory, directory) || Beneath(d.Directory, directory)
+                || (editorconfig && Beneath(directory, d.Directory)))
+            .Select(d => d.Project);
+    }
+
+    static bool Beneath(string path, string directory) =>
+        path.Length > directory.Length
+        && path.StartsWith(directory, Uris.PathComparison)
+        && (path[directory.Length] == Path.DirectorySeparatorChar || directory.EndsWith(Path.DirectorySeparatorChar));
+
+    static Solution WithText(Solution solution, TextDocument original, DocumentId id, SourceText text) => original switch
+    {
+        Document => solution.WithDocumentText(id, text, PreservationMode.PreserveIdentity),
+        AnalyzerConfigDocument => solution.WithAnalyzerConfigDocumentText(id, text),
+        _ => solution.WithAdditionalDocumentText(id, text, PreservationMode.PreserveIdentity),
+    };
+
+    static Solution Remove(Solution solution, TextDocument original, DocumentId id) => original switch
+    {
+        Document => solution.RemoveDocument(id),
+        AnalyzerConfigDocument => solution.RemoveAnalyzerConfigDocument(id),
+        _ => solution.RemoveAdditionalDocument(id),
+    };
+
+    /// Restores a base document the session had removed, with `text`.
+    static Solution Add(Solution solution, TextDocument original, DocumentId id, SourceText text)
+    {
+        var loader = TextLoader.From(TextAndVersion.Create(text, VersionStamp.Create(), original.FilePath));
+        var info = DocumentInfo.Create(id, original.Name, original.Folders,
+            original is Document document ? document.SourceCodeKind : SourceCodeKind.Regular,
+            loader, original.FilePath);
+        return original switch
+        {
+            Document => solution.AddDocument(info),
+            AnalyzerConfigDocument => solution.AddAnalyzerConfigDocuments([info]),
+            _ => solution.AddAdditionalDocument(info),
+        };
+    }
+}

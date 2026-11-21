@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Crosscut's C# worker (ADR 0005): a language server over one MSBuild-loaded base
+       solution, a forked Solution per session. -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <AssemblyName>crosscut-csharp-worker</AssemblyName>
+    <RootNamespace>Crosscut.CSharp.Worker</RootNamespace>
+    <!-- ADR 0005 §9: workstation non-concurrent GC. The launch sets DOTNET_GCConserveMemory
+         and DOTNET_PROCESSOR_COUNT. -->
+    <ServerGarbageCollection>false</ServerGarbageCollection>
+    <ConcurrentGarbageCollection>false</ConcurrentGarbageCollection>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.CodeAnalysis.CSharp.Workspaces" />
+    <PackageReference Include="Microsoft.CodeAnalysis.Workspaces.MSBuild" />
+    <PackageReference Include="OmniSharp.Extensions.LanguageServer" />
+  </ItemGroup>
+</Project>
