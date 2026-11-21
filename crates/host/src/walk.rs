@@ -10,7 +10,7 @@
 //! Nested checkouts are walked after their parent, each under its own rules, and one that
 //! cannot be opened is a gap rather than a failed walk.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs;
 use std::fs::OpenOptions;
 use std::hash::{BuildHasher, Hasher};
@@ -721,26 +721,29 @@ impl Walk<'_, '_> {
         let mut groups: Vec<(Located, Vec<WorkspacePath>)> = Vec::new();
         let mut entered = HashMap::new();
         let mut names = HashMap::new();
+        let mut listed = HashSet::new();
         for path in paths {
             if self.stopped() {
                 return Ok(());
             }
             // The file system matches names without regard to case, so after a rename that
-            // changed only case the old spelling still opens the renamed file. Nothing is
-            // listed under a spelling that differs from the disk's; the new spelling is a
-            // changed path of its own.
-            if !spelled_as_on_disk(root, path, &mut names) {
+            // changed only case the old spelling still opens the renamed file, and some file
+            // systems report only the old spelling. Each path is listed as the disk spells
+            // it: nothing is listed under the old spelling, and the new one is listed even
+            // when no change names it.
+            let path = on_disk_spelling(root, path, &mut names).unwrap_or_else(|| path.clone());
+            if !listed.insert(path.clone()) {
                 continue;
             }
-            let Some(located) = locate(root, root_common.as_deref(), path, &mut entered)? else {
+            let Some(located) = locate(root, root_common.as_deref(), &path, &mut entered)? else {
                 continue;
             };
             match groups
                 .iter_mut()
                 .find(|(group, _)| group.dir == located.dir)
             {
-                Some((_, paths)) => paths.push(path.clone()),
-                None => groups.push((located, vec![path.clone()])),
+                Some((_, paths)) => paths.push(path),
+                None => groups.push((located, vec![path])),
             }
         }
         for (located, paths) in groups {
@@ -1292,25 +1295,41 @@ pub(crate) fn read_file_stat(path: &Path) -> io::Result<Option<FileStat>> {
     }))
 }
 
-/// Whether every name in `path` that exists beneath `root` is spelled as the disk spells it.
-/// A name that does not exist matches: the path lists nothing either way. `names` keeps
-/// each name looked up, by its absolute path, for the rest of a batch.
-fn spelled_as_on_disk(
+/// `path` as the disk spells it beneath `root`, or `None` when it is spelled so already. The
+/// names from the first that does not exist on are kept as given. `names` keeps each name
+/// looked up, by its absolute path, for the rest of a batch.
+fn on_disk_spelling(
     root: &Path,
     path: &WorkspacePath,
     names: &mut HashMap<PathBuf, Option<std::ffi::OsString>>,
-) -> bool {
+) -> Option<WorkspacePath> {
     let mut at = root.to_path_buf();
-    for segment in path.as_str().split('/') {
+    let mut spelled: Vec<String> = Vec::new();
+    let mut differs = false;
+    let mut segments = path.as_str().split('/');
+    for segment in segments.by_ref() {
         at.push(segment);
         let on_disk = names.entry(at.clone()).or_insert_with(|| name_on_disk(&at));
-        match on_disk {
-            Some(name) if name.as_os_str() != std::ffi::OsStr::new(segment) => return false,
-            Some(_) => {}
-            None => return true,
+        match on_disk.as_ref().and_then(|name| name.to_str()) {
+            Some(name) => {
+                if name != segment {
+                    differs = true;
+                    // Looked up under the disk's spelling from here down.
+                    at.set_file_name(name);
+                }
+                spelled.push(name.to_owned());
+            }
+            None => {
+                spelled.push(segment.to_owned());
+                break;
+            }
         }
     }
-    true
+    spelled.extend(segments.map(str::to_owned));
+    if !differs {
+        return None;
+    }
+    WorkspacePath::new(&spelled.join("/")).ok()
 }
 
 /// The last name of `path` as the directory holding it spells it, or `None` when it cannot

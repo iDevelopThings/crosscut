@@ -610,8 +610,10 @@ fn renames_unignores_and_walk_pattern_edits_are_seen_by_the_next_query() {
 }
 
 /// A rename that changes only a name's case, of a file or of a directory, leaves nothing at
-/// the old spelling: Windows still opens the old spelling, so a walk of paths that listed
-/// each changed path as the change spelled it would keep the old entry beside the new one.
+/// the old spelling and lists the new one. Windows still opens the old spelling, so a walk of
+/// paths that listed each changed path as the change spelled it would keep the old entry
+/// beside the new one; and ReFS reports only the old spelling, so the new one must be found
+/// from the disk.
 #[test]
 fn a_rename_that_changes_only_case_leaves_nothing_at_the_old_spelling() {
     for_each_root("fresh-case", |scratch| {
