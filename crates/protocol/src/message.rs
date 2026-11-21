@@ -69,6 +69,27 @@ pub struct DaemonUsage {
     pub processes: Vec<ProcessUsage>,
     /// Every process the tree has had, exited ones included.
     pub lifetime: LifetimeUsage,
+    /// The Crosscut-owned base checkouts semantic workers read, and the disk budget they
+    /// count against.
+    pub base_checkouts: BaseCheckoutsUsage,
+}
+
+/// What base checkouts occupy on disk. A checkout's bytes are measured once it is prepared and
+/// again after its last view releases it, so build output a backend writes beneath a held
+/// checkout is counted from its release.
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct BaseCheckoutsUsage {
+    /// Prepared checkouts, held or idle.
+    pub checkouts: u32,
+    /// Prepared checkouts at least one view holds.
+    pub held: u32,
+    /// Checkouts being written or prepared.
+    pub preparing: u32,
+    /// Bytes counted against the budget: prepared checkouts as last measured, preparations by
+    /// the size of the files they write, and checkouts waiting to be deleted.
+    pub bytes: u64,
+    pub budget_bytes: u64,
 }
 
 /// What a process tree has used since it began, exited processes included.

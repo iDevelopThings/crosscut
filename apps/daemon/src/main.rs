@@ -26,7 +26,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crosscut_contracts::evidence::ProviderInfo;
-use crosscut_host::{CheckoutWalker, GitCheckoutProbe, GitSourceReader, RandomIds, SystemClock};
+use crosscut_host::{
+    BaseCheckoutOptions, BaseCheckoutStore, CheckoutWalker, GitCheckoutProbe, GitSourceReader,
+    JobProcessHost, RandomIds, SystemClock,
+};
 use crosscut_protocol::endpoint;
 use crosscut_service::graph::StoredGraph;
 use crosscut_service::indexer::{Indexer, IndexerOptions, IndexerParts};
@@ -43,6 +46,9 @@ const IDLE_DEFAULT: Duration = Duration::from_secs(15 * 60);
 /// The Git executable the daemon runs, when `git` on the PATH is not the one to use.
 const GIT_ENV: &str = "CROSSCUT_GIT";
 
+/// The disk budget for base checkouts, in GiB, when the default is not the one to use.
+const BASE_DISK_ENV: &str = "CROSSCUT_BASE_CHECKOUT_DISK_GIB";
+
 /// Most bytes of parse trees, with their source, the extractor keeps for incremental parses.
 const TREE_CACHE_BYTES: usize = 256 << 20;
 
@@ -58,6 +64,18 @@ fn idle_period() -> Result<Duration, String> {
             .map(Duration::from_secs)
             .map_err(|e| format!("{IDLE_ENV} must be a number of seconds: {e}")),
     }
+}
+
+fn base_options() -> Result<BaseCheckoutOptions, String> {
+    let mut options = BaseCheckoutOptions::default();
+    if let Ok(text) = std::env::var(BASE_DISK_ENV) {
+        let gib = text
+            .trim()
+            .parse::<u64>()
+            .map_err(|e| format!("{BASE_DISK_ENV} must be a whole number of GiB: {e}"))?;
+        options.disk_budget_bytes = gib.saturating_mul(1 << 30);
+    }
+    Ok(options)
 }
 
 /// What answers structural queries: facts the Tree-sitter extractor produced, read back from
@@ -91,9 +109,10 @@ fn main() -> ExitCode {
     let started = (|| {
         let state = endpoint::state_dir()?;
         let idle = idle_period()?;
-        Ok::<_, String>((state, idle))
+        let bases = base_options()?;
+        Ok::<_, String>((state, idle, bases))
     })();
-    let (state, idle) = match started {
+    let (state, idle, base_options) = match started {
         Ok(started) => started,
         Err(e) => {
             eprintln!("crosscutd: {e}");
@@ -134,6 +153,20 @@ fn main() -> ExitCode {
             Ok(store) => Arc::new(store),
             Err(e) => {
                 eprintln!("crosscutd: cannot open {}: {e:?}", database.display());
+                return ExitCode::FAILURE;
+            }
+        };
+        let base_directory = state.join("base-checkouts");
+        let bases = match BaseCheckoutStore::open(
+            base_directory.clone(),
+            Arc::new(JobProcessHost::new()),
+            plugins::all(),
+            tokio::runtime::Handle::current(),
+            base_options,
+        ) {
+            Ok(bases) => Arc::new(bases),
+            Err(e) => {
+                eprintln!("crosscutd: cannot open {}: {e}", base_directory.display());
                 return ExitCode::FAILURE;
             }
         };
@@ -194,7 +227,7 @@ fn main() -> ExitCode {
             idle,
             started: std::time::Instant::now(),
         };
-        let served = server::run(&name, first, security, registry, about, measurer).await;
+        let served = server::run(&name, first, security, registry, about, measurer, bases).await;
         indexer.stop();
         if let Some(maintenance) = &maintenance {
             // A step is bounded and stops at its next check; the pipe stays claimed until it

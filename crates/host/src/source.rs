@@ -91,82 +91,118 @@ impl SourceReader for GitSourceReader {
         visit: &mut dyn FnMut(TreeEvent) -> ControlFlow<()>,
     ) -> Result<(), ProbeError> {
         cx.check().map_err(ProbeError::Interrupted)?;
-        let repository = gix::open(checkout).map_err(git_error)?;
-        let id = gix::ObjectId::from_hex(tree.0.as_bytes()).map_err(git_error)?;
-        // As a checkout into an empty directory: the attributes come from the tree itself.
-        let index = repository.index_from_tree(&id).map_err(git_error)?;
-        let attributes = repository
-            .attributes_only(
-                &index,
-                gix::worktree::stack::state::attributes::Source::IdMapping,
-            )
-            .map_err(git_error)?;
-        let mut pipeline =
-            gix::filter::Pipeline::new(&repository, attributes.detach()).map_err(git_error)?;
-        let options = to_worktree::Options {
-            can_delay: Delay::Forbid,
-            ..Default::default()
-        };
-        let rules = Rules::new(selection);
-        let mut buffer = Vec::new();
-        for entry in index.entries() {
-            if let Some(interruption) = cx.interruption() {
-                return Err(ProbeError::Interrupted(interruption));
-            }
-            // A link is a gap to the walk and a submodule is walked as its own checkout.
-            if !matches!(entry.mode, Mode::FILE | Mode::FILE_EXECUTABLE) {
-                continue;
-            }
-            let relative = entry.path(&index);
-            let display = join(prefix, &relative.to_str_lossy());
-            let Some(path) = relative
-                .to_str()
-                .ok()
-                .and_then(|relative| WorkspacePath::new(&join(prefix, relative)).ok())
-            else {
-                if visit(TreeEvent::Gap(WalkGap {
-                    path: display,
-                    reason: WalkGapReason::UnrepresentableName,
-                }))
-                .is_break()
-                {
-                    return Ok(());
-                }
-                continue;
-            };
-            // Git tracks every entry of a tree, so its ignore rules leave none out.
-            if !rules.lists(&path, false) {
-                continue;
-            }
-            let event = match convert(
-                &repository,
-                &mut pipeline,
-                entry.id,
-                relative,
-                options,
-                &mut buffer,
-            ) {
-                Ok(bytes) => TreeEvent::File(TreeFile {
-                    language: rules.classify(&path).0,
-                    content: ContentId(*blake3::hash(&bytes).as_bytes()),
-                    bytes,
-                    path,
-                }),
-                Err(reason) => TreeEvent::Gap(WalkGap {
-                    path: display,
-                    reason: WalkGapReason::Unreadable(reason),
-                }),
-            };
-            if visit(event).is_break() {
+        with_tree_files(checkout, tree, |repository, index, pipeline| {
+            list_tree(cx, repository, index, pipeline, prefix, selection, visit)
+        })
+    }
+}
+
+/// The files of a tree the walk's rules list, converted, for [`SourceReader::tree`].
+fn list_tree(
+    cx: &RequestContext,
+    repository: &gix::Repository,
+    index: &gix::index::State,
+    pipeline: &mut gix::filter::Pipeline<'_>,
+    prefix: Option<&WorkspacePath>,
+    selection: Selection<'_>,
+    visit: &mut dyn FnMut(TreeEvent) -> ControlFlow<()>,
+) -> Result<(), ProbeError> {
+    let options = convert_options();
+    let rules = Rules::new(selection);
+    let mut buffer = Vec::new();
+    for entry in index.entries() {
+        if let Some(interruption) = cx.interruption() {
+            return Err(ProbeError::Interrupted(interruption));
+        }
+        // A link is a gap to the walk and a submodule is walked as its own checkout.
+        if !matches!(entry.mode, Mode::FILE | Mode::FILE_EXECUTABLE) {
+            continue;
+        }
+        let relative = entry.path(index);
+        let display = join(prefix, &relative.to_str_lossy());
+        let Some(path) = relative
+            .to_str()
+            .ok()
+            .and_then(|relative| WorkspacePath::new(&join(prefix, relative)).ok())
+        else {
+            if visit(TreeEvent::Gap(WalkGap {
+                path: display,
+                reason: WalkGapReason::UnrepresentableName,
+            }))
+            .is_break()
+            {
                 return Ok(());
             }
+            continue;
+        };
+        // Git tracks every entry of a tree, so its ignore rules leave none out.
+        if !rules.lists(&path, false) {
+            continue;
         }
-        Ok(())
+        let event = match convert(
+            repository,
+            pipeline,
+            entry.id,
+            relative,
+            options,
+            &mut buffer,
+        ) {
+            Ok(bytes) => TreeEvent::File(TreeFile {
+                language: rules.classify(&path).0,
+                content: ContentId(*blake3::hash(&bytes).as_bytes()),
+                bytes,
+                path,
+            }),
+            Err(reason) => TreeEvent::Gap(WalkGap {
+                path: display,
+                reason: WalkGapReason::Unreadable(reason),
+            }),
+        };
+        if visit(event).is_break() {
+            return Ok(());
+        }
+    }
+    Ok(())
+}
+
+/// Opens `tree` through the Git objects and configuration of the checkout at `checkout`, and
+/// gives `body` the tree's index and the filter pipeline that converts its blobs as a checkout
+/// of it into an empty directory would. Both the base map's bytes and a base checkout's files
+/// come from here, so they cannot disagree. The pipeline reads attributes from the index as it
+/// was built, so `body` may mark entries in it.
+pub(crate) fn with_tree_files<T>(
+    checkout: &Path,
+    tree: &TreeId,
+    body: impl FnOnce(
+        &gix::Repository,
+        &mut gix::index::File,
+        &mut gix::filter::Pipeline<'_>,
+    ) -> Result<T, ProbeError>,
+) -> Result<T, ProbeError> {
+    let repository = gix::open(checkout).map_err(git_error)?;
+    let id = gix::ObjectId::from_hex(tree.0.as_bytes()).map_err(git_error)?;
+    // As a checkout into an empty directory: the attributes come from the tree itself.
+    let mut index = repository.index_from_tree(&id).map_err(git_error)?;
+    let attributes = repository
+        .attributes_only(
+            &index,
+            gix::worktree::stack::state::attributes::Source::IdMapping,
+        )
+        .map_err(git_error)?
+        .detach();
+    let mut pipeline = gix::filter::Pipeline::new(&repository, attributes).map_err(git_error)?;
+    body(&repository, &mut index, &mut pipeline)
+}
+
+pub(crate) fn convert_options() -> to_worktree::Options {
+    to_worktree::Options {
+        can_delay: Delay::Forbid,
+        ..Default::default()
     }
 }
 
 /// The bytes a checkout writes for one blob.
-fn convert(
+pub(crate) fn convert(
     repository: &gix::Repository,
     pipeline: &mut gix::filter::Pipeline<'_>,
     id: gix::ObjectId,
@@ -202,7 +238,7 @@ fn join(prefix: Option<&WorkspacePath>, relative: &str) -> String {
     }
 }
 
-fn git_error(error: impl std::fmt::Display) -> ProbeError {
+pub(crate) fn git_error(error: impl std::fmt::Display) -> ProbeError {
     ProbeError::Git(error.to_string())
 }
 

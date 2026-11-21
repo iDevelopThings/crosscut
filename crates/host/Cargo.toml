@@ -15,6 +15,7 @@ gix-glob = "0.29.1"
 gix-ignore = "0.24.1"
 serde = { version = "1.0.229", features = ["derive"] }
 toml = "1.2.1"
+tokio = { version = "1.54.1", features = ["macros", "rt", "sync", "time"] }
 sysinfo = { version = "0.40.4", default-features = false, features = ["system"] }
 windows-sys = { version = "0.61.2", features = [
     "Win32_Foundation",
@@ -25,3 +26,6 @@ windows-sys = { version = "0.61.2", features = [
     "Win32_System_Threading",
     "Win32_System_WindowsProgramming",
 ] }
+
+[dev-dependencies]
+tokio = { version = "1.54.1", features = ["macros", "rt", "rt-multi-thread", "sync", "time"] }

@@ -16,8 +16,8 @@ use crosscut_contracts::resource::{Interruption, RequestContext};
 use windows_sys::Win32::Foundation::WAIT_FAILED;
 use windows_sys::Win32::System::JobObjects::{
     AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
-    JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
-    SetInformationJobObject, TerminateJobObject,
+    JOB_OBJECT_LIMIT_PRIORITY_CLASS, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+    JobObjectExtendedLimitInformation, SetInformationJobObject, TerminateJobObject,
 };
 use windows_sys::Win32::System::Threading::{
     CREATE_NO_WINDOW, CREATE_SUSPENDED, ResumeThread, WaitForSingleObject,
@@ -153,10 +153,16 @@ impl Drop for Tree {
 }
 
 /// A job object that kills its processes when its last handle closes.
-struct Job(OwnedHandle);
+pub(crate) struct Job(OwnedHandle);
 
 impl Job {
-    fn new() -> io::Result<Self> {
+    pub(crate) fn new() -> io::Result<Self> {
+        Self::with_priority(None)
+    }
+
+    /// As [`Job::new`], with every process in the job held to `priority`, a
+    /// `*_PRIORITY_CLASS` value, when one is given.
+    pub(crate) fn with_priority(priority: Option<u32>) -> io::Result<Self> {
         // SAFETY: null attributes and name are allowed and create an unnamed job.
         let raw = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
         if raw.is_null() {
@@ -164,27 +170,11 @@ impl Job {
         }
         // SAFETY: `raw` is a fresh handle that nothing else owns.
         let job = Self(unsafe { OwnedHandle::from_raw_handle(raw) });
-        let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
-        limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-        let size = u32::try_from(size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>())
-            .map_err(io::Error::other)?;
-        // SAFETY: valid job handle; the pointer and size describe `limits`, the struct this
-        // information class documents, which outlives the call.
-        let ok = unsafe {
-            SetInformationJobObject(
-                job.0.as_raw_handle(),
-                JobObjectExtendedLimitInformation,
-                (&raw const limits).cast(),
-                size,
-            )
-        };
-        if ok == 0 {
-            return Err(io::Error::last_os_error());
-        }
+        set_limits(&job.0, priority)?;
         Ok(job)
     }
 
-    fn assign(&self, child: &Child) -> io::Result<()> {
+    pub(crate) fn assign(&self, child: &Child) -> io::Result<()> {
         // SAFETY: both handles are open for the duration of the call.
         let ok = unsafe { AssignProcessToJobObject(self.0.as_raw_handle(), child.as_raw_handle()) };
         if ok == 0 {
@@ -193,16 +183,52 @@ impl Job {
         Ok(())
     }
 
-    fn terminate(&self) {
-        // SAFETY: valid job handle. Failure leaves nothing to undo; closing the handle on drop
-        // still kills the job's processes.
-        unsafe { TerminateJobObject(self.0.as_raw_handle(), 1) };
+    pub(crate) fn into_handle(self) -> OwnedHandle {
+        self.0
     }
+
+    fn terminate(&self) {
+        terminate(&self.0);
+    }
+}
+
+/// Ends every process in the job. Failure leaves nothing to undo; closing the handle still
+/// kills the job's processes.
+pub(crate) fn terminate(job: &OwnedHandle) {
+    // SAFETY: valid job handle.
+    unsafe { TerminateJobObject(job.as_raw_handle(), 1) };
+}
+
+/// Kill on close, and when `priority` is given, that priority class for every process in the
+/// job, those it starts later included.
+pub(crate) fn set_limits(job: &OwnedHandle, priority: Option<u32>) -> io::Result<()> {
+    let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+    limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+    if let Some(priority) = priority {
+        limits.BasicLimitInformation.LimitFlags |= JOB_OBJECT_LIMIT_PRIORITY_CLASS;
+        limits.BasicLimitInformation.PriorityClass = priority;
+    }
+    let size = u32::try_from(size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>())
+        .map_err(io::Error::other)?;
+    // SAFETY: valid job handle; the pointer and size describe `limits`, the struct this
+    // information class documents, which outlives the call.
+    let ok = unsafe {
+        SetInformationJobObject(
+            job.as_raw_handle(),
+            JobObjectExtendedLimitInformation,
+            (&raw const limits).cast(),
+            size,
+        )
+    };
+    if ok == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
 }
 
 /// Resumes the main thread of a process created suspended. A freshly created process has no
 /// other thread, so this is the only thread to resume.
-fn resume_main_thread(child: &Child) -> io::Result<()> {
+pub(crate) fn resume_main_thread(child: &Child) -> io::Result<()> {
     // SAFETY: the handle is borrowed from `child`, which keeps it open for the call. Creating
     // the process returned it with full access, which includes suspend/resume.
     if unsafe { ResumeThread(child.main_thread_handle().as_raw_handle()) } == u32::MAX {

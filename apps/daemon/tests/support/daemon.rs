@@ -87,6 +87,9 @@ impl Drop for Daemon {
     }
 }
 
+/// The base-checkout disk budget every test daemon runs with.
+pub const BASE_DISK_GIB: u64 = 5;
+
 pub fn spawn_daemon(home: &Path, idle_secs: u64, git: Option<&Path>) -> Child {
     let log = std::fs::OpenOptions::new()
         .create(true)
@@ -97,6 +100,7 @@ pub fn spawn_daemon(home: &Path, idle_secs: u64, git: Option<&Path>) -> Child {
     command
         .env("CROSSCUT_HOME", home)
         .env("CROSSCUT_IDLE_EXIT_SECS", idle_secs.to_string())
+        .env("CROSSCUT_BASE_CHECKOUT_DISK_GIB", BASE_DISK_GIB.to_string())
         .current_dir(home)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
