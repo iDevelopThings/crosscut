@@ -735,23 +735,21 @@ fn repository_state_changes_are_seen_by_the_next_query_without_counting_anything
             &harness.search(a, "Gadget"),
             named("second_source").as_str(),
         );
+        // Made without moving `HEAD`: a pass run while `HEAD` sat on it would build its tree's
+        // base, and the next pass would rightly prefer that base.
         git(&root, &["add", named("second_source").as_str()]);
-        git(&root, &["commit", "-q", "-m", "gadget"]);
-        git(&root, &["branch", "gadget"]);
-        git(&root, &["reset", "-q", "--soft", "HEAD~1"]);
+        let tree = git(&root, &["write-tree"]);
+        let commit = git(
+            &root,
+            &["commit-tree", tree.trim(), "-p", "HEAD", "-m", "gadget"],
+        );
+        git(&root, &["branch", "gadget", commit.trim()]);
         found(
             &harness.search(a, "Gadget"),
             named("second_source").as_str(),
         );
-        let reset = harness.last(a);
-        assert_eq!(
-            reset.overlay_len,
-            1,
-            "{reset:?}; HEAD {}; walks {} path walks {}",
-            git(&root, &["rev-parse", "HEAD^{tree}"]),
-            harness.walker.walks.load(Ordering::SeqCst),
-            harness.walker.path_walks.load(Ordering::SeqCst)
-        );
+        let staged = harness.last(a);
+        assert_eq!(staged.overlay_len, 1, "{staged:?}");
         quiet(&|| {
             git(&root, &["switch", "-q", "gadget"]);
         });
