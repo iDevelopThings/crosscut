@@ -1,0 +1,53 @@
+{
+  "coverage": {
+    "complete": false,
+    "gaps": [
+      {
+        "detail": "uses the project as a built file",
+        "path": "samples/app.toyproj",
+        "reason": "not_searched"
+      }
+    ]
+  },
+  "definitions": [
+    {
+      "kind": "workspace",
+      "lines": {
+        "first": 13,
+        "last": 13
+      },
+      "path": "src/widget.toy",
+      "range": {
+        "end": 126,
+        "start": 120
+      }
+    },
+    {
+      "kind": "external",
+      "path": "C:\\sdk\\toy\\core.toy",
+      "range": {
+        "end": 9,
+        "start": 4
+      }
+    },
+    {
+      "generator": "ToyGen.Widgets",
+      "hint_name": "Widget.g.toy",
+      "kind": "generated",
+      "project": "src/app.toyproj",
+      "range": {
+        "end": 36,
+        "start": 30
+      }
+    }
+  ],
+  "project_id": "ctx_00000000000000000000000000000051",
+  "provenance": {
+    "provider": "toy-server",
+    "version": "2.0"
+  },
+  "revision": {
+    "sequence": "1763600000000",
+    "workspace_id": "ws_00000000000000000000000000002222"
+  }
+}

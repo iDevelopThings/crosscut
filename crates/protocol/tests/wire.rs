@@ -19,6 +19,10 @@ use crosscut_contracts::plugin::LanguageId;
 use crosscut_contracts::project::ProjectCandidate;
 use crosscut_contracts::resource::{Interruption, RequestContext};
 use crosscut_contracts::scope::*;
+use crosscut_contracts::semantic::{
+    AnsweredLocation, DefinitionQuery, GeneratedDocument, QueryPosition, ResolvedFile,
+    SemanticQueries, SemanticResult,
+};
 use crosscut_contracts::source::{ByteRange, LineSpan, WorkspacePath};
 use crosscut_contracts::store::{BaseMapKey, IndexCounts, NameMatch, StoreError};
 use crosscut_contracts::workspace::*;
@@ -187,6 +191,51 @@ fn answer() -> Answer<Page<Symbol>> {
     }
 }
 
+/// A definition in the workspace, one in an SDK and one in a generated document, from a
+/// search that left a project unsearched.
+fn definition_answer() -> Answer<Vec<AnsweredLocation>> {
+    Answer {
+        revision: revision(),
+        provenance: Provenance {
+            provider: ProviderInfo {
+                name: "toy-server".into(),
+                version: "2.0".into(),
+            },
+            project: Some(ProjectContextId(0x51)),
+        },
+        coverage: Coverage::Partial(vec![CoverageGap {
+            reason: GapReason::NotSearched,
+            path: Some(WorkspacePath::new("samples/app.toyproj").unwrap()),
+            detail: "uses the project as a built file".into(),
+        }]),
+        value: vec![
+            AnsweredLocation {
+                file: ResolvedFile::Workspace(WorkspacePath::new("src/widget.toy").unwrap()),
+                range: ByteRange::new(120, 126).unwrap(),
+                // Zero-based in the domain; the wire numbers lines from 1.
+                lines: Some(LineSpan {
+                    first: 12,
+                    last: 12,
+                }),
+            },
+            AnsweredLocation {
+                file: ResolvedFile::External(PathBuf::from(r"C:\sdk\toy\core.toy")),
+                range: ByteRange::new(4, 9).unwrap(),
+                lines: None,
+            },
+            AnsweredLocation {
+                file: ResolvedFile::Generated(GeneratedDocument {
+                    project: WorkspacePath::new("src/app.toyproj").unwrap(),
+                    generator: "ToyGen.Widgets".into(),
+                    hint_name: "Widget.g.toy".into(),
+                }),
+                range: ByteRange::new(30, 36).unwrap(),
+                lines: None,
+            },
+        ],
+    }
+}
+
 fn cursor_text() -> String {
     format!("{}.1763600000000.0a0b", WorkspaceIdStr(WorkspaceId(WS)))
 }
@@ -320,6 +369,16 @@ fn lifecycle_request_fixtures() {
             cursor: Some(cursor_text()),
         },
     );
+    check(
+        "semantic_definition.request",
+        &DefinitionRequest {
+            workspace_id: WorkspaceId(WS).into(),
+            path: "src/main.toy".into(),
+            line: Some(4),
+            column: Some(9),
+            offset: None,
+        },
+    );
 }
 
 #[test]
@@ -337,6 +396,10 @@ fn lifecycle_response_fixtures_map_from_domain_values() {
     check(
         "graph_search_symbols.response",
         &SearchSymbolsResponse::from(&answer()),
+    );
+    check(
+        "semantic_definition.response",
+        &DefinitionResponse::from(&definition_answer()),
     );
     let failed = IndexStatus {
         running: false,
@@ -970,7 +1033,8 @@ fn the_checked_in_wire_schema_is_current_and_lists_every_operation() {
             METHOD_STATUS,
             METHOD_RELEASE,
             METHOD_INDEX,
-            METHOD_SEARCH_SYMBOLS
+            METHOD_SEARCH_SYMBOLS,
+            METHOD_DEFINITION,
         ]
     );
     assert_eq!(actual["protocol"], json!(PROTOCOL_VERSION));
@@ -1359,6 +1423,14 @@ fn every_fixture_validates_against_its_generated_schema() {
             "graph_search_symbols.response",
             serde_json::to_value(schema_for!(SearchSymbolsResponse)).unwrap(),
         ),
+        (
+            "semantic_definition.request",
+            serde_json::to_value(schema_for!(DefinitionRequest)).unwrap(),
+        ),
+        (
+            "semantic_definition.response",
+            serde_json::to_value(schema_for!(DefinitionResponse)).unwrap(),
+        ),
     ];
     let mut checked = 0;
     for entry in std::fs::read_dir(fixture_path("x").parent().unwrap()).unwrap() {
@@ -1484,6 +1556,20 @@ struct Fake {
     transport_calls: Mutex<Vec<&'static str>>,
     /// Workspace and query of each `search_symbols`.
     searches: Mutex<Vec<(WorkspaceId, SymbolQuery)>>,
+    /// Workspace and query of each `definition`.
+    definitions: Mutex<Vec<(WorkspaceId, DefinitionQuery)>>,
+}
+
+impl SemanticQueries for Fake {
+    fn definition(
+        &self,
+        _: &RequestContext,
+        workspace: WorkspaceId,
+        query: DefinitionQuery,
+    ) -> SemanticResult<Vec<AnsweredLocation>> {
+        self.definitions.lock().unwrap().push((workspace, query));
+        self.describe(workspace).map(|_| definition_answer())
+    }
 }
 
 impl StructuralQueries for Fake {
@@ -1738,6 +1824,82 @@ fn dispatch_runs_a_symbol_search_with_every_parameter() {
     );
 }
 
+/// A line and column numbered from 1 reach the operation numbered from 0, an offset as it
+/// is, and the answer's three kinds of location and its unsearched gap come back as the
+/// fixture holds them. A position named twice, not at all, or from 0 is refused before the
+/// operation.
+#[test]
+fn dispatch_runs_a_definition_by_line_or_by_offset() {
+    let operations = Fake::default();
+    let cx = RequestContext::interactive();
+    let workspace = WorkspaceIdStr(WorkspaceId(WS));
+    let response = dispatch(
+        &operations,
+        &cx,
+        ConnectionId(1),
+        METHOD_DEFINITION,
+        json!({"workspace_id": workspace, "path": "src/main.toy", "line": 4, "column": 9}),
+    )
+    .unwrap();
+    assert_eq!(
+        response,
+        serde_json::to_value(DefinitionResponse::from(&definition_answer())).unwrap()
+    );
+    assert_eq!(
+        response["coverage"]["gaps"][0]["reason"],
+        json!("not_searched")
+    );
+    assert_eq!(response["definitions"][2]["kind"], json!("generated"));
+    for (params, at) in [
+        (
+            json!({"workspace_id": workspace, "path": "src/main.toy", "line": 1}),
+            QueryPosition::Line { line: 0, column: 0 },
+        ),
+        (
+            json!({"workspace_id": workspace, "path": "src/main.toy", "offset": 17}),
+            QueryPosition::Offset(17),
+        ),
+    ] {
+        dispatch(&operations, &cx, ConnectionId(1), METHOD_DEFINITION, params).unwrap();
+        assert_eq!(
+            operations.definitions.lock().unwrap().last().unwrap().1.at,
+            at
+        );
+    }
+    assert_eq!(
+        operations.definitions.lock().unwrap()[0],
+        (
+            WorkspaceId(WS),
+            DefinitionQuery {
+                path: WorkspacePath::new("src/main.toy").unwrap(),
+                at: QueryPosition::Line { line: 3, column: 8 },
+            }
+        )
+    );
+    let calls = operations.definitions.lock().unwrap().len();
+    for params in [
+        json!({"workspace_id": workspace, "path": "src/main.toy"}),
+        json!({"workspace_id": workspace, "path": "src/main.toy", "line": 1, "offset": 3}),
+        json!({"workspace_id": workspace, "path": "src/main.toy", "line": 0}),
+        json!({"workspace_id": workspace, "path": "src/main.toy", "line": 2, "column": 0}),
+        json!({"workspace_id": workspace, "path": "../main.toy", "line": 2}),
+    ] {
+        let error = dispatch(
+            &operations,
+            &cx,
+            ConnectionId(1),
+            METHOD_DEFINITION,
+            params.clone(),
+        )
+        .unwrap_err();
+        assert!(
+            matches!(error.data, ErrorData::InvalidArgument(_)),
+            "{params}: {error:?}"
+        );
+    }
+    assert_eq!(operations.definitions.lock().unwrap().len(), calls);
+}
+
 #[test]
 fn a_malformed_search_is_refused_before_it_reaches_the_operation() {
     let operations = Fake::default();
@@ -1884,7 +2046,8 @@ fn the_operation_list_and_dispatch_name_the_same_methods() {
             METHOD_STATUS,
             METHOD_RELEASE,
             METHOD_INDEX,
-            METHOD_SEARCH_SYMBOLS
+            METHOD_SEARCH_SYMBOLS,
+            METHOD_DEFINITION,
         ]
     );
     let lifecycle = Fake::default();
@@ -1942,6 +2105,11 @@ fn every_listed_operation_names_its_scope_and_malformed_params_name_none() {
         (
             METHOD_SEARCH_SYMBOLS,
             json!({"workspace_id": workspace, "name": "Widget"}),
+            CallScope::Workspace(WorkspaceId(0xa1)),
+        ),
+        (
+            METHOD_DEFINITION,
+            json!({"workspace_id": workspace, "path": "a.toy", "line": 1}),
             CallScope::Workspace(WorkspaceId(0xa1)),
         ),
     ];

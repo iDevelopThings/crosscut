@@ -27,7 +27,7 @@ use crate::resource::{ProcessHost, RequestContext};
 use crate::revision::{RevisionDelta, Snapshot, TreeId};
 use crate::scope::{ProjectContextId, RepositoryId, WorkspaceId, WorkspaceRevision};
 use crate::settings::SettingValue;
-use crate::source::{ByteRange, SourcePosition, WorkspacePath};
+use crate::source::{ByteRange, LineSpan, SourcePosition, WorkspacePath};
 
 /// One workspace interpreted in one project context.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -447,4 +447,49 @@ pub trait SemanticWorker: Send + Sync {
 
     /// Stops the worker and every process it started.
     fn shutdown(&self) -> BoxFuture<'_, ()>;
+}
+
+/// Where in a file a transport's semantic query asks about.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum QueryPosition {
+    /// A byte offset, as symbol search reports a name's range.
+    Offset(u32),
+    /// A zero-based line, as [`LineIndex`](crate::source::LineIndex) counts lines, and a
+    /// zero-based column in Unicode scalar values within it. A column past the end of the
+    /// line is its end.
+    Line { line: u32, column: u32 },
+}
+
+/// The definition of the symbol at a position.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct DefinitionQuery {
+    pub path: WorkspacePath,
+    pub at: QueryPosition,
+}
+
+/// A location in a semantic answer as transports see it: a backend's location with the lines
+/// it spans, when the service could read the file at the answer's revision. A file outside
+/// the workspace or a generated document has none.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AnsweredLocation {
+    pub file: ResolvedFile,
+    pub range: ByteRange,
+    pub lines: Option<LineSpan>,
+}
+
+/// The compiler-backed operations as transports see them. The service routes each to the
+/// worker of the view that holds the file: it validates the workspace before any work, then
+/// settles freshness as a symbol search's first page does (ADR 0006 §1), so the answer
+/// reflects every change completed before the call or says why not.
+///
+/// A file no plugin with a semantic backend owns, or one no project of its plugin
+/// interprets, is [`DomainError::Unavailable`]. So is a view whose worker failed to start or
+/// stopped more often than the service restarts it, with the reason (ADR 0003 §4).
+pub trait SemanticQueries: Send + Sync {
+    fn definition(
+        &self,
+        cx: &RequestContext,
+        workspace: WorkspaceId,
+        query: DefinitionQuery,
+    ) -> SemanticResult<Vec<AnsweredLocation>>;
 }

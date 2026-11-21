@@ -164,8 +164,7 @@ wire_id!(
     IdKind::Attachment,
     "^att_[0-9a-f]{32}$"
 );
-// No message carries a context yet. Its consumer is the explicit project-context argument of
-// `definition` and `references` (plan section 2, milestone 2).
+// `semantic.definition` names the project its answer was interpreted in.
 wire_id!(
     ContextIdStr,
     ProjectContextId,

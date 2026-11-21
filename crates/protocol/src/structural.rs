@@ -257,7 +257,7 @@ fn decode_cursor(text: &str) -> Result<Cursor, WireError> {
     })
 }
 
-fn range(range: ByteRange) -> WireRange {
+pub(crate) fn range(range: ByteRange) -> WireRange {
     WireRange {
         start: range.start,
         end: range.end,
@@ -282,22 +282,27 @@ fn gap(gap: &CoverageGap) -> WireGap {
     }
 }
 
+/// An answer's coverage on the wire.
+pub(crate) fn coverage(coverage: &Coverage) -> WireCoverage {
+    let gaps: Vec<WireGap> = match coverage {
+        Coverage::Complete => Vec::new(),
+        Coverage::Partial(gaps) => gaps.iter().map(gap).collect(),
+    };
+    WireCoverage {
+        complete: gaps.is_empty(),
+        gaps,
+    }
+}
+
 impl From<&Answer<Page<Symbol>>> for SearchSymbolsResponse {
     fn from(answer: &Answer<Page<Symbol>>) -> Self {
-        let gaps = match &answer.coverage {
-            Coverage::Complete => Vec::new(),
-            Coverage::Partial(gaps) => gaps.iter().map(gap).collect(),
-        };
         Self {
             revision: answer.revision.into(),
             provenance: WireProvenance {
                 provider: answer.provenance.provider.name.clone(),
                 version: answer.provenance.provider.version.clone(),
             },
-            coverage: WireCoverage {
-                complete: gaps.is_empty(),
-                gaps,
-            },
+            coverage: coverage(&answer.coverage),
             symbols: answer
                 .value
                 .items

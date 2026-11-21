@@ -47,6 +47,10 @@
       ],
       "type": "object"
     },
+    "ContextIdStr": {
+      "pattern": "^ctx_[0-9a-f]{32}$",
+      "type": "string"
+    },
     "DaemonStatus": {
       "additionalProperties": false,
       "description": "`daemon.status`: the daemon a client is managing, as it is now.",
@@ -158,6 +162,89 @@
         "processes",
         "lifetime",
         "base_checkouts"
+      ],
+      "type": "object"
+    },
+    "DefinitionRequest": {
+      "description": "`semantic.definition`: name the position by `offset`, or by `line` and optionally\n`column`, not both.",
+      "properties": {
+        "column": {
+          "description": "The character within `line`, numbered from 1; 1 when absent. A column past the end\nof the line is its end.",
+          "format": "uint32",
+          "minimum": 1,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "line": {
+          "description": "The line, numbered from 1.",
+          "format": "uint32",
+          "minimum": 1,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "offset": {
+          "description": "A byte offset in the file, such as a symbol's `name_range.start`, instead of `line`.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "path": {
+          "description": "Forward-slash path relative to the workspace root.",
+          "type": "string"
+        },
+        "workspace_id": {
+          "$ref": "#/$defs/WorkspaceIdStr"
+        }
+      },
+      "required": [
+        "workspace_id",
+        "path"
+      ],
+      "type": "object"
+    },
+    "DefinitionResponse": {
+      "properties": {
+        "coverage": {
+          "$ref": "#/$defs/WireCoverage"
+        },
+        "definitions": {
+          "description": "Empty and complete means the position names nothing with a definition.",
+          "items": {
+            "$ref": "#/$defs/WireLocation"
+          },
+          "type": "array"
+        },
+        "project_id": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ContextIdStr"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The project the file was interpreted in, when the provider names one."
+        },
+        "provenance": {
+          "$ref": "#/$defs/WireProvenance"
+        },
+        "revision": {
+          "$ref": "#/$defs/WireWorkspaceRevision",
+          "description": "The revision the answer is for."
+        }
+      },
+      "required": [
+        "revision",
+        "provenance",
+        "coverage",
+        "definitions"
       ],
       "type": "object"
     },
@@ -1585,6 +1672,96 @@
       ],
       "type": "object"
     },
+    "WireLocation": {
+      "description": "Where a definition is.",
+      "oneOf": [
+        {
+          "description": "A file of the workspace.",
+          "properties": {
+            "kind": {
+              "const": "workspace",
+              "type": "string"
+            },
+            "lines": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/WireLines"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The lines the range spans, numbered from 1, when the file could be read at the\nanswer's revision."
+            },
+            "path": {
+              "description": "Forward-slash path relative to the workspace root.",
+              "type": "string"
+            },
+            "range": {
+              "$ref": "#/$defs/WireRange"
+            }
+          },
+          "required": [
+            "kind",
+            "path",
+            "range"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A file outside the workspace, such as an SDK's or a package's.",
+          "properties": {
+            "kind": {
+              "const": "external",
+              "type": "string"
+            },
+            "path": {
+              "description": "The absolute path on this machine.",
+              "type": "string"
+            },
+            "range": {
+              "$ref": "#/$defs/WireRange"
+            }
+          },
+          "required": [
+            "kind",
+            "path",
+            "range"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A document a source generator produced, which exists on no disk: named by the\nproject that ran the generator, the generator and the hint name it gave the document.",
+          "properties": {
+            "generator": {
+              "type": "string"
+            },
+            "hint_name": {
+              "type": "string"
+            },
+            "kind": {
+              "const": "generated",
+              "type": "string"
+            },
+            "project": {
+              "description": "The project's file, relative to the workspace root.",
+              "type": "string"
+            },
+            "range": {
+              "$ref": "#/$defs/WireRange"
+            }
+          },
+          "required": [
+            "kind",
+            "project",
+            "generator",
+            "hint_name",
+            "range"
+          ],
+          "type": "object"
+        }
+      ]
+    },
     "WireNameMatch": {
       "description": "How a search matches `name`.",
       "oneOf": [
@@ -1851,6 +2028,16 @@
         "$ref": "#/$defs/SearchSymbolsResponse"
       },
       "summary": "Find definitions by name in a workspace's latest indexed revision: the exact name, or a case-insensitive prefix, optionally only some kinds or beneath one directory. Every answer names its revision, the provider and whether it is complete; an incomplete one lists the files it may have missed. Waits for the first index pass of a workspace that has none. Page with next_cursor."
+    },
+    {
+      "method": "semantic.definition",
+      "request": {
+        "$ref": "#/$defs/DefinitionRequest"
+      },
+      "response": {
+        "$ref": "#/$defs/DefinitionResponse"
+      },
+      "summary": "Go to the definition of the symbol at a position, resolved by the language's compiler-backed provider for this workspace: name the file and the line (and column), or a byte offset such as a symbol's name_range.start. The answer reflects every edit made before the call, names its revision, provider and project, and says whether it is complete; an incomplete one says why, such as a server still loading or a checkout that changed while it answered. A location is a workspace file, a file outside the workspace, or a generated document named by its project, generator and hint name."
     }
   ],
   "protocol": 1,

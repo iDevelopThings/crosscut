@@ -18,6 +18,7 @@ use crate::message::{
     IndexRequest, IndexResponse, OpenRequest, OpenResponse, ReleaseRequest, ReleaseResponse,
     StatusRequest, StatusResponse,
 };
+use crate::semantic::{DefinitionRequest, DefinitionResponse};
 use crate::structural::{SearchSymbolsRequest, SearchSymbolsResponse};
 
 // The wire methods. `connect`, `disconnect` and `maintain` of the lifecycle are deliberately
@@ -28,6 +29,7 @@ pub const METHOD_STATUS: &str = "workspace.status";
 pub const METHOD_RELEASE: &str = "workspace.release";
 pub const METHOD_INDEX: &str = "workspace.index";
 pub const METHOD_SEARCH_SYMBOLS: &str = "graph.search_symbols";
+pub const METHOD_DEFINITION: &str = "semantic.definition";
 
 /// Receives each public operation with its request and response types, so every transport
 /// derives its tools, methods and schemas from this one list.
@@ -71,6 +73,17 @@ pub fn visit_operations(visitor: &mut impl OperationVisitor) {
          one lists the files it may have missed. Waits for the first index pass of a \
          workspace that has none. Page with next_cursor.",
     );
+    visitor.operation::<DefinitionRequest, DefinitionResponse>(
+        METHOD_DEFINITION,
+        "Go to the definition of the symbol at a position, resolved by the language's \
+         compiler-backed provider for this workspace: name the file and the line (and \
+         column), or a byte offset such as a symbol's name_range.start. The answer reflects \
+         every edit made before the call, names its revision, provider and project, and says \
+         whether it is complete; an incomplete one says why, such as a server still loading \
+         or a checkout that changed while it answered. A location is a workspace file, a \
+         file outside the workspace, or a generated document named by its project, generator \
+         and hint name.",
+    );
 }
 
 /// What a call names, before anything resolves it: the path an open names, or the workspace
@@ -101,6 +114,9 @@ pub fn scope_of(method: &str, params: &Value) -> Option<CallScope> {
             .ok()
             .map(|request| CallScope::Workspace(request.workspace_id.0)),
         METHOD_SEARCH_SYMBOLS => SearchSymbolsRequest::deserialize(params)
+            .ok()
+            .map(|request| CallScope::Workspace(request.workspace_id.0)),
+        METHOD_DEFINITION => DefinitionRequest::deserialize(params)
             .ok()
             .map(|request| CallScope::Workspace(request.workspace_id.0)),
         _ => None,
@@ -180,6 +196,12 @@ pub fn dispatch(
             let query = request.query()?;
             let answer = operations.search_symbols(cx, request.workspace_id.0, query)?;
             encode(&SearchSymbolsResponse::from(&answer))
+        }
+        METHOD_DEFINITION => {
+            let request: DefinitionRequest = parse(params)?;
+            let query = request.query()?;
+            let answer = operations.definition(cx, request.workspace_id.0, query)?;
+            encode(&DefinitionResponse::from(&answer))
         }
         other => Err(WireError::unknown_method(other)),
     }

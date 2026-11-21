@@ -336,7 +336,10 @@ dependencies = [
  "blake3",
  "crosscut-contracts",
  "futures-executor",
+ "gix-glob",
+ "gix-ignore",
  "hex",
+ "tokio",
 ]
 
 [[package]]
@@ -358,6 +361,7 @@ dependencies = [
  "crosscut-lang-csharp",
  "crosscut-lang-go",
  "crosscut-lang-typescript",
+ "crosscut-lsp",
  "crosscut-mcp",
  "crosscut-protocol",
  "crosscut-service",

@@ -75,8 +75,16 @@ function search(workspace_id: string, name: string): Step {
     };
 }
 
+function definition(workspace_id: string, path: string, line: number): Step {
+    const input = {workspace_id, path, line};
+    return {
+        call: {name: "mcp__crosscut__semantic_definition", input},
+        codex: {namespace: "mcp__crosscut", name: "semantic_definition", input},
+    };
+}
+
 for (const provider of ["claude", "codex"] as const satisfies readonly Provider[]) {
-    test(`${provider} CLI receives the workspace, a symbol search and the typed error from the real Crosscut bridge`, async () => {
+    test(`${provider} CLI receives the workspace, a symbol search, a definition and the typed error from the real Crosscut bridge`, async () => {
         expect(existsSync(bridge)).toBe(true);
         const scratch = await realpath(await mkdtemp(join(tmpdir(), `crosscut-accept-${provider}-`)));
         const repo = join(scratch, "repo");
@@ -97,19 +105,20 @@ for (const provider of ["claude", "codex"] as const satisfies readonly Provider[
             workspace = (await connection.open(repo)).workspace_id;
         }
         const model = startFakeModel({accept: [
-            open(repo), search(workspace, "Widget"), open("relative/path"),
+            open(repo), search(workspace, "Widget"), definition(workspace, cases.widgets.a[0], 1),
+            open("relative/path"),
             {text: "Crosscut acceptance complete."},
         ]});
         try {
             const final = await runSession({
                 provider, model, script: "accept", serverName: "crosscut",
-                tools: ["workspace_open", "graph_search_symbols"],
+                tools: ["workspace_open", "graph_search_symbols", "semantic_definition"],
                 server: {command: bridge, args: ["mcp"], env},
             });
             expect(model.errors).toEqual([]);
             const calls = model.calls.filter(call => call.provider === provider && call.script === "accept");
-            expect(calls.map(call => call.turn)).toEqual([0, 1, 2, 3]);
-            const [opened, searched, refused] = results(calls[3]);
+            expect(calls.map(call => call.turn)).toEqual([0, 1, 2, 3, 4]);
+            const [opened, searched, defined, refused] = results(calls[4]);
 
             // The workspace the daemon registered, as the model received it.
             expect(opened.name).toBe("mcp__crosscut__workspace_open");
@@ -133,6 +142,17 @@ for (const provider of ["claude", "codex"] as const satisfies readonly Provider[
             expect(answer.coverage).toEqual({complete: true, gaps: []});
             const found = (answer.symbols as {path: string}[]).map(symbol => symbol.path).sort();
             expect(found).toEqual(cases.widgets.a);
+
+            // The definition tool is listed and reaches the daemon for the opened workspace (an
+            // unknown one would be refused as such), which answers unavailable as typed data,
+            // since no shipped plugin has a compiler-backed provider yet.
+            expect(defined.name).toBe("mcp__crosscut__semantic_definition");
+            expect(defined.input).toEqual({workspace_id: workspace, path: cases.widgets.a[0], line: 1});
+            if (provider === "claude") expect(defined.error).toBe(true);
+            const unavailable = objects(defined.content)[0] ?? {};
+            expect(unavailable.code).toBe("unavailable");
+            expect(unavailable.operation).toBe("definition");
+            expect(String(unavailable.reason)).toContain("has no compiler-backed provider in this daemon");
 
             // The typed error, as structured data the model can branch on.
             expect(refused.input).toEqual({root: "relative/path"});

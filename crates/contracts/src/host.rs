@@ -213,4 +213,9 @@ pub trait BaseCheckouts: Send + Sync {
         cx: &'a RequestContext,
         request: BaseCheckoutRequest,
     ) -> BoxFuture<'a, Result<Arc<dyn BaseCheckout>, DomainError>>;
+
+    /// Raises the grace period to at least `grace`; never lowers it. The service calls it
+    /// with each worker's [`idle_stop`](crate::semantic::WorkerPolicy::idle_stop) as the
+    /// worker starts.
+    fn grace_at_least(&self, grace: std::time::Duration);
 }

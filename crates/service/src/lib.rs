@@ -7,5 +7,7 @@ pub mod indexer;
 pub mod inputs;
 pub mod maintenance;
 pub mod registry;
+pub mod semantic;
+mod slots;
 pub mod snapshot;
 pub mod watches;

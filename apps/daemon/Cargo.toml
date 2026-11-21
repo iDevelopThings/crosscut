@@ -28,5 +28,6 @@ windows-sys = { version = "0.61.2", features = [
 
 [dev-dependencies]
 blake3 = "1.8.7"
+crosscut-lsp = { path = "../../crates/lsp" }
 dunce = "1.0.5"
 rusqlite = { version = "0.43.0", features = ["bundled"] }

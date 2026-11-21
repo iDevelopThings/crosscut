@@ -1,0 +1,1343 @@
+//! Semantic routing (ADR 0003 §1, §3, §4): which view of which worker answers a
+//! compiler-backed call, and the workers' lifetimes.
+//!
+//! A call names a workspace and a file. The service settles the workspace's freshness first
+//! ([`Indexer::current`]), then builds the file's **view**: its plugin's project for the file
+//! ([`ProjectDiscovery::contexts_for`]), that project's [`SemanticInputs`] fingerprinted with
+//! their contents and the plugin's table ([`inputs::fingerprint`]), and the snapshot's base
+//! with whether any of the view's differences is a semantic input
+//! ([`ViewBase::inputs_changed`]). The backend places it ([`SemanticBackend::place`]): on its
+//! own checkout, which the worker reads with the checkout's [`CheckoutActivity`], or on a
+//! base checkout the service acquires ([`BaseCheckouts::acquire`]).
+//!
+//! **Workers** are keyed by [`WorkerKey`] and started at the first call that needs one, so
+//! graph-only traffic starts none. Each holds at most its policy's views: a call whose view
+//! is not open takes a free place, or closes the view used longest ago that no request is
+//! using, or waits. Its requests take one of the policy's concurrent slots, interactive first
+//! and in turn by repository ([`Slots`]). A view on an older revision is synced on the same
+//! base; a changed base, map or input is a close and reopen. A worker that has served
+//! nothing and held no busy view for its `idle_stop` is shut down; its base checkouts stay
+//! prepared, since the store's grace is raised to that `idle_stop` as the worker starts.
+//!
+//! **Failures.** A worker that stops is started again and its views reopened, after a
+//! backoff that doubles. A view that fails to open is opened again within the call, after
+//! the same backoff. Both count against the worker's consecutive failures; past
+//! [`SemanticOptions::restarts`] the worker is given up: every view of it reads
+//! [`Readiness::Failed`] with the reason, and every call is [`DomainError::Unavailable`] with
+//! it, until the daemon restarts. An answer resets the count.
+//!
+//! **Threads.** Calls arrive on blocking threads, as structural queries do. Workers'
+//! futures run on the daemon's runtime through [`tokio::runtime::Handle::block_on`], and the
+//! one task per worker that waits for it to stop or idle runs there too. The two mutexes
+//! guard maps only and are never held across a worker, store or checkout call.
+
+use std::collections::HashMap;
+use std::sync::atomic::AtomicBool;
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak};
+use std::time::{Duration, Instant};
+
+use crosscut_contracts::capability::Operation;
+use crosscut_contracts::error::DomainError;
+use crosscut_contracts::evidence::{Answer, Coverage};
+use crosscut_contracts::host::{BaseCheckoutRequest, BaseCheckouts};
+use crosscut_contracts::plugin::{LanguageId, LanguagePlugin};
+use crosscut_contracts::project::{ProjectCandidate, SemanticInputs};
+use crosscut_contracts::resource::{ProcessHost, RequestContext, WorkClass};
+use crosscut_contracts::revision::{FileChange, RevisionDelta, Snapshot, SnapshotError};
+use crosscut_contracts::scope::{ProjectContextId, WorkspaceId, WorkspaceRevision};
+use crosscut_contracts::semantic::{
+    AnsweredLocation, CheckoutActivity, CheckoutChoice, DefinitionQuery, Placement, QueryPosition,
+    Readiness, ResolvedFile, SemanticResult, SemanticWorker, ViewBase, ViewId, ViewSource,
+    ViewSpec, WorkerKey, WorkerPolicy,
+};
+use crosscut_contracts::settings::{SettingValue, SettingsReader};
+use crosscut_contracts::source::{LineIndex, SourcePosition, WorkspacePath};
+use crosscut_contracts::store::{BaseMapKey, PAGE_LIMIT, WorkspaceRecord};
+
+use crate::indexer::Indexer;
+use crate::inputs;
+use crate::slots::Slots;
+
+/// What semantic routing is composed of.
+pub struct SemanticParts {
+    pub indexer: Arc<Indexer>,
+    /// In the walk's order. Only those with both a semantic backend and project discovery
+    /// serve semantic calls.
+    pub plugins: Vec<Arc<dyn LanguagePlugin>>,
+    pub settings: Arc<dyn SettingsReader>,
+    pub bases: Arc<dyn BaseCheckouts>,
+    /// Every worker's processes come from here.
+    pub host: Arc<dyn ProcessHost>,
+    /// The daemon's runtime, which the workers' futures need.
+    pub runtime: tokio::runtime::Handle,
+}
+
+#[derive(Clone, Debug)]
+pub struct SemanticOptions {
+    /// Consecutive failures (a stop, or a view that would not open) after which a worker is
+    /// given up. Restarts happen this many times.
+    pub restarts: u32,
+    /// The wait before the first restart; it doubles with each further failure.
+    pub restart_backoff: Duration,
+    /// How often a worker with an idle stop is checked for idleness.
+    pub idle_check: Duration,
+}
+
+impl Default for SemanticOptions {
+    fn default() -> Self {
+        Self {
+            restarts: 3,
+            restart_backoff: Duration::from_millis(250),
+            idle_check: Duration::from_secs(5),
+        }
+    }
+}
+
+/// A view as `workspace.status` and the tests see it.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ViewReport {
+    pub language: LanguageId,
+    pub project: ProjectCandidate,
+    /// The revision the view answers for; `None` for a view of a worker given up.
+    pub revision: Option<WorkspaceRevision>,
+    pub readiness: Readiness,
+}
+
+/// Routes semantic calls to workers. See the module documentation.
+pub struct Semantic {
+    parts: SemanticParts,
+    options: SemanticOptions,
+    workers: Mutex<HashMap<WorkerKey, Arc<Entry>>>,
+    this: Weak<Semantic>,
+}
+
+/// One worker key's worker, its views and its failures.
+struct Entry {
+    key: WorkerKey,
+    plugin: Arc<dyn LanguagePlugin>,
+    state: Mutex<EntryState>,
+    changed: Condvar,
+}
+
+#[derive(Default)]
+struct EntryState {
+    running: Option<Arc<Running>>,
+    /// A start or restart is under way; callers wait for it.
+    starting: bool,
+    /// Bumped whenever the running worker is replaced or stopped, so work begun on an older
+    /// one does not install anything.
+    generation: u64,
+    failures: u32,
+    /// The reason the worker was given up, once it has been.
+    failed: Option<String>,
+    views: HashMap<ViewKey, OpenView>,
+    /// Views being opened, which count against `max_views`.
+    opening: usize,
+    /// Requests running on the worker.
+    in_flight: usize,
+    /// The views that were open, or asked for, when the worker was given up.
+    failed_views: Vec<FailedView>,
+    last_used: Option<Instant>,
+}
+
+/// One started worker.
+struct Running {
+    worker: Arc<dyn SemanticWorker>,
+    policy: WorkerPolicy,
+    requests: Slots,
+    generation: u64,
+}
+
+#[derive(Clone)]
+struct FailedView {
+    key: ViewKey,
+    project: ProjectCandidate,
+}
+
+/// A view is one project of one workspace.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+struct ViewKey {
+    workspace: WorkspaceId,
+    project: ProjectContextId,
+}
+
+/// What a view was opened with that a sync cannot change.
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct Identity {
+    inputs: [u8; 32],
+    base_map: Option<BaseMapKey>,
+    base: Option<(crosscut_contracts::revision::TreeId, [u8; 32])>,
+    checkout: CheckoutChoice,
+}
+
+struct OpenView {
+    id: ViewId,
+    generation: u64,
+    identity: Identity,
+    spec: ViewSpec,
+    source: ViewSource,
+    snapshot: Arc<dyn Snapshot>,
+    busy: usize,
+    syncing: bool,
+    last_used: Instant,
+}
+
+/// An open view as [`Semantic::views`] reports it.
+type ViewRow = (ViewId, ViewSpec, WorkspaceRevision);
+
+/// The view a call needs, before any worker is involved.
+struct Plan {
+    key: ViewKey,
+    spec: ViewSpec,
+    placement: Placement,
+    identity: Identity,
+    record: WorkspaceRecord,
+}
+
+impl Semantic {
+    pub fn new(parts: SemanticParts, options: SemanticOptions) -> Arc<Self> {
+        Arc::new_cyclic(|this| Self {
+            parts,
+            options,
+            workers: Mutex::default(),
+            this: this.clone(),
+        })
+    }
+
+    /// The definition at `query`, for a workspace the caller has validated.
+    pub fn definition(
+        &self,
+        cx: &RequestContext,
+        record: WorkspaceRecord,
+        query: DefinitionQuery,
+    ) -> SemanticResult<Vec<AnsweredLocation>> {
+        let cx = cx.for_repository(record.repository);
+        let plugin = self.plugin_for(&query.path)?;
+        // Every change completed before the call, or the gap that says why not (ADR 0006 §1).
+        let current = self.parts.indexer.current(&cx, record.clone())?;
+        let snapshot: Arc<dyn Snapshot> = Arc::new(current.snapshot);
+        let at = position(&cx, snapshot.as_ref(), &query)?;
+        let plan = self.plan(&cx, &plugin, record, &snapshot, &query.path)?;
+        let cx_ref = &cx;
+        let (answer, used) = self.route(&cx, &plugin, &plan, &snapshot, |worker, view| {
+            let at = at.clone();
+            Box::pin(async move { worker.definition(cx_ref, view, at).await })
+        })?;
+        let lines_from = [&snapshot, &used]
+            .into_iter()
+            .find(|candidate| candidate.revision() == answer.revision)
+            .cloned();
+        let mut texts: HashMap<WorkspacePath, Option<LineIndex>> = HashMap::new();
+        let mut value = Vec::with_capacity(answer.value.len());
+        for location in answer.value {
+            let lines = match (&location.file, &lines_from) {
+                (ResolvedFile::Workspace(path), Some(snapshot)) => texts
+                    .entry(path.clone())
+                    .or_insert_with(|| {
+                        snapshot
+                            .read(&cx, path)
+                            .ok()
+                            .and_then(|bytes| LineIndex::of_bytes(&bytes))
+                    })
+                    .as_ref()
+                    .map(|index| index.span(location.range)),
+                _ => None,
+            };
+            value.push(AnsweredLocation {
+                file: location.file,
+                range: location.range,
+                lines,
+            });
+        }
+        let mut coverage = answer.coverage;
+        if !current.gaps.is_empty() {
+            match &mut coverage {
+                Coverage::Complete => coverage = Coverage::Partial(current.gaps),
+                Coverage::Partial(gaps) => gaps.extend(current.gaps),
+            }
+        }
+        Ok(Answer {
+            revision: answer.revision,
+            provenance: answer.provenance,
+            coverage,
+            value,
+        })
+    }
+
+    /// Why `language`'s worker for views of `workspace` was given up, if it was.
+    pub fn failure(&self, workspace: WorkspaceId, language: &LanguageId) -> Option<String> {
+        let entries: Vec<Arc<Entry>> = lock(&self.workers).values().cloned().collect();
+        entries.into_iter().find_map(|entry| {
+            if entry.key.language != *language {
+                return None;
+            }
+            let state = lock(&entry.state);
+            let failed = state.failed.clone()?;
+            state
+                .failed_views
+                .iter()
+                .any(|view| view.key.workspace == workspace)
+                .then_some(failed)
+        })
+    }
+
+    /// Every view of `workspace` the service holds or gave up, with its readiness.
+    pub fn views(&self, workspace: WorkspaceId) -> Vec<ViewReport> {
+        let entries: Vec<Arc<Entry>> = lock(&self.workers).values().cloned().collect();
+        let mut reports = Vec::new();
+        for entry in entries {
+            let (running, views): (Option<Arc<Running>>, Vec<ViewRow>) = {
+                let state = lock(&entry.state);
+                let views = state
+                    .views
+                    .iter()
+                    .filter(|(key, _)| key.workspace == workspace)
+                    .map(|(_, view)| (view.id, view.spec.clone(), view.snapshot.revision()))
+                    .collect();
+                if let Some(reason) = &state.failed {
+                    for failed in state
+                        .failed_views
+                        .iter()
+                        .filter(|view| view.key.workspace == workspace)
+                    {
+                        reports.push(ViewReport {
+                            language: entry.key.language.clone(),
+                            project: failed.project.clone(),
+                            revision: None,
+                            readiness: Readiness::Failed {
+                                reason: reason.clone(),
+                            },
+                        });
+                    }
+                }
+                (state.running.clone(), views)
+            };
+            for (id, spec, revision) in views {
+                reports.push(ViewReport {
+                    language: entry.key.language.clone(),
+                    project: spec.project,
+                    revision: Some(revision),
+                    readiness: running
+                        .as_ref()
+                        .map_or(Readiness::Loading, |running| running.worker.readiness(id)),
+                });
+            }
+        }
+        reports
+    }
+
+    /// Closes every view of a workspace no client has attached any longer (ADR 0003 §3).
+    pub fn release(&self, workspace: WorkspaceId) {
+        let entries: Vec<Arc<Entry>> = lock(&self.workers).values().cloned().collect();
+        for entry in entries {
+            let (running, closed) = {
+                let mut state = lock(&entry.state);
+                let keys: Vec<ViewKey> = state
+                    .views
+                    .keys()
+                    .filter(|key| key.workspace == workspace)
+                    .copied()
+                    .collect();
+                let closed: Vec<OpenView> = keys
+                    .iter()
+                    .filter_map(|key| state.views.remove(key))
+                    .collect();
+                state
+                    .failed_views
+                    .retain(|view| view.key.workspace != workspace);
+                entry.changed.notify_all();
+                (state.running.clone(), closed)
+            };
+            if let Some(running) = running {
+                for view in closed {
+                    let worker = running.worker.clone();
+                    self.parts.runtime.spawn(async move {
+                        worker.close_view(view.id).await;
+                    });
+                }
+            }
+        }
+    }
+
+    /// The plugin that owns `path` and can answer semantic calls for it.
+    fn plugin_for(&self, path: &WorkspacePath) -> Result<Arc<dyn LanguagePlugin>, DomainError> {
+        let owner = self
+            .parts
+            .plugins
+            .iter()
+            .find(|plugin| plugin.recognizes(path))
+            .ok_or_else(|| DomainError::Unavailable {
+                operation: Operation::Definition,
+                reason: format!("no language owns {}", path.as_str()),
+            })?;
+        if owner.semantic().is_none() || owner.projects().is_none() {
+            return Err(DomainError::Unavailable {
+                operation: Operation::Definition,
+                reason: format!(
+                    "{} has no compiler-backed provider in this daemon",
+                    owner.display_name()
+                ),
+            });
+        }
+        Ok(owner.clone())
+    }
+
+    /// The view of `path`'s project in `snapshot`, placed by its backend.
+    fn plan(
+        &self,
+        cx: &RequestContext,
+        plugin: &Arc<dyn LanguagePlugin>,
+        record: WorkspaceRecord,
+        snapshot: &Arc<dyn Snapshot>,
+        path: &WorkspacePath,
+    ) -> Result<Plan, DomainError> {
+        let discovery = plugin.projects().expect("checked by plugin_for");
+        let backend = plugin.semantic().expect("checked by plugin_for");
+        let language = plugin.id();
+        let settings = self
+            .parts
+            .settings
+            .read(cx, &record.root)?
+            .languages
+            .remove(&language)
+            .unwrap_or_else(SettingValue::empty_table);
+        let project = discovery
+            .contexts_for(cx, snapshot.as_ref(), &settings, path)?
+            .into_iter()
+            .next()
+            .ok_or_else(|| DomainError::Unavailable {
+                operation: Operation::Definition,
+                reason: format!(
+                    "no {} project in the workspace interprets {}",
+                    plugin.display_name(),
+                    path.as_str()
+                ),
+            })?;
+        let semantic_inputs = discovery.inputs(cx, snapshot.as_ref(), &settings, &project)?;
+        let mut contents = Vec::with_capacity(semantic_inputs.files.len());
+        for file in &semantic_inputs.files {
+            let entry = snapshot.entry(cx, file).map_err(snapshot_error)?;
+            contents.push((file.clone(), entry.map(|entry| entry.content)));
+        }
+        let fingerprint = inputs::fingerprint(&semantic_inputs, &contents, &settings);
+        let snapshot_base = snapshot.base();
+        let base = match snapshot_base
+            .as_ref()
+            .and_then(|base| base.tree.clone().map(|tree| (tree, base.conversion)))
+        {
+            Some((tree, conversion)) => Some(ViewBase {
+                tree,
+                conversion,
+                inputs_changed: inputs_differ(cx, snapshot.as_ref(), &semantic_inputs)?,
+            }),
+            None => None,
+        };
+        let key = ViewKey {
+            workspace: record.id,
+            project: project_id(record.id, &language, &project.key),
+        };
+        let spec = ViewSpec {
+            repository: record.repository,
+            workspace: record.id,
+            root: record.root.clone(),
+            project_id: key.project,
+            project,
+            inputs: fingerprint,
+            settings,
+            base,
+        };
+        let placement = backend.place(&spec);
+        if let CheckoutChoice::SharedBase(_) = &placement.checkout
+            && !spec.base.as_ref().is_some_and(|base| !base.inputs_changed)
+        {
+            return Err(DomainError::Internal(format!(
+                "{} placed a view on a shared base checkout although {}",
+                plugin.display_name(),
+                if spec.base.is_none() {
+                    "its snapshot has no base tree"
+                } else {
+                    "its semantic inputs differ from the base's"
+                }
+            )));
+        }
+        let identity = Identity {
+            inputs: fingerprint.0,
+            base_map: snapshot_base.as_ref().map(|base| base.map),
+            base: spec
+                .base
+                .as_ref()
+                .map(|base| (base.tree.clone(), base.conversion)),
+            checkout: placement.checkout.clone(),
+        };
+        Ok(Plan {
+            key,
+            spec,
+            placement,
+            identity,
+            record,
+        })
+    }
+
+    fn entry(&self, key: WorkerKey, plugin: &Arc<dyn LanguagePlugin>) -> Arc<Entry> {
+        lock(&self.workers)
+            .entry(key.clone())
+            .or_insert_with(|| {
+                Arc::new(Entry {
+                    key,
+                    plugin: plugin.clone(),
+                    state: Mutex::default(),
+                    changed: Condvar::new(),
+                })
+            })
+            .clone()
+    }
+
+    /// Runs `call` on the plan's view, opening, syncing and restarting as needed. Returns
+    /// the answer with the snapshot the view held when the call started.
+    fn route<'c, T>(
+        &self,
+        cx: &'c RequestContext,
+        plugin: &Arc<dyn LanguagePlugin>,
+        plan: &Plan,
+        snapshot: &Arc<dyn Snapshot>,
+        call: impl Fn(
+            Arc<dyn SemanticWorker>,
+            ViewId,
+        ) -> crosscut_contracts::BoxFuture<'c, SemanticResult<T>>,
+    ) -> Result<(Answer<T>, Arc<dyn Snapshot>), DomainError> {
+        let entry = self.entry(
+            WorkerKey {
+                language: plugin.id(),
+                sharing: plan.placement.sharing_key.clone(),
+            },
+            plugin,
+        );
+        loop {
+            let running = self.running(cx, &entry, plan)?;
+            let lease = match self.lease(cx, &entry, &running, plan, snapshot) {
+                Ok(Some(lease)) => lease,
+                // The worker was replaced meanwhile: start over on its successor.
+                Ok(None) => continue,
+                Err(Failure::Plain(error)) => return Err(error),
+                Err(Failure::Open(error)) => {
+                    self.failed_open(cx, &entry, plan, &error)?;
+                    continue;
+                }
+            };
+            let interactive = Arc::new(AtomicBool::new(cx.class == WorkClass::Interactive));
+            let Some(slot) = running.requests.acquire(cx, interactive) else {
+                return Err(cx.interruption().map_or(DomainError::Cancelled, Into::into));
+            };
+            let result = self
+                .parts
+                .runtime
+                .block_on(call(running.worker.clone(), lease.view));
+            drop(slot);
+            let used = lease.snapshot.clone();
+            drop(lease);
+            match result {
+                Ok(answer) => {
+                    let mut state = lock(&entry.state);
+                    if state.generation == running.generation {
+                        state.failures = 0;
+                    }
+                    return Ok((answer, used));
+                }
+                // A worker that stopped under the call is restarted by its supervisor; the
+                // call goes again on its successor.
+                Err(_) if lock(&entry.state).generation != running.generation => continue,
+                Err(error) => return Err(error),
+            }
+        }
+    }
+
+    /// The entry's running worker, started when there is none. Waits for a start or restart
+    /// another caller or the supervisor began.
+    fn running(
+        &self,
+        cx: &RequestContext,
+        entry: &Arc<Entry>,
+        plan: &Plan,
+    ) -> Result<Arc<Running>, DomainError> {
+        let mut state = lock(&entry.state);
+        loop {
+            if let Some(reason) = &state.failed {
+                let reason = reason.clone();
+                state.remember(plan.key, &plan.spec.project);
+                return Err(given_up(&entry.plugin, &reason));
+            }
+            if let Some(running) = &state.running {
+                return Ok(running.clone());
+            }
+            if !state.starting {
+                break;
+            }
+            cx.check()?;
+            state = wait(&entry.changed, state);
+        }
+        state.starting = true;
+        drop(state);
+        let started = self.parts.runtime.block_on(self.start(cx, entry));
+        let mut state = lock(&entry.state);
+        state.starting = false;
+        entry.changed.notify_all();
+        match started {
+            Ok(running) => {
+                let running = state.install(running);
+                drop(state);
+                self.supervise(entry.clone(), running.clone());
+                Ok(running)
+            }
+            Err(error) => {
+                if counts(&error) {
+                    state.failures += 1;
+                    if state.failures > self.options.restarts {
+                        state.failed = Some(error.to_string());
+                        state.remember(plan.key, &plan.spec.project);
+                        return Err(given_up(&entry.plugin, &error.to_string()));
+                    }
+                }
+                Err(error)
+            }
+        }
+    }
+
+    /// Starts a worker for the entry's key and raises the base checkouts' grace to its idle
+    /// stop. Installs nothing.
+    async fn start(
+        &self,
+        cx: &RequestContext,
+        entry: &Entry,
+    ) -> Result<(Arc<dyn SemanticWorker>, WorkerPolicy), DomainError> {
+        let backend = entry
+            .plugin
+            .semantic()
+            .expect("only semantic plugins get entries");
+        let worker = backend
+            .start_worker(cx, entry.key.sharing.clone(), self.parts.host.clone())
+            .await?;
+        let policy = worker.policy();
+        if let Some(idle) = policy.idle_stop {
+            self.parts.bases.grace_at_least(idle);
+        }
+        Ok((worker, policy))
+    }
+
+    /// A view that would not open counts as a failure of its worker. Past the bound the
+    /// worker is given up; otherwise the call waits out the backoff and tries again.
+    fn failed_open(
+        &self,
+        cx: &RequestContext,
+        entry: &Entry,
+        plan: &Plan,
+        error: &DomainError,
+    ) -> Result<(), DomainError> {
+        if !counts(error) {
+            return Err(error.clone());
+        }
+        let failures = {
+            let mut state = lock(&entry.state);
+            state.failures += 1;
+            if state.failures > self.options.restarts {
+                let reason = error.to_string();
+                state.failed = Some(reason.clone());
+                state.remember(plan.key, &plan.spec.project);
+                entry.changed.notify_all();
+                return Err(given_up(&entry.plugin, &reason));
+            }
+            state.failures
+        };
+        let until = Instant::now() + self.backoff(failures);
+        while Instant::now() < until {
+            cx.check()?;
+            std::thread::sleep(RequestContext::POLL);
+        }
+        Ok(())
+    }
+
+    fn backoff(&self, failures: u32) -> Duration {
+        self.options
+            .restart_backoff
+            .saturating_mul(1 << failures.saturating_sub(1).min(16))
+    }
+
+    /// Holds the plan's view on `running`, open and at `snapshot`'s revision or newer.
+    /// `None` when the worker was replaced meanwhile.
+    fn lease<'e>(
+        &self,
+        cx: &RequestContext,
+        entry: &'e Entry,
+        running: &Arc<Running>,
+        plan: &Plan,
+        snapshot: &Arc<dyn Snapshot>,
+    ) -> Result<Option<Lease<'e>>, Failure> {
+        let mut state = lock(&entry.state);
+        loop {
+            cx.check().map_err(|why| Failure::Plain(why.into()))?;
+            if let Some(reason) = &state.failed {
+                return Err(Failure::Plain(given_up(&entry.plugin, reason)));
+            }
+            if state.generation != running.generation {
+                return Ok(None);
+            }
+            let wanted = snapshot.revision().sequence;
+            match state.views.get_mut(&plan.key) {
+                Some(view)
+                    if view.generation == running.generation && view.identity == plan.identity =>
+                {
+                    if view.syncing {
+                        state = wait(&entry.changed, state);
+                        continue;
+                    }
+                    if view.snapshot.revision().sequence >= wanted {
+                        view.busy += 1;
+                        view.last_used = Instant::now();
+                        let lease = Lease {
+                            entry,
+                            key: plan.key,
+                            view: view.id,
+                            generation: running.generation,
+                            snapshot: view.snapshot.clone(),
+                        };
+                        state.in_flight += 1;
+                        return Ok(Some(lease));
+                    }
+                    // A newer revision on the same base: the worker reconciles its documents.
+                    view.syncing = true;
+                    let (id, previous) = (view.id, view.snapshot.clone());
+                    drop(state);
+                    let synced = self.sync(cx, running, id, &previous, snapshot);
+                    state = lock(&entry.state);
+                    let failed = match state.views.get_mut(&plan.key) {
+                        Some(view) if view.id == id && view.generation == running.generation => {
+                            view.syncing = false;
+                            match synced {
+                                Ok(()) => {
+                                    view.snapshot = snapshot.clone();
+                                    false
+                                }
+                                Err(_) => true,
+                            }
+                        }
+                        _ => false,
+                    };
+                    entry.changed.notify_all();
+                    if failed {
+                        // Reopened below at the revision wanted.
+                        let removed = state.views.remove(&plan.key);
+                        drop(state);
+                        if let Some(view) = removed {
+                            self.close(running, view);
+                        }
+                        state = lock(&entry.state);
+                    }
+                    if let Err(error) = synced
+                        && !counts(&error)
+                    {
+                        return Err(Failure::Plain(error));
+                    }
+                }
+                Some(view) => {
+                    // Opened on another worker, or with another base or inputs: closed once
+                    // no request uses it, then opened again.
+                    if view.busy > 0 || view.syncing {
+                        state = wait(&entry.changed, state);
+                        continue;
+                    }
+                    let removed = state.views.remove(&plan.key).expect("present");
+                    drop(state);
+                    if removed.generation == running.generation {
+                        self.close(running, removed);
+                    }
+                    state = lock(&entry.state);
+                }
+                None => {
+                    let held = state
+                        .views
+                        .values()
+                        .filter(|view| view.generation == running.generation)
+                        .count()
+                        + state.opening;
+                    if held >= running.policy.max_views as usize {
+                        // Make room by closing the view used longest ago that nothing uses.
+                        let victim = state
+                            .views
+                            .iter()
+                            .filter(|(_, view)| view.busy == 0 && !view.syncing)
+                            .min_by_key(|(_, view)| view.last_used)
+                            .map(|(key, _)| *key);
+                        let Some(victim) = victim else {
+                            state = wait(&entry.changed, state);
+                            continue;
+                        };
+                        let removed = state.views.remove(&victim).expect("present");
+                        drop(state);
+                        if removed.generation == running.generation {
+                            self.close(running, removed);
+                        }
+                        state = lock(&entry.state);
+                        continue;
+                    }
+                    state.opening += 1;
+                    drop(state);
+                    let opened = self.open(cx, running, plan, snapshot);
+                    state = lock(&entry.state);
+                    state.opening -= 1;
+                    entry.changed.notify_all();
+                    match opened {
+                        Ok((id, source)) => {
+                            if state.generation != running.generation {
+                                return Ok(None);
+                            }
+                            state.views.insert(
+                                plan.key,
+                                OpenView {
+                                    id,
+                                    generation: running.generation,
+                                    identity: plan.identity.clone(),
+                                    spec: plan.spec.clone(),
+                                    source,
+                                    snapshot: snapshot.clone(),
+                                    busy: 0,
+                                    syncing: false,
+                                    last_used: Instant::now(),
+                                },
+                            );
+                        }
+                        Err(error) => return Err(Failure::Open(error)),
+                    }
+                }
+            }
+        }
+    }
+
+    /// Where the view reads, then the view opened on `running`.
+    fn open(
+        &self,
+        cx: &RequestContext,
+        running: &Running,
+        plan: &Plan,
+        snapshot: &Arc<dyn Snapshot>,
+    ) -> Result<(ViewId, ViewSource), DomainError> {
+        let source = match &plan.placement.checkout {
+            CheckoutChoice::Own => ViewSource::Own(self.activity(plan.record.id)),
+            CheckoutChoice::SharedBase(spec) => {
+                let base = plan.spec.base.as_ref().expect("checked by plan");
+                let request = BaseCheckoutRequest {
+                    repository: plan.record.repository,
+                    source: plan.record.root.clone(),
+                    tree: base.tree.clone(),
+                    conversion: base.conversion,
+                    spec: spec.clone(),
+                };
+                ViewSource::Base(
+                    self.parts
+                        .runtime
+                        .block_on(self.parts.bases.acquire(cx, request))?,
+                )
+            }
+        };
+        let id = self.parts.runtime.block_on(running.worker.open_view(
+            cx,
+            plan.spec.clone(),
+            snapshot.clone(),
+            source.clone(),
+        ))?;
+        Ok((id, source))
+    }
+
+    /// What a view on its own checkout asks about the disk. A checkout no client has open
+    /// has no watch: its answers already carry the `checkout_unwatched` gap, so this reports
+    /// no change of its own.
+    fn activity(&self, workspace: WorkspaceId) -> Arc<dyn CheckoutActivity> {
+        self.parts
+            .indexer
+            .activity(workspace)
+            .unwrap_or_else(|| Arc::new(Unknown))
+    }
+
+    fn sync(
+        &self,
+        cx: &RequestContext,
+        running: &Running,
+        id: ViewId,
+        previous: &Arc<dyn Snapshot>,
+        next: &Arc<dyn Snapshot>,
+    ) -> Result<(), DomainError> {
+        let delta = delta(cx, previous.as_ref(), next.as_ref())?;
+        self.parts
+            .runtime
+            .block_on(running.worker.sync_view(cx, id, delta, next.clone()))
+    }
+
+    fn close(&self, running: &Running, view: OpenView) {
+        self.parts
+            .runtime
+            .block_on(running.worker.close_view(view.id));
+    }
+
+    /// One task per running worker: it waits for the worker to stop, then restarts it and
+    /// reopens its views, or for it to be idle, then shuts it down.
+    fn supervise(&self, entry: Arc<Entry>, running: Arc<Running>) {
+        let Some(this) = self.this.upgrade() else {
+            return;
+        };
+        self.parts.runtime.spawn(async move {
+            let stopped = running.worker.stopped();
+            tokio::pin!(stopped);
+            let reason = loop {
+                match running.policy.idle_stop {
+                    None => break (&mut stopped).await,
+                    Some(idle) => {
+                        tokio::select! {
+                            reason = &mut stopped => break reason,
+                            () = tokio::time::sleep(this.options.idle_check.min(idle)) => {
+                                if this.stop_if_idle(&entry, &running, idle).await {
+                                    return;
+                                }
+                            }
+                        }
+                    }
+                }
+            };
+            this.restart(&entry, &running, reason).await;
+        });
+    }
+
+    /// Shuts the worker down when it has served nothing and held no busy view for `idle`.
+    async fn stop_if_idle(&self, entry: &Entry, running: &Running, idle: Duration) -> bool {
+        {
+            let mut state = lock(&entry.state);
+            if state.generation != running.generation {
+                return true;
+            }
+            let quiet = state.in_flight == 0
+                && state.opening == 0
+                && state
+                    .views
+                    .values()
+                    .all(|view| view.busy == 0 && !view.syncing)
+                && state.last_used.is_none_or(|at| at.elapsed() >= idle);
+            if !quiet || state.starting {
+                return false;
+            }
+            state.running = None;
+            state.generation += 1;
+            // Dropping the views releases their base checkouts, which the store keeps
+            // prepared for its grace period.
+            state.views.clear();
+            entry.changed.notify_all();
+        }
+        running.worker.shutdown().await;
+        true
+    }
+
+    /// Starts a new worker for a stopped one and reopens its views, backing off between
+    /// failures and giving up past the bound.
+    async fn restart(&self, entry: &Arc<Entry>, stopped: &Running, mut reason: String) {
+        let mut views: Vec<(ViewKey, OpenView)> = {
+            let mut state = lock(&entry.state);
+            if state.generation != stopped.generation {
+                return;
+            }
+            state.running = None;
+            state.generation += 1;
+            state.starting = true;
+            entry.changed.notify_all();
+            state.views.drain().collect()
+        };
+        loop {
+            let failures = {
+                let mut state = lock(&entry.state);
+                state.failures += 1;
+                if state.failures > self.options.restarts {
+                    state.failed = Some(reason.clone());
+                    for (key, view) in &views {
+                        state.remember(*key, &view.spec.project);
+                    }
+                    state.starting = false;
+                    entry.changed.notify_all();
+                    return;
+                }
+                state.failures
+            };
+            tokio::time::sleep(self.backoff(failures)).await;
+            let cx = RequestContext::background();
+            let (worker, policy) = match self.start(&cx, entry).await {
+                Ok(started) => started,
+                Err(error) => {
+                    reason = error.to_string();
+                    continue;
+                }
+            };
+            let generation = lock(&entry.state).generation;
+            let mut reopened = Vec::with_capacity(views.len());
+            let mut failed = None;
+            for (key, view) in views.drain(..) {
+                let cx = cx.for_repository(view.spec.repository);
+                match worker
+                    .open_view(
+                        &cx,
+                        view.spec.clone(),
+                        view.snapshot.clone(),
+                        view.source.clone(),
+                    )
+                    .await
+                {
+                    Ok(id) => reopened.push((
+                        key,
+                        OpenView {
+                            id,
+                            generation,
+                            busy: 0,
+                            syncing: false,
+                            ..view
+                        },
+                    )),
+                    Err(error) => {
+                        failed.get_or_insert(error.to_string());
+                        // Opened again by the next call that needs it.
+                        let _ = view;
+                    }
+                }
+            }
+            if let Some(why) = failed
+                && reopened.is_empty()
+            {
+                worker.shutdown().await;
+                reason = why;
+                views = reopened;
+                continue;
+            }
+            let running = {
+                let mut state = lock(&entry.state);
+                state.starting = false;
+                let running = state.install((worker, policy));
+                for (key, mut view) in reopened {
+                    view.generation = running.generation;
+                    state.views.insert(key, view);
+                }
+                entry.changed.notify_all();
+                running
+            };
+            self.supervise(entry.clone(), running);
+            return;
+        }
+    }
+}
+
+/// Why a lease failed: a view that would not open counts against the worker.
+enum Failure {
+    Plain(DomainError),
+    Open(DomainError),
+}
+
+/// A view held for one request; dropping it lets the view be closed or evicted.
+struct Lease<'e> {
+    entry: &'e Entry,
+    key: ViewKey,
+    view: ViewId,
+    /// A restarted worker may reuse the view's ID, so the generation tells them apart.
+    generation: u64,
+    snapshot: Arc<dyn Snapshot>,
+}
+
+impl Drop for Lease<'_> {
+    fn drop(&mut self) {
+        let mut state = lock(&self.entry.state);
+        state.in_flight -= 1;
+        state.last_used = Some(Instant::now());
+        if let Some(view) = state.views.get_mut(&self.key)
+            && view.id == self.view
+            && view.generation == self.generation
+        {
+            view.busy -= 1;
+            view.last_used = Instant::now();
+        }
+        self.entry.changed.notify_all();
+    }
+}
+
+impl EntryState {
+    fn remember(&mut self, key: ViewKey, project: &ProjectCandidate) {
+        if !self.failed_views.iter().any(|view| view.key == key) {
+            self.failed_views.push(FailedView {
+                key,
+                project: project.clone(),
+            });
+        }
+    }
+
+    fn install(
+        &mut self,
+        (worker, policy): (Arc<dyn SemanticWorker>, WorkerPolicy),
+    ) -> Arc<Running> {
+        self.generation += 1;
+        let running = Arc::new(Running {
+            worker,
+            policy,
+            requests: Slots::new(policy.max_concurrent_requests.max(1) as usize),
+            generation: self.generation,
+        });
+        self.running = Some(running.clone());
+        running
+    }
+}
+
+/// A checkout with no watch: nothing is known, and the unwatched gap says so.
+struct Unknown;
+
+impl CheckoutActivity for Unknown {
+    fn changed_after(&self, _revision: WorkspaceRevision) -> bool {
+        false
+    }
+}
+
+/// Whether an error says something about the worker, so it counts towards giving it up.
+fn counts(error: &DomainError) -> bool {
+    !matches!(
+        error,
+        DomainError::Cancelled
+            | DomainError::DeadlineExceeded
+            | DomainError::Busy
+            | DomainError::OverBudget { .. }
+            | DomainError::RevisionExpired { .. }
+    )
+}
+
+fn given_up(plugin: &Arc<dyn LanguagePlugin>, reason: &str) -> DomainError {
+    DomainError::Unavailable {
+        operation: Operation::Definition,
+        reason: format!(
+            "the {} worker failed too often and was given up: {reason}",
+            plugin.display_name()
+        ),
+    }
+}
+
+/// The project's ID within its workspace, from the workspace, the language and the
+/// plugin's key, so it is the same in every call and every daemon.
+fn project_id(workspace: WorkspaceId, language: &LanguageId, key: &str) -> ProjectContextId {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(&workspace.0.to_le_bytes());
+    hasher.update(&(language.0.len() as u64).to_le_bytes());
+    hasher.update(language.0.as_bytes());
+    hasher.update(key.as_bytes());
+    let bytes = hasher.finalize();
+    let mut id = [0u8; 16];
+    id.copy_from_slice(&bytes.as_bytes()[..16]);
+    ProjectContextId(u128::from_le_bytes(id))
+}
+
+/// Whether any file in which the snapshot differs from its base is a semantic input: one of
+/// its files, beneath a generated root, or matching a `read_from_disk` pattern.
+fn inputs_differ(
+    cx: &RequestContext,
+    snapshot: &dyn Snapshot,
+    inputs: &SemanticInputs,
+) -> Result<bool, DomainError> {
+    let disk = DiskPatterns::new(&inputs.read_from_disk);
+    let mut after: Option<WorkspacePath> = None;
+    loop {
+        let page = snapshot
+            .differences(cx, after.as_ref(), PAGE_LIMIT)
+            .map_err(snapshot_error)?;
+        for change in &page {
+            let path = changed_path(change);
+            let text = path.as_str();
+            if inputs.files.contains(path)
+                || inputs.generated_roots.iter().any(|root| {
+                    text.len() > root.as_str().len()
+                        && text.starts_with(root.as_str())
+                        && text.as_bytes()[root.as_str().len()] == b'/'
+                })
+                || disk.matches(text)
+            {
+                return Ok(true);
+            }
+        }
+        match page.last() {
+            Some(last) if page.len() as u32 == PAGE_LIMIT => {
+                after = Some(changed_path(last).clone());
+            }
+            _ => return Ok(false),
+        }
+    }
+}
+
+/// `read_from_disk` patterns, in gitignore syntax as the walk reads its own, compared
+/// without regard to case. The host's walk compiles the same syntax with the same crate; the
+/// service cannot depend on the host, so this is its own small matcher.
+struct DiskPatterns(Option<gix_ignore::Search>);
+
+impl DiskPatterns {
+    fn new(patterns: &[String]) -> Self {
+        Self((!patterns.is_empty()).then(|| {
+            gix_ignore::Search::from_overrides(
+                patterns.iter().map(String::as_str),
+                gix_ignore::search::Ignore::default(),
+            )
+        }))
+    }
+
+    /// Whether the file, or a directory above it, matches; the nearest match decides.
+    fn matches(&self, path: &str) -> bool {
+        let Some(search) = &self.0 else {
+            return false;
+        };
+        let mut candidate = path;
+        let mut is_dir = false;
+        loop {
+            if let Some(found) = search.pattern_matching_relative_path(
+                candidate.into(),
+                Some(is_dir),
+                gix_glob::pattern::Case::Fold,
+            ) {
+                return !found.pattern.is_negative();
+            }
+            match candidate.rsplit_once('/') {
+                Some((parent, _)) => {
+                    candidate = parent;
+                    is_dir = true;
+                }
+                None => return false,
+            }
+        }
+    }
+}
+
+/// What changed between two snapshots on one base map: every path in either's differences
+/// whose entry changed, as the newer snapshot holds it.
+fn delta(
+    cx: &RequestContext,
+    previous: &dyn Snapshot,
+    next: &dyn Snapshot,
+) -> Result<RevisionDelta, DomainError> {
+    let before = all_differences(cx, previous)?;
+    let after = all_differences(cx, next)?;
+    let mut changes = Vec::new();
+    let mut paths: Vec<&WorkspacePath> = before.keys().chain(after.keys()).collect();
+    paths.sort();
+    paths.dedup();
+    for path in paths {
+        if before.get(path) == after.get(path) {
+            continue;
+        }
+        changes.push(match next.entry(cx, path).map_err(snapshot_error)? {
+            Some(entry) => FileChange::Upsert(entry),
+            None => FileChange::Remove(path.clone()),
+        });
+    }
+    Ok(RevisionDelta {
+        from: previous.revision(),
+        to: next.revision(),
+        changes,
+    })
+}
+
+fn all_differences(
+    cx: &RequestContext,
+    snapshot: &dyn Snapshot,
+) -> Result<HashMap<WorkspacePath, FileChange>, DomainError> {
+    let mut all = HashMap::new();
+    let mut after: Option<WorkspacePath> = None;
+    loop {
+        let page = snapshot
+            .differences(cx, after.as_ref(), PAGE_LIMIT)
+            .map_err(snapshot_error)?;
+        let full = page.len() as u32 == PAGE_LIMIT;
+        after = page.last().map(|change| changed_path(change).clone());
+        for change in page {
+            all.insert(changed_path(&change).clone(), change);
+        }
+        if !full {
+            return Ok(all);
+        }
+    }
+}
+
+fn changed_path(change: &FileChange) -> &WorkspacePath {
+    match change {
+        FileChange::Upsert(entry) => &entry.path,
+        FileChange::Remove(path) => path,
+    }
+}
+
+/// The byte offset a query names, checked against the file's bytes at the revision.
+fn position(
+    cx: &RequestContext,
+    snapshot: &dyn Snapshot,
+    query: &DefinitionQuery,
+) -> Result<SourcePosition, DomainError> {
+    let bytes = snapshot
+        .read(cx, &query.path)
+        .map_err(|error| match error {
+            SnapshotError::NotInRevision(path) => DomainError::InvalidArgument(format!(
+                "{} is not a file of the workspace's latest revision",
+                path.as_str()
+            )),
+            other => snapshot_error(other),
+        })?;
+    let len = u32::try_from(bytes.len())
+        .map_err(|_| DomainError::InvalidArgument("the file is too large".into()))?;
+    let offset = match query.at {
+        QueryPosition::Offset(offset) => {
+            if offset > len {
+                return Err(DomainError::InvalidArgument(format!(
+                    "offset {offset} is past the end of {}, which has {len} bytes",
+                    query.path.as_str()
+                )));
+            }
+            offset
+        }
+        QueryPosition::Line { line, column } => {
+            let index = LineIndex::of_bytes(&bytes)
+                .ok_or_else(|| DomainError::InvalidArgument("the file is too large".into()))?;
+            let (start, end) = index.line_bounds(line, len).ok_or_else(|| {
+                DomainError::InvalidArgument(format!(
+                    "line {} is past the end of {}",
+                    line + 1,
+                    query.path.as_str()
+                ))
+            })?;
+            let text = String::from_utf8_lossy(&bytes[start as usize..end as usize]);
+            let within: usize = text
+                .chars()
+                .take_while(|c| *c != '\r' && *c != '\n')
+                .take(column as usize)
+                .map(char::len_utf8)
+                .sum();
+            start + within as u32
+        }
+    };
+    Ok(SourcePosition {
+        path: query.path.clone(),
+        offset,
+    })
+}
+
+fn snapshot_error(error: SnapshotError) -> DomainError {
+    match error {
+        SnapshotError::Interrupted(why) => why.into(),
+        SnapshotError::Store(error) => error.into(),
+        SnapshotError::NotInRevision(path) => {
+            DomainError::InvalidArgument(format!("{} is not in the revision", path.as_str()))
+        }
+        SnapshotError::Superseded(path) => DomainError::Io(format!(
+            "{} changed on disk while it was read",
+            path.as_str()
+        )),
+        SnapshotError::Io(detail) => DomainError::Io(detail),
+    }
+}
+
+fn wait<'m, T>(condvar: &Condvar, guard: MutexGuard<'m, T>) -> MutexGuard<'m, T> {
+    condvar
+        .wait_timeout(guard, RequestContext::POLL)
+        .unwrap_or_else(PoisonError::into_inner)
+        .0
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
