@@ -91,8 +91,9 @@ three are each covered by a test that fails without them.
    session's fork chain needs. `WithContentModifiedSupport(false)` states the intent too, though
    with no serial handler it has nothing to do. No `WithConcurrency` is set: a limit makes the
    scheduler merge parallel requests through a bounded queue, so a message would again wait
-   behind requests in flight. The process's CPU is bounded by its launch environment instead
-   (`DOTNET_PROCESSOR_COUNT`, ADR 0005 §9).
+   behind requests in flight. The process's CPU is bounded instead by the server environment
+   the project configures in its `crosscut.toml`, if it sets one (for example
+   `DOTNET_PROCESSOR_COUNT`, ADR 0005 §9); the worker assumes no such variable is set.
    Test: `An_edit_during_a_slow_references_request_neither_waits_for_it_nor_cancels_it`. With
    OmniSharp's defaults the references request answers with an error; with the default
    identifier and ContentModified off, the definition waits for the references.

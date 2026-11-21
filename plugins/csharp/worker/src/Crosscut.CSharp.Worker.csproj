@@ -5,8 +5,9 @@
     <OutputType>Exe</OutputType>
     <AssemblyName>crosscut-csharp-worker</AssemblyName>
     <RootNamespace>Crosscut.CSharp.Worker</RootNamespace>
-    <!-- ADR 0005 §9: workstation non-concurrent GC. The launch sets DOTNET_GCConserveMemory
-         and DOTNET_PROCESSOR_COUNT. -->
+    <!-- ADR 0005 §9: workstation non-concurrent GC, in the worker's own runtimeconfig. Other
+         runtime tuning (DOTNET_PROCESSOR_COUNT, DOTNET_GCConserveMemory) is the project's
+         choice, set in its crosscut.toml server environment; the worker assumes none. -->
     <ServerGarbageCollection>false</ServerGarbageCollection>
     <ConcurrentGarbageCollection>false</ConcurrentGarbageCollection>
   </PropertyGroup>
