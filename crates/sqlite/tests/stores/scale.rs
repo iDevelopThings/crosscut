@@ -165,7 +165,12 @@ impl Run {
         for batch in files.chunks(BATCH_LIMIT) {
             self.longest.time("extend_base", || {
                 views
-                    .extend_base(&cx(), base_key(key), batch.to_vec())
+                    .extend_base(
+                        &cx(),
+                        base_key(key),
+                        &crate::support::listing(),
+                        batch.to_vec(),
+                    )
                     .unwrap()
             });
         }

@@ -145,7 +145,15 @@ impl Fixture {
     fn base(&self, key: u8, files: &[FileEntry]) {
         for batch in files.chunks(BATCH_LIMIT) {
             self.views()
-                .extend_base(&cx(), BaseMapKey([key; 32]), batch.to_vec())
+                .extend_base(
+                    &cx(),
+                    BaseMapKey([key; 32]),
+                    &crosscut_contracts::store::BaseOrigin {
+                        tree: None,
+                        conversion: [0; 32],
+                    },
+                    batch.to_vec(),
+                )
                 .unwrap();
         }
         self.views()

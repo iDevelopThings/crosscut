@@ -396,6 +396,111 @@ fn a_base_built_while_a_worktree_has_unstaged_edits_holds_the_trees_bytes() {
     });
 }
 
+/// A snapshot of a checkout published on its tree's base names that tree and the checkout's
+/// conversion hash, and its differences are its overlay alone: what a semantic worker loads
+/// once and what it applies per view.
+#[test]
+fn a_snapshot_on_a_tree_base_names_the_tree_and_its_differences_are_the_overlay() {
+    use crosscut_contracts::revision::{FileChange, Snapshot, TreeId};
+    for_each_root("index-snapshot-base", |scratch| {
+        let harness = Harness::new(scratch);
+        let root = committed("repo-a", &scratch.join("repo"));
+        add_worktree(&root, &scratch.join("clean"), "clean");
+        let first = named("first_source");
+        let edited = bytes_of("first_source_edit");
+        std::fs::write(root.join(&first), &edited).unwrap();
+        let edited_record = harness.open(&root);
+        let clean_record = harness.open(&scratch.join("clean"));
+        harness.index(&edited_record);
+        harness.index(&clean_record);
+
+        let snapshot = |record: &WorkspaceRecord| {
+            harness
+                .indexer
+                .snapshot(&cx(), record.clone(), None)
+                .unwrap()
+        };
+        let (edited, clean) = (snapshot(&edited_record), snapshot(&clean_record));
+        let tree = TreeId(git(&root, &["rev-parse", "HEAD^{tree}"]).trim().to_owned());
+        let base = edited.base().expect("published on its tree's base");
+        assert_eq!(base.tree.as_ref(), Some(&tree));
+        assert_ne!(base.conversion, [0; 32], "a Git checkout's conversion hash");
+        assert_eq!(
+            clean.base(),
+            Some(base.clone()),
+            "the sibling names the same base"
+        );
+
+        let entry = harness
+            .store
+            .entry(&cx(), edited.revision(), &path(&first))
+            .unwrap()
+            .unwrap();
+        assert_eq!(entry.content, content(&edited_bytes(&root, &first)));
+        assert_eq!(
+            edited.differences(&cx(), None, PAGE_LIMIT).unwrap(),
+            vec![FileChange::Upsert(entry)],
+            "only the edit, not the view's other files"
+        );
+        assert_eq!(
+            clean.differences(&cx(), None, PAGE_LIMIT).unwrap(),
+            Vec::new()
+        );
+    });
+}
+
+#[test]
+fn a_base_that_also_holds_a_nested_checkouts_tree_names_no_tree() {
+    use crosscut_contracts::revision::Snapshot;
+    for_each_root("index-snapshot-nested", |scratch| {
+        let harness = Harness::new(scratch);
+        let (superproject, _) = git_scratch::superproject_with_submodule(scratch);
+        let record = harness.open(&superproject);
+        let report = harness.index(&record);
+        assert!(report.base.is_some(), "{report:?}");
+        let snapshot = harness
+            .indexer
+            .snapshot(&cx(), record.clone(), None)
+            .unwrap();
+        let base = snapshot.base().expect("published on a tree base");
+        assert_eq!(base.map, report.base.unwrap());
+        assert_eq!(
+            base.tree, None,
+            "no one tree's checkout writes the submodule's files too"
+        );
+        assert_ne!(base.conversion, [0; 32], "the root checkout's conversion");
+    });
+}
+
+#[test]
+fn a_base_built_from_a_listing_names_no_tree_and_no_conversion() {
+    use crosscut_contracts::revision::Snapshot;
+    for_each_root("index-snapshot-listing", |scratch| {
+        let harness = Harness::new(scratch);
+        let root = committed("repo-a", &scratch.join("repo"));
+        let record = harness.open(&root);
+        harness.index(&record);
+        bulk(&root, 1100, true);
+        let grown = harness.index(&record);
+        let snapshot = harness
+            .indexer
+            .snapshot(&cx(), record.clone(), None)
+            .unwrap();
+        let base = snapshot.base().expect("published on the listing's base");
+        assert_eq!(Some(base.map), grown.base, "{grown:?}");
+        assert_eq!((base.tree, base.conversion), (None, [0; 32]));
+        assert_eq!(
+            snapshot.differences(&cx(), None, PAGE_LIMIT).unwrap(),
+            Vec::new(),
+            "the listing base is the whole view"
+        );
+    });
+}
+
+fn edited_bytes(root: &Path, at: &str) -> Vec<u8> {
+    std::fs::read(root.join(at)).unwrap()
+}
+
 #[test]
 fn a_reindex_reads_only_what_changed_parses_it_incrementally_and_keeps_one_revision() {
     for_each_root("index-again", |scratch| {

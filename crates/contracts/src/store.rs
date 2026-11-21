@@ -34,7 +34,7 @@ use crate::edit::{EditPlanId, JournalRecord, JournalState};
 use crate::graph::{DefinitionFact, EdgeKind, FactKey, FileFacts, ReferenceFact, SymbolKind};
 use crate::plugin::LanguageId;
 use crate::resource::{Interruption, RequestContext};
-use crate::revision::{FileChange, FileEntry};
+use crate::revision::{FileChange, FileEntry, SnapshotBase, TreeId};
 use crate::scope::{
     CheckoutKind, NestedCheckout, RepositoryId, RepositoryKind, RootIdentity, Timestamp,
     WorkspaceId, WorkspaceRevision,
@@ -402,6 +402,21 @@ pub struct Sweep {
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub struct BaseMapKey(pub [u8; 32]);
 
+/// What a base map was built from, kept with it so a snapshot can name the tree to check out
+/// ([`SnapshotBase`]). Its key already covers it.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct BaseOrigin {
+    /// The one Git tree whose checkout, under `conversion`, writes every file the base holds.
+    /// The checkout may write more: the walk settings and the plugins' selection leave some
+    /// files out of the base. `None` for a base made from a listing, or from several checkouts' trees (a
+    /// repository with nested checkouts), which no single tree reproduces.
+    pub tree: Option<TreeId>,
+    /// The conversion settings hash of the checkout the tree base was made from
+    /// ([`WalkedGit::conversion`](crate::walk::WalkedGit::conversion)). All zeros for a
+    /// listing base, whose key covers its files' content and not how they were converted.
+    pub conversion: [u8; 32],
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum BaseMapState {
     /// Entries are still being added. No revision may refer to it yet.
@@ -491,15 +506,17 @@ pub trait ViewStore: Send + Sync {
     fn base_state(&self, cx: &RequestContext, key: BaseMapKey)
     -> StoreResult<Option<BaseMapState>>;
 
-    /// Adds entries to a base that is being built, creating it on the first call. Refused
-    /// with [`StoreError::Constraint`] once the base is sealed, or for a path the base
-    /// already has with a different entry: entries are added, never replaced. An entry equal
-    /// to the one stored is accepted and changes nothing, since a base's key determines its
+    /// Adds entries to a base that is being built, creating it on the first call with
+    /// `origin`. Refused with [`StoreError::Constraint`] once the base is sealed, for an
+    /// `origin` other than the one it was created with, or for a path the base already has
+    /// with a different entry: entries are added, never replaced. An entry equal to the one
+    /// stored is accepted and changes nothing, since a base's key determines its origin and
     /// entries, so a build that was interrupted is finished by running it again whole.
     fn extend_base(
         &self,
         cx: &RequestContext,
         key: BaseMapKey,
+        origin: &BaseOrigin,
         entries: Vec<FileEntry>,
     ) -> StoreResult<()>;
 
@@ -532,6 +549,16 @@ pub trait ViewStore: Send + Sync {
         cx: &RequestContext,
         workspace: WorkspaceId,
     ) -> StoreResult<Option<PublishedRevision>>;
+
+    /// The base `revision` is stored against, with the origin the base was created with:
+    /// what a semantic worker needs to load that base once for every view on it. `None` for
+    /// a revision with no base. Refused like [`ViewStore::entry`] for a revision that is not
+    /// stored.
+    fn revision_base(
+        &self,
+        cx: &RequestContext,
+        revision: WorkspaceRevision,
+    ) -> StoreResult<Option<SnapshotBase>>;
 
     fn entry(
         &self,

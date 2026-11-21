@@ -17,6 +17,7 @@ use crosscut_contracts::scope::{
     WorkspaceRevision,
 };
 use crosscut_contracts::source::{ContentId, WorkspacePath};
+use crosscut_contracts::store::BaseOrigin;
 use crosscut_contracts::store::{
     BATCH_LIMIT, BaseMapKey, FactStore, HashCacheStore, IndexTarget, Overlay, Publication,
     RegistryJob, RegistryRead, RegistryStore, RepositoryRecord, StoreResult, SymbolIndex,
@@ -285,10 +286,14 @@ pub fn amend(
 /// Builds and seals base `key` from `files`, in batches.
 pub fn sealed_base(views: &dyn ViewStore, key: BaseMapKey, files: &[FileEntry]) {
     for batch in files.chunks(BATCH_LIMIT) {
-        views.extend_base(&cx(), key, batch.to_vec()).unwrap();
+        views
+            .extend_base(&cx(), key, &listing(), batch.to_vec())
+            .unwrap();
     }
     if files.is_empty() {
-        views.extend_base(&cx(), key, Vec::new()).unwrap();
+        views
+            .extend_base(&cx(), key, &listing(), Vec::new())
+            .unwrap();
     }
     views.seal_base(&cx(), key).unwrap();
 }
@@ -306,4 +311,12 @@ pub fn index_all(views: &dyn ViewStore, target: IndexTarget) -> u32 {
         }
     }
     panic!("index_names never ended a pass");
+}
+
+/// The origin every test base is built with, unless a test is about origins.
+pub fn listing() -> BaseOrigin {
+    BaseOrigin {
+        tree: None,
+        conversion: [0; 32],
+    }
 }

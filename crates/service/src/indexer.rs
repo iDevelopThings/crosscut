@@ -69,9 +69,9 @@ use crosscut_contracts::scope::{
 use crosscut_contracts::settings::{ProjectSettings, SETTINGS_FILE, SettingsReader, WalkSettings};
 use crosscut_contracts::source::{ContentId, WorkspacePath};
 use crosscut_contracts::store::{
-    BATCH_LIMIT, BaseMapKey, BaseMapState, FACT_ROW_LIMIT, FactStore, HashCacheStore, IndexTarget,
-    Overlay, PAGE_LIMIT, Publication, PublishedRevision, RegistryStore, StatRecord, StoreError,
-    StoreResult, Sweep, SweepCursor, SymbolIndex, ViewStore, WorkspaceRecord,
+    BATCH_LIMIT, BaseMapKey, BaseMapState, BaseOrigin, FACT_ROW_LIMIT, FactStore, HashCacheStore,
+    IndexTarget, Overlay, PAGE_LIMIT, Publication, PublishedRevision, RegistryStore, StatRecord,
+    StoreError, StoreResult, Sweep, SweepCursor, SymbolIndex, ViewStore, WorkspaceRecord,
 };
 use crosscut_contracts::walk::{
     FileStat, Selection, SourceReader, StateFile, TreeEvent, TreeWalker, WalkEvent, WalkSummary,
@@ -510,8 +510,10 @@ impl Indexer {
             let wanted = at.unwrap_or(latest.revision);
             match self.revisions.hold(wanted, latest.revision.sequence) {
                 Some(hold) => {
+                    let base = self.parts.views.revision_base(cx, hold.revision())?;
                     return Ok(StoreSnapshot::new(
                         hold,
+                        base,
                         record.root.clone(),
                         self.parts.views.clone(),
                         self.parts.reader.clone(),
@@ -1643,6 +1645,7 @@ impl Indexer {
         if !self.prepare_base(cx, key)? {
             return Ok(false);
         }
+        let origin = tree_origin(walk.summary);
         let mut batch = Batch::default();
         for checkout in &walk.summary.checkouts {
             let Some(tree) = checkout.git.as_ref().and_then(|g| g.head_tree.as_ref()) else {
@@ -1681,7 +1684,7 @@ impl Indexer {
                         file.bytes,
                     );
                     if batch.full()
-                        && let Err(error) = self.flush_base(cx, key, &mut batch, report)
+                        && let Err(error) = self.flush_base(cx, key, &origin, &mut batch, report)
                     {
                         failed = Some(error);
                         return ControlFlow::Break(());
@@ -1694,7 +1697,7 @@ impl Indexer {
             }
             read?;
         }
-        self.flush_base(cx, key, &mut batch, report)?;
+        self.flush_base(cx, key, &origin, &mut batch, report)?;
         self.parts.views.seal_base(cx, key)?;
         Ok(true)
     }
@@ -1711,8 +1714,14 @@ impl Indexer {
         if !self.prepare_base(cx, key)? {
             return Ok(false);
         }
+        let origin = BaseOrigin {
+            tree: None,
+            conversion: [0; 32],
+        };
         for chunk in entries.chunks(BATCH_LIMIT) {
-            self.parts.views.extend_base(cx, key, chunk.to_vec())?;
+            self.parts
+                .views
+                .extend_base(cx, key, &origin, chunk.to_vec())?;
         }
         self.parts.views.seal_base(cx, key)?;
         Ok(true)
@@ -1747,6 +1756,7 @@ impl Indexer {
         &self,
         cx: &RequestContext,
         key: BaseMapKey,
+        origin: &BaseOrigin,
         batch: &mut Batch,
         report: &mut IndexReport,
     ) -> Result<(), DomainError> {
@@ -1759,7 +1769,9 @@ impl Indexer {
             held.keep(content, bytes);
         }
         batch.held = 0;
-        self.parts.views.extend_base(cx, key, entries.clone())?;
+        self.parts
+            .views
+            .extend_base(cx, key, origin, entries.clone())?;
         let wanted = entries
             .iter()
             .filter_map(|entry| {
@@ -2120,6 +2132,24 @@ fn same_stat(cached: &StatRecord, stat: &FileStat) -> bool {
     cached.size == stat.size
         && cached.modified_ticks == stat.modified_ticks
         && cached.changed_ticks == stat.changed_ticks
+}
+
+/// What a tree base built from `summary`'s checkouts is made from: the root's tree when it
+/// is the only checkout contributing one, since a checkout of that tree then writes every
+/// file the base holds. A base that also holds nested checkouts' trees has no single tree.
+fn tree_origin(summary: &WalkSummary) -> BaseOrigin {
+    let root = summary.checkouts.first().and_then(|c| c.git.as_ref());
+    let with_trees = summary
+        .checkouts
+        .iter()
+        .filter(|c| c.git.as_ref().is_some_and(|git| git.head_tree.is_some()))
+        .count();
+    BaseOrigin {
+        tree: root
+            .and_then(|git| git.head_tree.clone())
+            .filter(|_| with_trees == 1),
+        conversion: root.map_or([0; 32], |git| git.conversion),
+    }
 }
 
 fn absolute(root: &Path, path: &WorkspacePath) -> PathBuf {

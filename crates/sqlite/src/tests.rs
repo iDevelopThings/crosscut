@@ -472,7 +472,7 @@ fn populate_and_analyze(tx: &Connection) {
          INSERT INTO facts (content, profile, stored_at, fact_rows, error_ranges, body)
          SELECT randomblob(32), 1 + i % 6, i, 0, 0, x'01000000' FROM n;
          WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 4)
-         INSERT INTO maps (base_key, state, created_at) SELECT randomblob(32), 1, i FROM n;
+         INSERT INTO maps (base_key, state, created_at, conversion) SELECT randomblob(32), 1, i, zeroblob(32) FROM n;
          WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 6000)
          INSERT INTO entries (map, path, added_seq, removed_seq, tombstone, content, size,
                               profile, state)
@@ -749,7 +749,7 @@ fn every_statement_of_every_store_is_served_by_an_index_with_and_without_statist
     assert_eq!(facts::statements().len(), 6);
     assert_eq!(hashes::statements().len(), 5);
     assert_eq!(entries::statements().len(), 6);
-    assert_eq!(views::statements().len(), 14);
+    assert_eq!(views::statements().len(), 15);
     assert_eq!(postings::statements().len(), 8);
     assert_eq!(collect::statements().len(), 20);
     assert_eq!(lookup::statements().len(), 7);

@@ -167,6 +167,8 @@ impl Drop for Hold {
 /// One held revision, read through the view store and the checkout on disk.
 pub struct StoreSnapshot {
     hold: Hold,
+    /// The held revision's base, read once: a revision never changes its base.
+    base: Option<SnapshotBase>,
     root: PathBuf,
     views: Arc<dyn ViewStore>,
     reader: Arc<dyn SourceReader>,
@@ -175,12 +177,14 @@ pub struct StoreSnapshot {
 impl StoreSnapshot {
     pub fn new(
         hold: Hold,
+        base: Option<SnapshotBase>,
         root: PathBuf,
         views: Arc<dyn ViewStore>,
         reader: Arc<dyn SourceReader>,
     ) -> Self {
         Self {
             hold,
+            base,
             root,
             views,
             reader,
@@ -217,23 +221,21 @@ impl Snapshot for StoreSnapshot {
             .entries(cx, self.hold.revision, under, after, limit)?)
     }
 
-    /// `None` until base maps record the tree and conversion they were built from; a
-    /// consumer then reads [`Snapshot::differences`] as the whole view.
     fn base(&self) -> Option<SnapshotBase> {
-        None
+        self.base.clone()
     }
 
-    /// The whole view, since [`Snapshot::base`] names none. Paged, but not within the
-    /// contract's [`BATCH_LIMIT`](crosscut_contracts::store::BATCH_LIMIT) total until bases
-    /// are reported; no consumer reads it yet.
+    /// The revision's overlay against its base; with no base, the whole view, which the
+    /// indexer keeps within [`BATCH_LIMIT`](crosscut_contracts::store::BATCH_LIMIT) files
+    /// by giving a larger view a base of its own.
     fn differences(
         &self,
         cx: &RequestContext,
         after: Option<&WorkspacePath>,
         limit: u32,
     ) -> Result<Vec<FileChange>, SnapshotError> {
-        let entries = self.entries(cx, None, after, limit)?;
-        Ok(entries.into_iter().map(FileChange::Upsert).collect())
+        // Without a base the overlay map holds the whole view, so this is the whole view.
+        Ok(self.views.overlay(cx, self.hold.revision, after, limit)?)
     }
 
     fn read(&self, cx: &RequestContext, path: &WorkspacePath) -> Result<Arc<[u8]>, SnapshotError> {

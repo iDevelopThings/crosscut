@@ -96,14 +96,24 @@ fn a_base_is_building_until_sealed_and_sealing_twice_is_fine() {
     let key = base_key(1);
     assert_eq!(views.base_state(&cx(), key).unwrap(), None);
     views
-        .extend_base(&cx(), key, the_base()[..3].to_vec())
+        .extend_base(
+            &cx(),
+            key,
+            &crate::support::listing(),
+            the_base()[..3].to_vec(),
+        )
         .unwrap();
     assert_eq!(
         views.base_state(&cx(), key).unwrap(),
         Some(BaseMapState::Building)
     );
     views
-        .extend_base(&cx(), key, the_base()[3..].to_vec())
+        .extend_base(
+            &cx(),
+            key,
+            &crate::support::listing(),
+            the_base()[3..].to_vec(),
+        )
         .unwrap();
     views.seal_base(&cx(), key).unwrap();
     views.seal_base(&cx(), key).unwrap();
@@ -111,7 +121,12 @@ fn a_base_is_building_until_sealed_and_sealing_twice_is_fine() {
         views.base_state(&cx(), key).unwrap(),
         Some(BaseMapState::Sealed)
     );
-    constraint(views.extend_base(&cx(), key, vec![file("new", 9, None)]));
+    constraint(views.extend_base(
+        &cx(),
+        key,
+        &crate::support::listing(),
+        vec![file("new", 9, None)],
+    ));
     constraint(views.seal_base(&cx(), base_key(2)));
 }
 
@@ -121,11 +136,31 @@ fn extending_a_base_with_a_path_it_has_is_refused_and_the_batch_writes_nothing()
     let views = scratch.views();
     let key = base_key(1);
     views
-        .extend_base(&cx(), key, vec![file("a", 1, None)])
+        .extend_base(
+            &cx(),
+            key,
+            &crate::support::listing(),
+            vec![file("a", 1, None)],
+        )
         .unwrap();
-    constraint(views.extend_base(&cx(), key, vec![file("b", 2, None), file("a", 3, None)]));
-    constraint(views.extend_base(&cx(), key, vec![file("c", 2, None), file("c", 3, None)]));
-    constraint(views.extend_base(&cx(), key, vec![file("a", 1, x())]));
+    constraint(views.extend_base(
+        &cx(),
+        key,
+        &crate::support::listing(),
+        vec![file("b", 2, None), file("a", 3, None)],
+    ));
+    constraint(views.extend_base(
+        &cx(),
+        key,
+        &crate::support::listing(),
+        vec![file("c", 2, None), file("c", 3, None)],
+    ));
+    constraint(views.extend_base(
+        &cx(),
+        key,
+        &crate::support::listing(),
+        vec![file("a", 1, x())],
+    ));
     views.seal_base(&cx(), key).unwrap();
     register(&scratch, 1, None);
     replace(views, 1, 1, Some(key), Vec::new()).unwrap();
@@ -141,12 +176,21 @@ fn extending_a_base_with_entries_equal_to_its_own_adds_only_the_new_ones() {
     let views = scratch.views();
     let key = base_key(1);
     views
-        .extend_base(&cx(), key, the_base()[..4].to_vec())
+        .extend_base(
+            &cx(),
+            key,
+            &crate::support::listing(),
+            the_base()[..4].to_vec(),
+        )
         .unwrap();
-    views.extend_base(&cx(), key, the_base()).unwrap();
+    views
+        .extend_base(&cx(), key, &crate::support::listing(), the_base())
+        .unwrap();
     let mut doubled = the_base()[4..].to_vec();
     doubled.extend(the_base()[4..].to_vec());
-    views.extend_base(&cx(), key, doubled).unwrap();
+    views
+        .extend_base(&cx(), key, &crate::support::listing(), doubled)
+        .unwrap();
     views.seal_base(&cx(), key).unwrap();
     register(&scratch, 1, None);
     replace(views, 1, 1, Some(key), Vec::new()).unwrap();
@@ -169,13 +213,23 @@ fn a_base_lists_its_own_entries_in_pages_whatever_uses_it() {
     let mut sorted = the_base();
     sorted.sort_by(|a, b| a.path.cmp(&b.path));
     views
-        .extend_base(&cx(), key, the_base()[..3].to_vec())
+        .extend_base(
+            &cx(),
+            key,
+            &crate::support::listing(),
+            the_base()[..3].to_vec(),
+        )
         .unwrap();
     let mut building = the_base()[..3].to_vec();
     building.sort_by(|a, b| a.path.cmp(&b.path));
     assert_eq!(views.base_entries(&cx(), key, None, 10).unwrap(), building);
     views
-        .extend_base(&cx(), key, the_base()[3..].to_vec())
+        .extend_base(
+            &cx(),
+            key,
+            &crate::support::listing(),
+            the_base()[3..].to_vec(),
+        )
         .unwrap();
     views.seal_base(&cx(), key).unwrap();
     register(&scratch, 1, None);
@@ -212,7 +266,12 @@ fn extend_base_of_exactly_the_batch_limit_is_stored_and_one_more_entry_is_refuse
             .collect()
     };
     assert_eq!(
-        views.extend_base(&cx(), base_key(2), files(BATCH_LIMIT + 1, "b")),
+        views.extend_base(
+            &cx(),
+            base_key(2),
+            &crate::support::listing(),
+            files(BATCH_LIMIT + 1, "b")
+        ),
         Err(StoreError::BatchTooLarge {
             items: BATCH_LIMIT + 1
         })
@@ -321,6 +380,63 @@ fn a_replace_onto_another_base_keeps_only_the_differences_from_it_and_old_revisi
     assert_view(views, index, rev(1, 1), &wanted, &first);
 }
 
+/// A revision names its base with the tree and conversion hash the base was created with,
+/// each revision its own; a revision with no base names none, one not stored is refused, and
+/// a base refuses entries offered under another origin.
+#[test]
+fn each_revision_names_its_base_with_the_origin_it_was_built_from() {
+    use crosscut_contracts::revision::{SnapshotBase, TreeId};
+    use crosscut_contracts::store::BaseOrigin;
+    let scratch = Scratch::new("views-base-origin");
+    let views = scratch.views();
+    register(&scratch, 1, None);
+    let tree = BaseOrigin {
+        tree: Some(TreeId("4b825dc642cb6eb9a060e54bf8d69288fbee4904".into())),
+        conversion: [7; 32],
+    };
+    views
+        .extend_base(&cx(), base_key(1), &tree, the_base())
+        .unwrap();
+    views.seal_base(&cx(), base_key(1)).unwrap();
+    crate::support::sealed_base(views, base_key(2), &the_base()[..2]);
+    replace(views, 1, 1, Some(base_key(1)), vec![remove("top")]).unwrap();
+    replace(views, 1, 2, Some(base_key(2)), Vec::new()).unwrap();
+    replace(views, 1, 3, None, vec![upsert(file("a", 1, None))]).unwrap();
+
+    assert_eq!(
+        views.revision_base(&cx(), rev(1, 1)).unwrap(),
+        Some(SnapshotBase {
+            map: base_key(1),
+            tree: tree.tree.clone(),
+            conversion: [7; 32],
+        })
+    );
+    assert_eq!(
+        views.revision_base(&cx(), rev(1, 2)).unwrap(),
+        Some(SnapshotBase {
+            map: base_key(2),
+            tree: None,
+            conversion: [0; 32],
+        }),
+        "a listing base names no tree"
+    );
+    assert_eq!(views.revision_base(&cx(), rev(1, 3)).unwrap(), None);
+    constraint(views.revision_base(&cx(), rev(1, 4)));
+
+    // A base still building keeps the origin it was created with.
+    views
+        .extend_base(&cx(), base_key(3), &tree, the_base()[..1].to_vec())
+        .unwrap();
+    let other = BaseOrigin {
+        conversion: [8; 32],
+        ..tree.clone()
+    };
+    constraint(views.extend_base(&cx(), base_key(3), &other, the_base()[1..2].to_vec()));
+    views
+        .extend_base(&cx(), base_key(3), &tree, the_base()[1..2].to_vec())
+        .unwrap();
+}
+
 #[test]
 fn a_view_without_a_base_is_its_overlay() {
     let scratch = Scratch::new("views-no-base");
@@ -392,7 +508,9 @@ fn a_base_that_is_not_sealed_or_not_stored_cannot_be_published_against() {
     let views = scratch.views();
     register(&scratch, 1, None);
     constraint(replace(views, 1, 1, Some(base_key(1)), Vec::new()));
-    views.extend_base(&cx(), base_key(1), the_base()).unwrap();
+    views
+        .extend_base(&cx(), base_key(1), &crate::support::listing(), the_base())
+        .unwrap();
     constraint(replace(views, 1, 1, Some(base_key(1)), Vec::new()));
     views.seal_base(&cx(), base_key(1)).unwrap();
     replace(views, 1, 1, Some(base_key(1)), Vec::new()).unwrap();
@@ -552,7 +670,12 @@ fn calls_with_an_interrupted_context_run_nothing() {
             );
         };
         refused(views.base_state(&context, base_key(1)).map(drop));
-        refused(views.extend_base(&context, base_key(1), vec![file("b", 2, None)]));
+        refused(views.extend_base(
+            &context,
+            base_key(1),
+            &crate::support::listing(),
+            vec![file("b", 2, None)],
+        ));
         refused(views.seal_base(&context, base_key(1)));
         refused(views.publish(
             &context,

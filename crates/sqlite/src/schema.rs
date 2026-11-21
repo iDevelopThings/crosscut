@@ -36,6 +36,11 @@
 //! entries are gone a reused sequence would also collide with them. It is `NULL` for a
 //! base, and for an overlay before its first revision.
 //!
+//! `maps.tree` and `maps.conversion` are a base's origin
+//! ([`BaseOrigin`](crosscut_contracts::store::BaseOrigin)): the Git tree whose checkout
+//! writes every file it holds, if one does, and the conversion settings hash. Both are `NULL`
+//! for an overlay.
+//!
 //! `bases_deleting` lists the base being collected, so the next collection call finds it
 //! with one seek.
 //!
@@ -140,7 +145,11 @@ CREATE TABLE maps (
     indexed INTEGER NOT NULL DEFAULT 0,
     with_errors INTEGER NOT NULL DEFAULT 0,
     last_sequence INTEGER,
-    CHECK ((base_key IS NULL) <> (workspace IS NULL))
+    tree TEXT,
+    conversion BLOB CHECK (conversion IS NULL OR length(conversion) = 32),
+    CHECK ((base_key IS NULL) <> (workspace IS NULL)),
+    CHECK ((base_key IS NULL) = (conversion IS NULL)),
+    CHECK (tree IS NULL OR base_key IS NOT NULL)
 ) STRICT;
 CREATE INDEX base_maps_by_created ON maps (created_at, id) WHERE base_key IS NOT NULL;
 CREATE INDEX bases_deleting ON maps (state) WHERE state = 2;

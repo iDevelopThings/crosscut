@@ -126,6 +126,9 @@ try {
     $required.Add('structural_tests::every_dialect_pins_its_rules_version_to_its_query', 0)
     # The indexer over the daemon's real parts (apps/daemon/src/indexing_tests.rs) and through the pipe (apps/daemon/tests/indexing.rs).
     $required.Add('indexing_tests::two_worktrees_of_one_commit_share_one_base_and_the_second_parses_nothing', 0)
+    $required.Add('indexing_tests::a_snapshot_on_a_tree_base_names_the_tree_and_its_differences_are_the_overlay', 0)
+    $required.Add('indexing_tests::a_base_that_also_holds_a_nested_checkouts_tree_names_no_tree', 0)
+    $required.Add('indexing_tests::a_base_built_from_a_listing_names_no_tree_and_no_conversion', 0)
     $required.Add('indexing_tests::a_base_built_while_a_worktree_has_unstaged_edits_holds_the_trees_bytes', 0)
     $required.Add('indexing_tests::a_reindex_reads_only_what_changed_parses_it_incrementally_and_keeps_one_revision', 0)
     $required.Add('indexing_tests::a_lookup_in_one_repository_or_worktree_examines_none_of_anothers_candidates', 0)
@@ -282,6 +285,7 @@ try {
     $required.Add('view_store::every_retained_revision_reads_exactly_its_own_files_through_every_read', 0)
     $required.Add('view_store::the_row_limit_splits_a_pass_across_calls_posting_whole_files_only', 0)
     $required.Add('view_store::a_publication_that_fails_part_way_writes_nothing', 0)
+    $required.Add('view_store::each_revision_names_its_base_with_the_origin_it_was_built_from', 0)
     $required.Add('view_store::extending_a_base_with_entries_equal_to_its_own_adds_only_the_new_ones', 0)
     $required.Add('view_store::a_base_lists_its_own_entries_in_pages_whatever_uses_it', 0)
     $required.Add('view_collection::a_workspace_revived_between_forget_calls_holds_whole_revisions_or_none', 0)

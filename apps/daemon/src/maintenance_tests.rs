@@ -9,13 +9,13 @@ use std::time::Duration;
 
 use crosscut_contracts::error::DomainError;
 use crosscut_contracts::resource::RequestContext;
-use crosscut_contracts::revision::{FileChange, FileEntry};
+use crosscut_contracts::revision::{FileChange, FileEntry, SnapshotBase};
 use crosscut_contracts::scope::{ConnectionId, Timestamp, WorkspaceId, WorkspaceRevision};
 use crosscut_contracts::source::WorkspacePath;
 use crosscut_contracts::store::{
-    BaseMapKey, BaseMapState, HashCacheStore, IndexCursor, IndexProgress, IndexTarget, Overlay,
-    PAGE_LIMIT, Publication, PublishedRevision, RegistryStore, StatRecord, StoreError, StoreResult,
-    ViewStore,
+    BaseMapKey, BaseMapState, BaseOrigin, HashCacheStore, IndexCursor, IndexProgress, IndexTarget,
+    Overlay, PAGE_LIMIT, Publication, PublishedRevision, RegistryStore, StatRecord, StoreError,
+    StoreResult, ViewStore,
 };
 use crosscut_contracts::workspace::WorkspaceLifecycle;
 use crosscut_graph_tree_sitter::TreeSitterExtractor;
@@ -291,9 +291,10 @@ impl ViewStore for CollectBeforePublish {
         &self,
         cx: &RequestContext,
         key: BaseMapKey,
+        origin: &BaseOrigin,
         entries: Vec<FileEntry>,
     ) -> StoreResult<()> {
-        self.inner.extend_base(cx, key, entries)
+        self.inner.extend_base(cx, key, origin, entries)
     }
 
     fn base_entries(
@@ -328,6 +329,14 @@ impl ViewStore for CollectBeforePublish {
         workspace: WorkspaceId,
     ) -> StoreResult<Option<PublishedRevision>> {
         self.inner.latest(cx, workspace)
+    }
+
+    fn revision_base(
+        &self,
+        cx: &RequestContext,
+        revision: WorkspaceRevision,
+    ) -> StoreResult<Option<SnapshotBase>> {
+        self.inner.revision_base(cx, revision)
     }
 
     fn entry(

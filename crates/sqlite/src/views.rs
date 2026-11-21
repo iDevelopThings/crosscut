@@ -17,12 +17,12 @@ use std::collections::{HashMap, HashSet};
 use std::sync::LazyLock;
 
 use crosscut_contracts::resource::RequestContext;
-use crosscut_contracts::revision::{FileChange, FileEntry};
-use crosscut_contracts::scope::{Timestamp, WorkspaceId};
+use crosscut_contracts::revision::{FileChange, FileEntry, SnapshotBase, TreeId};
+use crosscut_contracts::scope::{Timestamp, WorkspaceId, WorkspaceRevision};
 use crosscut_contracts::source::WorkspacePath;
 use crosscut_contracts::store::{
-    BATCH_LIMIT, BaseMapKey, BaseMapState, IndexCursor, IndexProgress, IndexTarget, Overlay,
-    Publication, PublishedRevision, StoreError, StoreResult, ViewStore,
+    BATCH_LIMIT, BaseMapKey, BaseMapState, BaseOrigin, IndexCursor, IndexProgress, IndexTarget,
+    Overlay, Publication, PublishedRevision, StoreError, StoreResult, ViewStore,
 };
 use rusqlite::{Connection, Transaction};
 
@@ -62,6 +62,40 @@ impl Shape for BaseMap {
             with_errors: c.next::<Bits64>()?.0,
         })
     }
+}
+
+/// A base's key and origin.
+struct OriginRow {
+    key: Hash32,
+    tree: Option<String>,
+    conversion: Hash32,
+}
+
+impl Shape for OriginRow {
+    const TABLE: &'static str = "maps";
+    const COLUMNS: &'static [&'static str] = &["base_key", "tree", "conversion"];
+
+    fn decode(c: &mut Columns<'_, '_>) -> rusqlite::Result<Self> {
+        Ok(Self {
+            key: c.next()?,
+            tree: c.next()?,
+            conversion: c.next()?,
+        })
+    }
+}
+
+impl OriginRow {
+    fn origin(&self) -> BaseOrigin {
+        BaseOrigin {
+            tree: self.tree.clone().map(TreeId),
+            conversion: self.conversion.0,
+        }
+    }
+}
+
+fn origin_by_id(conn: &Connection, id: i64) -> StoreResult<OriginRow> {
+    query_one::<OriginRow>(conn, &ORIGIN_BY_ID, [id])?
+        .ok_or_else(|| StoreError::Corrupt(format!("base map {id} has no origin")))
 }
 
 /// A workspace's overlay map.
@@ -150,8 +184,9 @@ static BASE_BY_KEY: LazyLock<String> = LazyLock::new(|| select::<BaseMap>("WHERE
 static BASE_BY_ID: LazyLock<String> = LazyLock::new(|| select::<BaseMap>("WHERE id = ?1"));
 static OVERLAY_BY_WORKSPACE: LazyLock<String> =
     LazyLock::new(|| select::<OverlayMap>("WHERE workspace = ?1"));
-const CREATE_BASE: &str = "INSERT INTO maps (base_key, state, created_at) \
-     VALUES (?1, 0, ?2) RETURNING id";
+const CREATE_BASE: &str = "INSERT INTO maps (base_key, state, created_at, tree, conversion) \
+     VALUES (?1, 0, ?2, ?3, ?4) RETURNING id";
+static ORIGIN_BY_ID: LazyLock<String> = LazyLock::new(|| select::<OriginRow>("WHERE id = ?1"));
 const CREATE_OVERLAY: &str = "INSERT INTO maps (workspace, state, created_at) \
      VALUES (?1, 1, ?2) RETURNING id";
 const SEAL_BASE: &str = "UPDATE maps SET state = 1 WHERE id = ?1";
@@ -181,6 +216,7 @@ pub(crate) fn statements() -> Vec<(&'static str, String)> {
         ("base_by_id", BASE_BY_ID.clone()),
         ("overlay_by_workspace", OVERLAY_BY_WORKSPACE.clone()),
         ("create_base", CREATE_BASE.to_owned()),
+        ("origin_by_id", ORIGIN_BY_ID.clone()),
         ("create_overlay", CREATE_OVERLAY.to_owned()),
         ("seal_base", SEAL_BASE.to_owned()),
         ("add_files", ADD_FILES.to_owned()),
@@ -503,14 +539,33 @@ impl ViewStore for SqliteStore {
         &self,
         cx: &RequestContext,
         key: BaseMapKey,
+        origin: &BaseOrigin,
         entries: Vec<FileEntry>,
     ) -> StoreResult<()> {
         check_batch(entries.len())?;
         let now = self.now();
+        let origin = origin.clone();
         self.db.write(cx, move |tx| {
             let map = match base_by_key(tx, key)? {
-                None => last_id(tx, CREATE_BASE, (Hash32(key.0), Millis(now)))?,
-                Some(base) if base.state == state::BASE_BUILDING => base.id,
+                None => last_id(
+                    tx,
+                    CREATE_BASE,
+                    (
+                        Hash32(key.0),
+                        Millis(now),
+                        origin.tree.as_ref().map(|tree| tree.0.as_str()),
+                        Hash32(origin.conversion),
+                    ),
+                )?,
+                Some(base) if base.state == state::BASE_BUILDING => {
+                    if origin_by_id(tx, base.id)?.origin() != origin {
+                        return Err(StoreError::Constraint(format!(
+                            "base map {} was created with another origin",
+                            hex(&key.0)
+                        )));
+                    }
+                    base.id
+                }
                 Some(base) if base.state == state::DELETING => return Err(deleting(&key.0)),
                 Some(_) => {
                     return Err(StoreError::Constraint(format!(
@@ -625,6 +680,25 @@ impl ViewStore for SqliteStore {
             files: row.files,
             overlay_len: row.overlay_len,
         }))
+    }
+
+    fn revision_base(
+        &self,
+        cx: &RequestContext,
+        revision: WorkspaceRevision,
+    ) -> StoreResult<Option<SnapshotBase>> {
+        self.db.read(cx, |conn| {
+            let Some(id) = view(conn, revision)?.base else {
+                return Ok(None);
+            };
+            let row = origin_by_id(conn, id)?;
+            let origin = row.origin();
+            Ok(Some(SnapshotBase {
+                map: BaseMapKey(row.key.0),
+                tree: origin.tree,
+                conversion: origin.conversion,
+            }))
+        })
     }
 
     fn entry(

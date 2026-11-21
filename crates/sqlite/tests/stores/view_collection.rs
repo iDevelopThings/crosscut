@@ -370,7 +370,9 @@ fn a_referenced_base_a_recent_base_and_a_base_being_built_are_kept() {
     replace(views, 1, 1, Some(base_key(1)), Vec::new()).unwrap();
     scratch.set_time(START + 100);
     sealed_base(views, base_key(2), &the_base());
-    views.extend_base(&cx(), base_key(3), the_base()).unwrap();
+    views
+        .extend_base(&cx(), base_key(3), &crate::support::listing(), the_base())
+        .unwrap();
     assert!(
         views
             .collect_bases(&cx(), Timestamp(START + 50), 10)
@@ -409,7 +411,12 @@ fn a_base_being_deleted_refuses_extend_seal_index_and_publish() {
         views.base_state(&cx(), key).unwrap(),
         Some(BaseMapState::Deleting)
     );
-    constraint(views.extend_base(&cx(), key, vec![file("new", 9, None)]));
+    constraint(views.extend_base(
+        &cx(),
+        key,
+        &crate::support::listing(),
+        vec![file("new", 9, None)],
+    ));
     constraint(views.seal_base(&cx(), key));
     constraint(views.index_names(&cx(), IndexTarget::Base(key), None));
     register(&scratch, 1, None);
@@ -417,7 +424,12 @@ fn a_base_being_deleted_refuses_extend_seal_index_and_publish() {
     // A deleting base is finished even when it is recent by the next call's cutoff.
     while !views.collect_bases(&cx(), Timestamp(0), 1).unwrap() {}
     views
-        .extend_base(&cx(), key, vec![file("new", 9, None)])
+        .extend_base(
+            &cx(),
+            key,
+            &crate::support::listing(),
+            vec![file("new", 9, None)],
+        )
         .unwrap();
 }
 
