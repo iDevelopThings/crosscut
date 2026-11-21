@@ -1111,7 +1111,8 @@ fn a_catch_up_beside_eight_cold_passes_is_recorded() {
 /// checkout and `CROSSCUT_MEASURE_BUILD` the build command run in it (ADR 0006, Recorded on
 /// GameEngine). Prints the CPU this process spends with only the real watch running over an
 /// idle minute, the barrier's latency idle and during the build, the overflows and counted
-/// changes the build causes, and the process CPU over the build.
+/// changes the build causes with the first of their paths, and the process CPU over the build.
+/// The CPU of the 200 idle barriers is printed too, since the build's figure includes its own.
 #[test]
 #[ignore = "a measurement on a checkout named by CROSSCUT_MEASURE_ROOT"]
 fn measure_the_watch_on_a_large_checkout() {
@@ -1120,12 +1121,17 @@ fn measure_the_watch_on_a_large_checkout() {
     #[derive(Default)]
     struct Counting {
         changed: AtomicUsize,
+        // The first counted paths, so a change a build causes can be attributed.
+        paths: Mutex<Vec<WorkspacePath>>,
         overflows: AtomicUsize,
         rescans: AtomicUsize,
     }
     impl ChangeSink for Counting {
         fn changed(&self, paths: Vec<WorkspacePath>) {
             self.changed.fetch_add(paths.len(), Ordering::Relaxed);
+            let mut kept = self.paths.lock().unwrap();
+            let room = 40usize.saturating_sub(kept.len());
+            kept.extend(paths.into_iter().take(room));
         }
         fn rescan(&self, reason: RescanReason) {
             self.rescans.fetch_add(1, Ordering::Relaxed);
@@ -1152,6 +1158,8 @@ fn measure_the_watch_on_a_large_checkout() {
         sink.changed.load(Ordering::Relaxed)
     );
 
+    // The barriers' own CPU, so the build's figure below can be split into watch and barriers.
+    let barriers_cpu = cpu();
     let mut idle = Vec::new();
     for _ in 0..200 {
         let at = Instant::now();
@@ -1159,7 +1167,12 @@ fn measure_the_watch_on_a_large_checkout() {
         idle.push(at.elapsed());
         std::thread::sleep(Duration::from_millis(20));
     }
-    eprintln!("idle barrier: {}", percentiles(&mut idle));
+    eprintln!(
+        "idle barrier: {}; process CPU {:?} for the 200 barriers",
+        percentiles(&mut idle),
+        cpu() - barriers_cpu
+    );
+    sink.paths.lock().unwrap().clear();
 
     let (changed, overflows) = (
         sink.changed.load(Ordering::Relaxed),
@@ -1195,6 +1208,10 @@ fn measure_the_watch_on_a_large_checkout() {
         percentiles(&mut during),
         failed.len(),
         guard.unwatched()
+    );
+    eprintln!(
+        "counted during the build (first 40): {:?}",
+        sink.paths.lock().unwrap()
     );
 }
 
