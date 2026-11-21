@@ -54,7 +54,7 @@ use crate::walk::CheckoutWalker;
 const FORMAT: &[u8] = b"crosscut base checkout 1";
 
 /// How long a prepared checkout no view holds is kept by default: twice the longest idle stop
-/// any shipped worker declares. The service raises it with [`BaseCheckoutStore::grace_at_least`].
+/// any shipped worker declares. The service raises it with [`BaseCheckouts::grace_at_least`].
 pub const DEFAULT_GRACE: Duration = Duration::from_secs(30 * 60);
 
 /// The default disk budget for base checkouts.
@@ -73,7 +73,7 @@ const OUTPUT_TAIL: usize = 4096;
 #[derive(Clone, Copy, Debug)]
 pub struct BaseCheckoutOptions {
     /// How long a checkout no view holds is kept. Raised, never lowered, by
-    /// [`BaseCheckoutStore::grace_at_least`].
+    /// [`BaseCheckouts::grace_at_least`].
     pub grace: Duration,
     /// The most bytes every base checkout together may occupy on disk.
     pub disk_budget_bytes: u64,
@@ -212,14 +212,6 @@ impl BaseCheckoutStore {
         Ok(Self { inner })
     }
 
-    /// Keeps idle checkouts at least `grace`, as the service calls with each worker's
-    /// [`idle_stop`](crosscut_contracts::semantic::WorkerPolicy::idle_stop), so a worker
-    /// restarted after an idle stop finds its checkout prepared.
-    pub fn grace_at_least(&self, grace: Duration) {
-        let mut state = lock(&self.inner.state);
-        state.grace = state.grace.max(grace);
-    }
-
     pub fn usage(&self) -> BaseCheckoutUsage {
         let state = lock(&self.inner.state);
         let mut usage = BaseCheckoutUsage {
@@ -296,6 +288,14 @@ impl BaseCheckouts for BaseCheckoutStore {
         request: BaseCheckoutRequest,
     ) -> BoxFuture<'a, Result<Arc<dyn BaseCheckout>, DomainError>> {
         Box::pin(self.inner.clone().acquire(cx, request))
+    }
+
+    /// Keeps idle checkouts at least `grace`, as the service calls with each worker's
+    /// [`idle_stop`](crosscut_contracts::semantic::WorkerPolicy::idle_stop), so a worker
+    /// restarted after an idle stop finds its checkout prepared.
+    fn grace_at_least(&self, grace: Duration) {
+        let mut state = lock(&self.inner.state);
+        state.grace = state.grace.max(grace);
     }
 }
 

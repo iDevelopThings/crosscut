@@ -11,6 +11,7 @@ use crate::scope::{
     AttachmentId, CheckoutKind, ConnectionId, NestedCheckout, RepositoryId, RepositoryKind,
     WorkspaceId, WorkspaceRevision,
 };
+use crate::semantic::SemanticQueries;
 use crate::store::{BaseMapKey, IndexCounts};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -170,6 +171,6 @@ pub trait WorkspaceLifecycle: Send + Sync {
 }
 
 /// Every operation a transport dispatches to.
-pub trait Operations: WorkspaceLifecycle + StructuralQueries {}
+pub trait Operations: WorkspaceLifecycle + StructuralQueries + SemanticQueries {}
 
-impl<T: WorkspaceLifecycle + StructuralQueries> Operations for T {}
+impl<T: WorkspaceLifecycle + StructuralQueries + SemanticQueries> Operations for T {}

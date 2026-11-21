@@ -167,9 +167,9 @@ try {
     $required.Add('a_barrier_never_joins_a_cookie_issued_before_it_arrived', 0)
     $required.Add('freshness_tests::a_checkout_unwatched_by_three_timeouts_is_watched_again_once_reopened', 0)
     $required.Add('freshness_tests::a_burst_past_the_path_limit_becomes_one_full_pass', 0)
-    $required.Add('indexer::slot_tests::an_interactive_flood_does_not_starve_background_work', 0)
-    $required.Add('indexer::slot_tests::interactive_work_goes_first', 0)
-    $required.Add('indexer::slot_tests::repositories_take_turns_within_a_class', 0)
+    $required.Add('slots::slot_tests::an_interactive_flood_does_not_starve_background_work', 0)
+    $required.Add('slots::slot_tests::interactive_work_goes_first', 0)
+    $required.Add('slots::slot_tests::repositories_take_turns_within_a_class', 0)
     $required.Add('cookies_are_never_counted_and_leave_nothing_behind', 0)
     $required.Add('changes_are_classified_by_the_walks_rules_and_gits', 0)
     $required.Add('an_overflow_marks_a_rescan_and_resolves_waiting_barriers_and_the_watch_stays_live', 0)
@@ -202,6 +202,15 @@ try {
     $required.Add('view_collection::collect_revisions_deletes_at_most_limit_revisions_skipping_the_held_ones', 0)
     $required.Add('view_collection::collect_revisions_deletes_at_most_a_page_of_overlay_files_per_call_past_the_ones_held', 0)
     $required.Add('dispatch_runs_a_symbol_search_with_every_parameter', 0)
+    # Semantic routing (ADR 0003): the composed service over a scripted server (apps/daemon/src/semantic_tests.rs).
+    $required.Add('dispatch_runs_a_definition_by_line_or_by_offset', 0)
+    $required.Add('semantic_tests::sixteen_views_over_eight_worktrees_and_two_repositories_share_a_worker_that_holds_eight', 0)
+    $required.Add('semantic_tests::an_overlay_that_edits_a_semantic_input_reads_its_own_checkout_and_one_that_does_not_shares_the_base', 0)
+    $required.Add('semantic_tests::one_repositorys_burst_does_not_hold_up_another_repositorys_call_on_a_shared_worker', 0)
+    $required.Add('semantic_tests::a_server_that_crashes_on_every_start_is_given_up_after_a_bounded_number_of_restarts', 0)
+    $required.Add('semantic_tests::a_server_that_stops_is_restarted_and_its_views_reopened', 0)
+    $required.Add('semantic_tests::a_worker_restarted_after_its_idle_stop_finds_its_base_checkout_prepared', 0)
+    $required.Add('semantic_tests::an_edit_made_while_a_definition_runs_makes_it_partial_and_the_next_one_complete_once_the_view_syncs', 0)
     $required.Add('a_malformed_search_is_refused_before_it_reaches_the_operation', 0)
     $required.Add('structural::tests::a_cursor_round_trips_and_a_malformed_one_is_refused', 0)
     # Source bytes for the indexer (crates/host/tests/source.rs).
@@ -514,7 +523,7 @@ try {
                 # The fixture-only probe separates a CLI protocol regression from a Crosscut one.
                 foreach ($case in @(
                         "$cli CLI returns the stdio MCP receipt to the scripted model",
-                        "$cli CLI receives the workspace, a symbol search and the typed error from the real Crosscut bridge")) {
+                        "$cli CLI receives the workspace, a symbol search, a definition and the typed error from the real Crosscut bridge")) {
                     if (@($passed -ceq $case).Count -ne 1) { throw "Missing passing harness case: $case" }
                 }
             }

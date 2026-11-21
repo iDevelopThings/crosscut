@@ -20,6 +20,8 @@ import {
   type AttachmentIdStr,
   type DaemonStatus,
   type DaemonUsage,
+  type DefinitionRequest,
+  type DefinitionResponse,
   type IndexResponse,
   type Method,
   type OpenResponse,
@@ -482,6 +484,16 @@ export class CrosscutConnection implements AsyncDisposable {
    */
   searchSymbols(request: SearchSymbolsRequest, options?: CallOptions): Promise<SearchSymbolsResponse> {
     return this.call("graph.search_symbols", request, options);
+  }
+
+  /**
+   * The definition of the symbol at a position, from the language's compiler-backed provider
+   * (`semantic.definition`): name `line` (and `column`), or `offset`. The answer reflects every
+   * edit made before the call and says whether it is complete; a location is a workspace file,
+   * an external file or a generated document.
+   */
+  definition(request: DefinitionRequest, options?: CallOptions): Promise<DefinitionResponse> {
+    return this.call("semantic.definition", request, options);
   }
 
   /** Calls one of the daemon's own methods, for {@link CrosscutClient}. */

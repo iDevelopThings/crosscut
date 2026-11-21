@@ -15,6 +15,8 @@ mod pipe;
 mod plugins;
 #[cfg(test)]
 mod search_tests;
+#[cfg(test)]
+mod semantic_tests;
 mod server;
 #[cfg(test)]
 mod structural_tests;
@@ -35,6 +37,7 @@ use crosscut_service::graph::StoredGraph;
 use crosscut_service::indexer::{Indexer, IndexerOptions, IndexerParts};
 use crosscut_service::maintenance::{Maintenance, MaintenanceOptions};
 use crosscut_service::registry::{Registry, RegistryOptions};
+use crosscut_service::semantic::{Semantic, SemanticOptions, SemanticParts};
 use crosscut_sqlite::SqliteStore;
 
 use server::{ClaimError, Exit};
@@ -198,6 +201,18 @@ fn main() -> ExitCode {
             IndexerOptions::default(),
         );
         let graph = Arc::new(StoredGraph::new(store.clone(), provenance()));
+        // Workers start at the first semantic call that needs one.
+        let semantic = Semantic::new(
+            SemanticParts {
+                indexer: indexer.clone(),
+                plugins: plugins.clone(),
+                settings: Arc::new(crosscut_host::FileSettings),
+                bases: bases.clone(),
+                host: Arc::new(JobProcessHost::new()),
+                runtime: tokio::runtime::Handle::current(),
+            },
+            SemanticOptions::default(),
+        );
         let registry = Arc::new(
             Registry::new(
                 Arc::new(probe()),
@@ -208,7 +223,8 @@ fn main() -> ExitCode {
                 RegistryOptions::default(),
             )
             .with_indexer(indexer.clone())
-            .with_graph(graph),
+            .with_graph(graph)
+            .with_semantic(semantic),
         );
         // Store upkeep runs beside the requests, never in them.
         let maintenance = match Maintenance::start(

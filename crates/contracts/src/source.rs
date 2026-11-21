@@ -173,6 +173,14 @@ impl LineIndex {
         Some(Self { starts })
     }
 
+    /// The byte offsets where zero-based `line` starts and where the next line starts (or
+    /// the text ends, given as `len`). `None` for a line past the last.
+    pub fn line_bounds(&self, line: u32, len: u32) -> Option<(u32, u32)> {
+        let start = *self.starts.get(line as usize)?;
+        let end = self.starts.get(line as usize + 1).copied().unwrap_or(len);
+        Some((start, end))
+    }
+
     /// Zero-based line of a byte offset. An offset past the end is on the last line.
     pub fn line(&self, offset: u32) -> u32 {
         (self.starts.partition_point(|&start| start <= offset) - 1) as u32

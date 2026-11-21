@@ -10,11 +10,12 @@ pub mod id;
 pub mod message;
 pub mod rpc;
 pub mod schema;
+pub mod semantic;
 pub mod structural;
 
 pub use dispatch::{
-    CallScope, Calls, METHOD_INDEX, METHOD_OPEN, METHOD_RELEASE, METHOD_SEARCH_SYMBOLS,
-    METHOD_STATUS, OperationVisitor, dispatch, scope_of, visit_operations,
+    CallScope, Calls, METHOD_DEFINITION, METHOD_INDEX, METHOD_OPEN, METHOD_RELEASE,
+    METHOD_SEARCH_SYMBOLS, METHOD_STATUS, OperationVisitor, dispatch, scope_of, visit_operations,
 };
 pub use error::{
     AmbiguousData, DetailData, ErrorData, InvalidRootData, RPC_INVALID_PARAMS, RPC_INVALID_REQUEST,
@@ -28,6 +29,7 @@ pub use id::{
 };
 pub use message::*;
 pub use schema::wire_schema;
+pub use semantic::*;
 pub use structural::*;
 
 /// Version a client states in its [`Preamble`]. Bumped on an incompatible wire change.

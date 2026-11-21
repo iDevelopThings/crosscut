@@ -156,7 +156,8 @@ async fn tools_are_the_protocol_operations_with_their_request_schemas() {
             "workspace_status",
             "workspace_release",
             "workspace_index",
-            "graph_search_symbols"
+            "graph_search_symbols",
+            "semantic_definition"
         ]
     );
     let open = &tools[0];

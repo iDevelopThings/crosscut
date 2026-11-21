@@ -22,6 +22,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use crate::indexer::{Drain, Indexer};
+use crate::semantic::Semantic;
 use crosscut_contracts::capability::{Availability, Operation};
 use crosscut_contracts::error::DomainError;
 use crosscut_contracts::evidence::{Coverage, CoverageGap, GapReason, Page};
@@ -34,6 +35,9 @@ use crosscut_contracts::resource::RequestContext;
 use crosscut_contracts::scope::{
     AttachmentId, CheckoutKind, Clock, ConnectionId, IdSource, NestedCheckout, NestedKind,
     RepositoryId, RepositoryKind, RootIdentity, Timestamp, WorkspaceId,
+};
+use crosscut_contracts::semantic::{
+    AnsweredLocation, DefinitionQuery, SemanticQueries, SemanticResult,
 };
 use crosscut_contracts::store::{
     BATCH_LIMIT, OpenedCursor, PAGE_LIMIT, RegistryRead, RegistryStore, RegistryTransaction,
@@ -104,6 +108,9 @@ pub struct Registry {
     /// Answers structural queries over the indexer's revisions. `None`, or no indexer, and
     /// they are refused as unavailable.
     graph: Option<Arc<dyn GraphProvider>>,
+    /// Routes compiler-backed queries to workers. `None`, or no indexer, and they are
+    /// refused as unavailable.
+    semantic: Option<Arc<Semantic>>,
 }
 
 /// Connected connections and their attachments, indexed so connect, release, disconnect and
@@ -518,6 +525,7 @@ impl Registry {
             maintenance_cursor: Mutex::new(None),
             indexer: None,
             graph: None,
+            semantic: None,
         }
     }
 
@@ -530,6 +538,12 @@ impl Registry {
     /// Answers structural queries over the indexer's revisions.
     pub fn with_graph(mut self, graph: Arc<dyn GraphProvider>) -> Self {
         self.graph = Some(graph);
+        self
+    }
+
+    /// Routes compiler-backed queries over the indexer's revisions.
+    pub fn with_semantic(mut self, semantic: Arc<Semantic>) -> Self {
+        self.semantic = Some(semantic);
         self
     }
 
@@ -551,8 +565,22 @@ impl Registry {
         })
     }
 
-    /// Releases each released attachment's share of its workspace's watch.
+    /// Releases each released attachment's share of its workspace's watch, and closes the
+    /// semantic views of a workspace no client is attached to any longer.
     fn unwatch(&self, released: Vec<WorkspaceId>) {
+        if let Some(semantic) = &self.semantic {
+            let detached: Vec<WorkspaceId> = {
+                let connections = lock(&self.connections);
+                released
+                    .iter()
+                    .filter(|workspace| !connections.per_workspace.contains_key(workspace))
+                    .copied()
+                    .collect()
+            };
+            for workspace in detached {
+                semantic.release(workspace);
+            }
+        }
         if let Some(indexer) = &self.indexer {
             for workspace in released {
                 indexer.unwatch(workspace);
@@ -852,6 +880,16 @@ impl WorkspaceLifecycle for Registry {
                             },
                         },
                     );
+                    // A worker given up for this workspace's views makes the operation
+                    // unavailable here, with the reason.
+                    if let Some(reason) = self
+                        .semantic
+                        .as_ref()
+                        .and_then(|semantic| semantic.failure(workspace, &id))
+                    {
+                        capabilities
+                            .set(Operation::Definition, Availability::Unavailable { reason });
+                    }
                     LanguageStatus {
                         id,
                         display_name: plugin.display_name(),
@@ -1234,5 +1272,26 @@ impl StructuralQueries for Registry {
             }
         }
         Ok(answer)
+    }
+}
+
+impl SemanticQueries for Registry {
+    /// [`WorkspaceLifecycle::resolve`], one store snapshot for the record, then the router,
+    /// which settles freshness before it routes.
+    fn definition(
+        &self,
+        cx: &RequestContext,
+        workspace: WorkspaceId,
+        query: DefinitionQuery,
+    ) -> SemanticResult<Vec<AnsweredLocation>> {
+        let (Some(_), Some(semantic)) = (&self.indexer, &self.semantic) else {
+            return Err(DomainError::Unavailable {
+                operation: Operation::Definition,
+                reason: "this daemon was composed without compiler-backed providers".into(),
+            });
+        };
+        self.resolve(cx, workspace)?;
+        let record = self.record(cx, workspace)?;
+        semantic.definition(cx, record, query)
     }
 }

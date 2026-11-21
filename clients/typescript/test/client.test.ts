@@ -19,6 +19,7 @@ import {
   type AttachmentIdStr,
   type ClientOptions,
   type DaemonUsage,
+  type DefinitionRequest,
   type SearchSymbolsRequest,
   type WireSymbolKind,
   type WireError,
@@ -484,6 +485,7 @@ describe("stand-in daemons", () => {
       ["workspace.release", "workspace_release.response"],
       ["workspace.index", "workspace_index.response"],
       ["graph.search_symbols", "graph_search_symbols.response"],
+      ["semantic.definition", "semantic_definition.response"],
       ["daemon.status", "daemon_status.response"],
       ["daemon.usage", "daemon_usage.response"],
     ];
@@ -512,6 +514,18 @@ describe("stand-in daemons", () => {
       expect(await client.index(index.workspace_id)).toEqual(responses.get("workspace.index") as never);
       const search = (await fixture("graph_search_symbols.request")) as SearchSymbolsRequest;
       expect(await client.searchSymbols(search)).toEqual(responses.get("graph.search_symbols") as never);
+      // A generated location and an unsearched project come through the pipe as the fixture holds them.
+      const definition = (await fixture("semantic_definition.request")) as DefinitionRequest;
+      const defined = await client.definition(definition);
+      expect(defined).toEqual(responses.get("semantic.definition") as never);
+      expect(defined.coverage.gaps.map((gap) => gap.reason)).toEqual(["not_searched"]);
+      expect(defined.definitions.find((location) => location.kind === "generated")).toEqual({
+        kind: "generated",
+        project: "src/app.toyproj",
+        generator: "ToyGen.Widgets",
+        hint_name: "Widget.g.toy",
+        range: { start: 30, end: 36 },
+      });
       expect(await crosscut.status()).toEqual(responses.get("daemon.status") as never);
       expect(await crosscut.usage()).toEqual(responses.get("daemon.usage") as never);
       const sent = server.requests.map(({ method, params }) => ({ method, params }));
@@ -521,6 +535,7 @@ describe("stand-in daemons", () => {
         { method: "workspace.release", params: release },
         { method: "workspace.index", params: index },
         { method: "graph.search_symbols", params: search },
+        { method: "semantic.definition", params: definition },
         { method: "daemon.status", params: undefined },
         { method: "daemon.usage", params: undefined },
       ]);
