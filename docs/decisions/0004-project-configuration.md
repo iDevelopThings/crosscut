@@ -34,7 +34,7 @@ inputs = ["**/project.kiln.json"]
 
 [languages.csharp.server]
 args = ["--autoLoadProjects", "100"]
-environment = { Platform = "AnyCPU" }
+environment = { DOTNET_PROCESSOR_COUNT = "4", DOTNET_GCConserveMemory = "7", MSBUILDDISABLENODEREUSE = "1", UseSharedCompilation = "false" }
 settings = { "csharp|background_analysis.dotnet_analyzer_diagnostics_scope" = "openFiles" }
 unset = []
 ```

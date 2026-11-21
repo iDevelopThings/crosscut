@@ -18,7 +18,6 @@ use crosscut_lsp::{
 };
 use serde_json::{Value, json};
 
-const THREADS: u32 = 4;
 
 pub struct RoslynLanguageServer;
 
@@ -39,16 +38,13 @@ impl LspServer for RoslynLanguageServer {
                 Arg::text("--extensionLogDirectory"),
                 Arg(vec![ArgPart::LogDirectory]),
             ],
-            environment: vec![
-                ("MSBUILDDISABLENODEREUSE".into(), "1".into()),
-                ("DOTNET_gcServer".into(), "0".into()),
-                ("DOTNET_GCConserveMemory".into(), "7".into()),
-                ("UseSharedCompilation".into(), "false".into()),
-                ("DOTNET_PROCESSOR_COUNT".into(), THREADS.to_string()),
-            ],
+            // Workstation GC only: server GC's heap per core would break the memory claim
+            // below. Thread caps and build-process settings are the project's, set in its
+            // `crosscut.toml` server environment (ADR 0004 §2).
+            environment: vec![("DOTNET_gcServer".into(), "0".into())],
             // The runtime and build host before any project loads.
             expected_bytes: 256 << 20,
-            threads: Some(THREADS),
+            threads: None,
         }
     }
 
