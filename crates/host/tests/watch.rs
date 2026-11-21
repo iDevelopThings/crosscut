@@ -9,7 +9,7 @@ mod git_scratch;
 
 use std::fs;
 use std::path::Path;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use crosscut_contracts::capability::CapabilitySet;
@@ -75,11 +75,16 @@ enum Seen {
     Rescan(RescanReason),
 }
 
-/// Records what it is handed, after an optional delay per delivery of changes.
+/// Records what it is handed, after an optional delay per delivery of changes. While
+/// `stall` holds `true`, a rescan waits in the sink until it is set back to `false`, with
+/// `stalled` counting the rescans that began waiting.
 #[derive(Default)]
 struct Recorder {
     seen: Mutex<Vec<Seen>>,
     delay: Mutex<Duration>,
+    stall: Mutex<bool>,
+    stalled: Mutex<usize>,
+    stalls: Condvar,
 }
 
 impl Recorder {
@@ -117,6 +122,21 @@ impl Recorder {
     fn clear(&self) {
         self.seen.lock().unwrap().clear();
     }
+
+    fn set_stall(&self, stall: bool) {
+        *self.stall.lock().unwrap() = stall;
+        self.stalls.notify_all();
+    }
+
+    /// Waits up to ten seconds for a rescan to be waiting in the sink.
+    fn wait_stalled(&self) -> bool {
+        let stalled = self.stalled.lock().unwrap();
+        let (stalled, _) = self
+            .stalls
+            .wait_timeout_while(stalled, Duration::from_secs(10), |n| *n == 0)
+            .unwrap();
+        *stalled > 0
+    }
 }
 
 impl ChangeSink for Recorder {
@@ -129,6 +149,12 @@ impl ChangeSink for Recorder {
 
     fn rescan(&self, reason: RescanReason) {
         self.seen.lock().unwrap().push(Seen::Rescan(reason));
+        let stall = self.stall.lock().unwrap();
+        if *stall {
+            *self.stalled.lock().unwrap() += 1;
+            self.stalls.notify_all();
+            drop(self.stalls.wait_while(stall, |stall| *stall).unwrap());
+        }
     }
 }
 
@@ -415,10 +441,6 @@ fn an_overflow_marks_a_rescan_and_resolves_waiting_barriers_and_the_watch_stays_
             // Resolved by its cookie or the overflow, never by waiting out the bound.
             assert!(*took < Duration::from_secs(5), "{took:?}");
         }
-        assert!(
-            outcomes.iter().any(|(o, _)| *o == Err(BarrierError::Lost)),
-            "the overflow resolved a waiting barrier"
-        );
         assert_eq!(guard.unwatched(), None);
         // Once the burst is over a barrier passes again on the same watch.
         assert!(
@@ -432,6 +454,35 @@ fn an_overflow_marks_a_rescan_and_resolves_waiting_barriers_and_the_watch_stays_
                 .iter()
                 .filter(|(o, _)| *o == Err(BarrierError::Lost))
                 .count()
+        );
+
+        // A barrier that is waiting when an overflow lands is resolved by it, as lost.
+        // The sink holds the overflow's rescan, which comes before the barriers are
+        // resolved. A barrier issued meanwhile writes its cookie after the overflowed
+        // read, so only the overflow can resolve it until the sink lets go.
+        sink.set_stall(true);
+        // One entry larger than the whole buffer overflows it, however fast it is read.
+        write(&repo.join(format!("{}.alpha", "o".repeat(120))), "x\n");
+        assert!(sink.wait_stalled(), "the long name overflowed the buffer");
+        let waiting = {
+            let guard = guard.clone();
+            std::thread::spawn(move || {
+                let started = Instant::now();
+                (guard.barrier(&cx()), started.elapsed())
+            })
+        };
+        // Long enough for the barrier to register its cookie; the cookie cannot resolve
+        // it while the sink stalls, so the wait only has to outlast that registration.
+        std::thread::sleep(Duration::from_millis(500));
+        assert!(!waiting.is_finished(), "the barrier waits behind the stall");
+        sink.set_stall(false);
+        let (outcome, took) = waiting.join().unwrap();
+        assert_eq!(outcome, Err(BarrierError::Lost), "after {took:?}");
+        assert!(took < Duration::from_secs(5), "{took:?}");
+        assert_eq!(guard.unwatched(), None);
+        assert!(
+            (0..20).any(|_| guard.barrier(&cx()).is_ok()),
+            "the watch is live after the second overflow"
         );
     });
 }
