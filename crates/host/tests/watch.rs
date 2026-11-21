@@ -366,11 +366,22 @@ fn an_overflow_marks_a_rescan_and_resolves_waiting_barriers_and_the_watch_stays_
                 ..WatchOptions::default()
             },
         ));
+        // Writes until the watch reports an overflow, however fast this machine reads, and
+        // a little past it so barriers are also waiting while it lands.
         let writer = {
             let repo = repo.clone();
+            let sink = sink.clone();
             std::thread::spawn(move || {
-                for n in 0..3000 {
+                let deadline = Instant::now() + Duration::from_secs(30);
+                let mut last = None;
+                for n in 0.. {
                     write(&repo.join(format!("src/f{n}.alpha")), "x\n");
+                    if last.is_none() && sink.rescans().contains(&RescanReason::Overflow) {
+                        last = Some(n + 500);
+                    }
+                    if last.is_some_and(|last| n >= last) || Instant::now() > deadline {
+                        break;
+                    }
                 }
             })
         };
