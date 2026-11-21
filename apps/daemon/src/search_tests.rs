@@ -544,6 +544,65 @@ fn files_no_rules_index_make_the_answer_partial_where_they_are() {
     });
 }
 
+/// A file no rules index that is added, renamed or removed after the first pass changes the
+/// coverage of the next answer, which a walk of the changed paths alone settles.
+#[test]
+fn files_no_rules_index_are_counted_by_a_walk_of_changed_paths() {
+    for_each_root("search-unruled-paths", |scratch| {
+        let harness = Harness::with(scratch, Arc::new(Unusable::of(ProfileChoice::NoRules)));
+        let root = committed("repo-a", &scratch.join("a"));
+        let a = harness.open(&root);
+        let complete = harness.search(a, exact("Widget")).unwrap();
+        assert_eq!(complete.coverage, Coverage::Complete);
+        let walks = harness.walker.walks.load(Ordering::SeqCst);
+        let extension = case("unusable_extension").as_str().unwrap().to_owned();
+        let details = |answer: &GraphResult<Page<Symbol>>| match &answer.as_ref().unwrap().coverage
+        {
+            Coverage::Complete => Vec::new(),
+            Coverage::Partial(gaps) => gaps.iter().map(|gap| gap.detail.clone()).collect(),
+        };
+
+        for name in ["one", "two"] {
+            let file = root.join(format!("extra/{name}.{extension}"));
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, "unindexed\n").unwrap();
+        }
+        let added = details(&harness.search(a, exact("Widget")));
+        assert_eq!(added.len(), 1, "{added:?}");
+        assert!(added[0].starts_with("2 "), "{added:?}");
+        assert!(added[0].contains(&format!(".{extension}")), "{added:?}");
+
+        std::fs::rename(
+            root.join(format!("extra/one.{extension}")),
+            root.join(format!("extra/three.{extension}")),
+        )
+        .unwrap();
+        let renamed = details(&harness.search(a, exact("Widget")));
+        assert!(
+            renamed.len() == 1 && renamed[0].starts_with("2 "),
+            "{renamed:?}"
+        );
+
+        std::fs::remove_file(root.join(format!("extra/three.{extension}"))).unwrap();
+        let one_left = details(&harness.search(a, exact("Widget")));
+        assert!(
+            one_left.len() == 1 && one_left[0].starts_with("1 "),
+            "{one_left:?}"
+        );
+
+        std::fs::remove_dir_all(root.join("extra")).unwrap();
+        assert_eq!(
+            details(&harness.search(a, exact("Widget"))),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            harness.walker.walks.load(Ordering::SeqCst),
+            walks,
+            "walks of paths settled each answer"
+        );
+    });
+}
+
 /// Until this daemon's first pass of a workspace ends, which files no rules index is not
 /// known, so an answer from a revision an earlier daemon published says so.
 #[test]

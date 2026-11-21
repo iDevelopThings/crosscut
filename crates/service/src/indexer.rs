@@ -92,6 +92,38 @@ const INTERACTIVE_RUN: u32 = 3;
 /// What a whole walk tells the watch: its rules, and the repository state files it read.
 type FullWalk = (WatchRules, Vec<StateFile>);
 
+/// A workspace's files that no rules index, as its last walks listed them.
+#[derive(Default)]
+struct Uncovered {
+    /// Each language and lowercase extension met, with why its files are not indexed and
+    /// how many of `files` it holds.
+    kinds: Vec<UncoveredKind>,
+    /// Each such file, with its index in `kinds`.
+    files: BTreeMap<WorkspacePath, usize>,
+}
+
+struct UncoveredKind {
+    language: LanguageId,
+    extension: String,
+    reason: String,
+    count: u64,
+}
+
+impl Uncovered {
+    fn insert(&mut self, path: WorkspacePath, kind: usize) {
+        self.kinds[kind].count += 1;
+        if let Some(was) = self.files.insert(path, kind) {
+            self.kinds[was].count -= 1;
+        }
+    }
+
+    fn remove(&mut self, path: &WorkspacePath) {
+        if let Some(was) = self.files.remove(path) {
+            self.kinds[was].count -= 1;
+        }
+    }
+}
+
 /// What a pass's walk listed, with the settings it listed under: a base built from Git's
 /// trees must list the same.
 #[derive(Clone, Copy)]
@@ -161,7 +193,7 @@ pub struct Indexer {
     unextractable: Mutex<HashSet<FactKey>>,
     /// Per workspace, the files of its last pass that a plugin owns but whose rules it has
     /// none of or cannot use, as one gap per language and extension.
-    uncovered: Mutex<HashMap<WorkspaceId, Vec<CoverageGap>>>,
+    uncovered: Mutex<HashMap<WorkspaceId, Uncovered>>,
     slots: Slots,
     stop: Arc<Stop>,
     /// The base key's share of what assigns files: the plugins, their rules and exclusions.
@@ -507,7 +539,33 @@ impl Indexer {
     /// They have no facts, so the store's gap list does not hold them. `None` until a pass of
     /// the workspace ends in this process.
     pub fn uncovered(&self, workspace: WorkspaceId) -> Option<Vec<CoverageGap>> {
-        lock(&self.uncovered).get(&workspace).cloned()
+        let uncovered = lock(&self.uncovered);
+        let tally = uncovered.get(&workspace)?;
+        let gaps = tally
+            .kinds
+            .iter()
+            .filter(|kind| kind.count > 0)
+            .map(|kind| {
+                let named = self
+                    .parts
+                    .plugins
+                    .iter()
+                    .find(|plugin| plugin.id() == kind.language)
+                    .map_or_else(|| kind.language.0.clone(), |plugin| plugin.display_name());
+                let count = kind.count;
+                let files = if kind.extension.is_empty() {
+                    format!("{count} {named} files without an extension")
+                } else {
+                    format!("{count} {named} files ending .{}", kind.extension)
+                };
+                CoverageGap {
+                    reason: GapReason::Other,
+                    path: None,
+                    detail: format!("{files} are not indexed: {}", kind.reason),
+                }
+            })
+            .collect();
+        Some(gaps)
     }
 
     /// Starts a pass of `workspace` that walks the whole root, unless one is already
@@ -1169,6 +1227,7 @@ impl Indexer {
             p.hashes
                 .record_stats(cx, record.id, chunk.to_vec(), Vec::new())?;
         }
+        self.retally_uncovered(record.id, paths, &walked);
         if report.published {
             for chunk in removed.chunks(BATCH_LIMIT) {
                 p.hashes
@@ -1216,50 +1275,83 @@ impl Indexer {
         self.assignment.get_or_init(|| assignment(&self.parts))
     }
 
-    /// Records [`Indexer::uncovered`] for the files a walk listed.
+    /// Records [`Indexer::uncovered`] for the files a whole walk listed.
     fn tally_uncovered(&self, workspace: WorkspaceId, walked: &[WalkedFile]) {
-        let mut tally: Vec<((LanguageId, String), (u64, String))> = Vec::new();
+        let mut tally = Uncovered::default();
         for file in walked {
-            let Some(language) = &file.language else {
-                continue;
-            };
-            let reason = match self.parts.extractor.profile(language, &file.path) {
-                ProfileChoice::Rules(_) => continue,
-                ProfileChoice::NoRules => "the language has no structural rules for them".into(),
-                ProfileChoice::Unavailable(reason) => reason,
-            };
-            let name = file.path.as_str().rsplit('/').next().unwrap_or_default();
-            let extension = name
-                .rsplit_once('.')
-                .map_or(String::new(), |(_, ext)| ext.to_ascii_lowercase());
-            let key = (language.clone(), extension);
-            match tally.iter_mut().find(|(k, _)| *k == key) {
-                Some((_, (count, _))) => *count += 1,
-                None => tally.push((key, (1, reason))),
+            self.count_uncovered(&mut tally, file);
+        }
+        lock(&self.uncovered).insert(workspace, tally);
+    }
+
+    /// Brings [`Indexer::uncovered`] up to date with a walk of `paths` that listed `walked`:
+    /// what was counted at or beneath each path is replaced by what the walk found there.
+    fn retally_uncovered(
+        &self,
+        workspace: WorkspaceId,
+        paths: &[WorkspacePath],
+        walked: &[WalkedFile],
+    ) {
+        let mut uncovered = lock(&self.uncovered);
+        // Unknown until a whole walk ends in this process; a walk of paths cannot know it.
+        let Some(tally) = uncovered.get_mut(&workspace) else {
+            return;
+        };
+        for path in paths {
+            let beneath: Vec<WorkspacePath> = tally
+                .files
+                .range(path.clone()..)
+                .map(|(at, _)| at)
+                .take_while(|at| at.as_str().starts_with(path.as_str()))
+                .filter(|at| {
+                    at.as_str().len() == path.as_str().len()
+                        || at.as_str().as_bytes()[path.as_str().len()] == b'/'
+                })
+                .cloned()
+                .collect();
+            for at in beneath {
+                tally.remove(&at);
             }
         }
-        let gaps = tally
-            .into_iter()
-            .map(|((language, extension), (count, reason))| {
-                let named = self
-                    .parts
-                    .plugins
-                    .iter()
-                    .find(|plugin| plugin.id() == language)
-                    .map_or_else(|| language.0.clone(), |plugin| plugin.display_name());
-                let files = if extension.is_empty() {
-                    format!("{count} {named} files without an extension")
-                } else {
-                    format!("{count} {named} files ending .{extension}")
-                };
-                CoverageGap {
-                    reason: GapReason::Other,
-                    path: None,
-                    detail: format!("{files} are not indexed: {reason}"),
-                }
-            })
-            .collect();
-        lock(&self.uncovered).insert(workspace, gaps);
+        for file in walked {
+            self.count_uncovered(tally, file);
+        }
+    }
+
+    /// Counts `file` in `tally` when no rules index it.
+    fn count_uncovered(&self, tally: &mut Uncovered, file: &WalkedFile) {
+        let Some(language) = &file.language else {
+            return;
+        };
+        let reason = match self.parts.extractor.profile(language, &file.path) {
+            ProfileChoice::Rules(_) => return,
+            ProfileChoice::NoRules => "the language has no structural rules for them".into(),
+            ProfileChoice::Unavailable(reason) => reason,
+        };
+        let name = file.path.as_str().rsplit('/').next().unwrap_or_default();
+        let extension = name
+            .rsplit_once('.')
+            .map_or(String::new(), |(_, ext)| ext.to_ascii_lowercase());
+        let kind = match tally
+            .kinds
+            .iter()
+            .position(|kind| kind.language == *language && kind.extension == extension)
+        {
+            Some(kind) => {
+                tally.kinds[kind].reason = reason;
+                kind
+            }
+            None => {
+                tally.kinds.push(UncoveredKind {
+                    language: language.clone(),
+                    extension,
+                    reason,
+                    count: 0,
+                });
+                tally.kinds.len() - 1
+            }
+        };
+        tally.insert(file.path.clone(), kind);
     }
 
     fn profile(
