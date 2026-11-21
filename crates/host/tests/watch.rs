@@ -132,8 +132,15 @@ impl ChangeSink for Recorder {
     }
 }
 
+/// A watch whose barriers wait 10 s instead of ADR 0006's 1 s. Only the timeout test is
+/// about that bound; with the whole workspace's tests running at once a cookie can take
+/// longer than a second, and the others would fail on what they do not test.
 fn watch(root: &Path, sink: Arc<Recorder>) -> Box<dyn WatchGuard> {
-    watch_with(root, sink, WatchOptions::default())
+    let options = WatchOptions {
+        barrier_timeout: Duration::from_secs(10),
+        ..WatchOptions::default()
+    };
+    watch_with(root, sink, options)
 }
 
 fn watch_with(root: &Path, sink: Arc<Recorder>, options: WatchOptions) -> Box<dyn WatchGuard> {
@@ -437,7 +444,7 @@ fn a_late_cookie_times_out_at_a_second_and_three_in_a_row_unwatch_the_checkout()
         let repo = init_repository(&scratch.join("app"));
         // Each delivery holds the classification thread for longer than a barrier waits.
         let sink = Recorder::delayed(Duration::from_millis(1500));
-        let guard = watch(&repo, sink.clone());
+        let guard = watch_with(&repo, sink.clone(), WatchOptions::default());
         for round in 1..=3 {
             write(&repo.join(format!("src/r{round}.alpha")), "x\n");
             let started = Instant::now();
