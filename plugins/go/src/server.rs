@@ -17,9 +17,6 @@ use crosscut_lsp::{
 };
 use serde_json::{Value, json};
 
-/// Threads gopls schedules type checking on.
-const THREADS: u32 = 4;
-
 pub struct Gopls;
 
 impl LspServer for Gopls {
@@ -39,11 +36,14 @@ impl LspServer for Gopls {
                 // Stay up between sessions; the service decides when the daemon stops.
                 Arg::text("-listen.timeout=0"),
             ],
-            environment: vec![("GOMAXPROCS".into(), THREADS.to_string())],
-            // A standalone gopls on Tracker held about 450 MiB once loaded; the process
-            // alone is far less. The view claims cover loading.
+            // Thread caps (`GOMAXPROCS`) and `GOMEMLIMIT` are the project's, set in its
+            // `crosscut.toml` server environment (ADR 0004 §2).
+            environment: Vec::new(),
+            // The daemon alone commits about 300 MiB before any session; a standalone gopls on
+            // Tracker commits about 1 GiB once loaded (gate B, ADR 0003 §5). The view claims
+            // cover loading.
             expected_bytes: 64 << 20,
-            threads: Some(THREADS),
+            threads: None,
         }
     }
 
@@ -93,7 +93,10 @@ impl LspServer for Gopls {
     }
 
     fn accepts_base_checkout(&self) -> bool {
-        // gopls adds an opened file absent from disk to its package.
+        // gopls adds an opened file absent from disk to its package, but only while no
+        // `didSave` names it: a save tells gopls the text is on disk, and the file then leaves
+        // every package (gate B, ADR 0003 §2). `Diagnostics::PushAfterSave` below sends that
+        // save, so a base-checkout view is correct only until diagnostics are asked for.
         true
     }
 
