@@ -1,8 +1,9 @@
 //! typescript-language-server, described for the shared language-server worker.
 //!
-//! One process per view, using the workspace's own TypeScript. Workspaces on TypeScript 7 or
-//! later get `tsc --lsp` instead once gate C in ADR 0003 has run; that server negotiates UTF-8
-//! and is described separately when it lands.
+//! One process per view rooted at the view's own checkout, using the workspace's own TypeScript.
+//! Gate C in ADR 0003 found that a process rooted at a base checkout answers wrongly for files a
+//! view adds or deletes. Workspaces on TypeScript 7 or later get `tsc --lsp` instead; that server
+//! negotiates UTF-8 and is described separately when it lands.
 
 use std::time::Duration;
 
@@ -27,7 +28,8 @@ impl LspServer for TypeScriptLanguageServer {
             program: Program::OnPath("typescript-language-server".into()),
             args: vec![Arg::text("--stdio")],
             environment: Vec::new(),
-            // About 0.7 GiB on the coordinator, flat with use, across five processes.
+            // 0.53 to 0.64 GiB on the coordinator after answering, across the server and one
+            // tsserver with these options (gate C); the rest is headroom.
             expected_bytes: 768 << 20,
             threads: None,
         }
@@ -73,8 +75,9 @@ impl LspServer for TypeScriptLanguageServer {
         // typescript-language-server 4.4.0 publishes without a version, only when a file's
         // diagnostics change, and answers no pull request. Each publication merges per-kind
         // lists (syntactic, semantic, suggestion) that a change does not clear, so results
-        // are only ever "last published". Gate C decides whether its tsserver passthrough
-        // command gives exact results instead.
+        // are only ever "last published". Gate C found that the server's
+        // `typescript.tsserverRequest` passthrough to tsserver's synchronous diagnostics
+        // commands answers for the revision just sent; using it is a follow-up in plan.md.
         Diagnostics::PushUnversioned {
             settle: Duration::from_secs(2),
         }
@@ -85,7 +88,10 @@ impl LspServer for TypeScriptLanguageServer {
     }
 
     fn accepts_base_checkout(&self) -> bool {
-        true
+        // tsserver resolves imports from the disk. In gate C, documents absent from the base
+        // stayed in inferred projects when their directory was new or nothing imported them,
+        // and a deleted file shown empty gave its importers the wrong errors.
+        false
     }
 
     fn extensions(&self) -> Extensions {
@@ -114,6 +120,7 @@ mod tests {
     #[test]
     fn the_typescript_language_server_description_is_consistent() {
         assert_eq!(crosscut_lsp::validate(&TypeScriptLanguageServer), Ok(()));
+        assert!(!TypeScriptLanguageServer.accepts_base_checkout());
         let id = |p: &str| TypeScriptLanguageServer.language_id(&WorkspacePath::new(p).unwrap());
         assert_eq!(id("src/App.TSX"), Some("typescriptreact".into()));
         assert_eq!(id("src/host.ts"), Some("typescript".into()));
