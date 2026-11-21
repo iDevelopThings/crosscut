@@ -7,15 +7,14 @@
 //! `cclsp.json` the baseline measured. One dedicated server cannot keep two checkouts apart:
 //! opening a second solution adds to the first.
 
-use std::path::PathBuf;
 use std::time::Duration;
 
 use crosscut_contracts::plugin::LanguageId;
 use crosscut_contracts::semantic::WorkerPolicy;
 use crosscut_contracts::source::{PositionEncoding, WorkspacePath};
 use crosscut_lsp::{
-    Arg, ArgPart, DeletedFile, Diagnostics, Launch, LspServer, Notification, ReadyWhen, Sessions,
-    ViewContext, file_uri,
+    Arg, ArgPart, DeletedFile, Diagnostics, Extensions, Launch, LspServer, Notification, Program,
+    ReadyWhen, Sessions, ViewContext, file_uri,
 };
 use serde_json::{Value, json};
 
@@ -30,7 +29,7 @@ impl LspServer for RoslynLanguageServer {
 
     fn launch(&self) -> Launch {
         Launch {
-            program: PathBuf::from("roslyn-language-server"),
+            program: Program::OnPath("roslyn-language-server".into()),
             args: vec![
                 Arg::text("--stdio"),
                 Arg::text("--logLevel"),
@@ -121,6 +120,10 @@ impl LspServer for RoslynLanguageServer {
         false
     }
 
+    fn extensions(&self) -> Extensions {
+        Extensions::default()
+    }
+
     fn language_id(&self, path: &WorkspacePath) -> Option<String> {
         // Project and solution files are semantic inputs, read from disk.
         path.comparison_key()
@@ -135,6 +138,8 @@ mod tests {
     use crosscut_contracts::project::{InputFingerprint, ProjectCandidate};
     use crosscut_contracts::scope::{ProjectContextId, RepositoryId, WorkspaceId};
     use crosscut_contracts::semantic::{PathMap, ViewSpec};
+    use crosscut_contracts::settings::SettingValue;
+    use std::path::PathBuf;
 
     fn view(anchor: &str) -> ViewSpec {
         ViewSpec {
@@ -149,6 +154,7 @@ mod tests {
                 anchor: Some(WorkspacePath::new(anchor).unwrap()),
             },
             inputs: InputFingerprint([0; 32]),
+            settings: SettingValue::empty_table(),
             base: None,
         }
     }

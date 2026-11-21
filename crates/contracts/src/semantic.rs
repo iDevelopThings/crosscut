@@ -26,6 +26,7 @@ use crate::project::{InputFingerprint, ProjectCandidate};
 use crate::resource::{ProcessHost, RequestContext};
 use crate::revision::{RevisionDelta, Snapshot, TreeId};
 use crate::scope::{ProjectContextId, RepositoryId, WorkspaceId, WorkspaceRevision};
+use crate::settings::SettingValue;
 use crate::source::{ByteRange, SourcePosition, WorkspacePath};
 
 /// One workspace interpreted in one project context.
@@ -37,6 +38,12 @@ pub struct ViewSpec {
     pub project_id: ProjectContextId,
     pub project: ProjectCandidate,
     pub inputs: InputFingerprint,
+    /// The plugin's table of the workspace's `crosscut.toml` (an empty table when it has
+    /// none), as data only the plugin interprets ([ADR 0004 §3]). `inputs` covers it, so a
+    /// changed table is a different view.
+    ///
+    /// [ADR 0004 §3]: ../../../docs/decisions/0004-project-configuration.md#3-contracts
+    pub settings: SettingValue,
     /// The base the view could be served from. `None` when its snapshot has no base or the
     /// base was not built from a Git tree.
     pub base: Option<ViewBase>,
@@ -264,6 +271,20 @@ pub enum Readiness {
 pub enum ResolvedFile {
     Workspace(WorkspacePath),
     External(PathBuf),
+    /// A document a source generator produced, which exists on no disk. Its text is read with
+    /// [`SemanticWorker::generated_text`] at the answer's revision.
+    Generated(GeneratedDocument),
+}
+
+/// A generated document, named the way the build names it: the project that ran the
+/// generator, the generator, and the hint name it gave the document. Stable across processes
+/// and revisions, unlike an output path under build output (ADR 0005 §8).
+#[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub struct GeneratedDocument {
+    /// The project's file.
+    pub project: WorkspacePath,
+    pub generator: String,
+    pub hint_name: String,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -395,6 +416,22 @@ pub trait SemanticWorker: Send + Sync {
         at: SourcePosition,
         new_name: String,
     ) -> BoxFuture<'a, SemanticResult<RenamePreview>>;
+
+    /// The text of a generated document at `revision`, which must be the view's current
+    /// revision: a view that has moved on fails with [`DomainError::RevisionExpired`], as a
+    /// cursor does, so a range from one revision is never read against another's text. A
+    /// worker whose backend produces no generated documents answers
+    /// [`DomainError::Unavailable`] for [`Operation::Definition`], the first operation whose
+    /// locations it completes.
+    ///
+    /// [`Operation::Definition`]: crate::capability::Operation::Definition
+    fn generated_text<'a>(
+        &'a self,
+        cx: &'a RequestContext,
+        view: ViewId,
+        document: &'a GeneratedDocument,
+        revision: WorkspaceRevision,
+    ) -> BoxFuture<'a, SemanticResult<String>>;
 
     /// Resolves, with the reason, once the worker can serve nothing more: its process ended
     /// or its connection broke. The service then marks its views failed, starts a new worker

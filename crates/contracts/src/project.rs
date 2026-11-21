@@ -3,6 +3,7 @@
 use crate::error::DomainError;
 use crate::resource::RequestContext;
 use crate::revision::Snapshot;
+use crate::settings::SettingValue;
 use crate::source::WorkspacePath;
 
 /// A project context a plugin found in a workspace.
@@ -41,12 +42,17 @@ pub struct SemanticInputs {
     pub read_from_disk: Vec<String>,
 }
 
-/// Hash over `SemanticInputs` and the content of its files, computed by the service.
+/// Hash over `SemanticInputs`, the content of its files and the plugin's table of
+/// `crosscut.toml`, computed by the service.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub struct InputFingerprint(pub [u8; 32]);
 
 /// Discovery reads the view through the snapshot, which pages and can fail, so every method
-/// takes the request and returns a result.
+/// takes the request and returns a result. `settings` is the plugin's table of the
+/// workspace's `crosscut.toml`, an empty table when it has none: a project choice such as the
+/// solution to load lives there ([ADR 0004 §3]).
+///
+/// [ADR 0004 §3]: ../../../docs/decisions/0004-project-configuration.md#3-contracts
 pub trait ProjectDiscovery: Send + Sync {
     /// One page of the project contexts in the workspace, ordered by `key`, starting after
     /// the key `after`.
@@ -54,6 +60,7 @@ pub trait ProjectDiscovery: Send + Sync {
         &self,
         cx: &RequestContext,
         snapshot: &dyn Snapshot,
+        settings: &SettingValue,
         after: Option<&str>,
         limit: u32,
     ) -> Result<Vec<ProjectCandidate>, DomainError>;
@@ -64,6 +71,7 @@ pub trait ProjectDiscovery: Send + Sync {
         &self,
         cx: &RequestContext,
         snapshot: &dyn Snapshot,
+        settings: &SettingValue,
         file: &WorkspacePath,
     ) -> Result<Vec<ProjectCandidate>, DomainError>;
 
@@ -71,6 +79,7 @@ pub trait ProjectDiscovery: Send + Sync {
         &self,
         cx: &RequestContext,
         snapshot: &dyn Snapshot,
+        settings: &SettingValue,
         project: &ProjectCandidate,
     ) -> Result<SemanticInputs, DomainError>;
 }

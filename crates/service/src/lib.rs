@@ -4,6 +4,7 @@
 
 pub mod graph;
 pub mod indexer;
+pub mod inputs;
 pub mod maintenance;
 pub mod registry;
 pub mod snapshot;

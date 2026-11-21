@@ -1,7 +1,7 @@
 //! Request control, the memory budget and supervised processes.
 
 use std::io::{Read, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -205,6 +205,11 @@ pub trait ProcessHost: Send + Sync {
         cx: &'a RequestContext,
         spec: ProcessSpec,
     ) -> BoxFuture<'a, Result<Arc<dyn ManagedProcess>, DomainError>>;
+
+    /// A program shipped beside the daemon, at `relative` beneath the daemon's own directory,
+    /// or `None` when it is not there. Plugins name such programs, never absolute paths, so
+    /// where Crosscut is installed is the host's business (ADR 0005 §9).
+    fn bundled_program(&self, relative: &Path) -> Option<PathBuf>;
 }
 
 /// One live process's use of the machine, as the operating system reports it.

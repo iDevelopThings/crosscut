@@ -492,6 +492,7 @@ impl View {
                     path: match &file {
                         ResolvedFile::Workspace(inside) => Some(inside.clone()),
                         ResolvedFile::External(_) => None,
+                        ResolvedFile::Generated(document) => Some(document.project.clone()),
                     },
                     detail: format!("the server returned a range outside the file: {range}"),
                 }),
@@ -525,6 +526,16 @@ impl View {
             };
         Ok(match file {
             ResolvedFile::External(_) => from_disk(gaps, None),
+            // Locations come from paths here, and a path never names a generated document;
+            // `crosscut-generated:` locations are read through the server (ADR 0005 §8).
+            ResolvedFile::Generated(document) => {
+                gaps.push(gap(
+                    GapReason::Other,
+                    &document.project,
+                    "a generated document's text is read through the server, not from a path",
+                ));
+                None
+            }
             ResolvedFile::Workspace(inside) => match self.lookup(cx, state, inside)? {
                 Lookup::Text(text) => Some(text),
                 Lookup::Deleted => None,
@@ -606,6 +617,10 @@ impl View {
                     "the rename would edit {}, outside the workspace",
                     outside.display()
                 ))),
+                // A path never resolves to a generated document.
+                ResolvedFile::Generated(_) => Err(DomainError::Internal(
+                    "a path resolved to a generated document".into(),
+                )),
             }
         };
         let expected = |path: &WorkspacePath| -> Result<ContentId, DomainError> {

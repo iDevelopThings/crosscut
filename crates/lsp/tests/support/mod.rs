@@ -33,11 +33,12 @@ use crosscut_contracts::revision::{
 };
 use crosscut_contracts::scope::{ProjectContextId, RepositoryId, WorkspaceId, WorkspaceRevision};
 use crosscut_contracts::semantic::{CheckoutActivity, ViewBase, ViewSpec, WorkerPolicy};
+use crosscut_contracts::settings::SettingValue;
 use crosscut_contracts::source::{ContentId, PositionEncoding, WorkspacePath};
 use crosscut_contracts::store::BaseMapKey;
 use crosscut_lsp::{
-    Arg, ArgPart, DeletedFile, Diagnostics, Launch, Listen, LspServer, Notification, ReadyWhen,
-    Sessions, ViewContext, file_uri, frame, read_message,
+    Arg, ArgPart, DeletedFile, Diagnostics, Extensions, Launch, Listen, LspServer, Notification,
+    Program, ReadyWhen, Sessions, ViewContext, file_uri, frame, read_message,
 };
 use serde_json::{Value, json};
 
@@ -70,6 +71,9 @@ pub struct Fake {
     processes: Mutex<Vec<Arc<FakeProcess>>>,
     /// Requests the fake never answers, built-in ones included.
     pub hang: Mutex<HashSet<String>>,
+    /// The daemon's directory, beneath which bundled programs are found when they are
+    /// listed in `installed`.
+    pub installed: Mutex<Vec<PathBuf>>,
 }
 
 impl Fake {
@@ -88,6 +92,7 @@ impl Fake {
             squat: Mutex::default(),
             squatters: Mutex::default(),
             processes: Mutex::default(),
+            installed: Mutex::default(),
             hang: Mutex::default(),
         })
     }
@@ -394,7 +399,18 @@ struct FakeHost(Arc<Fake>);
 
 static NEXT_PROCESS: AtomicU64 = AtomicU64::new(1);
 
+/// Where the fake host installs the programs it ships.
+pub const INSTALLED: &str = r"C:\crosscut";
+
 impl ProcessHost for FakeHost {
+    fn bundled_program(&self, relative: &Path) -> Option<PathBuf> {
+        let installed = self.0.installed.lock().unwrap();
+        installed
+            .iter()
+            .any(|listed| listed == relative)
+            .then(|| Path::new(INSTALLED).join(relative))
+    }
+
     fn spawn<'a>(
         &'a self,
         _cx: &'a RequestContext,
@@ -491,6 +507,7 @@ pub struct Toy {
     pub deleted: DeletedFile,
     pub accepts_base: bool,
     pub encoding: PositionEncoding,
+    pub program: Program,
 }
 
 impl Toy {
@@ -502,6 +519,7 @@ impl Toy {
             deleted: DeletedFile::EmptyDocument,
             accepts_base: true,
             encoding: PositionEncoding::Utf16,
+            program: Program::OnPath("toy-server".into()),
         }
     }
 
@@ -528,7 +546,7 @@ impl LspServer for Toy {
             }
         };
         Launch {
-            program: PathBuf::from("toy-server"),
+            program: self.program.clone(),
             args,
             environment: vec![("TOY_THREADS".into(), "2".into())],
             expected_bytes: 1 << 20,
@@ -578,6 +596,10 @@ impl LspServer for Toy {
     }
     fn accepts_base_checkout(&self) -> bool {
         self.accepts_base
+    }
+
+    fn extensions(&self) -> Extensions {
+        Extensions::default()
     }
     fn shutdown_grace(&self) -> Duration {
         Duration::from_millis(500)
@@ -828,6 +850,7 @@ pub fn spec(root: &Path, anchor: Option<&str>, base: bool) -> ViewSpec {
             anchor: anchor.map(wp),
         },
         inputs: InputFingerprint([0; 32]),
+        settings: SettingValue::empty_table(),
         base: base.then(|| ViewBase {
             tree: TreeId(TREE.into()),
             conversion: [3; 32],

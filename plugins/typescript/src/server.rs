@@ -4,15 +4,14 @@
 //! later get `tsc --lsp` instead once gate C in ADR 0003 has run; that server negotiates UTF-8
 //! and is described separately when it lands.
 
-use std::path::PathBuf;
 use std::time::Duration;
 
 use crosscut_contracts::plugin::LanguageId;
 use crosscut_contracts::semantic::WorkerPolicy;
 use crosscut_contracts::source::{PositionEncoding, WorkspacePath};
 use crosscut_lsp::{
-    Arg, DeletedFile, Diagnostics, Launch, LspServer, Notification, ReadyWhen, Sessions,
-    ViewContext,
+    Arg, DeletedFile, Diagnostics, Extensions, Launch, LspServer, Notification, Program, ReadyWhen,
+    Sessions, ViewContext,
 };
 use serde_json::{Value, json};
 
@@ -25,7 +24,7 @@ impl LspServer for TypeScriptLanguageServer {
 
     fn launch(&self) -> Launch {
         Launch {
-            program: PathBuf::from("typescript-language-server"),
+            program: Program::OnPath("typescript-language-server".into()),
             args: vec![Arg::text("--stdio")],
             environment: Vec::new(),
             // About 0.7 GiB on the coordinator, flat with use, across five processes.
@@ -87,6 +86,10 @@ impl LspServer for TypeScriptLanguageServer {
 
     fn accepts_base_checkout(&self) -> bool {
         true
+    }
+
+    fn extensions(&self) -> Extensions {
+        Extensions::default()
     }
 
     fn language_id(&self, path: &WorkspacePath) -> Option<String> {

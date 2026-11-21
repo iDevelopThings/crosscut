@@ -15,10 +15,14 @@ use crosscut_contracts::resource::{CpuClass, RequestContext};
 use crosscut_contracts::revision::{FileChange, RevisionDelta, Snapshot, TreeId};
 use crosscut_contracts::scope::{WorkspaceId, WorkspaceRevision};
 use crosscut_contracts::semantic::{
-    DiagnosticScope, Readiness, ResolvedFile, SemanticWorker, Severity, ViewId, ViewSource,
+    DiagnosticScope, GeneratedDocument, Readiness, ResolvedFile, SemanticWorker, Severity, ViewId,
+    ViewSource,
 };
+use crosscut_contracts::settings::SettingValue;
 use crosscut_contracts::source::{ByteRange, SourcePosition};
-use crosscut_lsp::{DeletedFile, Diagnostics, LspWorker, ReadyWhen, WorkerConfig, file_uri};
+use crosscut_lsp::{
+    DeletedFile, Diagnostics, LspWorker, Program, ReadyWhen, WorkerConfig, file_uri,
+};
 use serde_json::{Value, json};
 use support::*;
 
@@ -2083,4 +2087,241 @@ async fn a_diagnostics_request_on_a_replaced_revision_retries_at_once() {
     );
     assert_eq!(report.revision.sequence, 2);
     assert_eq!(report.coverage, Coverage::Complete);
+}
+
+fn table(entries: &[(&str, SettingValue)]) -> SettingValue {
+    SettingValue::Table(
+        entries
+            .iter()
+            .map(|(key, value)| ((*key).to_owned(), value.clone()))
+            .collect(),
+    )
+}
+
+fn text(value: &str) -> SettingValue {
+    SettingValue::String(value.into())
+}
+
+/// A view's `server` block of `crosscut.toml` (ADR 0004 §2) reaches the process it starts
+/// and its own configuration answers.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_views_server_block_reaches_its_process_and_its_configuration_answers() {
+    let root = TempDir::new("view");
+    files(&root, &[("a.toy", "a")]);
+    let fake = Fake::new(unscripted);
+    let rig = rig(&fake, Toy::per_view());
+    let mut spec = spec(&root.0, None, false);
+    spec.settings = table(&[(
+        "server",
+        table(&[
+            (
+                "args",
+                SettingValue::Array(vec![text("--verbose"), text("2")]),
+            ),
+            (
+                "environment",
+                // Windows compares variable names without regard to case.
+                table(&[("toy_threads", text("4")), ("TOY_MODE", text("strict"))]),
+            ),
+            (
+                "settings",
+                table(&[("extra", table(&[("level", SettingValue::Integer(3))]))]),
+            ),
+            ("unset", SettingValue::Array(vec![text("toy")])),
+        ]),
+    )]);
+    rig.worker
+        .open_view(
+            &cx(),
+            spec,
+            Arc::new(FakeSnapshot::new(1, &root.0, &[("a.toy", "a")])),
+            ViewSource::Own(quiet()),
+        )
+        .await
+        .expect("the view opens");
+
+    let spawned = fake.spawns.lock().unwrap()[0].clone();
+    assert_eq!(
+        spawned.args,
+        vec![
+            "--stdio".to_owned(),
+            format!("--root={}", root.0.display()),
+            "--verbose".into(),
+            "2".into()
+        ],
+        "the block's arguments follow the plugin's"
+    );
+    let mut environment = spawned.environment.clone();
+    environment.sort();
+    assert_eq!(
+        environment,
+        vec![
+            ("TOY_MODE".to_owned(), "strict".to_owned()),
+            ("toy_threads".into(), "4".into())
+        ],
+        "the block's variable replaces the plugin's of the same name and adds its own"
+    );
+
+    let server = fake.session(0);
+    let items = json!({"items": [{"section": "toy"}, {"section": "extra"}, {"section": "other"}]});
+    assert_eq!(
+        server.ask("workspace/configuration", items)["result"],
+        json!([null, {"level": 3}, null]),
+        "unset silences the plugin's answer and settings add one"
+    );
+}
+
+/// A bundled program is found beside the daemon; one that is not there makes the view
+/// unavailable, naming it, and starts nothing.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_bundled_server_is_started_from_beside_the_daemon_or_reported_missing() {
+    let root = TempDir::new("view");
+    files(&root, &[("a.toy", "a")]);
+    let relative = std::path::PathBuf::from(r"workers\toy\toy-server.exe");
+    let toy = Toy {
+        program: Program::Bundled(relative.clone()),
+        ..Toy::per_view()
+    };
+
+    let missing = Fake::new(unscripted);
+    let refused = rig(&missing, toy.clone())
+        .worker
+        .open_view(
+            &cx(),
+            spec(&root.0, None, false),
+            Arc::new(FakeSnapshot::new(1, &root.0, &[("a.toy", "a")])),
+            ViewSource::Own(quiet()),
+        )
+        .await;
+    match refused {
+        Err(DomainError::Unavailable { reason, .. }) => {
+            assert!(reason.contains("toy-server.exe"), "{reason}")
+        }
+        other => panic!("expected Unavailable, got {other:?}"),
+    }
+    assert!(missing.spawns.lock().unwrap().is_empty());
+
+    let installed = Fake::new(unscripted);
+    installed.installed.lock().unwrap().push(relative.clone());
+    let rig = rig(&installed, toy);
+    rig.worker
+        .open_view(
+            &cx(),
+            spec(&root.0, None, false),
+            Arc::new(FakeSnapshot::new(1, &root.0, &[("a.toy", "a")])),
+            ViewSource::Own(quiet()),
+        )
+        .await
+        .expect("the view opens");
+    assert_eq!(
+        installed.spawns.lock().unwrap()[0].program,
+        std::path::Path::new(INSTALLED).join(&relative)
+    );
+}
+
+/// A generated document's text is bound to a revision: once the view has synced past it, the
+/// request is refused as expired before anything else is asked.
+#[tokio::test(flavor = "multi_thread")]
+async fn generated_text_for_a_revision_the_view_moved_past_is_expired() {
+    let root = TempDir::new("view");
+    files(&root, &[("a.toy", "a")]);
+    let fake = Fake::new(unscripted);
+    let rig = rig(&fake, Toy::per_view());
+    let view = open_own(
+        &rig,
+        &root,
+        FakeSnapshot::new(1, &root.0, &[("a.toy", "a")]),
+        None,
+    )
+    .await;
+    let document = GeneratedDocument {
+        project: wp("app.toyproj"),
+        generator: "Toy.Generators.Ids".into(),
+        hint_name: "Ids.g.toy".into(),
+    };
+
+    let current = rig
+        .worker
+        .generated_text(&cx(), view, &document, first_revision())
+        .await;
+    assert!(
+        matches!(current, Err(DomainError::Unavailable { .. })),
+        "a server without the extension produces no generated text: {current:?}"
+    );
+
+    let second = FakeSnapshot::new(2, &root.0, &[("a.toy", "a2")]);
+    let delta = RevisionDelta {
+        from: first_revision(),
+        to: second.revision(),
+        changes: vec![FileChange::Upsert(second_entry(&second, "a.toy"))],
+    };
+    let to = second.revision();
+    rig.worker
+        .sync_view(&cx(), view, delta, Arc::new(second))
+        .await
+        .unwrap();
+    match rig
+        .worker
+        .generated_text(&cx(), view, &document, first_revision())
+        .await
+    {
+        Err(DomainError::RevisionExpired { requested, current }) => {
+            assert_eq!(requested, first_revision());
+            assert_eq!(current, to);
+        }
+        other => panic!("expected RevisionExpired, got {other:?}"),
+    }
+}
+
+/// A listening server is one process for many views, so its arguments and environment come
+/// from the view that starts it. Each view keeps its own configuration answers. Views whose
+/// `args` or `environment` differ must therefore never share a worker; the plugin's sharing
+/// key ensures that (ADR 0005 §2).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_listening_server_starts_with_the_first_views_block_and_answers_each_view_its_own() {
+    let fake = Fake::new(unscripted);
+    let rig = rig(&fake, Toy::daemon());
+    let (a, b) = (TempDir::new("a"), TempDir::new("b"));
+    files(&a, &[("x.toy", "a")]);
+    files(&b, &[("x.toy", "b")]);
+    let block = |arg: &str, level: i64| {
+        table(&[(
+            "server",
+            table(&[
+                ("args", SettingValue::Array(vec![text(arg)])),
+                (
+                    "settings",
+                    table(&[("extra", table(&[("level", SettingValue::Integer(level))]))]),
+                ),
+            ]),
+        )])
+    };
+    for (dir, arg, level) in [(&a, "--first", 1), (&b, "--second", 2)] {
+        let mut spec = spec(&dir.0, None, false);
+        spec.settings = block(arg, level);
+        rig.worker
+            .open_view(
+                &cx(),
+                spec,
+                Arc::new(FakeSnapshot::new(1, &dir.0, &[("x.toy", "x")])),
+                ViewSource::Own(quiet()),
+            )
+            .await
+            .expect("the view opens");
+    }
+
+    let spawns = fake.spawns.lock().unwrap().clone();
+    assert_eq!(spawns.len(), 1, "both views share one process");
+    assert_eq!(spawns[0].args.last().map(String::as_str), Some("--first"));
+    assert!(!spawns[0].args.iter().any(|arg| arg == "--second"));
+    let items = json!({"items": [{"section": "extra"}]});
+    assert_eq!(
+        fake.session(0)
+            .ask("workspace/configuration", items.clone())["result"],
+        json!([{"level": 1}])
+    );
+    assert_eq!(
+        fake.session(1).ask("workspace/configuration", items)["result"],
+        json!([{"level": 2}])
+    );
 }

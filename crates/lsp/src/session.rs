@@ -1,6 +1,7 @@
 //! One LSP session: a connection, what the server told it, and what it asked for.
 
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
@@ -12,9 +13,10 @@ use serde_json::{Value, json};
 use tokio::sync::watch;
 
 use crate::jsonrpc::{CallError, Connection, Incoming, METHOD_NOT_FOUND, RpcError};
+use crate::settings::ServerBlock;
 use crate::text::encoding_name;
 use crate::uri::{file_uri, uri_path};
-use crate::{LspServer, ReadyWhen, ViewContext};
+use crate::{LspServer, Program, ReadyWhen, ViewContext};
 
 /// Diagnostics the server last published for one file.
 #[derive(Clone, Debug)]
@@ -30,6 +32,8 @@ pub(crate) struct SessionState {
     server: Arc<dyn LspServer>,
     spec: ViewSpec,
     paths: PathMap,
+    /// The view's `server` block, over the plugin's configuration answers.
+    block: ServerBlock,
     /// Readiness, and how many times it has changed.
     readiness: watch::Sender<(Readiness, u64)>,
     /// Work-done progress tokens in flight, with their titles.
@@ -45,6 +49,7 @@ impl SessionState {
     pub(crate) fn new(server: Arc<dyn LspServer>, spec: ViewSpec, paths: PathMap) -> Arc<Self> {
         Arc::new(Self {
             server,
+            block: ServerBlock::of(&spec.settings),
             spec,
             paths,
             readiness: watch::channel((Readiness::Loading, 0)).0,
@@ -57,6 +62,10 @@ impl SessionState {
 
     pub(crate) fn readiness(&self) -> Readiness {
         self.readiness.borrow().0.clone()
+    }
+
+    pub(crate) fn block(&self) -> &ServerBlock {
+        &self.block
     }
 
     pub(crate) fn server(&self) -> &dyn LspServer {
@@ -176,7 +185,8 @@ impl SessionState {
                     ResolvedFile::External(path) if path == self.paths.server_root() => {
                         Some(pattern.to_owned())
                     }
-                    ResolvedFile::External(_) => None,
+                    // A path never resolves to a generated document.
+                    ResolvedFile::External(_) | ResolvedFile::Generated(_) => None,
                 }
             }
             _ => None,
@@ -201,8 +211,11 @@ impl Incoming for SessionState {
                     .flatten()
                     .map(|item| {
                         let section = item.get("section").and_then(Value::as_str).unwrap_or("");
-                        self.server
-                            .configuration(&self.context(), section)
+                        self.block
+                            .configuration(
+                                section,
+                                self.server.configuration(&self.context(), section),
+                            )
                             .unwrap_or(Value::Null)
                     })
                     .collect();
@@ -389,9 +402,11 @@ impl Session {
             .and_then(Value::as_str)
             .map(str::to_owned)
             .unwrap_or_else(|| {
-                server
-                    .launch()
-                    .program
+                let program = match server.launch().program {
+                    Program::OnPath(name) => PathBuf::from(name),
+                    Program::Bundled(relative) => relative,
+                };
+                program
                     .file_stem()
                     .map(|s| s.to_string_lossy().into_owned())
                     .unwrap_or_default()

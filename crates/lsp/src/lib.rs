@@ -70,10 +70,34 @@ impl Arg {
     }
 }
 
-/// How to start a server process.
+/// Where a server's program is found. A plugin never names an absolute path.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum Program {
+    /// A program the operating system finds on `PATH`, by name.
+    OnPath(String),
+    /// A program shipped beside the daemon, at this path beneath the daemon's directory,
+    /// resolved by [`ProcessHost::bundled_program`](crosscut_contracts::resource::ProcessHost::bundled_program).
+    Bundled(PathBuf),
+}
+
+/// The Crosscut extensions to the language-server protocol a server implements
+/// (ADR 0005 §8).
+/// A server that implements none, as every third-party server, gets all `false`.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct Extensions {
+    /// `$/crosscut/coverage` before a response, whose gaps join that answer's coverage.
+    pub coverage: bool,
+    /// `crosscut-generated:` locations, and `crosscut/generatedText` for their text.
+    pub generated_documents: bool,
+    /// `crosscut/failed` when a load fails, which fails the worker's views.
+    pub failure: bool,
+}
+
+/// How to start a server process. A view's `server` block of `crosscut.toml` adds arguments
+/// and environment when the process starts ([`settings`]).
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Launch {
-    pub program: PathBuf,
+    pub program: Program,
     pub args: Vec<Arg>,
     pub environment: Vec<(String, String)>,
     /// Private commit the process tree reaches before it loads anything, claimed at start.
@@ -215,6 +239,9 @@ pub trait LspServer: Send + Sync {
     /// then refuses a base checkout.
     fn accepts_base_checkout(&self) -> bool;
 
+    /// The Crosscut extensions the server implements.
+    fn extensions(&self) -> Extensions;
+
     /// How long a shutdown request may take before the process tree is ended.
     fn shutdown_grace(&self) -> Duration {
         Duration::from_secs(5)
@@ -309,7 +336,7 @@ mod tests {
         }
         fn launch(&self) -> Launch {
             Launch {
-                program: PathBuf::from("toy-server"),
+                program: Program::OnPath("toy-server".into()),
                 args: self.args.clone(),
                 environment: Vec::new(),
                 expected_bytes: self.expected_bytes,
@@ -352,6 +379,9 @@ mod tests {
         }
         fn accepts_base_checkout(&self) -> bool {
             true
+        }
+        fn extensions(&self) -> Extensions {
+            Extensions::default()
         }
     }
 

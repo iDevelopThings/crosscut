@@ -26,6 +26,7 @@ use crosscut_contracts::semantic::{
     CheckoutActivity, DiagnosticScope, Readiness, ResolvedFile, SemanticWorker, ViewId, ViewSource,
     ViewSpec,
 };
+use crosscut_contracts::settings::SettingValue;
 use crosscut_contracts::source::{ContentId, SourcePosition, WorkspacePath};
 use crosscut_lang_go::server::Gopls;
 use crosscut_lsp::{LspWorker, WorkerConfig};
@@ -68,6 +69,10 @@ impl Drop for StdProcess {
 }
 
 impl ProcessHost for StdHost {
+    fn bundled_program(&self, _: &Path) -> Option<PathBuf> {
+        None
+    }
+
     fn spawn<'a>(
         &'a self,
         _: &'a RequestContext,
@@ -224,6 +229,7 @@ fn spec(root: &Path, workspace: u128) -> ViewSpec {
             anchor: Some(WorkspacePath::new("go.mod").unwrap()),
         },
         inputs: InputFingerprint([0; 32]),
+        settings: SettingValue::empty_table(),
         base: None,
     }
 }

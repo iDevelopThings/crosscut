@@ -6,15 +6,14 @@
 //! packages cost. `-remote=auto` is not used: on Windows it takes a fixed port with no
 //! ownership check. Gate B in ADR 0003 measures what a session costs.
 
-use std::path::PathBuf;
 use std::time::Duration;
 
 use crosscut_contracts::plugin::LanguageId;
 use crosscut_contracts::semantic::WorkerPolicy;
 use crosscut_contracts::source::{PositionEncoding, WorkspacePath};
 use crosscut_lsp::{
-    Arg, ArgPart, DeletedFile, Diagnostics, Launch, Listen, LspServer, Notification, ReadyWhen,
-    Sessions, ViewContext,
+    Arg, ArgPart, DeletedFile, Diagnostics, Extensions, Launch, Listen, LspServer, Notification,
+    Program, ReadyWhen, Sessions, ViewContext,
 };
 use serde_json::{Value, json};
 
@@ -30,7 +29,7 @@ impl LspServer for Gopls {
 
     fn launch(&self) -> Launch {
         Launch {
-            program: PathBuf::from("gopls"),
+            program: Program::OnPath("gopls".into()),
             args: vec![
                 Arg::text("serve"),
                 Arg(vec![
@@ -96,6 +95,10 @@ impl LspServer for Gopls {
     fn accepts_base_checkout(&self) -> bool {
         // gopls adds an opened file absent from disk to its package.
         true
+    }
+
+    fn extensions(&self) -> Extensions {
+        Extensions::default()
     }
 
     fn language_id(&self, path: &WorkspacePath) -> Option<String> {

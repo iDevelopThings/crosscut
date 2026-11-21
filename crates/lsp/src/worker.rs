@@ -25,9 +25,11 @@ use crosscut_contracts::resource::{
     CpuClass, ManagedProcess, ProcessHost, ProcessSpec, ProcessStreams, RequestContext, WorkClass,
 };
 use crosscut_contracts::revision::{FileChange, RevisionDelta, Snapshot, SnapshotError};
+use crosscut_contracts::scope::WorkspaceRevision;
 use crosscut_contracts::semantic::{
-    Diagnostic, DiagnosticReport, DiagnosticScope, PathMap, Readiness, RenamePreview, ResolvedFile,
-    ResolvedLocation, SemanticResult, SemanticWorker, ViewId, ViewSource, ViewSpec, WorkerPolicy,
+    Diagnostic, DiagnosticReport, DiagnosticScope, GeneratedDocument, PathMap, Readiness,
+    RenamePreview, ResolvedFile, ResolvedLocation, SemanticResult, SemanticWorker, ViewId,
+    ViewSource, ViewSpec, WorkerPolicy,
 };
 use crosscut_contracts::source::{SourcePosition, WorkspacePath};
 use crosscut_contracts::store::BATCH_LIMIT;
@@ -38,9 +40,10 @@ use tokio::sync::watch;
 
 use crate::jsonrpc::{CallError, Connection, interruption};
 use crate::session::{Published, Session, SessionState};
+use crate::settings::ServerBlock;
 use crate::text::Text;
 use crate::view::{DocAction, Lookup, Shared, Started, View, ViewState};
-use crate::{ArgPart, DeletedFile, Diagnostics, Listen, LspServer, Sessions};
+use crate::{ArgPart, DeletedFile, Diagnostics, Listen, LspServer, Program, Sessions};
 
 /// How a worker runs its processes. The daemon supplies these.
 #[derive(Clone, Debug)]
@@ -295,15 +298,31 @@ impl LspWorker {
         })
     }
 
-    /// Starts one server process, its arguments resolved for `root` and `port`.
+    /// Starts one server process, its arguments resolved for `root` and `port`, with the
+    /// `server` block of the view that starts it.
     async fn spawn(
         &self,
         cx: &RequestContext,
         root: &Path,
         port: Option<u16>,
         working_directory: Option<PathBuf>,
+        block: &ServerBlock,
     ) -> Result<(Arc<Proc>, ProcessStreams), DomainError> {
         let launch = self.server.launch();
+        let program = match &launch.program {
+            Program::OnPath(name) => PathBuf::from(name),
+            Program::Bundled(relative) => {
+                self.host
+                    .bundled_program(relative)
+                    .ok_or_else(|| DomainError::Unavailable {
+                        operation: Operation::Definition,
+                        reason: format!(
+                            "{} is not installed beside the daemon",
+                            relative.display()
+                        ),
+                    })?
+            }
+        };
         let language = self.server.language().0;
         let mut args = Vec::new();
         for arg in &launch.args {
@@ -333,12 +352,13 @@ impl LspWorker {
             }
             args.push(text);
         }
+        args.extend(block.args.iter().cloned());
         let spec = ProcessSpec {
             label: format!("{language} language server"),
-            program: launch.program,
+            program,
             args,
             working_directory,
-            environment: launch.environment,
+            environment: block.environment_over(launch.environment),
             expected_bytes: launch.expected_bytes,
             cpu: CpuClass::Background,
         };
@@ -372,7 +392,11 @@ impl LspWorker {
     }
 
     /// The running daemon, started if there is none.
-    async fn daemon(&self, cx: &RequestContext) -> Result<Arc<Daemon>, DomainError> {
+    async fn daemon(
+        &self,
+        cx: &RequestContext,
+        block: &ServerBlock,
+    ) -> Result<Arc<Daemon>, DomainError> {
         let mut slot = self.daemon.lock().await;
         if let Some(daemon) = slot.as_ref()
             && daemon.proc.process.try_exit_code().is_none()
@@ -381,7 +405,7 @@ impl LspWorker {
         }
         let port = reserve_port()?;
         let (proc, streams) = self
-            .spawn(cx, &self.config.log_root, Some(port), None)
+            .spawn(cx, &self.config.log_root, Some(port), None, block)
             .await?;
         // The daemon is spoken to over sockets; its output only needs draining. Its end is
         // the end of every session it holds.
@@ -424,7 +448,7 @@ impl LspWorker {
     ) -> Result<Started, DomainError> {
         let mut last = String::new();
         for _ in 0..DAEMON_ATTEMPTS {
-            let daemon = self.daemon(cx).await?;
+            let daemon = self.daemon(cx, state.block()).await?;
             let started = Instant::now();
             let stream = loop {
                 if daemon.proc.process.try_exit_code().is_some() {
@@ -541,7 +565,13 @@ impl LspWorker {
         let (started, abandon) = match self.server.sessions() {
             Sessions::ProcessPerView => {
                 let (proc, streams) = self
-                    .spawn(cx, &server_root, None, Some(server_root.clone()))
+                    .spawn(
+                        cx,
+                        &server_root,
+                        None,
+                        Some(server_root.clone()),
+                        state.block(),
+                    )
                     .await?;
                 let abandon = Abandon {
                     proc: Some(proc.clone()),
@@ -1623,9 +1653,24 @@ pub(crate) fn describe(error: &CallError) -> String {
 }
 
 fn location_order(a: &ResolvedLocation, b: &ResolvedLocation) -> std::cmp::Ordering {
-    let key = |l: &ResolvedLocation| match &l.file {
-        ResolvedFile::Workspace(path) => (0, path.as_str().to_owned()),
-        ResolvedFile::External(path) => (1, path.to_string_lossy().into_owned()),
+    let key = |l: &ResolvedLocation| -> (u8, String, String, String) {
+        match &l.file {
+            ResolvedFile::Workspace(path) => {
+                (0, path.as_str().to_owned(), String::new(), String::new())
+            }
+            ResolvedFile::External(path) => (
+                1,
+                path.to_string_lossy().into_owned(),
+                String::new(),
+                String::new(),
+            ),
+            ResolvedFile::Generated(document) => (
+                2,
+                document.project.as_str().to_owned(),
+                document.generator.clone(),
+                document.hint_name.clone(),
+            ),
+        }
     };
     key(a)
         .cmp(&key(b))
@@ -1809,6 +1854,36 @@ impl SemanticWorker for LspWorker {
         new_name: String,
     ) -> BoxFuture<'a, SemanticResult<RenamePreview>> {
         Box::pin(self.rename_of(cx, view, at, new_name))
+    }
+
+    /// Checks the revision first, so a stale range is refused whatever the server offers.
+    /// Reading the text through `crosscut/generatedText` lands with the extensions; until
+    /// then every server answers `Unavailable`.
+    fn generated_text<'a>(
+        &'a self,
+        _cx: &'a RequestContext,
+        view: ViewId,
+        _document: &'a GeneratedDocument,
+        revision: WorkspaceRevision,
+    ) -> BoxFuture<'a, SemanticResult<String>> {
+        Box::pin(async move {
+            let view = self.view(view)?;
+            let current = view.current().snapshot.revision();
+            if revision != current {
+                return Err(DomainError::RevisionExpired {
+                    requested: revision,
+                    current,
+                });
+            }
+            Err(DomainError::Unavailable {
+                operation: Operation::Definition,
+                reason: if self.server.extensions().generated_documents {
+                    "generated document text is not read yet".into()
+                } else {
+                    "the server produces no generated documents".into()
+                },
+            })
+        })
     }
 
     fn stopped(&self) -> BoxFuture<'_, String> {

@@ -2,12 +2,107 @@
 //! a plugin describes with [`LspServer`](crate::LspServer)
 //! ([ADR 0004 §2](../../../docs/decisions/0004-project-configuration.md#2-shape)).
 //!
-//! Checked when the file is read. Applied when a view's server is launched, which lands with
-//! the first semantic query that uses it.
+//! Checked when the file is read. Applied by the worker: `args` and `environment` when it
+//! starts a view's process (a listening server's, from the view that starts it, since views
+//! sharing a process share their table but for `settings`), `settings` and `unset` in each
+//! view's `workspace/configuration` answers.
 
 use std::collections::BTreeMap;
 
 use crosscut_contracts::settings::{SettingValue, SettingsProblem};
+use serde_json::Value;
+
+/// A view's `server` block, read from its plugin table. Empty when the table has none.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ServerBlock {
+    /// Appended to the plugin's arguments.
+    pub args: Vec<String>,
+    /// Added to the plugin's environment, replacing a variable of the same name (compared
+    /// without regard to ASCII case, as Windows compares them).
+    pub environment: Vec<(String, String)>,
+    /// `workspace/configuration` answers by section, over the plugin's.
+    pub settings: BTreeMap<String, Value>,
+    /// Sections answered `null` whatever the plugin would answer.
+    pub unset: Vec<String>,
+}
+
+impl ServerBlock {
+    /// The block of a plugin's table. The table was checked with [`check_server`] when the
+    /// file was read, so a value of the wrong kind is skipped, not reported again.
+    pub fn of(table: &SettingValue) -> Self {
+        let Some(block) = table
+            .as_table()
+            .and_then(|table| table.get(SERVER_KEY))
+            .and_then(SettingValue::as_table)
+        else {
+            return Self::default();
+        };
+        let strings = |key: &str| -> Vec<String> {
+            match block.get(key) {
+                Some(SettingValue::Array(items)) => items
+                    .iter()
+                    .filter_map(|item| item.as_str().map(str::to_owned))
+                    .collect(),
+                _ => Vec::new(),
+            }
+        };
+        let table_of = |key: &str| block.get(key).and_then(SettingValue::as_table);
+        Self {
+            args: strings("args"),
+            environment: table_of("environment")
+                .into_iter()
+                .flatten()
+                .filter_map(|(name, value)| Some((name.clone(), value.as_str()?.to_owned())))
+                .collect(),
+            settings: table_of("settings")
+                .into_iter()
+                .flatten()
+                .map(|(section, value)| (section.clone(), json(value)))
+                .collect(),
+            unset: strings("unset"),
+        }
+    }
+
+    /// `environment` laid over `base`: a variable named in both takes the block's value.
+    pub fn environment_over(&self, base: Vec<(String, String)>) -> Vec<(String, String)> {
+        let mut out: Vec<(String, String)> = base
+            .into_iter()
+            .filter(|(name, _)| {
+                !self
+                    .environment
+                    .iter()
+                    .any(|(over, _)| over.eq_ignore_ascii_case(name))
+            })
+            .collect();
+        out.extend(self.environment.iter().cloned());
+        out
+    }
+
+    /// The answer for `section`, given what the plugin answers.
+    pub fn configuration(&self, section: &str, plugin: Option<Value>) -> Option<Value> {
+        if self.unset.iter().any(|unset| unset == section) {
+            return None;
+        }
+        self.settings.get(section).cloned().or(plugin)
+    }
+}
+
+/// A setting as the JSON a server receives. A date or time is sent as written.
+fn json(value: &SettingValue) -> Value {
+    match value {
+        SettingValue::String(text) | SettingValue::Datetime(text) => Value::String(text.clone()),
+        SettingValue::Integer(value) => Value::from(*value),
+        SettingValue::Float(value) => Value::from(*value),
+        SettingValue::Boolean(value) => Value::Bool(*value),
+        SettingValue::Array(items) => Value::Array(items.iter().map(json).collect()),
+        SettingValue::Table(table) => Value::Object(
+            table
+                .iter()
+                .map(|(key, value)| (key.clone(), json(value)))
+                .collect(),
+        ),
+    }
+}
 
 /// The key of the block in a plugin's table.
 pub const SERVER_KEY: &str = "server";

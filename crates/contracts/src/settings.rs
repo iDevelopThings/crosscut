@@ -15,8 +15,10 @@ use crate::resource::RequestContext;
 /// The file's name, at the root of the workspace.
 pub const SETTINGS_FILE: &str = "crosscut.toml";
 
-/// A value of the file, as TOML writes it.
-#[derive(Clone, Debug, PartialEq)]
+/// A value of the file, as TOML writes it. Equality compares floats by their bits, as
+/// [`SettingValue::hash_into`] hashes them, so a value is equal to itself and equal values
+/// hash alike.
+#[derive(Clone, Debug)]
 pub enum SettingValue {
     String(String),
     Integer(i64),
@@ -28,7 +30,28 @@ pub enum SettingValue {
     Table(BTreeMap<String, SettingValue>),
 }
 
+impl PartialEq for SettingValue {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::String(a), Self::String(b)) | (Self::Datetime(a), Self::Datetime(b)) => a == b,
+            (Self::Integer(a), Self::Integer(b)) => a == b,
+            (Self::Float(a), Self::Float(b)) => a.to_bits() == b.to_bits(),
+            (Self::Boolean(a), Self::Boolean(b)) => a == b,
+            (Self::Array(a), Self::Array(b)) => a == b,
+            (Self::Table(a), Self::Table(b)) => a == b,
+            _ => false,
+        }
+    }
+}
+
+impl Eq for SettingValue {}
+
 impl SettingValue {
+    /// An empty table: a plugin's settings when the file has none for it.
+    pub fn empty_table() -> Self {
+        Self::Table(BTreeMap::new())
+    }
+
     pub fn as_table(&self) -> Option<&BTreeMap<String, SettingValue>> {
         match self {
             Self::Table(table) => Some(table),
@@ -169,4 +192,32 @@ pub trait SettingsReader: Send + Sync {
     /// the file cannot be read. Checks the request before it starts. Does not check the
     /// language tables: see [`LanguagePlugin::check_settings`](crate::plugin::LanguagePlugin::check_settings).
     fn read(&self, cx: &RequestContext, root: &Path) -> Result<ProjectSettings, DomainError>;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn digest(value: &SettingValue) -> Vec<u8> {
+        let mut out = Vec::new();
+        value.hash_into(&mut |bytes| out.extend_from_slice(bytes));
+        out
+    }
+
+    /// `ViewSpec` is `Eq` and carries a table, so equality must be an equivalence: a float
+    /// compares by its bits, as it hashes.
+    #[test]
+    fn equality_agrees_with_the_hash_even_for_floats() {
+        let nan = SettingValue::Float(f64::NAN);
+        assert_eq!(nan, nan.clone(), "a value equals itself");
+        let zero = SettingValue::Float(0.0);
+        let negative = SettingValue::Float(-0.0);
+        assert_ne!(zero, negative);
+        assert_ne!(digest(&zero), digest(&negative));
+        assert_ne!(SettingValue::String("1".into()), SettingValue::Integer(1));
+        assert_ne!(
+            SettingValue::String("x".into()),
+            SettingValue::Datetime("x".into())
+        );
+    }
 }

@@ -26,10 +26,10 @@ use crosscut_contracts::revision::{
 };
 use crosscut_contracts::scope::{ProjectContextId, RepositoryId, WorkspaceId, WorkspaceRevision};
 use crosscut_contracts::semantic::{
-    BaseCheckoutSpec, CheckoutActivity, CheckoutChoice, DiagnosticReport, DiagnosticScope, PathMap,
-    Placement, PrepareStep, Readiness, RenamePreview, ResolvedFile, ResolvedLocation,
-    SemanticBackend, SemanticResult, SemanticWorker, SharingKey, ViewBase, ViewId, ViewSource,
-    ViewSpec, WorkerKey, WorkerPolicy,
+    BaseCheckoutSpec, CheckoutActivity, CheckoutChoice, DiagnosticReport, DiagnosticScope,
+    GeneratedDocument, PathMap, Placement, PrepareStep, Readiness, RenamePreview, ResolvedFile,
+    ResolvedLocation, SemanticBackend, SemanticResult, SemanticWorker, SharingKey, ViewBase,
+    ViewId, ViewSource, ViewSpec, WorkerKey, WorkerPolicy,
 };
 use crosscut_contracts::settings::{SettingValue, SettingsProblem};
 use crosscut_contracts::source::{ByteRange, SourcePosition, WorkspacePath};
@@ -109,6 +109,10 @@ impl ProcessHost for NoProcesses {
         _: ProcessSpec,
     ) -> BoxFuture<'a, Result<Arc<dyn ManagedProcess>, DomainError>> {
         Box::pin(async { Err(DomainError::Internal("the fakes start no process".into())) })
+    }
+
+    fn bundled_program(&self, _: &Path) -> Option<PathBuf> {
+        None
     }
 }
 
@@ -396,6 +400,21 @@ impl SemanticWorker for FakeWorker {
         })
     }
 
+    fn generated_text<'a>(
+        &'a self,
+        _: &'a RequestContext,
+        _: ViewId,
+        _: &'a GeneratedDocument,
+        _: WorkspaceRevision,
+    ) -> BoxFuture<'a, SemanticResult<String>> {
+        Box::pin(async {
+            Err(DomainError::Unavailable {
+                operation: Operation::Definition,
+                reason: "the fake generates nothing".into(),
+            })
+        })
+    }
+
     fn stopped(&self) -> BoxFuture<'_, String> {
         Box::pin(std::future::pending())
     }
@@ -536,6 +555,7 @@ fn view(workspace: u128, root: &str) -> ViewSpec {
             anchor: None,
         },
         inputs: InputFingerprint([0; 32]),
+        settings: SettingValue::empty_table(),
         base: None,
     }
 }
