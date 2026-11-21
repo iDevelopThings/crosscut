@@ -496,6 +496,8 @@ enum Read {
     Overflow,
     Stopped,
     Failed(String),
+    /// The thread cannot wait on its handles: nothing more can be read, ever.
+    Broken(String),
 }
 
 /// Issues one read and waits for it or for the stop event.
@@ -545,13 +547,18 @@ fn read_once(
     let woke = unsafe { WaitForMultipleObjects(2, handles.as_ptr(), 0, INFINITE) };
     let mut transferred = 0u32;
     if woke != WAIT_OBJECT_0 {
+        // Read before the cancel below can change it.
+        let broken = (woke != WAIT_OBJECT_0 + 1).then(std::io::Error::last_os_error);
         // Stopping: cancel the read and wait for it, so the buffer is free.
         // SAFETY: the handle and OVERLAPPED are the read's own.
         unsafe {
             CancelIoEx(directory.0, &overlapped);
             GetOverlappedResult(directory.0, &overlapped, &mut transferred, 1);
         }
-        return Read::Stopped;
+        return match broken {
+            Some(error) => Read::Broken(format!("cannot wait for changes: {error}")),
+            None => Read::Stopped,
+        };
     }
     // SAFETY: the read completed.
     let done = unsafe { GetOverlappedResult(directory.0, &overlapped, &mut transferred, 0) };
@@ -633,6 +640,12 @@ fn read_loop(
                 }
             }
             Read::Stopped => return,
+            Read::Broken(why) => {
+                // Unwatched, not lost: a watch whose reader has ended would look live and
+                // report nothing.
+                shared.unwatch(Unwatched::Failed(why));
+                return;
+            }
             Read::Failed(why) => {
                 // Close at once, so a deleted root is not held open.
                 drop(directory.take());
