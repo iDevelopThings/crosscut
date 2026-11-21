@@ -32,17 +32,22 @@ use std::time::{Duration, Instant};
 use crosscut_contracts::BoxFuture;
 use crosscut_contracts::error::DomainError;
 use crosscut_contracts::host::{BaseCheckout, BaseCheckoutRequest, BaseCheckouts, ProbeError};
+use crosscut_contracts::plugin::LanguagePlugin;
 use crosscut_contracts::resource::{
     CancelSignal, CpuClass, Interruption, ProcessHost, ProcessSpec, RequestContext, WorkClass,
 };
 use crosscut_contracts::revision::TreeId;
 use crosscut_contracts::scope::RepositoryId;
 use crosscut_contracts::semantic::{BaseCheckoutSpec, PrepareStep};
+use crosscut_contracts::settings::SettingsReader;
+use crosscut_contracts::walk::{Selection, TreeWalker};
 use gix::bstr::ByteSlice;
 use gix::index::entry::{Flags, Mode};
 use tokio::sync::{Notify, watch};
 
+use crate::settings::FileSettings;
 use crate::source::{convert, convert_options, git_error, with_tree_files};
+use crate::walk::CheckoutWalker;
 
 /// Changes whenever how a checkout is written changes, so a later build never trusts a
 /// checkout an earlier one wrote.
@@ -108,6 +113,9 @@ type Key = [u8; 32];
 struct Inner {
     directory: PathBuf,
     host: Arc<dyn ProcessHost>,
+    /// The plugins whose exclusions decide which directories the walk enters, and so which
+    /// attributes files the conversion hash covers.
+    plugins: Vec<Arc<dyn LanguagePlugin>>,
     runtime: tokio::runtime::Handle,
     state: Mutex<State>,
     /// Wakes the sweeper.
@@ -120,6 +128,9 @@ struct State {
     entries: HashMap<Key, Entry>,
     /// Directories to delete, with the bytes they still occupy.
     doomed: Vec<Doomed>,
+    /// Bytes admitted for preparations every waiter has left, by preparation, until their
+    /// tasks have deleted what they wrote.
+    abandoned: HashMap<u64, u64>,
     next_id: u64,
     stopped: bool,
 }
@@ -167,10 +178,12 @@ fn marker(directory: &Path) -> PathBuf {
 impl BaseCheckoutStore {
     /// Keeps checkouts beneath `directory`, creating it. A prepared checkout an earlier daemon
     /// left there is kept as idle from now; anything else there is deleted. Preparations run
-    /// on `runtime`.
+    /// on `runtime`. `plugins` are the ones the indexer walks with, so the store computes a
+    /// source's conversion hash as the walk does.
     pub fn open(
         directory: PathBuf,
         host: Arc<dyn ProcessHost>,
+        plugins: Vec<Arc<dyn LanguagePlugin>>,
         runtime: tokio::runtime::Handle,
         options: BaseCheckoutOptions,
     ) -> io::Result<Self> {
@@ -179,12 +192,14 @@ impl BaseCheckoutStore {
         let inner = Arc::new(Inner {
             directory,
             host,
+            plugins,
             runtime,
             state: Mutex::new(State {
                 grace: options.grace,
                 budget: options.disk_budget_bytes,
                 entries,
                 doomed,
+                abandoned: HashMap::new(),
                 next_id: 1,
                 stopped: false,
             }),
@@ -246,7 +261,9 @@ impl State {
                 Entry::Preparing(p) => p.reserved,
             })
             .sum();
-        entries + self.doomed.iter().map(|d| d.bytes).sum::<u64>()
+        entries
+            + self.doomed.iter().map(|d| d.bytes).sum::<u64>()
+            + self.abandoned.values().sum::<u64>()
     }
 
     /// Moves the idle checkout released longest ago to the doomed list.
@@ -296,6 +313,42 @@ impl Drop for Waiter {
         if self.armed {
             self.inner.leave(self.key, self.id);
         }
+    }
+}
+
+/// A preparation's end, if its task ends without sending an outcome: a panic, or the task
+/// dropped with its runtime.
+struct Ending {
+    inner: Arc<Inner>,
+    key: Key,
+    id: u64,
+    directory: PathBuf,
+    done: Option<watch::Sender<Option<Result<(), DomainError>>>>,
+}
+
+impl Drop for Ending {
+    fn drop(&mut self) {
+        let Some(done) = self.done.take() else {
+            return;
+        };
+        {
+            let mut state = lock(&self.inner.state);
+            let mut bytes = state.abandoned.remove(&self.id).unwrap_or(0);
+            if let Some(Entry::Preparing(p)) = state.entries.get(&self.key)
+                && p.id == self.id
+            {
+                bytes += p.reserved;
+                state.entries.remove(&self.key);
+            }
+            state.doomed.push(Doomed {
+                directory: self.directory.clone(),
+                bytes,
+            });
+        }
+        done.send_replace(Some(Err(DomainError::Internal(
+            "a base checkout's preparation ended abnormally".into(),
+        ))));
+        self.inner.sweep.notify_all();
     }
 }
 
@@ -410,7 +463,11 @@ impl Inner {
                 preparing.waiters -= 1;
                 if preparing.waiters == 0 {
                     preparing.cancel.set();
+                    let reserved = preparing.reserved;
                     state.entries.remove(&key);
+                    // Its writer may still be writing: the bytes stay counted until its task
+                    // has deleted them.
+                    state.abandoned.insert(id, reserved);
                 }
             }
             Some(Entry::Ready(ready)) if ready.id == id => release(ready),
@@ -438,6 +495,15 @@ impl Inner {
         cancel: Arc<Flag>,
         done: watch::Sender<Option<Result<(), DomainError>>>,
     ) {
+        // Ends the preparation however its task ends, a panic or a dropped task included, so
+        // no entry is left preparing for later acquisitions to join.
+        let mut ending = Ending {
+            inner: self.clone(),
+            key,
+            id,
+            directory: directory.clone(),
+            done: Some(done),
+        };
         let cx = RequestContext {
             class: WorkClass::Background,
             deadline: None,
@@ -451,12 +517,7 @@ impl Inner {
                 Ok(())
             }
             Err(error) => {
-                {
-                    let mut state = lock(&self.state);
-                    if matches!(state.entries.get(&key), Some(Entry::Preparing(p)) if p.id == id) {
-                        state.entries.remove(&key);
-                    }
-                }
+                self.forget(key, id);
                 // Nothing here is trusted: the directory has no marker, and its name is never
                 // looked for again. Deleted before the waiters hear, so none sees it.
                 let doomed = directory.clone();
@@ -475,13 +536,25 @@ impl Inner {
                 Err(error)
             }
         };
-        done.send_replace(Some(sent));
+        lock(&self.state).abandoned.remove(&id);
+        if let Some(done) = ending.done.take() {
+            done.send_replace(Some(sent));
+        }
         self.sweep.notify_all();
+    }
+
+    /// Removes the preparation `id`'s entry if it is still the key's.
+    fn forget(&self, key: Key, id: u64) {
+        let mut state = lock(&self.state);
+        if matches!(state.entries.get(&key), Some(Entry::Preparing(p)) if p.id == id) {
+            state.entries.remove(&key);
+        }
     }
 
     /// Makes a finished preparation's checkout ready, held by every waiter still waiting.
     fn finish(&self, key: Key, id: u64, directory: PathBuf, bytes: u64) {
         let mut state = lock(&self.state);
+        state.abandoned.remove(&id);
         let waiters = match state.entries.get(&key) {
             Some(Entry::Preparing(p)) if p.id == id => Some(p.waiters),
             Some(_) => None,
@@ -522,6 +595,7 @@ impl Inner {
             let request = request.clone();
             let directory = directory.to_path_buf();
             tokio::task::spawn_blocking(move || {
+                check_conversion(&cx, &request, &inner.plugins)?;
                 write_checkout(&cx, &request, &directory, |estimate| {
                     inner.admit(key, id, estimate)
                 })
@@ -700,11 +774,21 @@ impl Inner {
             }
             for (key, id, directory) in unmeasured {
                 let bytes = directory_bytes(&directory);
-                if let Some(Entry::Ready(ready)) = lock(&self.state).entries.get_mut(&key)
-                    && ready.id == id
-                {
-                    ready.bytes = bytes;
-                    ready.measured = true;
+                let current = {
+                    let mut state = lock(&self.state);
+                    match state.entries.get_mut(&key) {
+                        Some(Entry::Ready(ready)) if ready.id == id => {
+                            ready.bytes = bytes;
+                            ready.measured = true;
+                            true
+                        }
+                        _ => false,
+                    }
+                };
+                // Outside the lock. A checkout deleted meanwhile has its marker removed first,
+                // so at worst this leaves a marker with no directory, which the next open
+                // removes.
+                if current {
                     let _ = write_marker(&directory, &key, bytes);
                 }
             }
@@ -998,6 +1082,86 @@ fn probe_error(error: ProbeError) -> DomainError {
     }
 }
 
+/// Refuses a tree holding a name that could not be written beneath the checkout as itself:
+/// `.`, `..` or empty, a separator or drive prefix, `.git` in any spelling NTFS takes for it, or
+/// a Windows device name. Git for Windows refuses these by default, and `gix` refuses them when
+/// it builds the index, but only as the repository's `core.protect*` settings say and with an
+/// untyped error, so every name in the tree is checked here first, whatever the settings.
+fn check_names(source: &Path, tree: &TreeId) -> Result<(), DomainError> {
+    use gix::validate::path::component;
+    let options = component::Options {
+        protect_windows: true,
+        protect_hfs: false,
+        protect_ntfs: true,
+    };
+    let repository = gix::open(source).map_err(|e| probe_error(git_error(e)))?;
+    let id = gix::ObjectId::from_hex(tree.0.as_bytes()).map_err(|e| probe_error(git_error(e)))?;
+    let mut recorder = gix::traverse::tree::Recorder::default();
+    repository
+        .find_tree(id)
+        .map_err(|e| probe_error(git_error(e)))?
+        .traverse()
+        .breadthfirst(&mut recorder)
+        .map_err(|e| probe_error(git_error(e)))?;
+    for entry in &recorder.records {
+        let name = entry
+            .filepath
+            .rsplit_str("/")
+            .next()
+            .unwrap_or(entry.filepath.as_slice());
+        let kind = entry.mode.is_link().then_some(component::Mode::Symlink);
+        if let Err(error) = component(name.as_bstr(), kind, options) {
+            return Err(DomainError::InvalidArgument(format!(
+                "the tree holds {}, which a checkout cannot write: {error}",
+                entry.filepath.to_str_lossy()
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// Refuses a request whose conversion hash is not the source's now. The files are written
+/// under the source's current settings, so a request made from an older walk would key them
+/// by settings they were not written with. The hash is the walk's own: the source walked
+/// with the plugins and its own walk settings, as the indexer walks it.
+fn check_conversion(
+    cx: &RequestContext,
+    request: &BaseCheckoutRequest,
+    plugins: &[Arc<dyn LanguagePlugin>],
+) -> Result<(), DomainError> {
+    let settings = FileSettings.read(cx, &request.source)?;
+    let summary = CheckoutWalker::new()
+        .walk(
+            cx,
+            &request.source,
+            Selection {
+                plugins,
+                settings: &settings.walk,
+            },
+            &mut |_| {},
+        )
+        .map_err(probe_error)?;
+    let current = summary
+        .checkouts
+        .iter()
+        .find(|checkout| checkout.relative_root.is_none())
+        .and_then(|checkout| checkout.git.as_ref())
+        .map(|git| git.conversion);
+    match current {
+        Some(current) if current == request.conversion => Ok(()),
+        Some(current) => Err(DomainError::InvalidArgument(format!(
+            "{} converts with settings hashing to {}, not the requested {}: walk it again",
+            request.source.display(),
+            hex(&current),
+            hex(&request.conversion)
+        ))),
+        None => Err(DomainError::InvalidArgument(format!(
+            "{} is not a Git checkout",
+            request.source.display()
+        ))),
+    }
+}
+
 /// Writes the tree's files the spec includes into `directory`, as a checkout under the
 /// source's conversion settings writes them. `admit` is asked for the blobs' total size first.
 fn write_checkout(
@@ -1007,6 +1171,7 @@ fn write_checkout(
     admit: impl FnOnce(u64) -> Result<(), DomainError>,
 ) -> Result<(), DomainError> {
     cx.check()?;
+    check_names(&request.source, &request.tree)?;
     let mut admit = Some(admit);
     let mut admitted = Ok(());
     let written = with_tree_files(

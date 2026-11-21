@@ -160,6 +160,7 @@ fn main() -> ExitCode {
         let bases = match BaseCheckoutStore::open(
             base_directory.clone(),
             Arc::new(JobProcessHost::new()),
+            plugins::all(),
             tokio::runtime::Handle::current(),
             base_options,
         ) {

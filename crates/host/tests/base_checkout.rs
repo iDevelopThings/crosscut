@@ -18,8 +18,8 @@ use std::future::Future;
 use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::task::Poll;
 use std::time::{Duration, Instant};
 
@@ -45,6 +45,8 @@ struct Counting {
     real: JobProcessHost,
     spawned: AtomicUsize,
     gate: watch::Sender<bool>,
+    /// Every process started, held so that only the store's own kill ends one early.
+    started: Mutex<Vec<Arc<dyn ManagedProcess>>>,
 }
 
 impl Counting {
@@ -53,6 +55,7 @@ impl Counting {
             real: JobProcessHost::new(),
             spawned: AtomicUsize::new(0),
             gate: watch::channel(open).0,
+            started: Mutex::new(Vec::new()),
         })
     }
 
@@ -80,7 +83,9 @@ impl ProcessHost for Counting {
                     () = cx.cancel.cancelled() => return Err(DomainError::Cancelled),
                 }
             }
-            self.real.spawn(cx, spec).await
+            let process = self.real.spawn(cx, spec).await?;
+            self.started.lock().unwrap().push(process.clone());
+            Ok(process)
         })
     }
 
@@ -146,6 +151,7 @@ fn store(
     BaseCheckoutStore::open(
         scratch.join("bases"),
         host,
+        Vec::new(),
         tokio::runtime::Handle::current(),
         options,
     )
@@ -186,13 +192,30 @@ fn head_tree(repository: &Path) -> TreeId {
     )
 }
 
-fn request(source: &Path, conversion: [u8; 32], spec: BaseCheckoutSpec) -> BaseCheckoutRequest {
+/// A request for `source`'s `HEAD` tree under its conversion hash as the walk reports it now.
+fn request(source: &Path, spec: BaseCheckoutSpec) -> BaseCheckoutRequest {
+    request_with(source, conversion(source), spec)
+}
+
+fn request_with(
+    source: &Path,
+    conversion: [u8; 32],
+    spec: BaseCheckoutSpec,
+) -> BaseCheckoutRequest {
     BaseCheckoutRequest {
         repository: RepositoryId(7),
         source: source.to_path_buf(),
         tree: head_tree(source),
         conversion,
         spec,
+    }
+}
+
+/// Only `src/`: a second key for the same tree and conversion.
+fn sources_only() -> BaseCheckoutSpec {
+    BaseCheckoutSpec {
+        include: vec!["/src/".into()],
+        prepare: Vec::new(),
     }
 }
 
@@ -334,10 +357,10 @@ fn two_concurrent_acquisitions_of_one_key_prepare_once() {
             let store = store(scratch, host.clone(), options());
             let spec = whole(vec![cmd("mark", "echo prepared>> prepared.txt")]);
             let cx = RequestContext::interactive();
-            let mut first = Box::pin(store.acquire(&cx, request(&source, [1; 32], spec.clone())));
+            let mut first = Box::pin(store.acquire(&cx, request(&source, spec.clone())));
             assert!(poll_once(&mut first).await.is_pending());
             wait_until("the first step", || host.spawned() == 1).await;
-            let mut second = Box::pin(store.acquire(&cx, request(&source, [1; 32], spec)));
+            let mut second = Box::pin(store.acquire(&cx, request(&source, spec)));
             assert!(poll_once(&mut second).await.is_pending());
             host.open();
             let first = first.await.unwrap();
@@ -364,12 +387,10 @@ fn a_cancelled_waiter_leaves_the_others_preparation_running() {
             let spec = whole(vec![cmd("mark", "echo prepared> prepared.txt")]);
             let (leaving, cancel) = cancellable();
             let staying = RequestContext::interactive();
-            let mut first =
-                Box::pin(store.acquire(&leaving, request(&source, [1; 32], spec.clone())));
+            let mut first = Box::pin(store.acquire(&leaving, request(&source, spec.clone())));
             assert!(poll_once(&mut first).await.is_pending());
             wait_until("the first step", || host.spawned() == 1).await;
-            let mut second =
-                Box::pin(store.acquire(&staying, request(&source, [1; 32], spec.clone())));
+            let mut second = Box::pin(store.acquire(&staying, request(&source, spec.clone())));
             assert!(poll_once(&mut second).await.is_pending());
             cancel.fire();
             assert_eq!(first.await.err(), Some(DomainError::Cancelled));
@@ -383,12 +404,13 @@ fn a_cancelled_waiter_leaves_the_others_preparation_running() {
             let other = BaseCheckoutStore::open(
                 scratch.join("other-bases"),
                 gated.clone(),
+                Vec::new(),
                 tokio::runtime::Handle::current(),
                 options(),
             )
             .unwrap();
             let (alone, cancel) = cancellable();
-            let mut only = Box::pin(other.acquire(&alone, request(&source, [1; 32], spec)));
+            let mut only = Box::pin(other.acquire(&alone, request(&source, spec)));
             assert!(poll_once(&mut only).await.is_pending());
             wait_until("the abandoned step", || gated.spawned() == 1).await;
             cancel.fire();
@@ -405,31 +427,59 @@ fn a_cancelled_waiter_leaves_the_others_preparation_running() {
     });
 }
 
+/// A clone of `origin` checked out under `autocrlf`.
+fn clone_with(scratch: &Scratch, origin: &Path, autocrlf: &str) -> PathBuf {
+    let clone = scratch.join(&format!("clone-{autocrlf}"));
+    git(
+        &scratch.path,
+        &[
+            "-c",
+            &format!("core.autocrlf={autocrlf}"),
+            "clone",
+            "-q",
+            &git_path(origin),
+            &git_path(&clone),
+        ],
+    );
+    git(&clone, &["config", "core.autocrlf", autocrlf]);
+    clone
+}
+
 #[test]
 fn a_different_conversion_hash_gets_another_checkout() {
     for_each_root("base-conversion", |scratch| {
-        let source = repository(&scratch.join("origin"));
+        let origin = repository(&scratch.join("origin"));
+        let crlf = clone_with(scratch, &origin, "true");
+        let lf = clone_with(scratch, &origin, "false");
         runtime().block_on(async {
             let host = Counting::new(true);
             let store = store(scratch, host.clone(), options());
             let cx = RequestContext::interactive();
             let spec = whole(vec![cmd("mark", "echo prepared> prepared.txt")]);
-            let one = store
-                .acquire(&cx, request(&source, [1; 32], spec.clone()))
-                .await
-                .unwrap();
-            let two = store
-                .acquire(&cx, request(&source, [2; 32], spec.clone()))
-                .await
-                .unwrap();
+            let (one, two) = (request(&crlf, spec.clone()), request(&lf, spec.clone()));
+            assert_eq!(one.tree, two.tree);
+            assert_ne!(one.conversion, two.conversion);
+            let one = store.acquire(&cx, one).await.unwrap();
+            let two = store.acquire(&cx, two).await.unwrap();
             let again = store
-                .acquire(&cx, request(&source, [1; 32], spec))
+                .acquire(&cx, request(&crlf, spec.clone()))
                 .await
                 .unwrap();
             assert_ne!(one.root(), two.root());
             assert_eq!(one.root(), again.root());
-            assert_eq!((one.conversion(), two.conversion()), ([1; 32], [2; 32]));
             assert_eq!(host.spawned(), 2);
+            assert_eq!(store.usage().checkouts, 2);
+
+            // A hash from before the source's settings changed is refused: the files would be
+            // written under settings it does not describe.
+            let stale = request(&lf, whole(vec![]));
+            git(&lf, &["config", "core.autocrlf", "true"]);
+            match store.acquire(&cx, stale).await {
+                Err(DomainError::InvalidArgument(message)) => {
+                    assert!(message.contains("walk it again"), "{message}");
+                }
+                other => panic!("expected a refusal, got {:?}", other.map(|_| ())),
+            }
             assert_eq!(store.usage().checkouts, 2);
         });
     });
@@ -448,17 +498,17 @@ fn a_checkout_is_deleted_after_its_grace_period_and_not_before() {
             );
             let cx = RequestContext::interactive();
             let held = store
-                .acquire(&cx, request(&source, [1; 32], whole(vec![])))
+                .acquire(&cx, request(&source, whole(vec![])))
                 .await
                 .unwrap();
             let kept = store
-                .acquire(&cx, request(&source, [2; 32], whole(vec![])))
+                .acquire(&cx, request(&source, sources_only()))
                 .await
                 .unwrap();
             let (held_root, kept_root) = (held.root().to_path_buf(), kept.root().to_path_buf());
             // A second acquisition of `held` that outlives the first.
             let also = store
-                .acquire(&cx, request(&source, [1; 32], whole(vec![])))
+                .acquire(&cx, request(&source, whole(vec![])))
                 .await
                 .unwrap();
             drop(held);
@@ -504,7 +554,7 @@ fn its_disk_use_is_reported_and_counted_against_the_budget() {
                 },
             );
             let cx = RequestContext::interactive();
-            let take = |source: &Path| request(source, [1; 32], whole(vec![]));
+            let take = |source: &Path| request(source, whole(vec![]));
             let first = store.acquire(&cx, take(&a)).await.unwrap();
             let usage = store.usage();
             assert_eq!(
@@ -569,23 +619,11 @@ fn a_written_files_bytes_equal_the_base_maps_under_two_autocrlf_settings() {
             let cx = RequestContext::interactive();
             let mut roots = Vec::new();
             for autocrlf in ["true", "false"] {
-                let clone = scratch.join(&format!("clone-{autocrlf}"));
-                git(
-                    &scratch.path,
-                    &[
-                        "-c",
-                        &format!("core.autocrlf={autocrlf}"),
-                        "clone",
-                        "-q",
-                        &git_path(&origin),
-                        &git_path(&clone),
-                    ],
-                );
-                git(&clone, &["config", "core.autocrlf", autocrlf]);
+                let clone = clone_with(scratch, &origin, autocrlf);
                 let tree = head_tree(&clone);
                 let expected = base_map(&clone, &tree);
                 let held = store
-                    .acquire(&cx, request(&clone, conversion(&clone), whole(vec![])))
+                    .acquire(&cx, request(&clone, whole(vec![])))
                     .await
                     .unwrap();
                 assert_eq!(
@@ -611,10 +649,7 @@ fn a_written_files_bytes_equal_the_base_maps_under_two_autocrlf_settings() {
                     include: vec!["/src/".into(), "!/src/skip.txt".into(), "*.lf".into()],
                     prepare: Vec::new(),
                 };
-                let partial = store
-                    .acquire(&cx, request(&clone, conversion(&clone), sparse))
-                    .await
-                    .unwrap();
+                let partial = store.acquire(&cx, request(&clone, sparse)).await.unwrap();
                 let written = files_under(partial.root());
                 let wanted: BTreeMap<String, Vec<u8>> = expected
                     .iter()
@@ -649,9 +684,7 @@ fn a_failed_prepare_step_leaves_nothing_a_later_acquire_reuses() {
                 // have no spaces.
                 cmd("check", &format!("if exist {} exit 3", flag.display())),
             ]);
-            let failed = store
-                .acquire(&cx, request(&source, [1; 32], spec.clone()))
-                .await;
+            let failed = store.acquire(&cx, request(&source, spec.clone())).await;
             match failed {
                 Err(DomainError::Io(message)) => {
                     assert!(message.contains("`check` exited with code 3"), "{message}");
@@ -672,10 +705,7 @@ fn a_failed_prepare_step_leaves_nothing_a_later_acquire_reuses() {
                 }
             );
             fs::remove_file(&flag).unwrap();
-            let held = store
-                .acquire(&cx, request(&source, [1; 32], spec))
-                .await
-                .unwrap();
+            let held = store.acquire(&cx, request(&source, spec)).await.unwrap();
             assert_eq!(host.spawned(), 4, "both steps ran again");
             assert!(held.root().join("half.txt").is_file());
         });
@@ -693,7 +723,7 @@ fn a_prepared_checkout_outlives_its_store_and_an_unprepared_one_does_not() {
             let root = {
                 let first = store(scratch, host.clone(), options());
                 let held = first
-                    .acquire(&cx, request(&source, [1; 32], spec.clone()))
+                    .acquire(&cx, request(&source, spec.clone()))
                     .await
                     .unwrap();
                 held.root().to_path_buf()
@@ -704,13 +734,232 @@ fn a_prepared_checkout_outlives_its_store_and_an_unprepared_one_does_not() {
             fs::write(half.join("src/main.txt"), "half\n").unwrap();
             let second = store(scratch, host.clone(), options());
             assert_eq!(second.usage().checkouts, 1);
-            let held = second
-                .acquire(&cx, request(&source, [1; 32], spec))
-                .await
-                .unwrap();
+            let held = second.acquire(&cx, request(&source, spec)).await.unwrap();
             assert_eq!(held.root(), root);
             assert_eq!(host.spawned(), 1, "not prepared again");
             wait_until("the unprepared directory's removal", || !half.exists()).await;
+        });
+    });
+}
+
+#[test]
+fn grace_at_least_lengthens_the_grace_period_and_never_shortens_it() {
+    for_each_root("base-grace-raise", |scratch| {
+        let source = repository(&scratch.join("origin"));
+        runtime().block_on(async {
+            let store = store(
+                scratch,
+                Counting::new(true),
+                BaseCheckoutOptions {
+                    grace: Duration::from_millis(100),
+                    ..options()
+                },
+            );
+            let raised = Duration::from_millis(1500);
+            store.grace_at_least(raised);
+            store.grace_at_least(Duration::from_millis(10));
+            let cx = RequestContext::interactive();
+            let held = store
+                .acquire(&cx, request(&source, whole(vec![])))
+                .await
+                .unwrap();
+            let root = held.root().to_path_buf();
+            drop(held);
+            let released = Instant::now();
+            tokio::time::sleep(Duration::from_millis(600)).await;
+            assert!(
+                root.join("src/main.txt").is_file(),
+                "kept only the first grace period"
+            );
+            wait_until("the idle checkout's deletion", || !root.exists()).await;
+            assert!(
+                released.elapsed() >= raised,
+                "deleted after {:?}",
+                released.elapsed()
+            );
+        });
+    });
+}
+
+#[test]
+fn the_idle_checkout_released_longest_ago_is_evicted_first() {
+    for_each_root("base-evict-order", |scratch| {
+        let a = sized_repository(&scratch.join("a"), 100_000, 1);
+        let b = sized_repository(&scratch.join("b"), 100_000, 2);
+        let c = sized_repository(&scratch.join("c"), 100_000, 3);
+        runtime().block_on(async {
+            let store = store(
+                scratch,
+                Counting::new(true),
+                BaseCheckoutOptions {
+                    disk_budget_bytes: 250_000,
+                    ..options()
+                },
+            );
+            let cx = RequestContext::interactive();
+            let take = |source: &Path| request(source, whole(vec![]));
+            let older = store.acquire(&cx, take(&a)).await.unwrap();
+            let newer = store.acquire(&cx, take(&b)).await.unwrap();
+            let (older_root, newer_root) = (older.root().to_path_buf(), newer.root().to_path_buf());
+            drop(older);
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            drop(newer);
+            let third = store.acquire(&cx, take(&c)).await.unwrap();
+            assert!(!older_root.exists(), "the older idle checkout is evicted");
+            assert!(
+                newer_root.join("blob.bin").is_file(),
+                "the newer one is kept"
+            );
+            assert_eq!(store.usage().checkouts, 2);
+            drop(third);
+        });
+    });
+}
+
+/// `git mktree` with `entries` (mode, type, ID, name), returning the tree.
+fn mktree(repository: &Path, entries: &[(&str, &str, &str, &str)]) -> String {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+    let mut child = Command::new("git")
+        .arg("-C")
+        .arg(repository)
+        .arg("mktree")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = Vec::new();
+    for (mode, kind, id, name) in entries {
+        input.extend_from_slice(format!("{mode} {kind} {id}\t{name}\n").as_bytes());
+    }
+    child.stdin.take().unwrap().write_all(&input).unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert!(output.status.success());
+    String::from_utf8(output.stdout).unwrap().trim().to_owned()
+}
+
+#[test]
+fn a_tree_entry_that_cannot_be_written_as_itself_is_refused() {
+    for_each_root("base-names", |scratch| {
+        let source = repository(&scratch.join("origin"));
+        let blob = git(&source, &["rev-parse", "HEAD:src/main.txt"])
+            .trim()
+            .to_owned();
+        let inner = mktree(&source, &[("100644", "blob", &blob, "escaped.txt")]);
+        let mut trees = Vec::new();
+        for name in [
+            "..", ".", ".git", ".GIT", "GIT~1", "a:b", "C:", "a\\b", "nul",
+        ] {
+            trees.push((
+                name.to_owned(),
+                mktree(&source, &[("100644", "blob", &blob, name)]),
+            ));
+        }
+        // A directory named `..`: its file would land beside the checkout.
+        trees.push((
+            "../escaped.txt".into(),
+            mktree(&source, &[("040000", "tree", &inner, "..")]),
+        ));
+        runtime().block_on(async {
+            let host = Counting::new(true);
+            let store = store(scratch, host.clone(), options());
+            let cx = RequestContext::interactive();
+            for (name, tree) in trees {
+                let mut asked = request(&source, whole(vec![cmd("never", "exit 0")]));
+                asked.tree = TreeId(tree);
+                match store.acquire(&cx, asked).await {
+                    Err(DomainError::InvalidArgument(message)) => {
+                        assert!(message.contains("cannot write"), "{name}: {message}");
+                    }
+                    other => panic!("{name}: expected a refusal, got {:?}", other.map(|_| ())),
+                }
+                assert!(
+                    store_contents(scratch).is_empty(),
+                    "{name}: {:?}",
+                    store_contents(scratch)
+                );
+            }
+            assert!(!scratch.join("escaped.txt").exists());
+            assert!(!scratch.join("bases").join("escaped.txt").exists());
+            assert_eq!(host.spawned(), 0);
+        });
+    });
+}
+
+/// A host whose every start panics, as a defect in a preparation would.
+struct Panicking;
+
+impl ProcessHost for Panicking {
+    fn spawn<'a>(
+        &'a self,
+        _: &'a RequestContext,
+        _: ProcessSpec,
+    ) -> BoxFuture<'a, Result<Arc<dyn ManagedProcess>, DomainError>> {
+        Box::pin(async { panic!("a defect in the preparation") })
+    }
+
+    fn bundled_program(&self, _: &Path) -> Option<PathBuf> {
+        None
+    }
+}
+
+#[test]
+fn a_preparation_that_panics_fails_its_waiters_and_is_not_joined_later() {
+    for_each_root("base-panic", |scratch| {
+        let source = repository(&scratch.join("origin"));
+        runtime().block_on(async {
+            let store = store(scratch, Arc::new(Panicking), options());
+            let cx = RequestContext::interactive();
+            let spec = whole(vec![cmd("mark", "exit 0")]);
+            for attempt in 0..2 {
+                let outcome = tokio::time::timeout(
+                    Duration::from_secs(20),
+                    store.acquire(&cx, request(&source, spec.clone())),
+                )
+                .await
+                .unwrap_or_else(|_| panic!("attempt {attempt} waited on a dead preparation"));
+                assert!(
+                    matches!(outcome, Err(DomainError::Internal(_))),
+                    "attempt {attempt}: {:?}",
+                    outcome.map(|_| ())
+                );
+            }
+            assert_eq!(store.usage().preparing, 0);
+            wait_until("the panicked checkout's removal", || {
+                store_contents(scratch).is_empty()
+            })
+            .await;
+        });
+    });
+}
+
+#[test]
+fn the_last_waiter_leaving_ends_a_running_step_and_removes_its_checkout() {
+    for_each_root("base-cancel-step", |scratch| {
+        let source = repository(&scratch.join("origin"));
+        runtime().block_on(async {
+            let host = Counting::new(true);
+            let store = store(scratch, host.clone(), options());
+            let (cx, cancel) = cancellable();
+            let spec = whole(vec![cmd("long", "ping -n 120 127.0.0.1")]);
+            let mut waiting = Box::pin(store.acquire(&cx, request(&source, spec)));
+            assert!(poll_once(&mut waiting).await.is_pending());
+            wait_until("the step to start", || {
+                !host.started.lock().unwrap().is_empty()
+            })
+            .await;
+            let step = host.started.lock().unwrap()[0].clone();
+            assert_eq!(step.try_exit_code(), None, "the step is running");
+            cancel.fire();
+            assert_eq!(waiting.await.err(), Some(DomainError::Cancelled));
+            // The test holds the process, so only the store's kill can have ended it.
+            wait_until("the step's exit", || step.try_exit_code().is_some()).await;
+            wait_until("the abandoned checkout's removal", || {
+                store_contents(scratch).is_empty()
+            })
+            .await;
+            let usage = store.usage();
+            assert_eq!((usage.preparing, usage.bytes), (0, 0));
         });
     });
 }
