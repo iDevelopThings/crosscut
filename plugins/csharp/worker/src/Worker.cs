@@ -12,6 +12,7 @@ sealed class Worker
     Task<Base>? load;
     string? solution;
     int inFlight;
+    int warming;
     TaskCompletionSource idle = Completed();
 
     /// Cancelled when the process should stop serving: after a failed load.
@@ -113,6 +114,19 @@ sealed class Worker
         return new Release(this);
     }
 
+    /// Marks warming as under way until the returned value is disposed: while it is, the
+    /// moment requests go idle is logged, so the log shows warming yield to them.
+    public IDisposable Warming()
+    {
+        Interlocked.Increment(ref warming);
+        return new Ended(() => Interlocked.Decrement(ref warming));
+    }
+
+    sealed class Ended(Action end) : IDisposable
+    {
+        public void Dispose() => end();
+    }
+
     /// Completes when no request is in flight.
     public Task WhenIdle()
     {
@@ -131,7 +145,11 @@ sealed class Worker
             lock (worker.gate)
             {
                 if (--worker.inFlight == 0)
+                {
+                    if (Volatile.Read(ref worker.warming) > 0)
+                        Log.Write("requests idle");
                     worker.idle.TrySetResult();
+                }
             }
         }
     }

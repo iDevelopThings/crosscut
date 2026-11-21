@@ -215,16 +215,7 @@ public sealed class WorkerTests(SharedWorker shared)
     {
         await using var a = await shared.SessionAsync();
         // Enough references to Pick(long) that finding them takes a while.
-        var many = new System.Text.StringBuilder("internal static class Many\n{\n");
-        for (var method = 0; method < 2000; method++)
-        {
-            many.Append($"    static void M{method}()\n    {{\n");
-            for (var call = 0; call < 20; call++)
-                many.Append("        Overloads.Pick(1L);\n");
-            many.Append("    }\n");
-        }
-        many.Append("}\n");
-        await Open(a, "Many.cs", many.ToString());
+        await Open(a, "Many.cs", Sources.ManyCalls());
         await Open(a, "Caller.cs", Caller);
         // Bound once, so what follows measures the search rather than the first compilation.
         Assert.Equal([("Overloads.cs", 2)], await Definition(a, "Caller.cs", 0, PickAt));
@@ -260,7 +251,135 @@ public sealed class WorkerTests(SharedWorker shared)
         var places = Places(Wire.Locations(found["result"]));
         // From the fork as it stood when the request arrived: Caller's call on line 0.
         Assert.Contains(("Caller.cs", 0), places);
-        Assert.Equal(40_000, places.Count(p => p.File == "Many.cs"));
+        Assert.Equal(Sources.ManyCallCount, places.Count(p => p.File == "Many.cs"));
+    }
+
+    /// Requests in flight never make another wait (ADR 0005 §1): OmniSharp's scheduler would
+    /// queue requests beyond a concurrency limit, so none is set. Three slow requests are in
+    /// flight while a definition is asked; any limit up to three would hold it back. (OmniSharp
+    /// takes a limit of 1 as no limit.)
+    [Fact]
+    public async Task A_request_is_answered_while_three_slow_requests_are_in_flight()
+    {
+        await using var a = await shared.SessionAsync();
+        await Open(a, "Many.cs", Sources.ManyCalls());
+        Assert.Equal([("Overloads.cs", 2)], await Definition(a, "Caller.cs", 0, PickAt));
+        var line = "    public static string Pick(long value) => \"long\";".IndexOf("Pick", StringComparison.Ordinal);
+        var slow = Enumerable.Range(0, 3).Select(_ => a.RequestAsync("textDocument/references", new JsonObject
+        {
+            ["textDocument"] = Wire.Document(Base.Uri("Overloads.cs")),
+            ["position"] = Wire.Position(2, line),
+            ["context"] = new JsonObject { ["includeDeclaration"] = false },
+        }, TestContext.Current.CancellationToken)).ToList();
+        var definition = await a.RequestAsync("textDocument/definition", new JsonObject
+        {
+            ["textDocument"] = Wire.Document(Base.Uri("Caller.cs")),
+            ["position"] = Wire.Position(0, PickAt),
+        }, TestContext.Current.CancellationToken);
+        var pending = slow.Count(request => !request.IsCompleted);
+        Assert.Equal([("Overloads.cs", 2)], Places(Wire.Locations(definition["result"])));
+        foreach (var found in await Task.WhenAll(slow))
+            Assert.Equal(Sources.ManyCallCount + 1, Wire.Locations(found["result"]).Count);
+        Assert.True(pending == 3,
+            $"only {pending} of the three references were still in flight when the definition was answered: it waited for them, or the search was too fast to tell");
+    }
+
+    /// A change the worker cannot apply leaves the fork as it was, and every later answer of
+    /// that session says so rather than looking complete.
+    [Fact]
+    public async Task A_change_that_cannot_be_applied_is_a_gap_in_every_later_answer()
+    {
+        await using var a = await shared.SessionAsync();
+        await using var b = await shared.SessionAsync();
+        // A change to a file the session never opened has nothing to apply to.
+        await a.NotifyAsync("textDocument/didChange", new JsonObject
+        {
+            ["textDocument"] = new JsonObject { ["uri"] = Base.Uri("Never.cs"), ["version"] = 2 },
+            ["contentChanges"] = new JsonArray(new JsonObject { ["text"] = "internal static class Never { }\n" }),
+        });
+        foreach (var _ in Enumerable.Range(0, 2))
+        {
+            var response = await a.RequestAsync("textDocument/definition", new JsonObject
+            {
+                ["textDocument"] = Wire.Document(Base.Uri("Caller.cs")),
+                ["position"] = Wire.Position(0, PickAt),
+            }, TestContext.Current.CancellationToken);
+            Assert.Equal([("Overloads.cs", 2)], Places(Wire.Locations(response["result"])));
+            var gap = Assert.Single((Coverage(a, response) ?? throw new Xunit.Sdk.XunitException("no coverage notification"))["gaps"]!.AsArray())!;
+            Assert.Equal("other", (string?)gap["reason"]);
+            Assert.Equal(Base.File("Never.cs"), (string?)gap["path"], ignoreCase: OperatingSystem.IsWindows());
+        }
+        // Another session's answers are its own.
+        var clean = await b.RequestAsync("textDocument/definition", new JsonObject
+        {
+            ["textDocument"] = Wire.Document(Base.Uri("Caller.cs")),
+            ["position"] = Wire.Position(0, PickAt),
+        }, TestContext.Current.CancellationToken);
+        Assert.Null(Coverage(b, clean));
+    }
+
+    /// LSP: a character past the end of its line means the line's end.
+    [Fact]
+    public async Task A_position_past_the_end_of_its_line_is_clamped()
+    {
+        await using var a = await shared.SessionAsync();
+        await Open(a, "Caller.cs", Caller);
+        // Replaces all of line 0, its end given as character 1000, with a blank line and the
+        // call: the call moves to line 1.
+        await a.NotifyAsync("textDocument/didChange", new JsonObject
+        {
+            ["textDocument"] = new JsonObject { ["uri"] = Base.Uri("Caller.cs"), ["version"] = 2 },
+            ["contentChanges"] = new JsonArray(new JsonObject
+            {
+                ["range"] = new JsonObject { ["start"] = Wire.Position(0, 0), ["end"] = Wire.Position(0, 1000) },
+                ["text"] = "\n" + Caller,
+            }),
+        });
+        var moved = await a.RequestAsync("textDocument/definition", new JsonObject
+        {
+            ["textDocument"] = Wire.Document(Base.Uri("Caller.cs")),
+            ["position"] = Wire.Position(1, PickAt),
+        }, TestContext.Current.CancellationToken);
+        Assert.Null(Coverage(a, moved));
+        Assert.Equal([("Overloads.cs", 2)], Places(Wire.Locations(moved["result"])));
+        // A request past the end of a line is answered there: after the call, nothing.
+        var past = await a.RequestAsync("textDocument/definition", new JsonObject
+        {
+            ["textDocument"] = Wire.Document(Base.Uri("Caller.cs")),
+            ["position"] = Wire.Position(1, 1000),
+        }, TestContext.Current.CancellationToken);
+        Assert.Null(past["error"]);
+        Assert.Empty(Wire.Locations(past["result"]));
+    }
+
+    /// Positions and ranges count UTF-16 code units (ADR 0005 §7): a character outside the
+    /// basic plane is two of them, one code point and four UTF-8 bytes. Five of them before
+    /// `Pick` put a position counted any other way past the name.
+    [Fact]
+    public async Task Positions_and_ranges_count_utf16_code_units_after_a_non_bmp_character()
+    {
+        await using var a = await shared.SessionAsync();
+        const string line = "/*\U0001F600\U0001F600\U0001F600\U0001F600\U0001F600*/ System.Console.WriteLine(Overloads.Pick(42) + Missing);";
+        await Open(a, "Caller.cs", line);
+        Assert.Equal([("Overloads.cs", 2)], await Definition(a, "Caller.cs", 0, line.IndexOf("Pick", StringComparison.Ordinal)));
+        var result = await a.CallAsync("textDocument/diagnostic", new JsonObject
+        {
+            ["textDocument"] = Wire.Document(Base.Uri("Caller.cs")),
+        });
+        var missing = Assert.Single(result!["items"]!.AsArray(), d => (string?)d!["code"] == "CS0103")!;
+        var start = line.IndexOf("Missing", StringComparison.Ordinal);
+        Assert.Equal(start, (int)missing["range"]!["start"]!["character"]!);
+        Assert.Equal(start + "Missing".Length, (int)missing["range"]!["end"]!["character"]!);
+    }
+
+    /// The coverage notification for a response, or null if none was sent.
+    static JsonNode? Coverage(LspClient client, JsonObject response)
+    {
+        var id = response["id"]!.GetValue<long>();
+        return client.Received
+            .Where(m => (string?)m["method"] == "$/crosscut/coverage" && m["params"]!["id"]!.GetValue<long>() == id)
+            .Select(m => m["params"])
+            .SingleOrDefault();
     }
 
     async Task Open(LspClient client, string relative, string text) =>
@@ -479,5 +598,114 @@ public sealed class WorkerLifetimeTests
         // A session that connects after the load is told at once.
         await using var later = await worker.ConnectAsync();
         await later.InitializeAsync(prepared.Root, prepared.Project);
+    }
+
+    /// ADR 0005 §5: after the load every project warms, at most four at once, and none starts
+    /// while a request is in flight. The worker logs `warming <project>` as one starts,
+    /// `warmed <project>: ...` as it ends and, while warming is under way, `requests idle`
+    /// whenever the last request in flight ends.
+    [Fact]
+    public async Task Warming_covers_every_project_four_at_most_at_once_and_waits_for_requests_in_flight()
+    {
+        const int libraries = 8;
+        var files = new Dictionary<string, string>
+        {
+            ["p/P.csproj"] = Solutions.Library,
+            ["p/Overloads.cs"] = "internal static class Overloads\n{\n    public static string Pick(long value) => \"long\";\n}\n",
+            ["p/Many.cs"] = Sources.ManyCalls(),
+        };
+        var projects = new List<string> { "p/P.csproj" };
+        for (var i = 0; i < libraries; i++)
+        {
+            files[$"lib{i}/Lib{i}.csproj"] = Solutions.Library;
+            files[$"lib{i}/Big.cs"] = Big(i);
+            projects.Add($"lib{i}/Lib{i}.csproj");
+        }
+        var solution = await Task.Run(() => Solutions.Prepare(files, projects));
+        var root = Path.GetDirectoryName(solution)!;
+        await using var worker = await WorkerProcess.StartAsync();
+        await using var client = await worker.ConnectAsync();
+        await client.InitializeAsync(root, solution, waitForReady: false);
+        // Asked at once, so it is in flight when the load ends, and slow.
+        var line = "    public static string Pick(long value) => \"long\";".IndexOf("Pick", StringComparison.Ordinal);
+        var references = await client.RequestAsync("textDocument/references", new JsonObject
+        {
+            ["textDocument"] = Wire.Document(Wire.FileUri(Path.Combine(root, "p", "Overloads.cs"))),
+            ["position"] = Wire.Position(2, line),
+            ["context"] = new JsonObject { ["includeDeclaration"] = false },
+        }, TestContext.Current.CancellationToken);
+        Assert.Equal(Sources.ManyCallCount, Wire.Locations(references["result"]).Count);
+        var deadline = DateTime.UtcNow + TimeSpan.FromMinutes(2);
+        while (!worker.Log.Contains($"warmed {libraries + 1} projects"))
+        {
+            Assert.True(DateTime.UtcNow < deadline, $"warming did not finish: {worker.Log}");
+            await Task.Delay(100, TestContext.Current.CancellationToken);
+        }
+
+        var log = worker.Log.Split('\n').Select(l => l.TrimEnd('\r')).ToList();
+        var loaded = log.FindIndex(l => l.Contains(" loaded "));
+        var after = log.Skip(loaded + 1).Select(l => l.Length > 13 ? l[13..] : l).ToList();
+        var idle = after.FindIndex(l => l == "requests idle");
+        var starts = after.Select((l, i) => (l, i)).Where(x => x.l.StartsWith("warming ") && !x.l.Contains(" failed")).ToList();
+        Assert.True(idle >= 0, "the request did not end while warming waited");
+        Assert.Equal(libraries + 1, starts.Count);
+        Assert.True(starts[0].i > idle, $"a project started warming while the request was in flight:\n{string.Join('\n', after)}");
+        Assert.Equal(libraries + 1, after.Count(l => l.StartsWith("warmed ") && l.Contains(": ")));
+        // At most four at once, and more than one.
+        var running = 0;
+        var most = 0;
+        foreach (var entry in after)
+        {
+            if (entry.StartsWith("warming ") && !entry.Contains(" failed"))
+                most = Math.Max(most, ++running);
+            else if (entry.StartsWith("warmed ") && entry.Contains(": "))
+                running--;
+        }
+        Assert.InRange(most, 2, 4);
+    }
+
+    /// A class with enough members that declaring them takes measurable time.
+    static string Big(int library)
+    {
+        var big = new System.Text.StringBuilder($"namespace Lib{library};\n\npublic static class Big\n{{\n");
+        for (var method = 0; method < 3000; method++)
+            big.Append($"    public static int M{method}(int value) => value + {method};\n");
+        return big.Append("}\n").ToString();
+    }
+
+    /// A linked file is a document of each project that compiles it; a position in it is read
+    /// in the project whose directory holds it, whatever order the solution lists them in.
+    [Fact]
+    public async Task A_linked_file_is_read_in_the_project_whose_directory_holds_it()
+    {
+        // z/ holds Shared.cs; a/ links it. a/ comes first in the solution and by path.
+        var solution = await Task.Run(() => Solutions.Prepare(new Dictionary<string, string>
+        {
+            ["z/Z.csproj"] = Solutions.Library,
+            ["z/Shared.cs"] = "internal static class Shared\n{\n    public static string M() => Which.Name;\n}\n",
+            ["z/Which.cs"] = "internal static class Which\n{\n    public const string Name = \"z\";\n}\n",
+            ["a/A.csproj"] = """
+                <Project Sdk="Microsoft.NET.Sdk">
+                  <PropertyGroup>
+                    <TargetFramework>net8.0</TargetFramework>
+                  </PropertyGroup>
+                  <ItemGroup>
+                    <Compile Include="../z/Shared.cs" Link="Shared.cs" />
+                  </ItemGroup>
+                </Project>
+                """,
+            ["a/Which.cs"] = "internal static class Which\n{\n    public const string Name = \"a\";\n}\n",
+        }, ["a/A.csproj", "z/Z.csproj"]));
+        var root = Path.GetDirectoryName(solution)!;
+        await using var worker = await WorkerProcess.StartAsync();
+        await using var client = await worker.ConnectAsync();
+        await client.InitializeAsync(root, solution);
+        var result = await client.CallAsync("textDocument/definition", new JsonObject
+        {
+            ["textDocument"] = Wire.Document(Wire.FileUri(Path.Combine(root, "z", "Shared.cs"))),
+            ["position"] = Wire.Position(2, "    public static string M() => ".Length),
+        });
+        var location = Assert.Single(Wire.Locations(result));
+        Assert.EndsWith("/z/Which.cs", (string)location["uri"]!);
     }
 }

@@ -141,6 +141,7 @@ sealed partial class Base
     public async Task WarmAsync(Worker worker)
     {
         var clock = Stopwatch.StartNew();
+        using var warming = worker.Warming();
         using var slots = new SemaphoreSlim(4);
         var running = new List<Task>();
         foreach (var project in Solution.Projects)
@@ -149,6 +150,7 @@ sealed partial class Base
             await worker.WhenIdle();
             running.Add(Task.Run(async () =>
             {
+                Log.Write($"warming {project.Name}");
                 try
                 {
                     // Analyzers first: their load failures are reported once, to whoever
@@ -160,7 +162,7 @@ sealed partial class Base
                 }
                 catch (Exception error)
                 {
-                    Log.Write($"warming {project.Name}: {error.Message}");
+                    Log.Write($"warming {project.Name} failed: {error.Message}");
                 }
                 finally
                 {
@@ -318,11 +320,15 @@ sealed class HostAnalyzers
         };
         using var process = Process.Start(start)!;
         var error = process.StandardError.ReadToEndAsync();
-        var output = process.StandardOutput.ReadToEnd();
-        process.WaitForExit();
+        var output = process.StandardOutput.ReadToEndAsync();
+        if (!process.WaitForExit(TimeSpan.FromSeconds(30)))
+        {
+            process.Kill(entireProcessTree: true);
+            throw new TimeoutException($"{program} {arguments} did not finish within 30 s");
+        }
         if (process.ExitCode != 0)
             throw new InvalidOperationException($"{program} {arguments} exited with {process.ExitCode}: {error.Result.Trim()}");
-        return output;
+        return output.Result;
     }
 
     /// Loads the code-style assemblies into their own context, resolving their dependencies

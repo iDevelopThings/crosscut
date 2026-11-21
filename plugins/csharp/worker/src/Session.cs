@@ -17,7 +17,9 @@ using Diagnostic = OmniSharp.Extensions.LanguageServer.Protocol.Models.Diagnosti
 namespace Crosscut.CSharp.Worker;
 
 /// A session's view of the base: the base solution with the session's overlay applied.
-sealed record Fork(Base Base, Solution Solution, ImmutableHashSet<string> Outside);
+/// `Skipped` holds a gap for each change the session sent that could not be applied: every
+/// later answer reports them, since none reflects those changes.
+sealed record Fork(Base Base, Solution Solution, ImmutableHashSet<string> Outside, ImmutableList<Gap> Skipped);
 
 /// One connection: a language-server session holding a fork of the base (ADR 0005 §6).
 ///
@@ -111,7 +113,6 @@ sealed class Session : IDisposable
             .WithOutput(stream)
             .WithSerializer(serializer)
             .WithRequestProcessIdentifier(new AlwaysParallel())
-            .WithContentModifiedSupport(false)
             .WithActivityTracingStrategy(new RequestTracking(worker))
             // No time limit: the client cancels. OmniSharp takes an infinite span as zero.
             .WithMaximumRequestTimeout(TimeSpan.FromDays(1))
@@ -221,7 +222,7 @@ sealed class Session : IDisposable
     static async Task<Fork> Start(Task<Base> load)
     {
         var loaded = await load.ConfigureAwait(false);
-        return new Fork(loaded, loaded.Solution, ImmutableHashSet.Create<string>(Uris.PathComparer));
+        return new Fork(loaded, loaded.Solution, ImmutableHashSet.Create<string>(Uris.PathComparer), []);
     }
 
     /// After `initialized`, once OmniSharp has sent the dynamic registrations: reports
@@ -244,17 +245,19 @@ sealed class Session : IDisposable
         languageServer.SendNotification("crosscut/ready");
     }
 
-    /// Appends a change to the chain. Called in arrival order.
-    void Change(Func<Fork, Task<Fork>> step)
+    /// Appends a change to `path` to the chain. Called in arrival order.
+    void Change(string path, Func<Fork, Task<Fork>> step)
     {
         lock (gate)
         {
             if (tail is not null)
-                tail = Chain(tail, step);
+                tail = Chain(tail, path, step);
         }
     }
 
-    async Task<Fork> Chain(Task<Fork> previous, Func<Fork, Task<Fork>> step)
+    /// Applies one change. One that fails leaves the fork as it was and becomes a gap in every
+    /// later answer, rather than leaving them to look complete.
+    async Task<Fork> Chain(Task<Fork> previous, string path, Func<Fork, Task<Fork>> step)
     {
         var fork = await previous.ConfigureAwait(false);
         try
@@ -263,8 +266,12 @@ sealed class Session : IDisposable
         }
         catch (Exception error)
         {
-            Log.Write($"session {Number}: a change failed and was skipped: {error}");
-            return fork;
+            Log.Write($"session {Number}: a change to {path} failed and was skipped: {error}");
+            return fork with
+            {
+                Skipped = fork.Skipped.Add(new Gap(Gap.Other, path,
+                    $"a change to the file could not be applied, so this session's answers do not reflect it: {error.Message}")),
+            };
         }
     }
 
@@ -279,7 +286,9 @@ sealed class Session : IDisposable
         return Task.Run(async () =>
         {
             var gaps = new List<Gap>();
-            var result = await answer(await fork.ConfigureAwait(false), gaps, cancel).ConfigureAwait(false);
+            var current = await fork.ConfigureAwait(false);
+            var result = await answer(current, gaps, cancel).ConfigureAwait(false);
+            gaps.AddRange(current.Skipped);
             if (gaps.Count > 0 && id is not null)
             {
                 server!.SendNotification("$/crosscut/coverage", new JObject
@@ -301,7 +310,7 @@ sealed class Session : IDisposable
     {
         var path = PathOf(parameters.TextDocument.Uri);
         var text = SourceText.From(parameters.TextDocument.Text);
-        Change(fork =>
+        Change(path, fork =>
         {
             open[path] = text;
             return Reconcile(fork, path);
@@ -313,7 +322,7 @@ sealed class Session : IDisposable
     {
         var path = PathOf(parameters.TextDocument.Uri);
         var changes = parameters.ContentChanges.ToList();
-        Change(fork =>
+        Change(path, fork =>
         {
             if (!open.TryGetValue(path, out var text))
                 throw new InvalidOperationException($"{path} changed but is not open");
@@ -339,7 +348,7 @@ sealed class Session : IDisposable
     Task Closed(DidCloseTextDocumentParams parameters)
     {
         var path = PathOf(parameters.TextDocument.Uri);
-        Change(fork =>
+        Change(path, fork =>
         {
             open.Remove(path);
             return Reconcile(fork, path);
@@ -358,7 +367,7 @@ sealed class Session : IDisposable
             if (path is null || change.Type is not (FileChangeType.Created or FileChangeType.Deleted))
                 continue;
             var deletion = change.Type == FileChangeType.Deleted;
-            Change(fork =>
+            Change(path, fork =>
             {
                 if (deletion)
                     deleted.Add(path);

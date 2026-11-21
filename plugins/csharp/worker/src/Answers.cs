@@ -16,7 +16,7 @@ static class Answers
     public static async Task<List<Lsp.Location>> Definition(
         Fork fork, string path, Lsp.Position position, List<Gap> gaps, CancellationToken cancel)
     {
-        var (document, symbol) = await SymbolAt(fork, path, position, gaps, cancel);
+        var symbol = await SymbolAt(fork, path, position, gaps, cancel);
         var locations = new List<Lsp.Location>();
         if (symbol is null)
             return locations;
@@ -33,7 +33,7 @@ static class Answers
     public static async Task<List<Lsp.Location>> References(
         Fork fork, string path, Lsp.Position position, bool declarations, List<Gap> gaps, CancellationToken cancel)
     {
-        var (document, symbol) = await SymbolAt(fork, path, position, gaps, cancel);
+        var symbol = await SymbolAt(fork, path, position, gaps, cancel);
         var locations = new List<Lsp.Location>();
         if (symbol is null)
             return locations;
@@ -132,21 +132,40 @@ static class Answers
     /// The document at `path` and the symbol at `position` in it. A file no loaded project
     /// holds is a gap, as is a project that did not load or whose analyzers or generators
     /// did not, since either could have changed the answer.
-    static async Task<(Document?, ISymbol?)> SymbolAt(
+    static async Task<ISymbol?> SymbolAt(
         Fork fork, string path, Lsp.Position position, List<Gap> gaps, CancellationToken cancel)
     {
         gaps.AddRange(fork.Base.FailedProjects);
-        var solution = fork.Solution;
-        var document = solution.GetDocumentIdsWithFilePath(path).Select(solution.GetDocument).OfType<Document>().FirstOrDefault();
+        var document = Owner(fork.Solution, path);
         if (document is null)
         {
             gaps.Add(Outside(fork, path));
-            return (null, null);
+            return null;
         }
         gaps.AddRange(fork.Base.Analyzers(document.Project).Gaps);
         var text = await document.GetTextAsync(cancel);
-        var symbol = await SymbolFinder.FindSymbolAtPositionAsync(document, Offset(text, position), cancel);
-        return (document, symbol);
+        return await SymbolFinder.FindSymbolAtPositionAsync(document, Offset(text, position), cancel);
+    }
+
+    /// The document at `path` a position is read in. A linked file is a document of several
+    /// projects; the one answering is the project whose directory holds the file most
+    /// deeply, as the file's own project, then the first by project path, so the choice never
+    /// depends on the order the solution lists its projects.
+    static Document? Owner(Solution solution, string path) =>
+        solution.GetDocumentIdsWithFilePath(path)
+            .Select(solution.GetDocument)
+            .OfType<Document>()
+            .OrderByDescending(document => Holds(document.Project, path))
+            .ThenBy(document => document.Project.FilePath, StringComparer.Ordinal)
+            .FirstOrDefault();
+
+    /// The length of the project's directory if it holds `path`, else -1.
+    static int Holds(Project project, string path)
+    {
+        var directory = Path.GetDirectoryName(project.FilePath);
+        return directory is not null && path.StartsWith(directory + Path.DirectorySeparatorChar, Uris.PathComparison)
+            ? directory.Length
+            : -1;
     }
 
     static Gap Outside(Fork fork, string path) => new(Gap.OutsideProject, path,
@@ -264,15 +283,14 @@ static class Answers
         span.StartLinePosition.Line, span.StartLinePosition.Character,
         span.EndLinePosition.Line, span.EndLinePosition.Character);
 
-    /// The offset of an LSP position in `text`, refusing one past the end of its line.
+    /// The offset of an LSP position in `text`. As LSP says, a character past the end of its
+    /// line means the line's end; a line past the last means the end of the text.
     public static int Offset(SourceText text, Lsp.Position position)
     {
-        var (line, character) = (position.Line, position.Character);
-        if (line < 0 || line >= text.Lines.Count)
-            throw new RpcErrorException(-32602, null!, $"line {line} is outside the document");
+        var line = Math.Max(position.Line, 0);
+        if (line >= text.Lines.Count)
+            return text.Length;
         var span = text.Lines[line].Span;
-        if (character < 0 || character > span.Length)
-            throw new RpcErrorException(-32602, null!, $"character {character} is outside line {line}");
-        return span.Start + character;
+        return span.Start + Math.Clamp(position.Character, 0, span.Length);
     }
 }

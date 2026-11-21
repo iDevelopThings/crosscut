@@ -283,6 +283,56 @@ static class Scratch
     public static string Directory => System.IO.Directory.CreateDirectory(Path.Combine(parent, Guid.NewGuid().ToString("N")[..8])).FullName;
 }
 
+/// Sources the tests generate.
+static class Sources
+{
+    /// A class calling `Overloads.Pick(1L)` 40,000 times, so that finding the references to
+    /// `Pick(long)` takes seconds.
+    public static string ManyCalls()
+    {
+        var many = new StringBuilder("internal static class Many\n{\n");
+        for (var method = 0; method < 2000; method++)
+        {
+            many.Append($"    static void M{method}()\n    {{\n");
+            for (var call = 0; call < 20; call++)
+                many.Append("        Overloads.Pick(1L);\n");
+            many.Append("    }\n");
+        }
+        return many.Append("}\n").ToString();
+    }
+
+    public const int ManyCallCount = 40_000;
+}
+
+/// A solution written to a fresh scratch directory: the files given, a solution `All.slnx`
+/// listing the projects in the order given, restored.
+static class Solutions
+{
+    public static string Prepare(IReadOnlyDictionary<string, string> files, IEnumerable<string> projects)
+    {
+        var root = Scratch.Directory;
+        foreach (var (relative, text) in files)
+        {
+            var path = Path.Combine(root, relative.Replace('/', Path.DirectorySeparatorChar));
+            System.IO.Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            System.IO.File.WriteAllText(path, text);
+        }
+        var solution = Path.Combine(root, "All.slnx");
+        System.IO.File.WriteAllText(solution,
+            "<Solution>\n" + string.Concat(projects.Select(p => $"  <Project Path=\"{p}\" />\n")) + "</Solution>\n");
+        Processes.Run("dotnet", ["restore", solution], root);
+        return solution;
+    }
+
+    public const string Library = """
+        <Project Sdk="Microsoft.NET.Sdk">
+          <PropertyGroup>
+            <TargetFramework>net8.0</TargetFramework>
+          </PropertyGroup>
+        </Project>
+        """;
+}
+
 static class Processes
 {
     public static void Run(string program, string[] arguments, string directory)

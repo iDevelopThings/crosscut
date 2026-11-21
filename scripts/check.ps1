@@ -421,7 +421,13 @@ try {
                 'References_name_a_project_using_the_searched_one_as_a_built_file_as_not_searched',
                 'A_project_or_analyzer_that_fails_to_load_is_a_gap_and_fails_nothing',
                 'A_failed_load_sends_crosscut_failed_and_the_worker_exits',
-                'Messages_before_the_load_apply_in_order_and_requests_wait_for_it')) {
+                'Messages_before_the_load_apply_in_order_and_requests_wait_for_it',
+                'A_request_is_answered_while_three_slow_requests_are_in_flight',
+                'A_change_that_cannot_be_applied_is_a_gap_in_every_later_answer',
+                'A_position_past_the_end_of_its_line_is_clamped',
+                'Positions_and_ranges_count_utf16_code_units_after_a_non_bmp_character',
+                'Warming_covers_every_project_four_at_most_at_once_and_waits_for_requests_in_flight',
+                'A_linked_file_is_read_in_the_project_whose_directory_holds_it')) {
             if (@($passed -ceq $case).Count -ne 1) { throw "Missing passing C# worker case: $case" }
         }
     }
