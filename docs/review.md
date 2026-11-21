@@ -60,11 +60,13 @@ Claude Code runs this checklist through the `reviewer` agent in `.claude/agents/
 
 **Hygiene.** Stale comments, a panic on a production path, a lossy conversion, a suppressed lint.
 
+**Scope.** Crosscut is a personal, local-only tool ([AGENTS.md](../AGENTS.md#own-the-whole-acceptance-case)). A guard against a failure that is unlikely for one user on one machine is not a finding to fix now: crafted or hostile repository content, a panic, a race in a window too short to test, a brief miscount, a clearer error type with no consumer. List these separately as **if it ever happens**, one line each with the case that would justify it. They never block and never reopen work.
+
 ## Report
 
 Lead with the verdict: **accept**, **accept with changes** or **reject**. Then list findings, most severe first. Each finding has:
 
-- a severity: **blocking** (violates a stated rule or will fail at target scale), **should fix**, or **note**;
+- a severity: **blocking** (violates a stated rule or will fail at target scale), **should fix**, or **note**; speculative robustness goes in the separate **if it ever happens** list, not under a severity;
 - the file and line;
 - the clause it violates, quoted or cited;
 - a concrete failure: the input or state, and what goes wrong;

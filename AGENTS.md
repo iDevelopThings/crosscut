@@ -29,6 +29,8 @@ The lead owns the original acceptance criteria through integration. When delegat
 
 Fix in-scope gaps discovered during implementation or review. An unresolved requirement stays open even if the code compiles, a subagent finishes, or a follow-up ticket exists. At a handoff record the missing behavior, user-visible consequence, next owner(validate via codebase-memory `trace_path`, `search_graph`, `query_graph` etc (**load the tools**)) and the test that would close it. Surface a genuine change to the user's promised outcome for a scope decision. Routine shared refactors are already authorized. Record unrelated debt separately only when it is concrete and actionable.
 
+Crosscut is a personal, local-only tool, so effort goes to what makes it usable. Fix as found: a defect in behavior the plan or an ADR promises, a promised behavior with no test that fails when it breaks, and anything that shapes a contract, schema or identity (design real usage shapes such as submodules, nested repositories and worktrees in up front). Do not build guards against failures that are unlikely for one user on one machine: crafted or hostile repository content, panics, races in windows too short to test, double-counting in a moment, clearer error types with no consumer yet. File each as one line under **If it ever happens** in the plan's Follow-ups, with the case that would justify it, and pick it up only when that case occurs. The same applies to review findings: the lead sorts them before forwarding, and only the first kind reopens work.
+
 ## Change the shared owner
 
 - A ticket includes the shared refactor and migration of all affected callers needed to implement its behavior correctly. Trace sibling call paths and fix the owner. A harness exception, duplicated resolver or copied data model requires a documented reason that survives the next milestone.
@@ -53,7 +55,7 @@ Fix in-scope gaps discovered during implementation or review. An unresolved requ
 - **Handoff:** the state, the next item, the check command and its last result.
 - **Shipped:** one `###` entry per shipped capability, giving what exists and where, the tests that prove it, and what they do not prove.
 - **Section 5:** each milestone's deliverables as a checklist.
-- **Follow-ups:** deferred gaps and concrete debt, filed by milestone and area. Each item gives the consequence and the closing test.
+- **Follow-ups:** deferred gaps and concrete debt, filed by milestone and area. Each item gives the consequence and the closing test. Speculative robustness goes under **If it ever happens**, one line each with the case that would justify it.
 
 Find open work by searching for `- [ ]` lines. Update entries in place. When shipped work changes, rewrite its entry instead of adding a dated paragraph. Keep each entry as short as its facts allow.
 

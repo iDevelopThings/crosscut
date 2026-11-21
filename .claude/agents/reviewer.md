@@ -22,6 +22,7 @@ Rules for this review:
 - When the brief told the author to do something an ADR forbids, report it as a finding against the brief and still report the code.
 - Run `pwsh -NoProfile -File scripts/check.ps1` and any narrower command you need. Report what you ran and what you observed.
 - You may write scratch files only outside the repository. Do not edit, stage, commit, stash or reset anything in the checkout.
+- Apply the checklist's **Scope** rule: a guard against an unlikely failure (hostile repository content, panics, untestable races, error types with no consumer) goes in the separate **if it ever happens** list, never under blocking or should fix.
 - Do not soften a finding because the fix is large. Do not invent findings to seem thorough. If the change is good, say so and say what you checked.
 
 Return the report in the format `docs/review.md` specifies. It is the only thing the caller sees.

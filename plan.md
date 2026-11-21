@@ -329,9 +329,7 @@ This section is for work that is not a deliverable in [section 5](#5-delivery-or
 - [ ] `crates/host` **Nothing the daemon starts may break away from its job.** Neither the daemon's job nor the Git jobs allow breakaway, so a helper started with `CREATE_BREAKAWAY_FROM_JOB` fails to start. Test: a `ProcessHost` helper and its children appear in `daemon.usage`.
 - [ ] `crates/service` **Nothing acquires a base checkout or raises its grace.** `BaseCheckoutStore` is opened by the daemon, but with no semantic routing no view acquires a checkout, and no worker calls `grace_at_least` with its `idle_stop`, so the 30 min default stands in for every policy. It closes with semantic routing. Test: a view's worker restarted after its idle stop finds its base checkout still prepared, and `daemon.usage` reports it held.
 - [ ] `crates/host` **Base checkouts are written with no cap across the machine.** Each new key starts its own whole-tree writer at normal priority, and an acquisition that does not fit the budget fails `Busy` instead of waiting. Eight worktrees on eight trees write eight trees at once. Test: eight concurrent acquisitions of distinct keys write at most the cap at once, and one over budget waits for a release instead of failing.
-- [ ] `crates/host` **A failed prepare step is an untyped error.** It is `DomainError::Io` with the step's output in its message, so a caller cannot tell a failed restore from a disk error. Test: a step that exits non-zero yields a typed failure naming the step and its exit code.
 - [ ] `crates/host` **Links and executable files are not in the byte-equality test.** The checkout writes links as files holding their target and the base map skips them; neither case is checked. Test: a tree with a link and a `100755` file checks out what Git writes with `core.symlinks=false`, and the base map's files are a subset with equal bytes.
-- [ ] `crates/host` **Opening the base checkout store walks leftover directories synchronously.** A daemon restarted after a crash measures every unmarked directory before it listens. Test: daemon start time with 10 GiB of unmarked leftovers stays within its target.
 - [ ] `crates/service` **The service does not route semantic calls.** None of the routing, claims, queuing, eviction, idle stop or restart backoff in [ADR 0003](docs/decisions/0003-semantic-workers.md#decision) is built. Tests:
   - sixteen views over eight worktrees and two repositories, through one daemon whose policy allows eight;
   - a server that crashes on every start gives up after a bounded number of restarts, with the reason in each view's readiness.
@@ -425,6 +423,13 @@ Every management ability is a direct-mode method on `CrosscutClient` with typed 
 - [ ] tests **There is no real-store test of two repositories with one held inside Git.**
 - [ ] tests **The query-plan test checks a hand-kept statement list.**
 - [ ] tests **The daemon and host tests duplicate scratch helpers.**
+
+### If it ever happens
+
+Speculative robustness: each item waits for the case named, and is not scheduled ([AGENTS.md](AGENTS.md#own-the-whole-acceptance-case)).
+
+- [ ] `crates/host` **A failed prepare step is an untyped error** (`DomainError::Io` with its output). When: a caller must tell a failed restore from a disk error.
+- [ ] `crates/host` **Opening the base checkout store measures leftover directories before the daemon listens.** When: a daemon start after a crash is noticeably slow.
 
 ### Accepted limitations
 
