@@ -1,27 +1,38 @@
 //! Revisions readers hold, and the [`Snapshot`] a provider reads one through.
 //!
-//! **Holding.** A reader holds the revision it answers from for the whole call, and the
-//! indexer collects only revisions below the oldest one held ([`Revisions::keep_from`]). A
-//! revision is held only if no collection can have dropped it already: each workspace keeps a
-//! floor, the `keep_from` of its last collection, and a revision below it is refused. The
-//! first time this process sees a workspace the floor is its latest revision, since an earlier
-//! process may have collected anything older. So a reader that read `latest` just before a
-//! pass published and collected it finds its revision below the floor and asks again, and a
-//! cursor naming a collected revision is refused rather than answered from nothing.
+//! **Holding.** A reader holds the revision it answers from for the whole call, and a cursor
+//! holds its page's revision for a grace period after its last use (ADR 0006 §1, Paging): 5
+//! minutes, at most 8 cursors per workspace, the least recently used going first. A pass
+//! collects every revision that is neither held nor the latest ([`Revisions::keep`]), so
+//! holding an old revision never holds the ones after it.
 //!
-//! The lock guards two small maps per workspace and is never held across a store call.
+//! A revision is held only if no collection can have dropped it already: each workspace keeps
+//! the `newest` of its last collection, below which only the sequences that collection kept
+//! remain. The first time this process sees a workspace that bound is its latest revision,
+//! since an earlier process may have collected anything older. So a reader that read
+//! `latest` just before a pass published and collected it finds its revision gone and asks
+//! again, and a cursor naming a collected revision is refused rather than answered from
+//! nothing.
+//!
+//! The lock guards small maps per workspace and is never held across a store call.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use crosscut_contracts::host::ProbeError;
 use crosscut_contracts::resource::RequestContext;
 use crosscut_contracts::revision::{FileChange, FileEntry, Snapshot, SnapshotBase, SnapshotError};
-use crosscut_contracts::scope::{WorkspaceId, WorkspaceRevision};
+use crosscut_contracts::scope::{Timestamp, WorkspaceId, WorkspaceRevision};
 use crosscut_contracts::source::WorkspacePath;
-use crosscut_contracts::store::ViewStore;
+use crosscut_contracts::store::{KEEP_LIMIT, ViewStore};
 use crosscut_contracts::walk::SourceReader;
+
+/// How long a cursor holds its revision after its last use.
+pub const CURSOR_GRACE_MS: u64 = 5 * 60 * 1000;
+
+/// Most cursor revisions a workspace holds.
+pub const CURSOR_LIMIT: usize = 8;
 
 /// The revisions readers hold, per workspace.
 #[derive(Default)]
@@ -31,10 +42,25 @@ pub struct Revisions {
 
 #[derive(Default)]
 struct Holds {
-    /// Revisions below this sequence may have been collected.
-    floor: Option<u64>,
+    /// The latest sequence at the last collection: below it only `kept` may remain.
+    bound: Option<u64>,
+    /// What the last collection kept below `bound`.
+    kept: BTreeSet<u64>,
     /// Readers per held sequence.
     held: BTreeMap<u64, usize>,
+    /// Cursor revisions with their last use, least recently used first.
+    cursors: VecDeque<(u64, Timestamp)>,
+}
+
+impl Holds {
+    /// Drops cursors past their grace or beyond the limit.
+    fn expire(&mut self, now: Timestamp) {
+        self.cursors
+            .retain(|(_, used)| now.0.saturating_sub(used.0) < CURSOR_GRACE_MS);
+        while self.cursors.len() > CURSOR_LIMIT {
+            self.cursors.pop_front();
+        }
+    }
 }
 
 impl Revisions {
@@ -44,8 +70,9 @@ impl Revisions {
     pub fn hold(self: &Arc<Self>, revision: WorkspaceRevision, latest: u64) -> Option<Hold> {
         let mut workspaces = lock(&self.workspaces);
         let holds = workspaces.entry(revision.workspace_id).or_default();
-        let floor = *holds.floor.get_or_insert(latest);
-        if revision.sequence < floor || revision.sequence > latest {
+        let bound = *holds.bound.get_or_insert(latest);
+        let alive = revision.sequence >= bound || holds.kept.contains(&revision.sequence);
+        if !alive || revision.sequence > latest {
             return None;
         }
         *holds.held.entry(revision.sequence).or_default() += 1;
@@ -55,16 +82,49 @@ impl Revisions {
         })
     }
 
-    /// The sequence below which a collection of the workspace may drop revisions, now that
-    /// `newest` is published: the oldest one held, or `newest`. Raises the floor to it, so
-    /// no reader holds a revision the collection is about to drop.
-    pub fn keep_from(&self, workspace: WorkspaceId, newest: u64) -> u64 {
+    /// Keeps `revision` for a cursor until [`CURSOR_GRACE_MS`] after `now`, or after a later
+    /// use. The least recently used cursor beyond [`CURSOR_LIMIT`] is let go, and the next
+    /// collection takes its revision.
+    pub fn keep_cursor(&self, revision: WorkspaceRevision, now: Timestamp) {
+        let mut workspaces = lock(&self.workspaces);
+        let holds = workspaces.entry(revision.workspace_id).or_default();
+        holds
+            .cursors
+            .retain(|(sequence, _)| *sequence != revision.sequence);
+        holds.cursors.push_back((revision.sequence, now));
+        holds.expire(now);
+    }
+
+    /// The sequences a collection of the workspace must keep besides `newest`, now that it
+    /// is published: those readers and cursors hold. Records them, so no reader holds a
+    /// revision the collection is about to drop. `None` when there are more than a
+    /// collection may be told about, and nothing is collected then.
+    pub fn keep(&self, workspace: WorkspaceId, newest: u64, now: Timestamp) -> Option<Vec<u64>> {
         let mut workspaces = lock(&self.workspaces);
         let holds = workspaces.entry(workspace).or_default();
-        let oldest = holds.held.keys().next().copied().unwrap_or(newest);
-        let keep = oldest.min(newest).max(holds.floor.unwrap_or(0));
-        holds.floor = Some(keep);
-        keep
+        holds.expire(now);
+        let keep: BTreeSet<u64> = holds
+            .held
+            .keys()
+            .copied()
+            .chain(holds.cursors.iter().map(|(sequence, _)| *sequence))
+            .filter(|sequence| *sequence < newest)
+            .collect();
+        if keep.len() > KEEP_LIMIT {
+            return None;
+        }
+        holds.bound = Some(newest);
+        holds.kept.clone_from(&keep);
+        Some(keep.into_iter().collect())
+    }
+
+    /// How many revisions of the workspace readers and cursors hold, for a test of the
+    /// retention bound.
+    pub fn held(&self, workspace: WorkspaceId) -> (usize, usize) {
+        let workspaces = lock(&self.workspaces);
+        workspaces
+            .get(&workspace)
+            .map_or((0, 0), |holds| (holds.held.len(), holds.cursors.len()))
     }
 
     /// Forgets a workspace whose record was pruned. Its ID is never used again.
@@ -208,27 +268,34 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_held_revision_bounds_collection_until_it_is_released() {
-        let revisions = Arc::new(Revisions::default());
-        let held = revisions.hold(rev(5), 5).unwrap();
-        assert_eq!(revisions.keep_from(WorkspaceId(1), 6), 5);
-        assert_eq!(revisions.keep_from(WorkspaceId(2), 6), 6, "per workspace");
-        drop(held);
-        assert_eq!(revisions.keep_from(WorkspaceId(1), 7), 7);
+    fn at(ms: u64) -> Timestamp {
+        Timestamp(ms)
     }
 
-    /// A reader reads `latest` as 5, then a pass publishes 6 and collects below it before
-    /// the reader holds 5. The hold is refused, so the reader asks again instead of reading
-    /// a collected revision.
+    /// A held old revision is kept and the revisions after it are not.
+    #[test]
+    fn a_held_revision_is_kept_and_holds_none_of_the_revisions_after_it() {
+        let revisions = Arc::new(Revisions::default());
+        let held = revisions.hold(rev(5), 5).unwrap();
+        assert_eq!(revisions.keep(WorkspaceId(1), 9, at(0)), Some(vec![5]));
+        assert_eq!(
+            revisions.keep(WorkspaceId(2), 9, at(0)),
+            Some(vec![]),
+            "per workspace"
+        );
+        assert!(revisions.hold(rev(5), 9).is_some(), "kept");
+        assert!(revisions.hold(rev(7), 9).is_none(), "collected");
+        drop(held);
+    }
+
+    /// A reader reads `latest` as 5, then a pass publishes 6 and collects before the reader
+    /// holds 5. The hold is refused, so the reader asks again instead of reading a collected
+    /// revision.
     #[test]
     fn a_revision_collected_between_reading_latest_and_holding_it_is_refused() {
         let revisions = Arc::new(Revisions::default());
-        assert!(
-            revisions.hold(rev(4), 4).is_some(),
-            "first sight sets the floor"
-        );
-        assert_eq!(revisions.keep_from(WorkspaceId(1), 6), 6);
+        drop(revisions.hold(rev(4), 4).unwrap());
+        assert_eq!(revisions.keep(WorkspaceId(1), 6, at(0)), Some(vec![]));
         assert!(revisions.hold(rev(5), 5).is_none());
         assert!(revisions.hold(rev(6), 6).is_some());
     }
@@ -240,5 +307,35 @@ mod tests {
         assert!(revisions.hold(rev(3), 8).is_none());
         assert!(revisions.hold(rev(9), 8).is_none(), "never published");
         assert!(revisions.hold(rev(8), 8).is_some());
+    }
+
+    /// A cursor keeps its revision for five minutes after its last use, at most eight per
+    /// workspace, the least recently used going first.
+    #[test]
+    fn cursors_keep_their_revision_for_the_grace_period_and_at_most_eight() {
+        let revisions = Arc::new(Revisions::default());
+        drop(revisions.hold(rev(1), 1));
+        revisions.keep_cursor(rev(1), at(0));
+        assert_eq!(revisions.keep(WorkspaceId(1), 2, at(1000)), Some(vec![1]));
+        // Used again at four minutes: kept until nine.
+        revisions.keep_cursor(rev(1), at(4 * 60_000));
+        assert_eq!(
+            revisions.keep(WorkspaceId(1), 3, at(8 * 60_000)),
+            Some(vec![1])
+        );
+        assert_eq!(
+            revisions.keep(WorkspaceId(1), 4, at(9 * 60_000)),
+            Some(vec![])
+        );
+        assert!(revisions.hold(rev(1), 4).is_none(), "expired and collected");
+
+        for sequence in 10..20 {
+            revisions.keep_cursor(rev(sequence), at(10 * 60_000 + sequence));
+        }
+        assert_eq!(
+            revisions.keep(WorkspaceId(1), 30, at(10 * 60_000 + 30)),
+            Some((12..20).collect::<Vec<_>>()),
+            "the two least recently used of ten go"
+        );
     }
 }

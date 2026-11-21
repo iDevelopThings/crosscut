@@ -721,11 +721,12 @@ impl ViewStore for SqliteStore {
         &self,
         cx: &RequestContext,
         workspace: WorkspaceId,
-        keep_from: u64,
+        keep: &[u64],
         limit: u32,
     ) -> StoreResult<bool> {
+        let keep = keep.to_vec();
         self.db.write(cx, move |tx| {
-            collect::revisions(tx, workspace, keep_from, limit)
+            collect::revisions(tx, workspace, &keep, limit)
         })
     }
 

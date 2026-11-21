@@ -67,6 +67,21 @@ pub(crate) fn widgets_in(scenario: &str) -> Vec<String> {
         .collect()
 }
 
+/// The real watch, with barriers that wait 30 s instead of ADR 0006's 1 s. These tests are
+/// about indexing and search, not freshness under load: with every test of the binary
+/// running at once, a cookie's event can take longer than a second (most often under the
+/// system temp directory, which antivirus scans), and the gap that answers it would be one
+/// these tests do not expect. The 1 s bound is tested in `freshness_tests` and the host's
+/// watch tests.
+pub(crate) fn patient_watcher() -> Arc<dyn crosscut_contracts::host::ChangeWatcher> {
+    Arc::new(crosscut_host::DirectoryWatcher::new(
+        crosscut_host::WatchOptions {
+            barrier_timeout: std::time::Duration::from_secs(30),
+            ..crosscut_host::WatchOptions::default()
+        },
+    ))
+}
+
 pub(crate) fn cx() -> RequestContext {
     RequestContext::interactive()
 }
@@ -193,7 +208,10 @@ impl Harness {
     fn new(scratch: &Scratch) -> Self {
         let store = Arc::new(SqliteStore::open(&scratch.join("crosscut.db")).unwrap());
         let plugins = crate::plugins::all();
-        let extractor = Arc::new(TreeSitterExtractor::new(&plugins, 64 << 20));
+        // The cache is bounded by Tree-sitter's heap across the whole process, which every
+        // test running beside this one shares; a budget they cannot fill keeps the trees the
+        // incremental-parse assertions rely on.
+        let extractor = Arc::new(TreeSitterExtractor::new(&plugins, 4 << 30));
         let between = Arc::new(Between::default());
         let indexer = Indexer::new(
             IndexerParts {
@@ -211,6 +229,7 @@ impl Harness {
                 }),
                 plugins: plugins.clone(),
                 clock: Arc::new(SystemClock),
+                watcher: crate::indexing_tests::patient_watcher(),
             },
             IndexerOptions::default(),
         );

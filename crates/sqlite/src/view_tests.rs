@@ -362,7 +362,7 @@ fn superseded_versions_are_examined_until_collect_revisions_removes_them() {
     let mut calls = 1;
     while !fixture
         .views()
-        .collect_revisions(&cx(), WorkspaceId(1), u64::from(versions), 7)
+        .collect_revisions(&cx(), WorkspaceId(1), &[], 7)
         .unwrap()
     {
         calls += 1;

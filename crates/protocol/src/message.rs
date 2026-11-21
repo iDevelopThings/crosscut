@@ -261,6 +261,11 @@ pub struct WireIndexStatus {
     /// Totals of the latest revision's view.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub counts: Option<WireIndexCounts>,
+    /// Why the checkout is not watched, so reads of it are partial with
+    /// `checkout_unwatched` until `workspace.index` brings it up to date. Absent while it
+    /// is watched.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unwatched: Option<String>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -481,6 +486,7 @@ impl From<&IndexStatus> for WireIndexStatus {
             last_error,
             revision: status.revision.map(|r| WireRevision(r.sequence)),
             counts: status.counts.map(WireIndexCounts::from),
+            unwatched: status.unwatched.clone(),
         }
     }
 }

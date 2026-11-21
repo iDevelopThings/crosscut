@@ -8,3 +8,4 @@ pub mod inputs;
 pub mod maintenance;
 pub mod registry;
 pub mod snapshot;
+pub mod watches;

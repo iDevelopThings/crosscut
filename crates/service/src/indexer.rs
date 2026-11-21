@@ -19,20 +19,33 @@
 //! 5. Post names ([`ViewStore::index_names`]) for the base and the overlay, record stats, and
 //!    collect the revisions no reader holds ([`ViewStore::collect_revisions`]).
 //!
+//! **Passes given paths** (ADR 0006 §4). An open checkout is watched ([`Watches`]). When the
+//! watch has marked no rescan and `HEAD` has not moved, a pass re-reads only the paths that
+//! changed since the last one, each included or excluded by the walk's own per-path rules
+//! ([`TreeWalker::walk_paths`]), and amends the previous revision. A rescan, a moved `HEAD`,
+//! a first pass and `workspace.index` walk the whole root; a moved `HEAD` also chooses the
+//! base again. A counted file outside the view's map changes no revision: its stat record
+//! settles equal bytes, so a rewrite with the same bytes does not repeat.
+//!
+//! **Freshness.** [`Indexer::current`] is where every first page of a checkout-scoped read
+//! takes its snapshot: a barrier on the checkout's watch, a check of its repository state
+//! files, then a catch-up pass if the watermark is behind, all within the call's deadline
+//! and 2 s. What it cannot settle it reports as a coverage gap.
+//!
 //! **Concurrency.** One pass per workspace at a time. A request made while a pass runs joins
 //! the next pass, which starts when the current one ends, so it sees every edit made before it
 //! was asked; requests that arrive meanwhile share that one pass. A pass runs on its own
 //! thread under the indexer's own context, so a requester that gives up stops waiting without
 //! stopping the pass for the others. A base is built once: a pass that needs a base another
 //! pass is building waits for it. Extraction across all passes shares one set of worker
-//! slots, so a cold index of one repository takes a bounded share of the machine.
+//! slots, interactive passes first and each class taking turns by repository, with a
+//! guaranteed turn for background passes ([`Slots`]).
 //!
-//! **Readers.** A reader holds the revision it reads through [`Indexer::snapshot`], and a
-//! pass collects only the revisions below the oldest one held ([`Revisions`]). A revision no
-//! reader holds is collected by the next pass that publishes, so a cursor outlives at most
-//! the pass after it.
+//! **Readers.** A reader holds the revision it reads, and a cursor holds its page's revision
+//! for a grace period ([`Revisions`]). A pass collects every revision neither held nor the
+//! latest.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -46,12 +59,12 @@ use crosscut_contracts::evidence::{CoverageGap, GapReason};
 use crosscut_contracts::graph::{
     ExtractError, ExtractInput, ExtractionProfile, FactExtractor, FactKey, FileFacts, ProfileChoice,
 };
-use crosscut_contracts::host::ProbeError;
+use crosscut_contracts::host::{BarrierError, ChangeWatcher, ProbeError, Unwatched, WatchRules};
 use crosscut_contracts::plugin::{LanguageId, LanguagePlugin};
 use crosscut_contracts::resource::{CancelSignal, RequestContext};
 use crosscut_contracts::revision::{FileChange, FileEntry};
 use crosscut_contracts::scope::{
-    Clock, NestedCheckout, NestedKind, Timestamp, WorkspaceId, WorkspaceRevision,
+    Clock, NestedCheckout, NestedKind, RepositoryId, Timestamp, WorkspaceId, WorkspaceRevision,
 };
 use crosscut_contracts::settings::{ProjectSettings, SETTINGS_FILE, SettingsReader, WalkSettings};
 use crosscut_contracts::source::{ContentId, WorkspacePath};
@@ -61,11 +74,55 @@ use crosscut_contracts::store::{
     StoreResult, Sweep, SweepCursor, SymbolIndex, ViewStore, WorkspaceRecord,
 };
 use crosscut_contracts::walk::{
-    FileStat, Selection, SourceReader, TreeEvent, TreeWalker, WalkEvent, WalkSummary, WalkedFile,
+    FileStat, Selection, SourceReader, StateFile, TreeEvent, TreeWalker, WalkEvent, WalkSummary,
+    WalkedFile,
 };
 use crosscut_contracts::workspace::{IndexReport, IndexStatus};
 
 use crate::snapshot::{Revisions, StoreSnapshot};
+use crate::watches::{Checkout, Taken, Watches};
+
+/// The longest a call waits for its barrier and catch-up together (ADR 0006 §4).
+pub const FRESHNESS_BOUND: Duration = Duration::from_secs(2);
+
+/// Interactive extraction turns granted in a row while background work waits, before a
+/// background turn is guaranteed.
+const INTERACTIVE_RUN: u32 = 3;
+
+/// What a whole walk tells the watch: its rules, and the repository state files it read.
+type FullWalk = (WatchRules, Vec<StateFile>);
+
+/// A workspace's files that no rules index, as its last walks listed them.
+#[derive(Default)]
+struct Uncovered {
+    /// Each language and lowercase extension met, with why its files are not indexed and
+    /// how many of `files` it holds.
+    kinds: Vec<UncoveredKind>,
+    /// Each such file, with its index in `kinds`.
+    files: BTreeMap<WorkspacePath, usize>,
+}
+
+struct UncoveredKind {
+    language: LanguageId,
+    extension: String,
+    reason: String,
+    count: u64,
+}
+
+impl Uncovered {
+    fn insert(&mut self, path: WorkspacePath, kind: usize) {
+        self.kinds[kind].count += 1;
+        if let Some(was) = self.files.insert(path, kind) {
+            self.kinds[was].count -= 1;
+        }
+    }
+
+    fn remove(&mut self, path: &WorkspacePath) {
+        if let Some(was) = self.files.remove(path) {
+            self.kinds[was].count -= 1;
+        }
+    }
+}
 
 /// What a pass's walk listed, with the settings it listed under: a base built from Git's
 /// trees must list the same.
@@ -98,6 +155,8 @@ pub struct IndexerParts {
     pub symbols: Arc<dyn SymbolIndex>,
     pub plugins: Vec<Arc<dyn LanguagePlugin>>,
     pub clock: Arc<dyn Clock>,
+    /// Watches each open checkout ([`Watches`]).
+    pub watcher: Arc<dyn ChangeWatcher>,
 }
 
 #[derive(Clone, Debug)]
@@ -134,7 +193,7 @@ pub struct Indexer {
     unextractable: Mutex<HashSet<FactKey>>,
     /// Per workspace, the files of its last pass that a plugin owns but whose rules it has
     /// none of or cannot use, as one gap per language and extension.
-    uncovered: Mutex<HashMap<WorkspaceId, Vec<CoverageGap>>>,
+    uncovered: Mutex<HashMap<WorkspaceId, Uncovered>>,
     slots: Slots,
     stop: Arc<Stop>,
     /// The base key's share of what assigns files: the plugins, their rules and exclusions.
@@ -144,6 +203,15 @@ pub struct Indexer {
     rules: OnceLock<RuleSupport>,
     /// The revisions readers hold, which no pass collects.
     revisions: Arc<Revisions>,
+    /// The watch of every open checkout.
+    watches: Watches,
+}
+
+/// A snapshot for the first page of a checkout-scoped read, with what keeps it from the
+/// promise of ADR 0006 §1, if anything.
+pub struct Current {
+    pub snapshot: StoreSnapshot,
+    pub gaps: Vec<CoverageGap>,
 }
 
 /// Which plugins' structural rules the extractor can use.
@@ -168,6 +236,8 @@ pub enum Drain {
 #[derive(Default)]
 struct Slot {
     running: bool,
+    /// The change sequence the running pass took, once it has.
+    capture: Option<u64>,
     /// Whoever waits for the pass that is running.
     current: Option<Arc<Waiters>>,
     /// The next pass, with whoever waits for it.
@@ -181,23 +251,237 @@ struct Slot {
 struct Waiters {
     result: Mutex<Option<Result<IndexReport, DomainError>>>,
     done: Condvar,
+    /// Someone asked for the whole root to be walked.
+    full: AtomicBool,
+    /// A call waits for this pass, so its extraction goes first.
+    interactive: Arc<AtomicBool>,
 }
 
 impl Indexer {
     pub fn new(parts: IndexerParts, options: IndexerOptions) -> Arc<Self> {
-        Arc::new(Self {
-            slots: Slots::new(options.extraction_slots.max(1)),
-            parts,
-            options,
-            passes: Mutex::default(),
-            building: Mutex::default(),
-            unextractable: Mutex::default(),
-            uncovered: Mutex::default(),
-            stop: Arc::new(Stop::default()),
-            assignment: OnceLock::new(),
-            rules: OnceLock::new(),
-            revisions: Arc::default(),
+        Arc::new_cyclic(|this: &std::sync::Weak<Indexer>| {
+            let this = this.clone();
+            let watches = Watches::new(
+                parts.watcher.clone(),
+                parts.reader.clone(),
+                Box::new(move |workspace| {
+                    if let Some(indexer) = this.upgrade() {
+                        indexer.due(workspace);
+                    }
+                }),
+            );
+            Self {
+                slots: Slots::new(options.extraction_slots.max(1)),
+                parts,
+                options,
+                passes: Mutex::default(),
+                building: Mutex::default(),
+                unextractable: Mutex::default(),
+                uncovered: Mutex::default(),
+                stop: Arc::new(Stop::default()),
+                assignment: OnceLock::new(),
+                rules: OnceLock::new(),
+                revisions: Arc::default(),
+                watches,
+            }
         })
+    }
+
+    /// Watches `record`'s checkout for one more attached client, starting the watch when it
+    /// is the first, before any pass of it begins its capture.
+    pub fn watch(&self, cx: &RequestContext, record: &WorkspaceRecord) {
+        let walk = self
+            .parts
+            .settings
+            .read(cx, &record.root)
+            .map(|settings| settings.walk)
+            .unwrap_or_default();
+        self.watches.attach(record, self.watch_rules(walk, None));
+    }
+
+    /// Releases one attached client's share of the workspace's watch.
+    pub fn unwatch(&self, workspace: WorkspaceId) {
+        self.watches.detach(workspace);
+    }
+
+    /// Why the workspace's checkout is not watched: `None` while it is.
+    pub fn unwatched(&self, workspace: WorkspaceId) -> Option<Unwatched> {
+        match self.watches.get(workspace) {
+            Some(checkout) => checkout.unwatched(),
+            None => Some(Unwatched::Failed("no client has the checkout open".into())),
+        }
+    }
+
+    /// Keeps a cursor's revision for its grace period ([`Revisions::keep_cursor`]).
+    pub fn keep_cursor(&self, revision: WorkspaceRevision) {
+        self.revisions.keep_cursor(revision, self.parts.clock.now());
+    }
+
+    /// How many revisions of the workspace readers and cursors hold.
+    pub fn held(&self, workspace: WorkspaceId) -> (usize, usize) {
+        self.revisions.held(workspace)
+    }
+
+    /// The rules the watch classifies changes by: the walk's own, from the last full walk.
+    /// The plugins' semantic inputs and generated roots join them with the semantic
+    /// service, which discovers them; until then they are empty, so a change to a file only
+    /// a backend reads does not count.
+    fn watch_rules(
+        &self,
+        walk: crosscut_contracts::settings::WalkSettings,
+        summary: Option<&WalkSummary>,
+    ) -> WatchRules {
+        let (nested, skipped) = summary.map_or_else(Default::default, |summary| {
+            let nested = summary
+                .checkouts
+                .iter()
+                .filter_map(|checkout| checkout.relative_root.clone())
+                .collect();
+            (nested, summary.skipped.clone())
+        });
+        WatchRules {
+            plugins: self.parts.plugins.clone(),
+            walk,
+            inputs: Vec::new(),
+            generated_roots: Vec::new(),
+            nested,
+            skipped,
+        }
+    }
+
+    /// The debounce of `workspace`'s watch expired: a background pass, if it has work.
+    fn due(self: &Arc<Self>, workspace: WorkspaceId) {
+        let Some(checkout) = self.watches.get(workspace) else {
+            return;
+        };
+        // A branch switch counts its files and moves `HEAD`: learning the move here makes
+        // the background pass a full one that chooses the base again.
+        self.watches.check_state(&checkout);
+        if checkout.has_work() {
+            self.join(checkout.record().clone(), false, false);
+        }
+    }
+
+    /// A held snapshot for the first page of a checkout-scoped read that reflects every
+    /// change completed before the call (ADR 0006 §1), or the latest with the gap that
+    /// says why not. Waits for a barrier and any catch-up within the call's deadline and
+    /// [`FRESHNESS_BOUND`]. A call cancelled meanwhile fails as cancelled.
+    pub fn current(
+        self: &Arc<Self>,
+        cx: &RequestContext,
+        record: WorkspaceRecord,
+    ) -> Result<Current, DomainError> {
+        let bound = std::time::Instant::now() + FRESHNESS_BOUND;
+        let mut bounded = cx.clone();
+        bounded.deadline = Some(cx.deadline.map_or(bound, |deadline| deadline.min(bound)));
+        let mut gaps = Vec::new();
+        match self.watches.get(record.id) {
+            None => gaps.push(unwatched_gap(&Unwatched::Failed(
+                "no client has the checkout open".into(),
+            ))),
+            Some(checkout) => {
+                if let Some(gap) = self.settle(cx, &bounded, &record, &checkout)? {
+                    gaps.push(gap);
+                }
+            }
+        }
+        let snapshot = self.snapshot(cx, record, None)?;
+        Ok(Current { snapshot, gaps })
+    }
+
+    /// The barrier, the state check and the catch-up of [`current`](Self::current).
+    fn settle(
+        self: &Arc<Self>,
+        cx: &RequestContext,
+        bounded: &RequestContext,
+        record: &WorkspaceRecord,
+        checkout: &Arc<Checkout>,
+    ) -> Result<Option<CoverageGap>, DomainError> {
+        if let Some(why) = checkout.unwatched() {
+            return Ok(Some(unwatched_gap(&why)));
+        }
+        match checkout.barrier(bounded) {
+            // An overflow resolved the barrier into a rescan, which the catch-up runs.
+            Ok(()) | Err(BarrierError::Lost) => {}
+            Err(BarrierError::Timeout) => {
+                return Ok(Some(changed_gap(
+                    "the checkout's watch did not confirm its changes within a second, so \
+                     the answer may be older than one; a rescan is pending",
+                )));
+            }
+            Err(BarrierError::Unwatched(why)) => return Ok(Some(unwatched_gap(&why))),
+            Err(BarrierError::Interrupted(why)) => {
+                cx.check()?;
+                let _ = why;
+                return Ok(Some(changed_gap(
+                    "the checkout's watch did not confirm its changes within the call's bound",
+                )));
+            }
+        }
+        self.watches.check_state(checkout);
+        let target = checkout.sequence();
+        if checkout.reached(target) {
+            return Ok(None);
+        }
+        match self.catch_up(bounded, record, checkout, target) {
+            Ok(()) => Ok(None),
+            Err(error) => {
+                cx.check()?;
+                Ok(Some(changed_gap(&match error {
+                    DomainError::Cancelled | DomainError::DeadlineExceeded => format!(
+                        "the pass catching up with the checkout's changes did not finish \
+                         within {} s; it continues in the background",
+                        FRESHNESS_BOUND.as_secs()
+                    ),
+                    other => {
+                        format!("the pass catching up with the checkout's changes failed: {other}")
+                    }
+                })))
+            }
+        }
+    }
+
+    /// Waits for a pass whose capture began at or after `target`: the running one if it
+    /// has, else the next, which this asks for under the interactive class.
+    fn catch_up(
+        self: &Arc<Self>,
+        bounded: &RequestContext,
+        record: &WorkspaceRecord,
+        checkout: &Checkout,
+        target: u64,
+    ) -> Result<(), DomainError> {
+        while !checkout.reached(target) {
+            // Released meanwhile, passes no longer advance this watch's watermark.
+            if !self
+                .watches
+                .get(record.id)
+                .is_some_and(|live| std::ptr::eq(&*live, checkout))
+            {
+                return Err(DomainError::Internal(
+                    "the checkout's watch was released during the call".into(),
+                ));
+            }
+            let waiters = {
+                let passes = lock(&self.passes);
+                passes.get(&record.id).and_then(|slot| {
+                    let current = slot.current.clone()?;
+                    // A running pass that has not taken its capture yet will take it after
+                    // the target.
+                    slot.capture
+                        .is_none_or(|capture| capture >= target)
+                        .then_some(current)
+                })
+            };
+            let waiters = match waiters {
+                Some(waiters) => {
+                    waiters.interactive.store(true, Ordering::Relaxed);
+                    waiters
+                }
+                None => self.join(record.clone(), false, true),
+            };
+            self.wait(bounded, &waiters)?;
+        }
+        Ok(())
     }
 
     /// Holds a revision of `record`'s workspace for a reader until the snapshot is dropped:
@@ -255,13 +539,39 @@ impl Indexer {
     /// They have no facts, so the store's gap list does not hold them. `None` until a pass of
     /// the workspace ends in this process.
     pub fn uncovered(&self, workspace: WorkspaceId) -> Option<Vec<CoverageGap>> {
-        lock(&self.uncovered).get(&workspace).cloned()
+        let uncovered = lock(&self.uncovered);
+        let tally = uncovered.get(&workspace)?;
+        let gaps = tally
+            .kinds
+            .iter()
+            .filter(|kind| kind.count > 0)
+            .map(|kind| {
+                let named = self
+                    .parts
+                    .plugins
+                    .iter()
+                    .find(|plugin| plugin.id() == kind.language)
+                    .map_or_else(|| kind.language.0.clone(), |plugin| plugin.display_name());
+                let count = kind.count;
+                let files = if kind.extension.is_empty() {
+                    format!("{count} {named} files without an extension")
+                } else {
+                    format!("{count} {named} files ending .{}", kind.extension)
+                };
+                CoverageGap {
+                    reason: GapReason::Other,
+                    path: None,
+                    detail: format!("{files} are not indexed: {}", kind.reason),
+                }
+            })
+            .collect();
+        Some(gaps)
     }
 
-    /// Starts a pass of `workspace` unless one is already waiting to start, and returns
-    /// without waiting for it.
+    /// Starts a pass of `workspace` that walks the whole root, unless one is already
+    /// waiting to start, and returns without waiting for it.
     pub fn request(self: &Arc<Self>, workspace: WorkspaceRecord) {
-        self.join(workspace);
+        self.join(workspace, true, false);
     }
 
     /// Runs a pass of `workspace` that starts after this call, and waits for it. Cancelling
@@ -271,7 +581,7 @@ impl Indexer {
         cx: &RequestContext,
         workspace: WorkspaceRecord,
     ) -> Result<IndexReport, DomainError> {
-        let waiters = self.join(workspace);
+        let waiters = self.join(workspace, true, true);
         self.wait(cx, &waiters)
     }
 
@@ -287,7 +597,7 @@ impl Indexer {
             .and_then(|slot| slot.current.clone().or_else(|| slot.next.clone()));
         let waiters = match pending {
             Some(waiters) => waiters,
-            None => self.join(workspace),
+            None => self.join(workspace, true, true),
         };
         self.wait(cx, &waiters)
     }
@@ -341,6 +651,7 @@ impl Indexer {
             last,
             revision,
             counts,
+            unwatched: self.unwatched(workspace).map(|why| why.to_string()),
         })
     }
 
@@ -422,12 +733,25 @@ impl Indexer {
         Timestamp(self.parts.clock.now().0.saturating_sub(grace))
     }
 
-    fn join(self: &Arc<Self>, workspace: WorkspaceRecord) -> Arc<Waiters> {
+    /// Joins the next pass of `workspace`, asking it to walk the whole root if `full` and to
+    /// extract first if `interactive`, and starts it if no pass is running.
+    fn join(
+        self: &Arc<Self>,
+        workspace: WorkspaceRecord,
+        full: bool,
+        interactive: bool,
+    ) -> Arc<Waiters> {
         let id = workspace.id;
         let mut passes = lock(&self.passes);
         let slot = passes.entry(id).or_default();
         slot.record = Some(workspace);
         let waiters = slot.next.get_or_insert_with(Arc::default).clone();
+        if full {
+            waiters.full.store(true, Ordering::Relaxed);
+        }
+        if interactive {
+            waiters.interactive.store(true, Ordering::Relaxed);
+        }
         if !slot.running {
             slot.running = true;
             let indexer = self.clone();
@@ -465,19 +789,21 @@ impl Indexer {
                 }
             };
             // A panic fails this pass, not the workspace's later ones.
-            let result =
-                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.pass(&record)))
-                    .unwrap_or_else(|panic| {
-                        Err(DomainError::Internal(format!(
-                            "the index pass panicked: {}",
-                            panic_message(&*panic)
-                        )))
-                    });
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                self.pass(&record, &waiters)
+            }))
+            .unwrap_or_else(|panic| {
+                Err(DomainError::Internal(format!(
+                    "the index pass panicked: {}",
+                    panic_message(&*panic)
+                )))
+            });
             {
                 let mut passes = lock(&self.passes);
                 let slot = passes.entry(id).or_default();
                 slot.last = Some(result.clone());
                 slot.current = None;
+                slot.capture = None;
             }
             *lock(&waiters.result) = Some(result);
             waiters.done.notify_all();
@@ -490,8 +816,77 @@ impl Indexer {
         cx
     }
 
-    fn pass(&self, record: &WorkspaceRecord) -> Result<IndexReport, DomainError> {
+    /// One pass of `record`: takes what its watch counted, then walks the paths that
+    /// changed or the whole root, and moves the watermark when it completes.
+    fn pass(
+        &self,
+        record: &WorkspaceRecord,
+        waiters: &Waiters,
+    ) -> Result<IndexReport, DomainError> {
         let cx = self.context(record);
+        let checkout = self.watches.get(record.id);
+        let taken = checkout.as_ref().map(|checkout| {
+            let taken = checkout.take();
+            if let Some(slot) = lock(&self.passes).get_mut(&record.id) {
+                slot.capture = Some(taken.sequence);
+            }
+            taken
+        });
+        let class = ClassGuard::set(waiters.interactive.clone());
+        let result = self.run_pass(
+            &cx,
+            record,
+            waiters.full.load(Ordering::Relaxed),
+            taken.as_ref(),
+        );
+        drop(class);
+        if let (Some(checkout), Some(taken)) = (checkout, taken) {
+            match &result {
+                Ok((report, full)) => checkout.complete(&taken, report.revision, full.clone()),
+                Err(_) => checkout.restore(taken),
+            }
+        }
+        result.map(|(report, _)| report)
+    }
+
+    /// Chooses the kind of pass and runs it. Returns what a whole walk found for the watch.
+    fn run_pass(
+        &self,
+        cx: &RequestContext,
+        record: &WorkspaceRecord,
+        full: bool,
+        taken: Option<&Taken>,
+    ) -> Result<(IndexReport, Option<FullWalk>), DomainError> {
+        let previous = self.parts.views.latest(cx, record.id)?;
+        if let (false, Some(taken), Some(previous)) = (full, taken, previous)
+            && !taken.full()
+        {
+            let mut report = IndexReport::default();
+            if taken.paths.is_empty()
+                || self.path_pass(cx, record, previous, &taken.paths, &mut report)?
+            {
+                if report.revision.is_none() {
+                    report.revision = Some(previous.revision);
+                    report.base = previous.base;
+                    report.files = previous.files;
+                    report.overlay_len = previous.overlay_len;
+                }
+                return Ok((report, None));
+            }
+        }
+        let rechoose = taken.is_some_and(|taken| taken.head_moved);
+        self.full_pass(cx, record, rechoose)
+    }
+
+    /// A pass that walks the whole root. `rechoose` when `HEAD`'s tree may have moved, so the
+    /// base is chosen again rather than amended.
+    fn full_pass(
+        &self,
+        cx: &RequestContext,
+        record: &WorkspaceRecord,
+        rechoose: bool,
+    ) -> Result<(IndexReport, Option<FullWalk>), DomainError> {
+        let cx = cx.clone();
         let mut report = IndexReport::default();
         let p = &self.parts;
 
@@ -519,48 +914,8 @@ impl Indexer {
 
         // 2. Content.
         let mut held = Held::new(self.options.held_bytes);
-        let mut entries = Vec::with_capacity(walked.len());
         let mut stats = Vec::new();
-        for chunk in walked.chunks(PAGE_LIMIT as usize) {
-            let paths: Vec<WorkspacePath> = chunk.iter().map(|f| f.path.clone()).collect();
-            let cached = p.hashes.stats(&cx, record.id, &paths)?;
-            for (file, cached) in chunk.iter().zip(cached) {
-                let extraction = self.profile(file.language.as_ref(), &file.path);
-                let (content, size) = match cached {
-                    Some(stat) if same_stat(&stat, &file.stat) => (stat.content, stat.size),
-                    _ => match p.reader.read(&cx, &absolute(&record.root, &file.path)) {
-                        Ok(Some(read)) => {
-                            report.hashed += 1;
-                            stats.push(StatRecord {
-                                path: file.path.clone(),
-                                size: read.stat.size,
-                                modified_ticks: read.stat.modified_ticks,
-                                changed_ticks: read.stat.changed_ticks,
-                                content: read.content,
-                            });
-                            let size = read.bytes.len() as u64;
-                            if extraction.is_some() {
-                                held.keep(read.content, read.bytes);
-                            }
-                            (read.content, size)
-                        }
-                        // Deleted since the walk: absent, like any deleted file.
-                        Ok(None) => continue,
-                        Err(ProbeError::Interrupted(why)) => return Err(why.into()),
-                        Err(_) => {
-                            report.gaps += 1;
-                            continue;
-                        }
-                    },
-                };
-                entries.push(FileEntry {
-                    path: file.path.clone(),
-                    content,
-                    size,
-                    extraction,
-                });
-            }
-        }
+        let entries = self.learn(&cx, record, &walked, &mut held, &mut stats, &mut report)?;
 
         // 3. Publish.
         let previous = p.views.latest(&cx, record.id)?;
@@ -573,6 +928,7 @@ impl Indexer {
             },
             previous,
             &entries,
+            rechoose,
             &mut report,
         )?;
         report.revision = Some(published.revision);
@@ -611,15 +967,277 @@ impl Indexer {
                 p.hashes
                     .record_stats(&cx, record.id, Vec::new(), chunk.to_vec())?;
             }
-            let keep_from = self
-                .revisions
-                .keep_from(record.id, published.revision.sequence);
-            while !p
-                .views
-                .collect_revisions(&cx, record.id, keep_from, PAGE_LIMIT)?
-            {}
+            self.collect(&cx, record.id, published.revision.sequence)?;
         }
-        Ok(report)
+        let rules = self.watch_rules(settings.walk.clone(), Some(&summary));
+        let state = summary
+            .checkouts
+            .iter()
+            .filter_map(|checkout| checkout.git.as_ref())
+            .flat_map(|git| git.state.iter().cloned())
+            .collect();
+        Ok((report, Some((rules, state))))
+    }
+
+    /// Collects every revision of the workspace that is neither held nor `newest`.
+    fn collect(
+        &self,
+        cx: &RequestContext,
+        workspace: WorkspaceId,
+        newest: u64,
+    ) -> Result<(), DomainError> {
+        let Some(keep) = self
+            .revisions
+            .keep(workspace, newest, self.parts.clock.now())
+        else {
+            return Ok(());
+        };
+        while !self
+            .parts
+            .views
+            .collect_revisions(cx, workspace, &keep, PAGE_LIMIT)?
+        {}
+        Ok(())
+    }
+
+    /// Learns each walked file's content: from the stat cache when its stat is unchanged,
+    /// otherwise by reading and hashing it, recording the new stat in `stats`.
+    fn learn(
+        &self,
+        cx: &RequestContext,
+        record: &WorkspaceRecord,
+        walked: &[WalkedFile],
+        held: &mut Held,
+        stats: &mut Vec<StatRecord>,
+        report: &mut IndexReport,
+    ) -> Result<Vec<FileEntry>, DomainError> {
+        let p = &self.parts;
+        let mut entries = Vec::with_capacity(walked.len());
+        for chunk in walked.chunks(PAGE_LIMIT as usize) {
+            let paths: Vec<WorkspacePath> = chunk.iter().map(|f| f.path.clone()).collect();
+            let cached = p.hashes.stats(cx, record.id, &paths)?;
+            for (file, cached) in chunk.iter().zip(cached) {
+                let extraction = self.profile(file.language.as_ref(), &file.path);
+                let (content, size) = match cached {
+                    Some(stat) if same_stat(&stat, &file.stat) => (stat.content, stat.size),
+                    _ => match p.reader.read(cx, &absolute(&record.root, &file.path)) {
+                        Ok(Some(read)) => {
+                            report.hashed += 1;
+                            stats.push(StatRecord {
+                                path: file.path.clone(),
+                                size: read.stat.size,
+                                modified_ticks: read.stat.modified_ticks,
+                                changed_ticks: read.stat.changed_ticks,
+                                content: read.content,
+                            });
+                            let size = read.bytes.len() as u64;
+                            if extraction.is_some() {
+                                held.keep(read.content, read.bytes);
+                            }
+                            (read.content, size)
+                        }
+                        // Deleted since the walk: absent, like any deleted file.
+                        Ok(None) => continue,
+                        Err(ProbeError::Interrupted(why)) => return Err(why.into()),
+                        Err(_) => {
+                            report.gaps += 1;
+                            continue;
+                        }
+                    },
+                };
+                entries.push(FileEntry {
+                    path: file.path.clone(),
+                    content,
+                    size,
+                    extraction,
+                });
+            }
+        }
+        Ok(entries)
+    }
+
+    /// A pass of the paths the watch counted since the last pass: re-reads only them,
+    /// amends the previous revision, and settles counted files outside the view by their
+    /// stat records. `false` when the change is too large to amend, and a whole walk must
+    /// run instead.
+    fn path_pass(
+        &self,
+        cx: &RequestContext,
+        record: &WorkspaceRecord,
+        previous: PublishedRevision,
+        paths: &[WorkspacePath],
+        report: &mut IndexReport,
+    ) -> Result<bool, DomainError> {
+        let p = &self.parts;
+        let settings = p.settings.read(cx, &record.root)?;
+        self.check_settings(&settings)?;
+        let mut walked = Vec::new();
+        p.walker.walk_paths(
+            cx,
+            &record.root,
+            Selection {
+                plugins: &p.plugins,
+                settings: &settings.walk,
+            },
+            paths,
+            &mut |event| match event {
+                WalkEvent::File(file) => walked.push(file),
+                WalkEvent::Gap(_) => report.gaps += 1,
+            },
+        )?;
+        walked.sort_by(|a, b| a.path.cmp(&b.path));
+        walked.dedup_by(|a, b| a.path == b.path);
+        if walked.len() > BATCH_LIMIT {
+            return Ok(false);
+        }
+
+        // What the previous revision holds at and beneath each path.
+        let mut old: BTreeMap<WorkspacePath, FileEntry> = BTreeMap::new();
+        for path in paths {
+            if let Some(entry) = p.views.entry(cx, previous.revision, path)? {
+                old.insert(entry.path.clone(), entry);
+            }
+            let mut after: Option<WorkspacePath> = None;
+            loop {
+                let page = p.views.entries(
+                    cx,
+                    previous.revision,
+                    Some(path),
+                    after.as_ref(),
+                    PAGE_LIMIT,
+                )?;
+                let full = page.len() == PAGE_LIMIT as usize;
+                after = page.last().map(|entry| entry.path.clone());
+                for entry in page {
+                    old.insert(entry.path.clone(), entry);
+                }
+                if old.len() > BATCH_LIMIT {
+                    return Ok(false);
+                }
+                if !full {
+                    break;
+                }
+            }
+        }
+
+        let mut held = Held::new(self.options.held_bytes);
+        let mut stats = Vec::new();
+        let entries = self.learn(cx, record, &walked, &mut held, &mut stats, report)?;
+        let new: BTreeMap<&WorkspacePath, &FileEntry> =
+            entries.iter().map(|entry| (&entry.path, entry)).collect();
+        let mut changes: Vec<FileChange> = Vec::new();
+        let mut removed = Vec::new();
+        for path in old.keys() {
+            if !new.contains_key(path) {
+                changes.push(FileChange::Remove(path.clone()));
+                removed.push(path.clone());
+            }
+        }
+        for (path, entry) in &new {
+            if old.get(*path) != Some(*entry) {
+                changes.push(FileChange::Upsert((*entry).clone()));
+            }
+        }
+        changes.sort_by(|a, b| change_path(a).cmp(change_path(b)));
+
+        // Counted files the view does not hold: their stat records settle equal bytes.
+        let outside: Vec<WorkspacePath> = paths
+            .iter()
+            .filter(|path| !new.contains_key(path) && !old.contains_key(*path))
+            .filter(|path| {
+                p.reader
+                    .stat(&absolute(&record.root, path))
+                    .ok()
+                    .flatten()
+                    .is_some()
+            })
+            .cloned()
+            .collect();
+        for chunk in outside.chunks(PAGE_LIMIT as usize) {
+            let cached = p.hashes.stats(cx, record.id, chunk)?;
+            for (path, cached) in chunk.iter().zip(cached) {
+                let at = absolute(&record.root, path);
+                let Some(stat) = p.reader.stat(&at).ok().flatten() else {
+                    continue;
+                };
+                if cached
+                    .as_ref()
+                    .is_some_and(|cached| same_stat(cached, &stat))
+                {
+                    continue;
+                }
+                match p.reader.read(cx, &at) {
+                    Ok(Some(read)) => {
+                        report.hashed += 1;
+                        stats.push(StatRecord {
+                            path: path.clone(),
+                            size: read.stat.size,
+                            modified_ticks: read.stat.modified_ticks,
+                            changed_ticks: read.stat.changed_ticks,
+                            content: read.content,
+                        });
+                    }
+                    Ok(None) => {}
+                    Err(ProbeError::Interrupted(why)) => return Err(why.into()),
+                    Err(_) => report.gaps += 1,
+                }
+            }
+        }
+
+        if !changes.is_empty() {
+            let sequence = (previous.revision.sequence + 1).max(p.clock.now().0);
+            let amend = Publication {
+                revision: WorkspaceRevision {
+                    workspace_id: record.id,
+                    sequence,
+                },
+                overlay: Overlay::Amend {
+                    from: previous.revision.sequence,
+                    changes,
+                },
+            };
+            match p.views.publish(cx, amend) {
+                Ok(()) => {}
+                // The overlay would outgrow its bound: a whole walk chooses a base again.
+                Err(StoreError::BatchTooLarge { .. }) => return Ok(false),
+                Err(error) => return Err(error.into()),
+            }
+            let published = self.published(cx, record.id, report)?;
+            report.revision = Some(published.revision);
+            report.base = published.base;
+            report.files = published.files;
+            report.overlay_len = published.overlay_len;
+            for chunk in entries.chunks(PAGE_LIMIT as usize) {
+                let wanted: Vec<Wanted> = chunk
+                    .iter()
+                    .filter(|entry| old.get(&entry.path) != Some(*entry))
+                    .filter_map(|entry| {
+                        Some(Wanted {
+                            key: entry.fact_key()?,
+                            path: entry.path.clone(),
+                            source: Source::Disk(absolute(&record.root, &entry.path)),
+                        })
+                    })
+                    .collect();
+                self.ensure_facts(cx, wanted, &mut held, Some(previous.revision), report)?;
+            }
+            self.post(cx, IndexTarget::Overlay(record.id))?;
+        }
+        for chunk in stats.chunks(BATCH_LIMIT) {
+            p.hashes
+                .record_stats(cx, record.id, chunk.to_vec(), Vec::new())?;
+        }
+        self.retally_uncovered(record.id, paths, &walked);
+        if report.published {
+            for chunk in removed.chunks(BATCH_LIMIT) {
+                p.hashes
+                    .record_stats(cx, record.id, Vec::new(), chunk.to_vec())?;
+            }
+            if let Some(revision) = report.revision {
+                self.collect(cx, record.id, revision.sequence)?;
+            }
+        }
+        Ok(true)
     }
 
     /// Refuses a settings file whose language tables name no plugin, or that their plugin
@@ -657,50 +1275,83 @@ impl Indexer {
         self.assignment.get_or_init(|| assignment(&self.parts))
     }
 
-    /// Records [`Indexer::uncovered`] for the files a walk listed.
+    /// Records [`Indexer::uncovered`] for the files a whole walk listed.
     fn tally_uncovered(&self, workspace: WorkspaceId, walked: &[WalkedFile]) {
-        let mut tally: Vec<((LanguageId, String), (u64, String))> = Vec::new();
+        let mut tally = Uncovered::default();
         for file in walked {
-            let Some(language) = &file.language else {
-                continue;
-            };
-            let reason = match self.parts.extractor.profile(language, &file.path) {
-                ProfileChoice::Rules(_) => continue,
-                ProfileChoice::NoRules => "the language has no structural rules for them".into(),
-                ProfileChoice::Unavailable(reason) => reason,
-            };
-            let name = file.path.as_str().rsplit('/').next().unwrap_or_default();
-            let extension = name
-                .rsplit_once('.')
-                .map_or(String::new(), |(_, ext)| ext.to_ascii_lowercase());
-            let key = (language.clone(), extension);
-            match tally.iter_mut().find(|(k, _)| *k == key) {
-                Some((_, (count, _))) => *count += 1,
-                None => tally.push((key, (1, reason))),
+            self.count_uncovered(&mut tally, file);
+        }
+        lock(&self.uncovered).insert(workspace, tally);
+    }
+
+    /// Brings [`Indexer::uncovered`] up to date with a walk of `paths` that listed `walked`:
+    /// what was counted at or beneath each path is replaced by what the walk found there.
+    fn retally_uncovered(
+        &self,
+        workspace: WorkspaceId,
+        paths: &[WorkspacePath],
+        walked: &[WalkedFile],
+    ) {
+        let mut uncovered = lock(&self.uncovered);
+        // Unknown until a whole walk ends in this process; a walk of paths cannot know it.
+        let Some(tally) = uncovered.get_mut(&workspace) else {
+            return;
+        };
+        for path in paths {
+            let beneath: Vec<WorkspacePath> = tally
+                .files
+                .range(path.clone()..)
+                .map(|(at, _)| at)
+                .take_while(|at| at.as_str().starts_with(path.as_str()))
+                .filter(|at| {
+                    at.as_str().len() == path.as_str().len()
+                        || at.as_str().as_bytes()[path.as_str().len()] == b'/'
+                })
+                .cloned()
+                .collect();
+            for at in beneath {
+                tally.remove(&at);
             }
         }
-        let gaps = tally
-            .into_iter()
-            .map(|((language, extension), (count, reason))| {
-                let named = self
-                    .parts
-                    .plugins
-                    .iter()
-                    .find(|plugin| plugin.id() == language)
-                    .map_or_else(|| language.0.clone(), |plugin| plugin.display_name());
-                let files = if extension.is_empty() {
-                    format!("{count} {named} files without an extension")
-                } else {
-                    format!("{count} {named} files ending .{extension}")
-                };
-                CoverageGap {
-                    reason: GapReason::Other,
-                    path: None,
-                    detail: format!("{files} are not indexed: {reason}"),
-                }
-            })
-            .collect();
-        lock(&self.uncovered).insert(workspace, gaps);
+        for file in walked {
+            self.count_uncovered(tally, file);
+        }
+    }
+
+    /// Counts `file` in `tally` when no rules index it.
+    fn count_uncovered(&self, tally: &mut Uncovered, file: &WalkedFile) {
+        let Some(language) = &file.language else {
+            return;
+        };
+        let reason = match self.parts.extractor.profile(language, &file.path) {
+            ProfileChoice::Rules(_) => return,
+            ProfileChoice::NoRules => "the language has no structural rules for them".into(),
+            ProfileChoice::Unavailable(reason) => reason,
+        };
+        let name = file.path.as_str().rsplit('/').next().unwrap_or_default();
+        let extension = name
+            .rsplit_once('.')
+            .map_or(String::new(), |(_, ext)| ext.to_ascii_lowercase());
+        let kind = match tally
+            .kinds
+            .iter()
+            .position(|kind| kind.language == *language && kind.extension == extension)
+        {
+            Some(kind) => {
+                tally.kinds[kind].reason = reason;
+                kind
+            }
+            None => {
+                tally.kinds.push(UncoveredKind {
+                    language: language.clone(),
+                    extension,
+                    reason,
+                    count: 0,
+                });
+                tally.kinds.len() - 1
+            }
+        };
+        tally.insert(file.path.clone(), kind);
     }
 
     fn profile(
@@ -758,6 +1409,7 @@ impl Indexer {
     }
 
     /// Publishes the view `entries` describes, returning the workspace's latest revision.
+    #[allow(clippy::too_many_arguments)]
     fn publish(
         &self,
         cx: &RequestContext,
@@ -765,6 +1417,7 @@ impl Indexer {
         walk: Walk<'_>,
         previous: Option<PublishedRevision>,
         entries: &[FileEntry],
+        rechoose: bool,
         report: &mut IndexReport,
     ) -> Result<PublishedRevision, DomainError> {
         let views = &self.parts.views;
@@ -775,7 +1428,11 @@ impl Indexer {
             workspace_id: record.id,
             sequence,
         };
-        if let Some(previous) = previous {
+        // After `HEAD` moved to another tree, the overlay must not keep carrying committed
+        // changes against the old one: the base is chosen again, with `HEAD`'s built.
+        let tree = self.tree_key(walk);
+        let rechoose = rechoose && tree.is_some() && previous.and_then(|r| r.base) != tree;
+        if let Some(previous) = previous.filter(|_| !rechoose) {
             let changes = diff(entries, BATCH_LIMIT, |after| {
                 views.entries(cx, previous.revision, None, after, PAGE_LIMIT)
             })?;
@@ -803,7 +1460,8 @@ impl Indexer {
         let mut attempts = 0;
         loop {
             attempts += 1;
-            let (base, overlay) = self.choose_base(cx, record, walk, previous, entries, report)?;
+            let (base, overlay) =
+                self.choose_base(cx, record, walk, previous, entries, rechoose, report)?;
             let publication = Publication {
                 revision,
                 overlay: Overlay::Replace {
@@ -837,6 +1495,7 @@ impl Indexer {
 
     /// The base that leaves the smallest overlay, building one when none leaves it within
     /// [`BATCH_LIMIT`], and the overlay against it.
+    #[allow(clippy::too_many_arguments)]
     fn choose_base(
         &self,
         cx: &RequestContext,
@@ -844,10 +1503,17 @@ impl Indexer {
         walk: Walk<'_>,
         previous: Option<PublishedRevision>,
         entries: &[FileEntry],
+        head_moved: bool,
         report: &mut IndexReport,
     ) -> Result<(Option<BaseMapKey>, Vec<FileChange>), DomainError> {
         let views = &self.parts.views;
         let tree = self.tree_key(walk);
+        if head_moved
+            && let Some(key) = tree
+            && self.build_tree_base(cx, record, walk, key, report)?
+        {
+            report.built_base = Some(key);
+        }
         let mut candidates: Vec<BaseMapKey> = previous.and_then(|r| r.base).into_iter().collect();
         candidates.extend(tree);
         candidates.extend(self.sibling_bases(cx, record)?);
@@ -1195,6 +1861,7 @@ impl Indexer {
     ) -> Result<Vec<(FactKey, Option<FileFacts>)>, DomainError> {
         let next = AtomicUsize::new(0);
         let interrupted = AtomicBool::new(false);
+        let class = ClassGuard::current();
         let jobs = &jobs;
         let workers = self.options.extraction_slots.clamp(1, jobs.len().max(1));
         let mut results: Vec<(usize, FactKey, Option<FileFacts>)> = std::thread::scope(|scope| {
@@ -1209,7 +1876,10 @@ impl Indexer {
                                 interrupted.store(true, Ordering::Relaxed);
                                 break;
                             }
-                            let _slot = self.slots.acquire(cx);
+                            let Some(_slot) = self.slots.acquire(cx, class.clone()) else {
+                                interrupted.store(true, Ordering::Relaxed);
+                                break;
+                            };
                             let extracted =
                                 std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                                     self.extract_one(cx, job)
@@ -1537,35 +2207,196 @@ impl Batch {
     }
 }
 
-/// Worker slots shared by every pass's extraction.
+/// Worker slots shared by every pass's extraction (ADR 0006 §4). Interactive passes go
+/// first, taking turns by repository; background passes take the rest, with a guaranteed
+/// turn after [`INTERACTIVE_RUN`] interactive grants in a row, so a catch-up in one
+/// repository never waits behind another repository's cold pass.
 struct Slots {
-    free: Mutex<usize>,
+    state: Mutex<SlotState>,
     returned: Condvar,
+}
+
+struct SlotState {
+    free: usize,
+    next_ticket: u64,
+    /// Waiting extractions in arrival order.
+    waiting: Vec<Ticket>,
+    /// When each repository was last granted a slot, by grant count.
+    served: HashMap<Option<RepositoryId>, u64>,
+    grants: u64,
+    /// Interactive grants in a row while background work waited.
+    interactive_run: u32,
+}
+
+struct Ticket {
+    id: u64,
+    repository: Option<RepositoryId>,
+    interactive: Arc<AtomicBool>,
 }
 
 impl Slots {
     fn new(count: usize) -> Self {
         Self {
-            free: Mutex::new(count),
+            state: Mutex::new(SlotState {
+                free: count,
+                next_ticket: 0,
+                waiting: Vec::new(),
+                served: HashMap::new(),
+                grants: 0,
+                interactive_run: 0,
+            }),
             returned: Condvar::new(),
         }
     }
 
-    /// A slot, or `None` once the request is interrupted.
-    fn acquire<'s>(&'s self, cx: &RequestContext) -> Option<SlotGuard<'s>> {
-        let mut free = lock(&self.free);
-        while *free == 0 {
+    /// A slot, or `None` once the request is interrupted. The class is read from the
+    /// pass's flag at each grant, since a call may start waiting for a background pass.
+    fn acquire<'s>(
+        &'s self,
+        cx: &RequestContext,
+        interactive: Arc<AtomicBool>,
+    ) -> Option<SlotGuard<'s>> {
+        let mut state = lock(&self.state);
+        let id = state.next_ticket;
+        state.next_ticket += 1;
+        state.waiting.push(Ticket {
+            id,
+            repository: cx.origin,
+            interactive,
+        });
+        loop {
+            if state.free > 0 && state.choose() == Some(id) {
+                state.grant(id);
+                state.free -= 1;
+                // Another waiter may be next now.
+                self.returned.notify_all();
+                return Some(SlotGuard(self));
+            }
             if cx.interruption().is_some() {
+                state.waiting.retain(|t| t.id != id);
+                self.returned.notify_all();
                 return None;
             }
-            free = self
+            state = self
                 .returned
-                .wait_timeout(free, WAIT_SLICE)
+                .wait_timeout(state, WAIT_SLICE)
                 .unwrap_or_else(PoisonError::into_inner)
                 .0;
         }
-        *free -= 1;
-        Some(SlotGuard(self))
+    }
+}
+
+impl SlotState {
+    /// The ticket the next free slot goes to.
+    fn choose(&self) -> Option<u64> {
+        let interactive = |t: &&Ticket| t.interactive.load(Ordering::Relaxed);
+        let any_interactive = self.waiting.iter().any(|t| interactive(&t));
+        let any_background = self.waiting.iter().any(|t| !interactive(&t));
+        let take_interactive =
+            any_interactive && !(any_background && self.interactive_run >= INTERACTIVE_RUN);
+        self.waiting
+            .iter()
+            .filter(|t| interactive(t) == take_interactive)
+            // The repository served longest ago first, then arrival order.
+            .min_by_key(|t| (self.served.get(&t.repository).copied().unwrap_or(0), t.id))
+            .map(|t| t.id)
+    }
+
+    /// Removes the waiting ticket `id`, recording the grant for the turns that follow.
+    fn grant(&mut self, id: u64) {
+        let at = self
+            .waiting
+            .iter()
+            .position(|t| t.id == id)
+            .expect("waiting");
+        let ticket = self.waiting.remove(at);
+        let interactive = ticket.interactive.load(Ordering::Relaxed);
+        let background_waits = self
+            .waiting
+            .iter()
+            .any(|t| !t.interactive.load(Ordering::Relaxed));
+        self.interactive_run = if interactive && background_waits {
+            self.interactive_run + 1
+        } else {
+            0
+        };
+        self.grants += 1;
+        self.served.insert(ticket.repository, self.grants);
+    }
+}
+
+#[cfg(test)]
+mod slot_tests {
+    use super::*;
+
+    fn state() -> SlotState {
+        SlotState {
+            free: 1,
+            next_ticket: 0,
+            waiting: Vec::new(),
+            served: HashMap::new(),
+            grants: 0,
+            interactive_run: 0,
+        }
+    }
+
+    fn wait(state: &mut SlotState, repository: u128, interactive: bool) -> u64 {
+        let id = state.next_ticket;
+        state.next_ticket += 1;
+        state.waiting.push(Ticket {
+            id,
+            repository: Some(RepositoryId(repository)),
+            interactive: Arc::new(AtomicBool::new(interactive)),
+        });
+        id
+    }
+
+    fn next(state: &mut SlotState) -> u64 {
+        let id = state.choose().expect("a waiter");
+        state.grant(id);
+        id
+    }
+
+    /// An interactive flood that never ends still lets a waiting background extraction
+    /// through after [`INTERACTIVE_RUN`] grants.
+    #[test]
+    fn an_interactive_flood_does_not_starve_background_work() {
+        let mut state = state();
+        let background = wait(&mut state, 2, false);
+        for _ in 0..4 {
+            wait(&mut state, 1, true);
+        }
+        let mut granted = Vec::new();
+        while !granted.contains(&background) {
+            granted.push(next(&mut state));
+            wait(&mut state, 1, true);
+            assert!(granted.len() <= INTERACTIVE_RUN as usize + 1, "{granted:?}");
+        }
+        assert_eq!(granted.len(), INTERACTIVE_RUN as usize + 1);
+    }
+
+    /// Interactive work goes before background work that arrived earlier.
+    #[test]
+    fn interactive_work_goes_first() {
+        let mut state = state();
+        wait(&mut state, 1, false);
+        let interactive = wait(&mut state, 2, true);
+        assert_eq!(next(&mut state), interactive);
+    }
+
+    /// One repository's backlog of interactive extractions does not hold up another's: the
+    /// repository served longest ago goes next.
+    #[test]
+    fn repositories_take_turns_within_a_class() {
+        let mut state = state();
+        for _ in 0..10 {
+            wait(&mut state, 1, true);
+        }
+        assert_eq!(next(&mut state), 0);
+        let other = wait(&mut state, 2, true);
+        assert_eq!(next(&mut state), other, "the other repository is next");
+        let turns: Vec<u64> = (0..2).map(|_| next(&mut state)).collect();
+        assert!(turns.iter().all(|&id| id < 10), "{turns:?}");
     }
 }
 
@@ -1573,8 +2404,61 @@ struct SlotGuard<'s>(&'s Slots);
 
 impl Drop for SlotGuard<'_> {
     fn drop(&mut self) {
-        *lock(&self.0.free) += 1;
-        self.0.returned.notify_one();
+        lock(&self.0.state).free += 1;
+        self.0.returned.notify_all();
+    }
+}
+
+thread_local! {
+    /// The running pass's class flag, on the pass's own thread; extraction workers read it
+    /// before they start.
+    static PASS_CLASS: std::cell::RefCell<Option<Arc<AtomicBool>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Sets the pass's class flag for the extraction it runs on this thread.
+struct ClassGuard;
+
+impl ClassGuard {
+    fn set(interactive: Arc<AtomicBool>) -> Self {
+        PASS_CLASS.with(|class| *class.borrow_mut() = Some(interactive));
+        Self
+    }
+
+    fn current() -> Arc<AtomicBool> {
+        PASS_CLASS.with(|class| class.borrow().clone().unwrap_or_default())
+    }
+}
+
+impl Drop for ClassGuard {
+    fn drop(&mut self) {
+        PASS_CLASS.with(|class| *class.borrow_mut() = None);
+    }
+}
+
+fn change_path(change: &FileChange) -> &WorkspacePath {
+    match change {
+        FileChange::Upsert(entry) => &entry.path,
+        FileChange::Remove(path) => path,
+    }
+}
+
+fn unwatched_gap(why: &Unwatched) -> CoverageGap {
+    CoverageGap {
+        reason: GapReason::CheckoutUnwatched,
+        path: None,
+        detail: format!(
+            "{why}, so nothing is known about the answer's freshness; workspace.index \
+             brings the checkout up to date"
+        ),
+    }
+}
+
+fn changed_gap(detail: &str) -> CoverageGap {
+    CoverageGap {
+        reason: GapReason::CheckoutChanged,
+        path: None,
+        detail: detail.into(),
     }
 }
 

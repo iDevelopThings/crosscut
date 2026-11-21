@@ -156,12 +156,13 @@ pub struct WorkerPolicy {
 ///   that revision.
 /// - **How soon.** As the raw watcher event arrives, before any debouncing or coalescing of
 ///   save bursts, so no answer inside the debounce window goes unmarked.
-/// - **How it clears.** For a given revision it never goes from `true` back to `false`, with
-///   one exception: a completed rescan that finds every counted file as `revision`
-///   describes it. While events are lost and a rescan is pending, it is `true`. Answers
-///   become complete again when the view syncs to a newer revision, so the service publishes
-///   one after every counted change, even when the change leaves the index's records as
-///   they were (an edited generated source or data file).
+/// - **How it clears** (ADR 0006 §4). `changed_after(revision)` is true when `revision` is
+///   older than the workspace's latest, when the checkout's change sequence is past the
+///   watermark (the sequence at which the capture of the last completed pass began), or
+///   when a rescan is pending. So it clears once a pass that began after the change
+///   completes, whether or not that pass published: a change that leaves the view's map as
+///   it was publishes no revision, and the view hears of a changed file outside the map as
+///   a watched-file event.
 ///
 /// [`SemanticInputs`]: crate::project::SemanticInputs
 pub trait CheckoutActivity: Send + Sync {
@@ -183,6 +184,12 @@ pub enum ViewSource {
     /// A prepared base checkout of the snapshot's base. The worker reads unchanged files from
     /// it and applies the snapshot's [`Snapshot::differences`] as in-memory documents.
     /// Holding the reference keeps the checkout on disk.
+    ///
+    /// It carries no [`CheckoutActivity`]: the base never changes, and the overlay's
+    /// freshness is settled before the call is routed, when the service's freshness check
+    /// (ADR 0006 §4) catches the snapshot up with every change completed before the call
+    /// arrived, or marks the answer partial. A change made while the call runs is outside
+    /// that promise.
     Base(Arc<dyn BaseCheckout>),
 }
 

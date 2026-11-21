@@ -6,15 +6,19 @@
 //!
 //! | Operation | Index |
 //! |---|---|
-//! | revisions, oldest first, and the latest | `revisions` primary key (map, sequence) |
-//! | overlay entries no remaining revision sees | `entries_closed` (map, removed_seq) range |
+//! | revisions between two retained ones, oldest first, and the latest | `revisions` primary key (map, sequence) range |
+//! | the retained revisions below the first one left to collect | `revisions` primary key (map, sequence) range |
+//! | overlay entries closed between two retained revisions | `entries_closed` (map, removed_seq) range, covering `added_seq` |
+//! | a dead entry's facts | `entries` primary key |
 //! | a workspace's remaining entries | `(map, path, added_seq)` prefix |
 //! | the base being deleted | `bases_deleting` |
 //! | an old base no revision refers to | `base_maps_by_created` range, each probed on `revisions_by_base` |
 //! | a base's postings, in chunks | `defs` / `refs` primary-key prefix (map) |
 
 use crosscut_contracts::scope::{Timestamp, WorkspaceId};
-use crosscut_contracts::store::{BATCH_LIMIT, PAGE_LIMIT, POSTING_ROW_BATCH, StoreResult};
+use crosscut_contracts::store::{
+    BATCH_LIMIT, KEEP_LIMIT, PAGE_LIMIT, POSTING_ROW_BATCH, StoreError, StoreResult,
+};
 use rusqlite::{Connection, Transaction};
 
 use crate::codec::Millis;
@@ -25,28 +29,30 @@ use crate::{registry, views};
 
 use std::sync::LazyLock;
 
-/// Deletes the oldest revisions of map `?1` below sequence `?2`, at most `?3`.
-const DELETE_OLDEST_REVISIONS: &str = "DELETE FROM revisions WHERE map = ?1 AND sequence IN \
-     (SELECT sequence FROM revisions WHERE map = ?1 AND sequence < ?2 ORDER BY sequence LIMIT ?3)";
+/// Deletes the oldest revisions of map `?1` strictly between sequences `?2` and `?3`, at
+/// most `?4`.
+const DELETE_REVISIONS_BETWEEN: &str = "DELETE FROM revisions WHERE map = ?1 AND sequence IN \
+     (SELECT sequence FROM revisions WHERE map = ?1 AND sequence > ?2 AND sequence < ?3 \
+     ORDER BY sequence LIMIT ?4)";
+/// The oldest revision of map `?1` strictly between sequences `?2` and `?3`.
+const FIRST_REVISION_BETWEEN: &str = "SELECT sequence FROM revisions \
+     WHERE map = ?1 AND sequence > ?2 AND sequence < ?3 ORDER BY sequence LIMIT 1";
 const LATEST_SEQUENCE: &str =
     "SELECT sequence FROM revisions WHERE map = ?1 ORDER BY sequence DESC LIMIT 1";
-const OLDEST_SEQUENCE: &str =
-    "SELECT sequence FROM revisions WHERE map = ?1 ORDER BY sequence LIMIT 1";
+/// The revisions of map `?1` below sequence `?2`, oldest first, at most `?3`.
+const RETAINED_BELOW: &str = "SELECT sequence, overlay_len FROM revisions \
+     WHERE map = ?1 AND sequence < ?2 ORDER BY sequence LIMIT ?3";
 const REVISION_BELOW: &str = "SELECT 1 FROM revisions WHERE map = ?1 AND sequence < ?2 LIMIT 1";
-/// Closed entries no revision at or after `?2` holds. The literal bound is the partial
-/// index's own term, so the planner can prove it applies.
-static DEAD_ENTRIES: LazyLock<String> = LazyLock::new(|| {
-    select::<Doomed>(&format!(
-        "WHERE map = ?1 AND removed_seq <= ?2 AND removed_seq < {CURRENT} \
-         ORDER BY removed_seq LIMIT ?3"
-    ))
-});
-static DEAD_LEFT: LazyLock<String> = LazyLock::new(|| {
+/// The entries of map `?1` closed after sequence `?2` and at or before `?3`, in closing
+/// order, at most `?4`, read from the index alone. The literal bound is the partial index's
+/// own term, so the planner can prove it applies.
+static CLOSED_BETWEEN: LazyLock<String> = LazyLock::new(|| {
     format!(
-        "SELECT 1 FROM entries WHERE map = ?1 AND removed_seq <= ?2 \
-         AND removed_seq < {CURRENT} LIMIT 1"
+        "SELECT id, added_seq FROM entries WHERE map = ?1 AND removed_seq > ?2 \
+         AND removed_seq <= ?3 AND removed_seq < {CURRENT} ORDER BY removed_seq LIMIT ?4"
     )
 });
+static DOOMED_BY_ID: LazyLock<String> = LazyLock::new(|| select::<Doomed>("WHERE id = ?1"));
 static ENTRIES_OF_MAP: LazyLock<String> =
     LazyLock::new(|| select::<Doomed>("WHERE map = ?1 LIMIT ?2"));
 const ANY_ENTRY: &str = "SELECT 1 FROM entries WHERE map = ?1 LIMIT 1";
@@ -170,14 +176,15 @@ const ENTRIES_CHUNK: &str =
 pub(crate) fn statements() -> Vec<(&'static str, String)> {
     vec![
         (
-            "delete_oldest_revisions",
-            DELETE_OLDEST_REVISIONS.to_owned(),
+            "delete_revisions_between",
+            DELETE_REVISIONS_BETWEEN.to_owned(),
         ),
+        ("first_revision_between", FIRST_REVISION_BETWEEN.to_owned()),
         ("latest_sequence", LATEST_SEQUENCE.to_owned()),
-        ("oldest_sequence", OLDEST_SEQUENCE.to_owned()),
+        ("retained_below", RETAINED_BELOW.to_owned()),
         ("revision_below", REVISION_BELOW.to_owned()),
-        ("dead_entries", DEAD_ENTRIES.clone()),
-        ("dead_left", DEAD_LEFT.clone()),
+        ("closed_between", CLOSED_BETWEEN.clone()),
+        ("doomed_by_id", DOOMED_BY_ID.clone()),
         ("entries_of_map", ENTRIES_OF_MAP.clone()),
         ("any_entry", ANY_ENTRY.to_owned()),
         ("delete_map", DELETE_MAP.to_owned()),
@@ -211,34 +218,200 @@ fn bind(n: usize) -> i64 {
     i64::try_from(n).unwrap_or(i64::MAX)
 }
 
+/// A retained revision: its sequence, and how many overlay entries it holds, which bounds
+/// the entries it keeps alive among those closed before the next retained revision.
+struct Retained {
+    sequence: i64,
+    overlay_len: i64,
+}
+
+impl Shape for Retained {
+    const TABLE: &'static str = "revisions";
+    const COLUMNS: &'static [&'static str] = &["sequence", "overlay_len"];
+
+    fn decode(c: &mut Columns<'_, '_>) -> rusqlite::Result<Self> {
+        Ok(Self {
+            sequence: c.next()?,
+            overlay_len: c.next()?,
+        })
+    }
+}
+
+/// A closed entry as [`CLOSED_BETWEEN`] reads it from the index.
+struct Closed {
+    id: i64,
+    added_seq: i64,
+}
+
+impl Shape for Closed {
+    const TABLE: &'static str = "entries";
+    const COLUMNS: &'static [&'static str] = &["id", "added_seq"];
+
+    fn decode(c: &mut Columns<'_, '_>) -> rusqlite::Result<Self> {
+        Ok(Self {
+            id: c.next()?,
+            added_seq: c.next()?,
+        })
+    }
+}
+
+/// One range of closed entries to examine: those closed after `after` and at or before
+/// `through`, of which at most `held` are still held by the revision at `after`.
+struct Gap {
+    after: i64,
+    through: i64,
+    held: usize,
+}
+
 /// [`ViewStore::collect_revisions`](crosscut_contracts::store::ViewStore::collect_revisions).
+///
+/// The revisions to delete lie in the gaps between consecutive kept sequences and the
+/// latest, so each gap is one range of the primary key, oldest gap first, until `limit` is
+/// spent. The first revision left in a gap is the *frontier*: every revision below it that
+/// remains is kept.
+///
+/// An entry is held by revision `r` when `added_seq <= r < removed_seq`. With the revisions
+/// retained below the frontier `k0 < k1 < ...`, and the frontier (or, once every gap is
+/// empty, the latest) as the last of them, the dead entries are those closed at or before
+/// `k0`, and for each consecutive pair those closed in `(k_i, k_{i+1}]` and added after
+/// `k_i`. Entries closed after the frontier wait for a later call.
+///
+/// Each pair's entries are one range of `entries_closed`, whose rows also carry
+/// `added_seq`, so the entries in the range that `k_i` still holds are skipped in the index,
+/// and re-read on every call. They are part of the overlay of `k_i`, so there are at most
+/// its `overlay_len` of them (at most [`BATCH_LIMIT`]). Each range is read with a `LIMIT` of
+/// that many rows plus the dead entries still wanted, so one call reads at most the
+/// overlays of the retained revisions plus one page: `KEEP_LIMIT * BATCH_LIMIT +
+/// PAGE_LIMIT + 1` index rows at worst, and as many range seeks as there are kept
+/// sequences, twice.
 pub(crate) fn revisions(
     tx: &Transaction<'_>,
     workspace: WorkspaceId,
-    keep_from: u64,
+    keep: &[u64],
     limit: u32,
 ) -> StoreResult<bool> {
+    if keep.len() > KEEP_LIMIT {
+        return Err(StoreError::BatchTooLarge { items: keep.len() });
+    }
     let Some(map) = views::overlay_of(tx, workspace)? else {
         return Ok(true);
     };
-    let keep = i64::try_from(keep_from).unwrap_or(CURRENT);
-    // The latest revision is never deleted, whatever `keep_from` says.
-    let below = match query_value::<i64>(tx, LATEST_SEQUENCE, [map.id])? {
-        Some(latest) => keep.min(latest),
-        None => keep,
+    let latest = query_value::<i64>(tx, LATEST_SEQUENCE, [map.id])?;
+    let frontier = match latest {
+        Some(latest) => delete_unkept(tx, map.id, keep, latest, batch(limit))?,
+        None => None,
     };
-    execute(
-        tx,
-        DELETE_OLDEST_REVISIONS,
-        (map.id, below, bind(batch(limit))),
-    )?;
-    // An entry closed at or before the oldest remaining revision is held by none; with no
-    // revision left, every closed entry is dead.
-    let oldest = query_value::<i64>(tx, OLDEST_SEQUENCE, [map.id])?.unwrap_or(CURRENT - 1);
-    let doomed: Vec<Doomed> =
-        query_many(tx, &DEAD_ENTRIES, (map.id, oldest, i64::from(PAGE_LIMIT)))?;
-    delete_entries(tx, map.id, &doomed)?;
-    Ok(!exists(tx, REVISION_BELOW, (map.id, below))? && !exists(tx, &DEAD_LEFT, (map.id, oldest))?)
+    // The gaps up to the frontier, or with no revision left one gap holding every closed
+    // entry.
+    let gaps = match frontier.or(latest) {
+        Some(upper) => {
+            let below: Vec<Retained> =
+                query_many(tx, RETAINED_BELOW, (map.id, upper, bind(KEEP_LIMIT + 1)))?;
+            let mut gaps = Vec::with_capacity(below.len() + 1);
+            let mut after = (i64::MIN, 0);
+            for through in below
+                .iter()
+                .map(|r| (r.sequence, r.overlay_len))
+                .chain([(upper, 0)])
+            {
+                gaps.push(Gap {
+                    after: after.0,
+                    through: through.0,
+                    held: usize::try_from(after.1).unwrap_or(BATCH_LIMIT),
+                });
+                after = through;
+            }
+            gaps
+        }
+        None => vec![Gap {
+            after: i64::MIN,
+            through: CURRENT - 1,
+            held: 0,
+        }],
+    };
+    let (dead, mut complete) = dead_entries(tx, map.id, &gaps)?;
+    let mut doomed: Vec<Doomed> = Vec::with_capacity(dead.len());
+    for id in dead {
+        doomed.extend(query_one::<Doomed>(tx, &DOOMED_BY_ID, [id])?);
+    }
+    if delete_entries(tx, map.id, &doomed)? < doomed.len() {
+        complete = false;
+    }
+    Ok(frontier.is_none() && complete)
+}
+
+/// Deletes up to `budget` revisions of `map` below `latest` whose sequence is not in
+/// `keep`, oldest first. Returns the oldest such revision left, the frontier.
+fn delete_unkept(
+    tx: &Transaction<'_>,
+    map: i64,
+    keep: &[u64],
+    latest: i64,
+    mut budget: usize,
+) -> StoreResult<Option<i64>> {
+    // A kept sequence at or above the latest, or one no stored revision can have, bounds
+    // nothing; the latest closes the last gap.
+    let mut bounds: Vec<i64> = keep
+        .iter()
+        .filter_map(|&s| i64::try_from(s).ok())
+        .filter(|&s| s < latest)
+        .collect();
+    bounds.sort_unstable();
+    bounds.dedup();
+    bounds.push(latest);
+    let mut after = i64::MIN;
+    for before in bounds {
+        if budget > 0 {
+            let deleted = execute(
+                tx,
+                DELETE_REVISIONS_BETWEEN,
+                (map, after, before, bind(budget)),
+            )?;
+            budget -= deleted;
+        }
+        if budget == 0 {
+            let left = query_value::<i64>(tx, FIRST_REVISION_BETWEEN, (map, after, before))?;
+            if left.is_some() {
+                return Ok(left);
+            }
+        }
+        after = before;
+    }
+    Ok(None)
+}
+
+/// The IDs of up to [`PAGE_LIMIT`] entries of `map` no retained revision holds, gap by gap,
+/// and whether they are all there are.
+fn dead_entries(tx: &Transaction<'_>, map: i64, gaps: &[Gap]) -> StoreResult<(Vec<i64>, bool)> {
+    // One more than a page, to know whether a page is all there is.
+    let wanted = PAGE_LIMIT as usize + 1;
+    let mut dead: Vec<i64> = Vec::new();
+    let mut complete = true;
+    for gap in gaps {
+        let window = gap.held + (wanted - dead.len());
+        let closed: Vec<Closed> = query_many(
+            tx,
+            &CLOSED_BETWEEN,
+            (map, gap.after, gap.through, bind(window)),
+        )?;
+        // A full window may have stopped short of the range's end.
+        if closed.len() == window {
+            complete = false;
+        }
+        let room = wanted - dead.len();
+        dead.extend(
+            closed
+                .iter()
+                .filter(|e| e.added_seq > gap.after)
+                .map(|e| e.id)
+                .take(room),
+        );
+        if dead.len() == wanted {
+            dead.pop();
+            return Ok((dead, false));
+        }
+    }
+    Ok((dead, complete))
 }
 
 /// [`ViewStore::forget_workspace`](crosscut_contracts::store::ViewStore::forget_workspace).
@@ -263,7 +436,11 @@ pub(crate) fn workspace(
         return Ok(true);
     };
     let budget = batch(limit);
-    let deleted = execute(tx, DELETE_OLDEST_REVISIONS, (map.id, CURRENT, bind(budget)))?;
+    let deleted = execute(
+        tx,
+        DELETE_REVISIONS_BETWEEN,
+        (map.id, i64::MIN, CURRENT, bind(budget)),
+    )?;
     if exists(tx, REVISION_BELOW, (map.id, CURRENT))? {
         return Ok(false);
     }

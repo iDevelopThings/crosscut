@@ -174,7 +174,9 @@ impl Connections {
         true
     }
 
-    fn release(&mut self, id: AttachmentId) -> bool {
+    /// Releases one attachment. Each released attachment's workspace is pushed to
+    /// `released`, for the caller to release its watch with nothing held.
+    fn release(&mut self, id: AttachmentId, released: &mut Vec<WorkspaceId>) -> bool {
         let Some(attachment) = self.attachments.remove(&id) else {
             return false;
         };
@@ -182,21 +184,23 @@ impl Connections {
             live.owned.remove(&id);
         }
         self.uncount(attachment.workspace);
+        released.push(attachment.workspace);
         true
     }
 
-    fn disconnect(&mut self, connection: ConnectionId) -> u32 {
+    fn disconnect(&mut self, connection: ConnectionId, released: &mut Vec<WorkspaceId>) -> u32 {
         let Some(live) = self.live.remove(&connection) else {
             return 0;
         };
-        let mut released = 0u32;
+        let mut count = 0u32;
         for id in live.owned {
             if let Some(attachment) = self.attachments.remove(&id) {
                 self.uncount(attachment.workspace);
-                released = released.saturating_add(1);
+                released.push(attachment.workspace);
+                count = count.saturating_add(1);
             }
         }
-        released
+        count
     }
 
     fn uncount(&mut self, workspace: WorkspaceId) {
@@ -547,6 +551,15 @@ impl Registry {
         })
     }
 
+    /// Releases each released attachment's share of its workspace's watch.
+    fn unwatch(&self, released: Vec<WorkspaceId>) {
+        if let Some(indexer) = &self.indexer {
+            for workspace in released {
+                indexer.unwatch(workspace);
+            }
+        }
+    }
+
     /// The indexer and provider structural queries need, when both are composed.
     fn structure(&self) -> Option<(&Arc<Indexer>, &Arc<dyn GraphProvider>)> {
         self.indexer.as_ref().zip(self.graph.as_ref())
@@ -773,7 +786,15 @@ impl WorkspaceLifecycle for Registry {
         // The caller will not receive an attachment it gave up on, so record none.
         cx.check()?;
         let attachment = AttachmentId(self.ids.next_id());
+        // Watched before it is attached, and before its first pass begins its capture, so
+        // no edit falls between the two (ADR 0006 §3).
+        if let Some(indexer) = &self.indexer {
+            indexer.watch(cx, &workspace);
+        }
         if !lock(&self.connections).attach(connection, epoch, attachment, workspace.id) {
+            if let Some(indexer) = &self.indexer {
+                indexer.unwatch(workspace.id);
+            }
             return Err(DomainError::Cancelled);
         }
         if let Some(indexer) = &self.indexer {
@@ -863,20 +884,29 @@ impl WorkspaceLifecycle for Registry {
         workspace: WorkspaceId,
         attachment: AttachmentId,
     ) -> Result<bool, DomainError> {
-        let mut connections = lock(&self.connections);
-        match connections.attachments.get(&attachment) {
-            Some(live) if live.workspace != workspace => Err(DomainError::WrongScope {
-                expected: live.workspace,
-                actual: workspace,
-            }),
-            Some(_) => Ok(connections.release(attachment)),
-            None => Ok(false),
-        }
+        let mut released = Vec::new();
+        let outcome = {
+            let mut connections = lock(&self.connections);
+            match connections.attachments.get(&attachment) {
+                Some(live) if live.workspace != workspace => Err(DomainError::WrongScope {
+                    expected: live.workspace,
+                    actual: workspace,
+                }),
+                Some(_) => Ok(connections.release(attachment, &mut released)),
+                None => Ok(false),
+            }
+        };
+        self.unwatch(released);
+        outcome
     }
 
-    /// Map operations only. Forgets the connection, so memory is bounded by live ones.
+    /// Map operations, then the release of each released attachment's share of its watch.
+    /// Forgets the connection, so memory is bounded by live ones.
     fn disconnect(&self, connection: ConnectionId) -> u32 {
-        lock(&self.connections).disconnect(connection)
+        let mut released = Vec::new();
+        let count = lock(&self.connections).disconnect(connection, &mut released);
+        self.unwatch(released);
+        count
     }
 
     /// Cost: one store snapshot (the record, its repository and, for a retired record, the
@@ -1167,12 +1197,27 @@ impl StructuralQueries for Registry {
             });
         }
         let record = self.record(cx, workspace)?;
-        let snapshot = Arc::new(indexer.snapshot(cx, record, at)?);
+        // A first page reflects every change completed before the call, or says why not; a
+        // later page continues at its first page's revision (ADR 0006 §1).
+        let (snapshot, mut fresh) = match at {
+            None => {
+                let current = indexer.current(cx, record)?;
+                (current.snapshot, current.gaps)
+            }
+            Some(at) => (indexer.snapshot(cx, record, Some(at))?, Vec::new()),
+        };
+        let snapshot = Arc::new(snapshot);
         // The provider answers from the store without waiting on anything else, so its future
         // is driven on this thread, which the transport already runs off its runtime.
+        let held = snapshot.clone();
         let mut answer = futures_executor::block_on(graph.search_symbols(cx, snapshot, query))?;
+        // Kept while the snapshot still holds the revision, so no pass collects it between.
+        if let Some(next) = &answer.value.next {
+            indexer.keep_cursor(next.revision);
+        }
+        drop(held);
         // Files no rules index have no facts, so the provider cannot see them.
-        let uncovered = indexer.uncovered(workspace).unwrap_or_else(|| {
+        let mut uncovered = indexer.uncovered(workspace).unwrap_or_else(|| {
             vec![CoverageGap {
                 reason: GapReason::BackendLoading,
                 path: None,
@@ -1181,6 +1226,7 @@ impl StructuralQueries for Registry {
                     .into(),
             }]
         });
+        uncovered.append(&mut fresh);
         if !uncovered.is_empty() {
             match &mut answer.coverage {
                 Coverage::Complete => answer.coverage = Coverage::Partial(uncovered),

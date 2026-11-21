@@ -416,7 +416,7 @@ fn scale_lookups_in_one_repository_while_another_is_written() {
                 while !run.longest.time("collect_revisions", || {
                     run.scratch
                         .views()
-                        .collect_revisions(&cx(), WorkspaceId(BACKGROUND), sequence, 64)
+                        .collect_revisions(&cx(), WorkspaceId(BACKGROUND), &[], 64)
                         .unwrap()
                 }) {}
                 amendments += 1;

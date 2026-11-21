@@ -108,12 +108,24 @@ impl TreeWalker for Gated {
         drop(closed);
         self.inner.walk(cx, root, selection, visit)
     }
+
+    fn walk_paths(
+        &self,
+        cx: &RequestContext,
+        root: &Path,
+        selection: crosscut_contracts::walk::Selection<'_>,
+        paths: &[crosscut_contracts::source::WorkspacePath],
+        visit: &mut dyn FnMut(WalkEvent),
+    ) -> Result<(), ProbeError> {
+        self.inner.walk_paths(cx, root, selection, paths, visit)
+    }
 }
 
 struct Harness {
     store: Arc<SqliteStore>,
     registry: Registry,
     walker: Arc<Gated>,
+    indexer: Arc<Indexer>,
 }
 
 impl Harness {
@@ -142,6 +154,7 @@ impl Harness {
                 symbols: store.clone(),
                 plugins: plugins.clone(),
                 clock: Arc::new(SystemClock),
+                watcher: crate::indexing_tests::patient_watcher(),
             },
             IndexerOptions::default(),
         );
@@ -160,13 +173,14 @@ impl Harness {
             plugins,
             RegistryOptions::default(),
         )
-        .with_indexer(indexer)
+        .with_indexer(indexer.clone())
         .with_graph(Arc::new(graph));
         registry.connect(CONNECTION);
         Self {
             store,
             registry,
             walker,
+            indexer,
         }
     }
 
@@ -410,34 +424,62 @@ fn pages_continue_by_cursor_and_another_workspace_cannot_present_one() {
     });
 }
 
+/// A cursor holds its revision for a grace period, so page two after a pass that published
+/// continues page one (ADR 0006 §1, Paging). A workspace holds at most eight cursors: the
+/// least recently used one past that loses its revision to the next pass, and its next page
+/// is refused as expired rather than answered from nothing.
 #[test]
-fn a_cursor_whose_revision_a_later_pass_collected_is_refused_as_expired() {
+fn a_cursor_survives_a_publishing_pass_and_the_least_recently_used_past_eight_expires() {
     for_each_root("search-expired", |scratch| {
         let harness = Harness::new(scratch);
         let root = committed("repo-a", &scratch.join("a"));
         let a = harness.open(&root);
+        let source = root.join(named("first_source"));
+        let original = std::fs::read(&source).unwrap();
+        let mut edits = 0;
+        let mut edit = |harness: &Harness| {
+            edits += 1;
+            let mut bytes = original.clone();
+            bytes.extend(std::iter::repeat_n(b'\n', edits));
+            std::fs::write(&source, bytes).unwrap();
+            let report = harness.registry.index(&cx(), a).unwrap();
+            assert!(report.published, "{report:?}");
+            report.revision.unwrap()
+        };
 
         let first = harness
             .search(a, query(NameMatch::Exact("Widget".into()), 1))
             .unwrap();
         let cursor = first.value.next.clone().expect("a second page");
-        std::fs::write(
-            root.join(named("first_source")),
-            bytes_of("first_source_edit"),
-        )
-        .unwrap();
-        let report = harness.registry.index(&cx(), a).unwrap();
-        assert!(report.published, "{report:?}");
-
+        edit(&harness);
         let mut next = query(NameMatch::Exact("Widget".into()), 1);
-        next.page.after = Some(cursor);
+        next.page.after = Some(cursor.clone());
+        let second = harness.search(a, next.clone()).unwrap();
+        assert_eq!(
+            second.revision, first.revision,
+            "page two continues page one"
+        );
+        assert_eq!(second.value.items.len(), 1);
+        assert_ne!(second.value.items, first.value.items);
+
+        // Eight more cursors, each on a revision of its own, push the first one out.
+        for _ in 0..8 {
+            edit(&harness);
+            let page = harness
+                .search(a, query(NameMatch::Exact("Widget".into()), 1))
+                .unwrap();
+            assert!(page.value.next.is_some());
+        }
+        let current = edit(&harness);
         assert_eq!(
             harness.search(a, next).unwrap_err(),
             DomainError::RevisionExpired {
                 requested: first.revision,
-                current: report.revision.unwrap(),
+                current,
             }
         );
+        let (held, cursors) = harness.indexer.held(a);
+        assert_eq!((held, cursors), (0, 8), "no reader holds a revision now");
     });
 }
 
@@ -502,6 +544,65 @@ fn files_no_rules_index_make_the_answer_partial_where_they_are() {
     });
 }
 
+/// A file no rules index that is added, renamed or removed after the first pass changes the
+/// coverage of the next answer, which a walk of the changed paths alone settles.
+#[test]
+fn files_no_rules_index_are_counted_by_a_walk_of_changed_paths() {
+    for_each_root("search-unruled-paths", |scratch| {
+        let harness = Harness::with(scratch, Arc::new(Unusable::of(ProfileChoice::NoRules)));
+        let root = committed("repo-a", &scratch.join("a"));
+        let a = harness.open(&root);
+        let complete = harness.search(a, exact("Widget")).unwrap();
+        assert_eq!(complete.coverage, Coverage::Complete);
+        let walks = harness.walker.walks.load(Ordering::SeqCst);
+        let extension = case("unusable_extension").as_str().unwrap().to_owned();
+        let details = |answer: &GraphResult<Page<Symbol>>| match &answer.as_ref().unwrap().coverage
+        {
+            Coverage::Complete => Vec::new(),
+            Coverage::Partial(gaps) => gaps.iter().map(|gap| gap.detail.clone()).collect(),
+        };
+
+        for name in ["one", "two"] {
+            let file = root.join(format!("extra/{name}.{extension}"));
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, "unindexed\n").unwrap();
+        }
+        let added = details(&harness.search(a, exact("Widget")));
+        assert_eq!(added.len(), 1, "{added:?}");
+        assert!(added[0].starts_with("2 "), "{added:?}");
+        assert!(added[0].contains(&format!(".{extension}")), "{added:?}");
+
+        std::fs::rename(
+            root.join(format!("extra/one.{extension}")),
+            root.join(format!("extra/three.{extension}")),
+        )
+        .unwrap();
+        let renamed = details(&harness.search(a, exact("Widget")));
+        assert!(
+            renamed.len() == 1 && renamed[0].starts_with("2 "),
+            "{renamed:?}"
+        );
+
+        std::fs::remove_file(root.join(format!("extra/three.{extension}"))).unwrap();
+        let one_left = details(&harness.search(a, exact("Widget")));
+        assert!(
+            one_left.len() == 1 && one_left[0].starts_with("1 "),
+            "{one_left:?}"
+        );
+
+        std::fs::remove_dir_all(root.join("extra")).unwrap();
+        assert_eq!(
+            details(&harness.search(a, exact("Widget"))),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            harness.walker.walks.load(Ordering::SeqCst),
+            walks,
+            "walks of paths settled each answer"
+        );
+    });
+}
+
 /// Until this daemon's first pass of a workspace ends, which files no rules index is not
 /// known, so an answer from a revision an earlier daemon published says so.
 #[test]
@@ -523,8 +624,14 @@ fn an_answer_before_this_daemons_first_pass_ends_says_coverage_is_not_known() {
         let Coverage::Partial(gaps) = &answer.coverage else {
             panic!("{:?}", answer.coverage);
         };
-        assert_eq!(gaps.len(), 1, "{gaps:?}");
-        assert_eq!(gaps[0].reason, GapReason::BackendLoading);
+        // The walk is held, so this daemon's first pass cannot catch up within the bound:
+        // the answer may also be older than a change made while no daemon watched.
+        let reasons: Vec<GapReason> = gaps.iter().map(|gap| gap.reason).collect();
+        assert_eq!(
+            reasons,
+            [GapReason::BackendLoading, GapReason::CheckoutChanged],
+            "{gaps:?}"
+        );
         // Once a pass ends, the answer is complete.
         harness.registry.index(&cx(), a).unwrap();
         assert_eq!(

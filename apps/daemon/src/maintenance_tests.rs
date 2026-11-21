@@ -140,6 +140,7 @@ impl Parts {
                 symbols: self.store.clone(),
                 plugins,
                 clock: Arc::new(SystemClock),
+                watcher: crate::indexing_tests::patient_watcher(),
             },
             IndexerOptions {
                 sweep_grace: grace,
@@ -372,11 +373,10 @@ impl ViewStore for CollectBeforePublish {
         &self,
         cx: &RequestContext,
         workspace: WorkspaceId,
-        keep_from: u64,
+        keep: &[u64],
         limit: u32,
     ) -> StoreResult<bool> {
-        self.inner
-            .collect_revisions(cx, workspace, keep_from, limit)
+        self.inner.collect_revisions(cx, workspace, keep, limit)
     }
 
     fn forget_workspace(
