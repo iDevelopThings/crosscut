@@ -29,7 +29,7 @@ The SDK is chosen by the tree's `global.json`, so the tree covers it. An SDK ins
 
 `solution` names what the worker loads; when it is set it wins over the project anchor discovery would choose, and the dedicated fallback loads the same file.
 
-A view whose semantic inputs changed is placed on its own checkout with the existing dedicated `roslyn-language-server` description, a process per view. That is the fallback; `--daemon-mode` is not used ([ADR 0003 §2](0003-semantic-workers.md#2-per-language)).
+A view whose semantic inputs changed is placed on its own checkout with the existing dedicated `roslyn-language-server` description, a process per view. That is the fallback; `--daemon-mode` is not used ([ADR 0003 §2](0003-semantic-workers.md#2-per-language)). The fallback loads the checkout as it is: Crosscut never builds or restores in a user's checkout, where it would race the agent's own builds and write their `obj`. A project that fails to load there is a gap in the answers it could have changed (§8). Preparing a worktree to load is the repository's own business; GameEngine's coordinator hook does it for each agent worktree (it copies the samples' plugin files and builds `Kiln.Generators`).
 
 ### 3. Semantic inputs
 
