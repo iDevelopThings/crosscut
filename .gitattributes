@@ -1,7 +1,3 @@
-* text=auto
-*.rs text eol=lf
-*.toml text eol=lf
-*.md text eol=lf
-*.ps1 text eol=lf
-*.cs text eol=lf
-*.csproj text eol=lf
+# Every text file is checked out with LF whatever core.autocrlf says, so a fresh worktree
+# holds the bytes the tests and fixtures were written with.
+* text=auto eol=lf

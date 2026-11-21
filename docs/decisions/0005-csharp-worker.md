@@ -16,11 +16,17 @@ A purpose-built Rust worker speaking a private protocol was rejected: it would d
 
 The protocol layer is a library, not hand-written: [OmniSharp.Extensions.LanguageServer](https://www.nuget.org/packages/OmniSharp.Extensions.LanguageServer/) (0.19.11, MIT). There is one server instance per accepted connection, over one shared workspace. The worker will answer more of the protocol as Crosscut adds operations, and OmniSharp already covers it.
 
-Upstream 0.19.11 has two behaviours the worker cannot use:
-- Its scheduler runs notifications serially behind in-flight requests, and by default cancels those requests with `ContentModified`. A `didChange` would then wait for a references search, or cancel it, where a fork keeps each request on its own snapshot.
-- Its handlers do not see the request id, which `$/crosscut/coverage` must carry (§8).
+Two of its defaults do not suit the worker, and configuration changes both:
 
-Crosscut therefore carries a fork in `plugins/csharp/worker/third_party/omnisharp`, referenced as projects. It keeps upstream's license. `PATCHES.md` lists the upstream version, each change with its reason, and how to rebase. Each change has a worker test that fails on unpatched upstream, and configuration is used instead wherever it suffices. Hand-writing the protocol over StreamJsonRpc was rejected: it would grow with every operation added.
+- **Scheduling.** The scheduler makes requests wait, or cancels them with `ContentModified`, only when processing switches between `Serial` and `Parallel`. Before this setting, a `didChange` would have waited for a references search or cancelled it, where a fork keeps each request on its own snapshot. The worker sets three things:
+  - `WithRequestProcessIdentifier` classifies every message as `Parallel`, so nothing waits and nothing is cancelled;
+  - `WithContentModifiedSupport(false)`;
+  - no `Concurrency` limit, which would queue notifications behind requests.
+
+  Handlers still start in arrival order on the reader thread, so edits apply in order.
+- **The request id.** Handlers do not see it, and `$/crosscut/coverage` must carry it (§8). The worker's `IActivityTracingStrategy`, which the router applies to each inbound request, stores the id where the handler reads it. Output goes through one channel, so a notification sent before the handler returns precedes the response.
+
+Each setting has a worker test that fails with OmniSharp's default configuration. If an upgrade, or a need configuration cannot meet, requires changing the library, Crosscut forks it into `plugins/csharp/worker/third_party` with its license and a `PATCHES.md`. Hand-writing the protocol over StreamJsonRpc was rejected: it would grow with every operation added.
 
 The listener is on loopback, so any local process could connect and read the base, as with gopls ([ADR 0003 §2](0003-semantic-workers.md#2-per-language)); for a personal tool on one machine that is accepted.
 
