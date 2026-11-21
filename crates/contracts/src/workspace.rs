@@ -57,6 +57,9 @@ pub struct IndexStatus {
     /// The latest published revision, and the totals of its view.
     pub revision: Option<WorkspaceRevision>,
     pub counts: Option<IndexCounts>,
+    /// Why the checkout is not watched, so reads of it answer `CheckoutUnwatched`; `None`
+    /// while it is watched (ADR 0006 §3).
+    pub unwatched: Option<String>,
 }
 
 /// What one indexing pass did.

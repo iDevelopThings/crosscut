@@ -6,6 +6,8 @@
 
 mod extractor;
 #[cfg(test)]
+mod freshness_tests;
+#[cfg(test)]
 mod indexing_tests;
 #[cfg(test)]
 mod maintenance_tests;
@@ -158,6 +160,7 @@ fn main() -> ExitCode {
                 symbols: store.clone(),
                 plugins: plugins.clone(),
                 clock: Arc::new(SystemClock),
+                watcher: Arc::new(crosscut_host::DirectoryWatcher::default()),
             },
             IndexerOptions::default(),
         );

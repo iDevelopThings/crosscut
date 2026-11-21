@@ -5,7 +5,7 @@
 //! `FILE_ID_INFO` value, never the 64-bit file index. Each Git process runs in its own job
 //! object so it can be stopped with its descendants. The index walk lists a workspace view's
 //! files and their stat under Git's ignore rules, and takes no content from Git's index.
-//! The source reader reads working files without blocking editors, and a Git tree's files as a fresh checkout writes them. Watching and the general process host arrive later. This crate builds for Windows only.
+//! The source reader reads working files without blocking editors, and a Git tree's files as a fresh checkout writes them. The watch reads each checkout root's change notifications and synchronises a call with a cookie file (ADR 0006 §3). The general process host arrives later. This crate builds for Windows only.
 
 mod clock;
 mod identity;
@@ -16,6 +16,7 @@ mod settings;
 mod source;
 mod usage;
 mod walk;
+mod watch;
 
 pub use clock::SystemClock;
 pub use ids::RandomIds;
@@ -24,3 +25,4 @@ pub use settings::FileSettings;
 pub use source::GitSourceReader;
 pub use usage::ProcessTreeMeter;
 pub use walk::CheckoutWalker;
+pub use watch::{COOKIE_PREFIX, DirectoryWatcher, WatchOptions, is_remote};

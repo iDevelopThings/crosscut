@@ -6,5 +6,6 @@
     },
     "message": "The request was cancelled."
   },
-  "running": false
+  "running": false,
+  "unwatched": "the checkout is on a remote volume"
 }

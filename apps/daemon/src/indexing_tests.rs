@@ -211,6 +211,7 @@ impl Harness {
                 }),
                 plugins: plugins.clone(),
                 clock: Arc::new(SystemClock),
+                watcher: Arc::new(crosscut_host::DirectoryWatcher::default()),
             },
             IndexerOptions::default(),
         );

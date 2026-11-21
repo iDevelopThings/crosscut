@@ -24,8 +24,10 @@
 //! so that entry is the only one that can hold `s`.
 //!
 //! `entries_closed` lists the overlay entries a later revision closed (`removed_seq` below
-//! [`CURRENT`]), oldest closing first, so collecting history after the revisions that saw it
-//! are gone is a range seek that never reads the current overlay or a base.
+//! [`CURRENT`]), oldest closing first, with when each was added, so collecting the history
+//! no retained revision holds is a range seek per pair of retained revisions that never
+//! reads the current overlay or a base, and skips in the index the entries the older of the
+//! pair still holds.
 //!
 //! `maps.last_sequence` is, for an overlay map, the highest sequence ever published to it. It
 //! outlives the revisions and entries themselves: `forget_workspace` empties the overlay
@@ -170,7 +172,7 @@ CREATE TABLE entries (
 CREATE INDEX entries_unposted ON entries (map, id) WHERE state = 0;
 CREATE INDEX entries_gaps ON entries (map, path, added_seq) WHERE state <> 1 AND profile IS NOT NULL;
 CREATE INDEX entries_by_content ON entries (content, profile) WHERE content IS NOT NULL;
-CREATE INDEX entries_closed ON entries (map, removed_seq) WHERE removed_seq < 9223372036854775807;
+CREATE INDEX entries_closed ON entries (map, removed_seq, added_seq) WHERE removed_seq < 9223372036854775807;
 
 CREATE TABLE defs (
     map INTEGER NOT NULL,

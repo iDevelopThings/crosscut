@@ -108,12 +108,24 @@ impl TreeWalker for Gated {
         drop(closed);
         self.inner.walk(cx, root, selection, visit)
     }
+
+    fn walk_paths(
+        &self,
+        cx: &RequestContext,
+        root: &Path,
+        selection: crosscut_contracts::walk::Selection<'_>,
+        paths: &[crosscut_contracts::source::WorkspacePath],
+        visit: &mut dyn FnMut(WalkEvent),
+    ) -> Result<(), ProbeError> {
+        self.inner.walk_paths(cx, root, selection, paths, visit)
+    }
 }
 
 struct Harness {
     store: Arc<SqliteStore>,
     registry: Registry,
     walker: Arc<Gated>,
+    indexer: Arc<Indexer>,
 }
 
 impl Harness {
@@ -142,6 +154,7 @@ impl Harness {
                 symbols: store.clone(),
                 plugins: plugins.clone(),
                 clock: Arc::new(SystemClock),
+                watcher: Arc::new(crosscut_host::DirectoryWatcher::default()),
             },
             IndexerOptions::default(),
         );
@@ -160,13 +173,14 @@ impl Harness {
             plugins,
             RegistryOptions::default(),
         )
-        .with_indexer(indexer)
+        .with_indexer(indexer.clone())
         .with_graph(Arc::new(graph));
         registry.connect(CONNECTION);
         Self {
             store,
             registry,
             walker,
+            indexer,
         }
     }
 
@@ -410,34 +424,62 @@ fn pages_continue_by_cursor_and_another_workspace_cannot_present_one() {
     });
 }
 
+/// A cursor holds its revision for a grace period, so page two after a pass that published
+/// continues page one (ADR 0006 §1, Paging). A workspace holds at most eight cursors: the
+/// least recently used one past that loses its revision to the next pass, and its next page
+/// is refused as expired rather than answered from nothing.
 #[test]
-fn a_cursor_whose_revision_a_later_pass_collected_is_refused_as_expired() {
+fn a_cursor_survives_a_publishing_pass_and_the_least_recently_used_past_eight_expires() {
     for_each_root("search-expired", |scratch| {
         let harness = Harness::new(scratch);
         let root = committed("repo-a", &scratch.join("a"));
         let a = harness.open(&root);
+        let source = root.join(named("first_source"));
+        let original = std::fs::read(&source).unwrap();
+        let mut edits = 0;
+        let mut edit = |harness: &Harness| {
+            edits += 1;
+            let mut bytes = original.clone();
+            bytes.extend(std::iter::repeat_n(b'\n', edits));
+            std::fs::write(&source, bytes).unwrap();
+            let report = harness.registry.index(&cx(), a).unwrap();
+            assert!(report.published, "{report:?}");
+            report.revision.unwrap()
+        };
 
         let first = harness
             .search(a, query(NameMatch::Exact("Widget".into()), 1))
             .unwrap();
         let cursor = first.value.next.clone().expect("a second page");
-        std::fs::write(
-            root.join(named("first_source")),
-            bytes_of("first_source_edit"),
-        )
-        .unwrap();
-        let report = harness.registry.index(&cx(), a).unwrap();
-        assert!(report.published, "{report:?}");
-
+        edit(&harness);
         let mut next = query(NameMatch::Exact("Widget".into()), 1);
-        next.page.after = Some(cursor);
+        next.page.after = Some(cursor.clone());
+        let second = harness.search(a, next.clone()).unwrap();
+        assert_eq!(
+            second.revision, first.revision,
+            "page two continues page one"
+        );
+        assert_eq!(second.value.items.len(), 1);
+        assert_ne!(second.value.items, first.value.items);
+
+        // Eight more cursors, each on a revision of its own, push the first one out.
+        for _ in 0..8 {
+            edit(&harness);
+            let page = harness
+                .search(a, query(NameMatch::Exact("Widget".into()), 1))
+                .unwrap();
+            assert!(page.value.next.is_some());
+        }
+        let current = edit(&harness);
         assert_eq!(
             harness.search(a, next).unwrap_err(),
             DomainError::RevisionExpired {
                 requested: first.revision,
-                current: report.revision.unwrap(),
+                current,
             }
         );
+        let (held, cursors) = harness.indexer.held(a);
+        assert_eq!((held, cursors), (0, 8), "no reader holds a revision now");
     });
 }
 
@@ -523,8 +565,14 @@ fn an_answer_before_this_daemons_first_pass_ends_says_coverage_is_not_known() {
         let Coverage::Partial(gaps) = &answer.coverage else {
             panic!("{:?}", answer.coverage);
         };
-        assert_eq!(gaps.len(), 1, "{gaps:?}");
-        assert_eq!(gaps[0].reason, GapReason::BackendLoading);
+        // The walk is held, so this daemon's first pass cannot catch up within the bound:
+        // the answer may also be older than a change made while no daemon watched.
+        let reasons: Vec<GapReason> = gaps.iter().map(|gap| gap.reason).collect();
+        assert_eq!(
+            reasons,
+            [GapReason::BackendLoading, GapReason::CheckoutChanged],
+            "{gaps:?}"
+        );
         // Once a pass ends, the answer is complete.
         harness.registry.index(&cx(), a).unwrap();
         assert_eq!(

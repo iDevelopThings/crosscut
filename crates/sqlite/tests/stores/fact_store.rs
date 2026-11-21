@@ -516,7 +516,7 @@ fn a_sweep_deletes_only_unreferenced_records_stored_before_the_cutoff() {
         amend(views, 7, from, from + 1, vec![FileChange::Remove(path(at))]).unwrap();
         assert!(
             views
-                .collect_revisions(&cx(), WorkspaceId(7), from + 1, 10)
+                .collect_revisions(&cx(), WorkspaceId(7), &[], 10)
                 .unwrap()
         );
     };

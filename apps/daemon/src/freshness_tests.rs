@@ -1,0 +1,955 @@
+//! ADR 0006 through the composed service: the real registry, indexer, store, walker and
+//! directory watch, on real Git checkouts. Two inputs are wrapped, and each wrapper says so:
+//!
+//! - **`Tapped`** wraps the real `DirectoryWatcher`. It can delay each delivery of changed
+//!   paths, records what it delivered, can refuse to watch, and can inject an overflow the
+//!   way the host reports one: a rescan through the sink, and a pending barrier resolved as
+//!   `Lost`. The host's own tests prove the host does that on a real overflow.
+//! - **`Counted`** wraps the real `CheckoutWalker`. It counts full walks and path walks, which
+//!   are the passes, and can hold them.
+//!
+//! The 200-iteration loop through the real daemon and its MCP connection is in
+//! `tests/freshness.rs`.
+
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::{Duration, Instant};
+
+use crosscut_contracts::error::DomainError;
+use crosscut_contracts::evidence::{Answer, Page};
+use crosscut_contracts::evidence::{Coverage, GapReason, PageRequest, ProviderInfo};
+use crosscut_contracts::graph::{StructuralQueries, Symbol, SymbolQuery};
+use crosscut_contracts::host::{
+    BarrierError, ChangeSink, ChangeWatcher, ProbeError, RescanReason, Unwatched, WatchGuard,
+    WatchRules,
+};
+use crosscut_contracts::resource::{CancelSignal, RequestContext};
+use crosscut_contracts::scope::{ConnectionId, WorkspaceId};
+use crosscut_contracts::source::WorkspacePath;
+use crosscut_contracts::store::NameMatch;
+use crosscut_contracts::walk::{Selection, TreeWalker, WalkEvent, WalkSummary};
+use crosscut_contracts::workspace::{IndexReport, WorkspaceLifecycle};
+use crosscut_graph_tree_sitter::TreeSitterExtractor;
+use crosscut_host::{
+    CheckoutWalker, DirectoryWatcher, GitCheckoutProbe, GitSourceReader, RandomIds, SystemClock,
+};
+use crosscut_service::graph::StoredGraph;
+use crosscut_service::indexer::{Indexer, IndexerOptions, IndexerParts};
+use crosscut_service::registry::{Registry, RegistryOptions};
+use crosscut_sqlite::SqliteStore;
+
+use crate::indexing_tests::git_scratch::{Scratch, add_worktree, for_each_root, git};
+use crate::indexing_tests::{committed, cx};
+
+const CONNECTION: ConnectionId = ConnectionId(1);
+
+/// Longer than the 200 ms debounce and a small pass, so a background pass would have run.
+const SETTLE: Duration = Duration::from_millis(600);
+
+/// Between the real watch and the service. See the module documentation.
+#[derive(Default)]
+struct Tap {
+    delay: Mutex<Duration>,
+    /// Every path handed to the service, in order.
+    delivered: Mutex<Vec<WorkspacePath>>,
+    rescans: Mutex<Vec<RescanReason>>,
+    /// The service's sinks, one per watch started.
+    sinks: Mutex<Vec<Arc<dyn ChangeSink>>>,
+    refuse: Mutex<Option<Unwatched>>,
+    /// Barriers wait here while set, until an overflow is injected.
+    hold: Mutex<bool>,
+    released: Condvar,
+    overflowed: AtomicBool,
+    /// The next barrier injects an overflow after it returns.
+    overflow_after: AtomicBool,
+    barriers: AtomicUsize,
+}
+
+impl Tap {
+    fn delay(&self, delay: Duration) {
+        *self.delay.lock().unwrap() = delay;
+    }
+
+    fn delivered(&self) -> Vec<WorkspacePath> {
+        self.delivered.lock().unwrap().clone()
+    }
+
+    /// An overflow as the host reports one: a rescan through every sink, and every barrier
+    /// pending resolved as lost.
+    fn overflow(&self) {
+        for sink in self.sinks.lock().unwrap().iter() {
+            sink.rescan(RescanReason::Overflow);
+        }
+        self.overflowed.store(true, Ordering::SeqCst);
+        *self.hold.lock().unwrap() = false;
+        self.released.notify_all();
+    }
+}
+
+struct Tapped {
+    inner: DirectoryWatcher,
+    tap: Arc<Tap>,
+}
+
+impl ChangeWatcher for Tapped {
+    fn watch(
+        &self,
+        root: &Path,
+        rules: WatchRules,
+        sink: Arc<dyn ChangeSink>,
+    ) -> Result<Box<dyn WatchGuard>, Unwatched> {
+        if let Some(why) = self.tap.refuse.lock().unwrap().clone() {
+            return Err(why);
+        }
+        self.tap.sinks.lock().unwrap().push(sink.clone());
+        let delayed = Arc::new(Delayed {
+            sink: sink.clone(),
+            tap: self.tap.clone(),
+        });
+        let inner = self.inner.watch(root, rules, delayed)?;
+        Ok(Box::new(TappedGuard {
+            inner,
+            sink,
+            tap: self.tap.clone(),
+        }))
+    }
+}
+
+struct Delayed {
+    sink: Arc<dyn ChangeSink>,
+    tap: Arc<Tap>,
+}
+
+impl ChangeSink for Delayed {
+    fn changed(&self, paths: Vec<WorkspacePath>) {
+        let delay = *self.tap.delay.lock().unwrap();
+        if !delay.is_zero() {
+            std::thread::sleep(delay);
+        }
+        self.tap
+            .delivered
+            .lock()
+            .unwrap()
+            .extend(paths.iter().cloned());
+        self.sink.changed(paths);
+    }
+
+    fn rescan(&self, reason: RescanReason) {
+        self.tap.rescans.lock().unwrap().push(reason.clone());
+        self.sink.rescan(reason);
+    }
+}
+
+struct TappedGuard {
+    inner: Box<dyn WatchGuard>,
+    sink: Arc<dyn ChangeSink>,
+    tap: Arc<Tap>,
+}
+
+impl WatchGuard for TappedGuard {
+    fn set_rules(&self, rules: WatchRules) {
+        self.inner.set_rules(rules);
+    }
+
+    fn barrier(&self, cx: &RequestContext) -> Result<(), BarrierError> {
+        self.tap.barriers.fetch_add(1, Ordering::SeqCst);
+        let mut held = self.tap.hold.lock().unwrap();
+        while *held {
+            held = self.tap.released.wait(held).unwrap();
+        }
+        drop(held);
+        if self.tap.overflowed.swap(false, Ordering::SeqCst) {
+            return Err(BarrierError::Lost);
+        }
+        let result = self.inner.barrier(cx);
+        if self.tap.overflow_after.swap(false, Ordering::SeqCst) {
+            self.sink.rescan(RescanReason::Overflow);
+        }
+        result
+    }
+
+    fn unwatched(&self) -> Option<Unwatched> {
+        self.inner.unwatched()
+    }
+}
+
+/// The real walker, counting its walks and able to hold them.
+#[derive(Default)]
+struct Counted {
+    inner: CheckoutWalker,
+    walks: AtomicUsize,
+    path_walks: AtomicUsize,
+    hold: Mutex<bool>,
+    released: Condvar,
+}
+
+impl Counted {
+    fn passes(&self) -> usize {
+        self.walks.load(Ordering::SeqCst) + self.path_walks.load(Ordering::SeqCst)
+    }
+
+    fn set_hold(&self, hold: bool) {
+        *self.hold.lock().unwrap() = hold;
+        self.released.notify_all();
+    }
+
+    fn wait_released(&self) {
+        let mut held = self.hold.lock().unwrap();
+        while *held {
+            held = self.released.wait(held).unwrap();
+        }
+    }
+}
+
+impl TreeWalker for Counted {
+    fn walk(
+        &self,
+        cx: &RequestContext,
+        root: &Path,
+        selection: Selection<'_>,
+        visit: &mut dyn FnMut(WalkEvent),
+    ) -> Result<WalkSummary, ProbeError> {
+        self.walks.fetch_add(1, Ordering::SeqCst);
+        self.wait_released();
+        self.inner.walk(cx, root, selection, visit)
+    }
+
+    fn walk_paths(
+        &self,
+        cx: &RequestContext,
+        root: &Path,
+        selection: Selection<'_>,
+        paths: &[WorkspacePath],
+        visit: &mut dyn FnMut(WalkEvent),
+    ) -> Result<(), ProbeError> {
+        self.path_walks.fetch_add(1, Ordering::SeqCst);
+        self.wait_released();
+        self.inner.walk_paths(cx, root, selection, paths, visit)
+    }
+}
+
+struct Harness {
+    db: PathBuf,
+    registry: Registry,
+    indexer: Arc<Indexer>,
+    walker: Arc<Counted>,
+    tap: Arc<Tap>,
+}
+
+impl Harness {
+    fn new(scratch: &Scratch) -> Self {
+        let db = scratch.join("crosscut.db");
+        let store = Arc::new(SqliteStore::open(&db).unwrap());
+        let plugins = crate::plugins::all();
+        let walker = Arc::new(Counted::default());
+        let tap = Arc::new(Tap::default());
+        let indexer = Indexer::new(
+            IndexerParts {
+                walker: walker.clone(),
+                reader: Arc::new(GitSourceReader::new()),
+                settings: Arc::new(crosscut_host::FileSettings),
+                extractor: Arc::new(TreeSitterExtractor::new(&plugins, 64 << 20)),
+                facts: store.clone(),
+                views: store.clone(),
+                hashes: store.clone(),
+                registry: store.clone(),
+                symbols: store.clone(),
+                plugins: plugins.clone(),
+                clock: Arc::new(SystemClock),
+                watcher: Arc::new(Tapped {
+                    inner: DirectoryWatcher::default(),
+                    tap: tap.clone(),
+                }),
+            },
+            IndexerOptions::default(),
+        );
+        let graph = StoredGraph::new(
+            store.clone(),
+            ProviderInfo {
+                name: "tree-sitter".into(),
+                version: "test".into(),
+            },
+        );
+        let registry = Registry::new(
+            Arc::new(GitCheckoutProbe::new()),
+            store,
+            Arc::new(RandomIds),
+            Arc::new(SystemClock),
+            plugins,
+            RegistryOptions::default(),
+        )
+        .with_indexer(indexer.clone())
+        .with_graph(Arc::new(graph));
+        registry.connect(CONNECTION);
+        Self {
+            db,
+            registry,
+            indexer,
+            walker,
+            tap,
+        }
+    }
+
+    /// Opens the checkout and waits for its first pass, so what follows starts settled.
+    fn open(&self, root: &Path) -> WorkspaceId {
+        let workspace = self
+            .registry
+            .open(&cx(), CONNECTION, root)
+            .unwrap()
+            .description
+            .workspace;
+        self.registry.index(&cx(), workspace).unwrap();
+        workspace
+    }
+
+    fn search_with(
+        &self,
+        cx: &RequestContext,
+        workspace: WorkspaceId,
+        name: NameMatch,
+        limit: u32,
+    ) -> Result<Answer<Page<Symbol>>, DomainError> {
+        self.registry.search_symbols(
+            cx,
+            workspace,
+            SymbolQuery {
+                name,
+                kinds: Vec::new(),
+                under: None,
+                page: PageRequest { limit, after: None },
+            },
+        )
+    }
+
+    fn search(&self, workspace: WorkspaceId, name: &str) -> Answer<Page<Symbol>> {
+        self.search_with(&cx(), workspace, NameMatch::Exact(name.into()), 100)
+            .unwrap()
+    }
+
+    fn last(&self, workspace: WorkspaceId) -> IndexReport {
+        let status = self.registry.status(&cx(), workspace).unwrap();
+        status.index.unwrap().last.unwrap().unwrap()
+    }
+
+    /// The revisions the store keeps of the workspace. No public operation reports them, so
+    /// the database is read directly, as `tests/indexing.rs` does after its daemon stops.
+    fn retained(&self, workspace: WorkspaceId) -> i64 {
+        retained(&self.db, workspace)
+    }
+}
+
+pub(crate) fn retained(db: &Path, workspace: WorkspaceId) -> i64 {
+    let conn =
+        rusqlite::Connection::open_with_flags(db, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .unwrap();
+    conn.query_row(
+        "SELECT count(*) FROM revisions r JOIN maps m ON r.map = m.id WHERE m.workspace = ?1",
+        [workspace.0.to_be_bytes().to_vec()],
+        |row| row.get(0),
+    )
+    .unwrap()
+}
+
+fn paths(answer: &Answer<Page<Symbol>>) -> Vec<String> {
+    let mut paths: Vec<String> = answer
+        .value
+        .items
+        .iter()
+        .map(|symbol| symbol.handle.path.as_str().to_owned())
+        .collect();
+    paths.sort();
+    paths
+}
+
+fn gaps(answer: &Answer<Page<Symbol>>) -> Vec<GapReason> {
+    match &answer.coverage {
+        Coverage::Complete => Vec::new(),
+        Coverage::Partial(gaps) => gaps.iter().map(|gap| gap.reason).collect(),
+    }
+}
+
+/// Writes a TypeScript file defining one class, closing it before returning.
+fn define(root: &Path, relative: &str, name: &str) {
+    let file = root.join(relative);
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(file, format!("export class {name} {{}}\n")).unwrap();
+}
+
+/// Asserts the answer found the one definition at `path` and is complete.
+fn found(answer: &Answer<Page<Symbol>>, path: &str) {
+    assert_eq!(paths(answer), [path], "{answer:?}");
+    assert_eq!(answer.coverage, Coverage::Complete, "{answer:?}");
+}
+
+fn not_found(answer: &Answer<Page<Symbol>>) {
+    assert!(answer.value.items.is_empty(), "{answer:?}");
+    assert_eq!(answer.coverage, Coverage::Complete, "{answer:?}");
+}
+
+/// The daemon's negative control, with no production seam: every delivery of the real watch
+/// arrives 50 ms late, and each search still finds the name written just before it, because
+/// the barrier waits for it. With `Indexer::current`'s barrier call removed, this run misses
+/// names (recorded in the step's evidence). The cursor held throughout keeps the workspace at
+/// its latest revision and the cursor's (ADR 0006 §1, Paging).
+#[test]
+fn every_search_finds_the_name_written_just_before_it_although_the_watch_delivers_late() {
+    for_each_root("fresh-delayed", |scratch| {
+        let harness = Harness::new(scratch);
+        let root = committed("repo-a", &scratch.join("a"));
+        let a = harness.open(&root);
+        harness.tap.delay(Duration::from_millis(50));
+        let first = harness
+            .search_with(&cx(), a, NameMatch::Exact("Widget".into()), 1)
+            .unwrap();
+        let cursor = first.value.next.clone().expect("a second page");
+        let mut most = 0;
+        for i in 0..200 {
+            let name = format!("Fresh{i}");
+            define(&root, &format!("web/fresh{i}.ts"), &name);
+            found(&harness.search(a, &name), &format!("web/fresh{i}.ts"));
+            let retained = harness.retained(a);
+            most = most.max(retained);
+            // The latest and the cursor's; no reader holds one between searches.
+            assert!(
+                retained <= 2,
+                "iteration {i}: {retained} revisions retained"
+            );
+        }
+        let mut next = SymbolQuery {
+            name: NameMatch::Exact("Widget".into()),
+            kinds: Vec::new(),
+            under: None,
+            page: PageRequest {
+                limit: 1,
+                after: Some(cursor),
+            },
+        };
+        let second = harness
+            .registry
+            .search_symbols(&cx(), a, next.clone())
+            .unwrap();
+        assert_eq!(
+            second.revision, first.revision,
+            "page two continues page one"
+        );
+        assert_ne!(second.value.items, first.value.items);
+        next.page.after = second.value.next.clone();
+        eprintln!("most revisions retained during the loop: {most}");
+    });
+}
+
+/// A touch runs one path pass that publishes nothing, and the query after it runs none.
+#[test]
+fn touching_a_file_runs_one_pass_that_publishes_nothing_and_the_next_query_runs_none() {
+    for_each_root("fresh-touch", |scratch| {
+        let harness = Harness::new(scratch);
+        let root = committed("repo-a", &scratch.join("a"));
+        let a = harness.open(&root);
+        let before = harness.search(a, "Widget");
+        let passes = harness.walker.passes();
+        let walks = harness.walker.walks.load(Ordering::SeqCst);
+        let file = root.join("web/widget.ts");
+        std::fs::write(&file, std::fs::read(&file).unwrap()).unwrap();
+
+        let started = Instant::now();
+        let touched = harness.search(a, "Widget");
+        assert_eq!(touched.coverage, Coverage::Complete);
+        assert_eq!(touched.revision, before.revision, "nothing published");
+        assert!(
+            started.elapsed() < Duration::from_secs(1),
+            "{:?}",
+            started.elapsed()
+        );
+        assert_eq!(harness.walker.passes(), passes + 1);
+        assert_eq!(
+            harness.walker.walks.load(Ordering::SeqCst),
+            walks,
+            "a path pass"
+        );
+        assert!(!harness.last(a).published);
+
+        let again = harness.search(a, "Widget");
+        assert_eq!(again.revision, before.revision);
+        std::thread::sleep(SETTLE);
+        assert_eq!(
+            harness.walker.passes(),
+            passes + 1,
+            "no pass after the first"
+        );
+    });
+}
+
+/// Fifty edits within 100 ms cost one or two passes, and the query sees every one.
+#[test]
+fn a_burst_of_fifty_edits_costs_one_or_two_passes_and_the_query_sees_every_edit() {
+    for_each_root("fresh-burst", |scratch| {
+        let harness = Harness::new(scratch);
+        let root = committed("repo-a", &scratch.join("a"));
+        let a = harness.open(&root);
+        let passes = harness.walker.passes();
+        let started = Instant::now();
+        for i in 0..50 {
+            define(&root, &format!("web/burst{i}.ts"), &format!("Burst{i}"));
+        }
+        let burst = started.elapsed();
+        let answer = harness
+            .search_with(&cx(), a, NameMatch::Prefix("Burst".into()), 100)
+            .unwrap();
+        assert_eq!(answer.value.items.len(), 50, "{answer:?}");
+        assert_eq!(answer.coverage, Coverage::Complete);
+        std::thread::sleep(SETTLE);
+        let ran = harness.walker.passes() - passes;
+        assert!((1..=2).contains(&ran), "{ran} passes for the burst");
+        eprintln!("50 edits in {burst:?} cost {ran} passes");
+    });
+}
+
+/// A renamed directory moves its definitions, a directory un-ignored adds its own, and a
+/// `crosscut.toml` edit applies its patterns, each seen by the next query.
+#[test]
+fn renames_unignores_and_walk_pattern_edits_are_seen_by_the_next_query() {
+    for_each_root("fresh-directories", |scratch| {
+        let harness = Harness::new(scratch);
+        let root = committed("repo-a", &scratch.join("a"));
+        std::fs::write(root.join(".gitignore"), "hidden/\n").unwrap();
+        define(&root, "hidden/hidden.ts", "Hidden");
+        define(&root, "tools/tool.ts", "Tool");
+        let a = harness.open(&root);
+        not_found(&harness.search(a, "Hidden"));
+        found(&harness.search(a, "Tool"), "tools/tool.ts");
+
+        std::fs::rename(root.join("web"), root.join("web2")).unwrap();
+        let widgets = harness.search(a, "Widget");
+        assert_eq!(paths(&widgets), ["src/Widget.cs", "web2/widget.ts"]);
+        assert_eq!(widgets.coverage, Coverage::Complete);
+
+        std::fs::write(root.join(".gitignore"), "").unwrap();
+        found(&harness.search(a, "Hidden"), "hidden/hidden.ts");
+
+        std::fs::write(
+            root.join("crosscut.toml"),
+            "[walk]\nexclude = [\"tools/\"]\n",
+        )
+        .unwrap();
+        not_found(&harness.search(a, "Tool"));
+        // The new rules reached the watch: a later file there is not counted.
+        std::thread::sleep(SETTLE);
+        let delivered = harness.tap.delivered().len();
+        define(&root, "tools/later.ts", "Later");
+        not_found(&harness.search(a, "Later"));
+        std::thread::sleep(SETTLE);
+        assert_eq!(
+            harness.tap.delivered().len(),
+            delivered,
+            "{:?}",
+            harness.tap.delivered()
+        );
+    });
+}
+
+/// An overflow while a barrier waits resolves it at once; the full catch-up that follows
+/// answers completely, and the checkout is still watched.
+#[test]
+fn an_overflow_while_a_barrier_waits_resolves_it_into_a_full_catch_up() {
+    for_each_root("fresh-overflow", |scratch| {
+        let harness = Arc::new(Harness::new(scratch));
+        let root = committed("repo-a", &scratch.join("a"));
+        let a = harness.open(&root);
+        let walks = harness.walker.walks.load(Ordering::SeqCst);
+        define(&root, "web/lost.ts", "Lost");
+        *harness.tap.hold.lock().unwrap() = true;
+        let barriers = harness.tap.barriers.load(Ordering::SeqCst);
+        let searching = {
+            let harness = harness.clone();
+            std::thread::spawn(move || harness.search(a, "Lost"))
+        };
+        while harness.tap.barriers.load(Ordering::SeqCst) == barriers {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let injected = Instant::now();
+        harness.tap.overflow();
+        let answer = searching.join().unwrap();
+        found(&answer, "web/lost.ts");
+        assert!(
+            injected.elapsed() < Duration::from_secs(1),
+            "{:?}",
+            injected.elapsed()
+        );
+        assert!(
+            harness.walker.walks.load(Ordering::SeqCst) > walks,
+            "a full catch-up"
+        );
+        assert_eq!(harness.indexer.unwatched(a), None, "still watched");
+    });
+}
+
+/// The same for an overflow between the barrier and the catch-up.
+#[test]
+fn an_overflow_after_the_barrier_sends_the_call_to_a_full_catch_up() {
+    for_each_root("fresh-overflow-after", |scratch| {
+        let harness = Harness::new(scratch);
+        let root = committed("repo-a", &scratch.join("a"));
+        let a = harness.open(&root);
+        let walks = harness.walker.walks.load(Ordering::SeqCst);
+        define(&root, "web/after.ts", "After");
+        harness.tap.overflow_after.store(true, Ordering::SeqCst);
+        found(&harness.search(a, "After"), "web/after.ts");
+        assert_eq!(
+            harness.walker.walks.load(Ordering::SeqCst),
+            walks + 1,
+            "a full catch-up"
+        );
+        assert_eq!(harness.indexer.unwatched(a), None, "still watched");
+    });
+}
+
+/// Repository state outside what the watch counts, each seen by the next query, with no pass
+/// before it and nothing counted: `info/exclude`, `core.excludesFile`, a commit and a branch
+/// switch. After the commit and the switch the base is chosen again, so the overlay is empty.
+#[test]
+fn repository_state_changes_are_seen_by_the_next_query_without_counting_anything() {
+    for_each_root("fresh-state", |scratch| {
+        let harness = Harness::new(scratch);
+        let root = committed("repo-a", &scratch.join("a"));
+        define(&root, "extra/extra.ts", "Extra");
+        define(&root, "more/more.ts", "More");
+        let excludes = scratch.join("global-excludes");
+        std::fs::write(&excludes, "").unwrap();
+        git(
+            &root,
+            &["config", "core.excludesFile", &excludes.to_string_lossy()],
+        );
+        let a = harness.open(&root);
+        found(&harness.search(a, "Extra"), "extra/extra.ts");
+        found(&harness.search(a, "More"), "more/more.ts");
+
+        let quiet = |change: &dyn Fn()| {
+            std::thread::sleep(SETTLE);
+            let (passes, delivered) = (harness.walker.passes(), harness.tap.delivered());
+            change();
+            std::thread::sleep(SETTLE);
+            assert_eq!(
+                harness.walker.passes(),
+                passes,
+                "a pass ran before the query"
+            );
+            assert_eq!(harness.tap.delivered(), delivered, "something counted");
+        };
+
+        quiet(&|| {
+            let exclude = root.join(".git/info/exclude");
+            let mut text = std::fs::read_to_string(&exclude).unwrap_or_default();
+            text.push_str("extra/\n");
+            std::fs::write(exclude, text).unwrap();
+        });
+        not_found(&harness.search(a, "Extra"));
+
+        quiet(&|| std::fs::write(&excludes, "more/\n").unwrap());
+        not_found(&harness.search(a, "More"));
+
+        // An edit makes an overlay; committing it moves `HEAD`, and the base is chosen again.
+        define(&root, "web/widget.ts", "Widget");
+        let widgets = harness.search(a, "Widget");
+        assert_eq!(paths(&widgets), ["src/Widget.cs", "web/widget.ts"]);
+        let edited = harness.last(a);
+        assert_eq!(edited.overlay_len, 1, "{edited:?}");
+        quiet(&|| {
+            git(&root, &["add", "web/widget.ts"]);
+            git(&root, &["commit", "-q", "-m", "edit"]);
+        });
+        let committed_answer = harness.search(a, "Widget");
+        assert_eq!(committed_answer.coverage, Coverage::Complete);
+        let after_commit = harness.last(a);
+        assert_eq!(after_commit.overlay_len, 0, "{after_commit:?}");
+        assert_ne!(after_commit.base, edited.base);
+
+        // A branch whose tree holds what the checkout already has: switching to it changes no
+        // file, and moves `HEAD`'s tree.
+        define(&root, "web/widget.ts", "Gadget");
+        found(&harness.search(a, "Gadget"), "web/widget.ts");
+        git(&root, &["add", "web/widget.ts"]);
+        git(&root, &["commit", "-q", "-m", "gadget"]);
+        git(&root, &["branch", "gadget"]);
+        git(&root, &["reset", "-q", "--soft", "HEAD~1"]);
+        found(&harness.search(a, "Gadget"), "web/widget.ts");
+        assert_eq!(harness.last(a).overlay_len, 1);
+        quiet(&|| {
+            git(&root, &["switch", "-q", "gadget"]);
+        });
+        found(&harness.search(a, "Gadget"), "web/widget.ts");
+        let switched = harness.last(a);
+        assert_eq!(switched.overlay_len, 0, "{switched:?}");
+    });
+}
+
+/// A worktree deleted while watched is reported gone; recreated at the same path, it opens
+/// and is watched again.
+#[test]
+fn a_worktree_deleted_while_watched_is_gone_and_once_recreated_is_watched_again() {
+    for_each_root("fresh-lifetime", |scratch| {
+        let harness = Harness::new(scratch);
+        let root = committed("repo-a", &scratch.join("a"));
+        let feature = scratch.join("feature");
+        add_worktree(&root, &feature, "feature");
+        let first = harness.open(&feature);
+        assert_eq!(harness.indexer.unwatched(first), None);
+
+        git(
+            &root,
+            &["worktree", "remove", "--force", &feature.to_string_lossy()],
+        );
+        assert!(!feature.exists());
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while harness.indexer.unwatched(first) != Some(Unwatched::RootGone) {
+            assert!(
+                Instant::now() < deadline,
+                "{:?}",
+                harness.indexer.unwatched(first)
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(
+            matches!(
+                harness.registry.status(&cx(), first),
+                Err(DomainError::WorkspaceGone(_) | DomainError::WorkspaceReplaced { .. })
+            ),
+            "{:?}",
+            harness.registry.status(&cx(), first)
+        );
+
+        git(&root, &["worktree", "prune"]);
+        git(
+            &root,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "-f",
+                &feature.to_string_lossy(),
+                "feature",
+            ],
+        );
+        let second = harness.open(&feature);
+        assert_eq!(harness.indexer.unwatched(second), None);
+        define(&feature, "web/back.ts", "Back");
+        found(&harness.search(second, "Back"), "web/back.ts");
+    });
+}
+
+/// A thousand calls with no edits run no pass, hand the service no cookie and leave `git
+/// status` as it was, in a main checkout (cookie in `.git`) and a linked worktree (cookie in
+/// the root).
+#[test]
+fn a_thousand_calls_with_no_edits_run_no_pass_and_leave_git_status_unchanged() {
+    for_each_root("fresh-cookies", |scratch| {
+        let harness = Harness::new(scratch);
+        let root = committed("repo-a", &scratch.join("a"));
+        let feature = scratch.join("feature");
+        add_worktree(&root, &feature, "feature");
+        for checkout in [&root, &feature] {
+            let workspace = harness.open(checkout);
+            harness.search(workspace, "Widget");
+            std::thread::sleep(SETTLE);
+            let status = git(checkout, &["status", "--porcelain", "--ignored"]);
+            let passes = harness.walker.passes();
+            let started = Instant::now();
+            for _ in 0..1000 {
+                let answer = harness.search(workspace, "Widget");
+                assert_eq!(answer.coverage, Coverage::Complete);
+            }
+            let took = started.elapsed();
+            std::thread::sleep(SETTLE);
+            assert_eq!(harness.walker.passes(), passes, "{}", checkout.display());
+            assert_eq!(
+                harness.tap.delivered(),
+                Vec::new(),
+                "no cookie was handed over"
+            );
+            assert_eq!(
+                git(checkout, &["status", "--porcelain", "--ignored"]),
+                status
+            );
+            eprintln!(
+                "{}: 1000 calls in {took:?}, {:?} each",
+                checkout.display(),
+                took / 1000
+            );
+        }
+    });
+}
+
+/// A catch-up held past 2 s answers partial with `CheckoutChanged`.
+#[test]
+fn a_catch_up_held_past_two_seconds_answers_partial() {
+    for_each_root("fresh-bound", |scratch| {
+        let harness = Harness::new(scratch);
+        let root = committed("repo-a", &scratch.join("a"));
+        let a = harness.open(&root);
+        harness.walker.set_hold(true);
+        define(&root, "web/slow.ts", "Slow");
+        let started = Instant::now();
+        let answer = harness.search(a, "Slow");
+        let took = started.elapsed();
+        harness.walker.set_hold(false);
+        assert_eq!(gaps(&answer), [GapReason::CheckoutChanged], "{answer:?}");
+        assert!(
+            took >= Duration::from_secs(2) && took < Duration::from_millis(2500),
+            "{took:?}"
+        );
+        found(&harness.search(a, "Slow"), "web/slow.ts");
+    });
+}
+
+struct Flag(AtomicBool);
+
+impl CancelSignal for Flag {
+    fn is_cancelled(&self) -> bool {
+        self.0.load(Ordering::SeqCst)
+    }
+
+    fn cancelled(&self) -> crosscut_contracts::BoxFuture<'_, ()> {
+        Box::pin(std::future::pending())
+    }
+}
+
+/// A cancelled waiter leaves while the pass completes and publishes for the other.
+#[test]
+fn a_cancelled_waiter_leaves_and_the_pass_publishes_for_the_other() {
+    for_each_root("fresh-cancel", |scratch| {
+        let harness = Arc::new(Harness::new(scratch));
+        let root = committed("repo-a", &scratch.join("a"));
+        let a = harness.open(&root);
+        harness.walker.set_hold(true);
+        define(&root, "web/both.ts", "Both");
+        let flag = Arc::new(Flag(AtomicBool::new(false)));
+        let mut leaving = cx();
+        leaving.cancel = flag.clone();
+        let left = {
+            let harness = harness.clone();
+            std::thread::spawn(move || {
+                harness.search_with(&leaving, a, NameMatch::Exact("Both".into()), 10)
+            })
+        };
+        let stays = {
+            let harness = harness.clone();
+            std::thread::spawn(move || harness.search(a, "Both"))
+        };
+        std::thread::sleep(Duration::from_millis(300));
+        let cancelled = Instant::now();
+        flag.0.store(true, Ordering::SeqCst);
+        assert_eq!(left.join().unwrap().unwrap_err(), DomainError::Cancelled);
+        assert!(cancelled.elapsed() < Duration::from_millis(200));
+        harness.walker.set_hold(false);
+        found(&stays.join().unwrap(), "web/both.ts");
+    });
+}
+
+/// A cookie whose event is late (the delivery before it takes 1.5 s) fails the barrier at
+/// 1 s, which answers partial and marks a rescan.
+#[test]
+fn a_late_cookie_fails_the_barrier_at_a_second_and_marks_a_rescan() {
+    for_each_root("fresh-late-cookie", |scratch| {
+        let harness = Harness::new(scratch);
+        let root = committed("repo-a", &scratch.join("a"));
+        let a = harness.open(&root);
+        harness.tap.delay(Duration::from_millis(1500));
+        define(&root, "web/late.ts", "Late");
+        // The write's event is being delivered, so the cookie's waits behind it.
+        std::thread::sleep(Duration::from_millis(100));
+        let started = Instant::now();
+        let answer = harness.search(a, "Late");
+        let took = started.elapsed();
+        assert_eq!(gaps(&answer), [GapReason::CheckoutChanged], "{answer:?}");
+        assert!(
+            took >= Duration::from_secs(1) && took < Duration::from_millis(1400),
+            "{took:?}"
+        );
+        assert!(
+            harness
+                .tap
+                .rescans
+                .lock()
+                .unwrap()
+                .contains(&RescanReason::BarrierTimedOut)
+        );
+        harness.tap.delay(Duration::ZERO);
+        found(&harness.search(a, "Late"), "web/late.ts");
+        assert_eq!(
+            harness.indexer.unwatched(a),
+            None,
+            "one timeout does not unwatch"
+        );
+    });
+}
+
+/// An unwatched checkout answers `CheckoutUnwatched` and runs no pass; status says why.
+#[test]
+fn an_unwatched_checkout_answers_unwatched_without_a_pass() {
+    for_each_root("fresh-unwatched", |scratch| {
+        let harness = Harness::new(scratch);
+        *harness.tap.refuse.lock().unwrap() = Some(Unwatched::Remote);
+        let root = committed("repo-a", &scratch.join("a"));
+        let a = harness.open(&root);
+        let passes = harness.walker.passes();
+        define(&root, "web/unseen.ts", "Unseen");
+        let answer = harness.search(a, "Unseen");
+        assert!(answer.value.items.is_empty());
+        assert_eq!(gaps(&answer), [GapReason::CheckoutUnwatched], "{answer:?}");
+        let Coverage::Partial(gap) = &answer.coverage else {
+            unreachable!()
+        };
+        assert!(
+            gap[0].detail.contains("workspace.index"),
+            "{}",
+            gap[0].detail
+        );
+        std::thread::sleep(SETTLE);
+        assert_eq!(harness.walker.passes(), passes);
+        let status = harness.registry.status(&cx(), a).unwrap().index.unwrap();
+        assert_eq!(status.unwatched, Some(Unwatched::Remote.to_string()));
+    });
+}
+
+/// While eight cold passes run in one repository, a catch-up in another finishes within its
+/// bound and a warm search there stays fast. Walking and reading are not yet bounded across
+/// passes, so this records the result instead of failing (ADR 0006, Isolation).
+#[test]
+fn a_catch_up_beside_eight_cold_passes_is_recorded() {
+    for_each_root("fresh-isolation", |scratch| {
+        let harness = Harness::new(scratch);
+        let busy = committed("repo-a", &scratch.join("busy"));
+        for i in 0..400 {
+            define(&busy, &format!("gen/g{i}.ts"), &format!("Generated{i}"));
+        }
+        git(&busy, &["add", "-A"]);
+        git(&busy, &["commit", "-q", "-m", "more"]);
+        let quiet = committed("repo-b", &scratch.join("quiet"));
+        let q = harness.open(&quiet);
+        let worktrees: Vec<PathBuf> = (0..8)
+            .map(|i| {
+                let path = scratch.join(&format!("busy-{i}"));
+                add_worktree(&busy, &path, &format!("b{i}"));
+                for j in 0..50 {
+                    define(&path, &format!("own/o{j}.ts"), &format!("Own{i}x{j}"));
+                }
+                path
+            })
+            .collect();
+        for path in &worktrees {
+            harness.registry.open(&cx(), CONNECTION, path).unwrap();
+        }
+        define(&quiet, "web/beside.ts", "Beside");
+        let started = Instant::now();
+        let answer = harness.search(q, "Beside");
+        let catch_up = started.elapsed();
+        let started = Instant::now();
+        let warm = harness.search(q, "Other");
+        let warm_took = started.elapsed();
+        eprintln!(
+            "isolation: catch-up {catch_up:?} ({:?}), warm search {warm_took:?} ({:?})",
+            gaps(&answer),
+            gaps(&warm)
+        );
+    });
+}

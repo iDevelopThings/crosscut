@@ -80,6 +80,33 @@ pub struct WalkedGit {
     /// share it only when those inputs are equal; it keys a base checkout's bytes
     /// ([`SnapshotBase`](crate::revision::SnapshotBase)).
     pub conversion: [u8; 32],
+    /// The repository state files that decide this checkout's walk or its base, with their
+    /// stat as the walk began (ADR 0006 §2). A later stat that differs means the walk or the
+    /// base may differ too.
+    pub state: Vec<StateFile>,
+}
+
+/// What a repository state file decides.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum StateRole {
+    /// What the walk includes or how it reads bytes: `info/exclude`, `info/attributes`,
+    /// `info/sparse-checkout`, `config`, `core.excludesFile`.
+    Rules,
+    /// Which tree `HEAD` names: `HEAD`, the ref it names, `packed-refs`.
+    Head,
+    /// Git's index, listed only when the walk entered an ignored directory for the tracked
+    /// files beneath it, since only then does the index change what the walk lists.
+    Index,
+}
+
+/// A file outside the walked tree, or under the Git directory the walk never lists, whose
+/// change the walk would see.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct StateFile {
+    pub path: std::path::PathBuf,
+    pub role: StateRole,
+    /// `None` when it did not exist.
+    pub stat: Option<FileStat>,
 }
 
 /// One checkout the walk covered.
@@ -97,6 +124,9 @@ pub struct WalkedCheckout {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct WalkSummary {
     pub checkouts: Vec<WalkedCheckout>,
+    /// Checkouts beneath the root the walk found and did not enter: other worktrees of a
+    /// repository above them, each a workspace of its own.
+    pub skipped: Vec<WorkspacePath>,
 }
 
 /// What decides which files a walk or a tree listing includes: the plugins, as
@@ -132,6 +162,22 @@ pub trait TreeWalker: Send + Sync {
         selection: Selection<'_>,
         visit: &mut dyn FnMut(WalkEvent),
     ) -> Result<WalkSummary, ProbeError>;
+
+    /// Lists what [`walk`](Self::walk) would list at or beneath each of `paths`, by the same
+    /// per-path rules and nothing else: a path that is a file is listed or not; one that is
+    /// a directory has its subtree walked; one that is gone lists nothing. Each path is
+    /// placed in the checkout that holds it, and one inside a checkout the walk skips lists
+    /// nothing. What a changed rule file would change is not this call's concern: the
+    /// caller walks the whole root then. Stops like `walk` when the request is interrupted,
+    /// and fails with [`ProbeError::NotFound`] when the root is gone.
+    fn walk_paths(
+        &self,
+        cx: &RequestContext,
+        root: &Path,
+        selection: Selection<'_>,
+        paths: &[WorkspacePath],
+        visit: &mut dyn FnMut(WalkEvent),
+    ) -> Result<(), ProbeError>;
 }
 
 /// A working file's bytes as one read saw them.
@@ -171,6 +217,10 @@ pub trait SourceReader: Send + Sync {
     /// meanwhile is never refused. `None` when the file is gone. Checks the request before it
     /// starts.
     fn read(&self, cx: &RequestContext, path: &Path) -> Result<Option<SourceBytes>, ProbeError>;
+
+    /// A file's size and times, without following a link. `None` when it is gone or is a
+    /// directory. One filesystem query.
+    fn stat(&self, path: &Path) -> Result<Option<FileStat>, ProbeError>;
 
     /// Visits every file of `tree`, read through the repository of the checkout at
     /// `checkout`, with the bytes a fresh checkout of `tree` would write: converted by Git's

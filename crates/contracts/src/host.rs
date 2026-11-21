@@ -5,10 +5,13 @@ use std::sync::Arc;
 
 use crate::BoxFuture;
 use crate::error::DomainError;
+use crate::plugin::LanguagePlugin;
 use crate::resource::{Interruption, RequestContext};
 use crate::revision::TreeId;
 use crate::scope::{CheckoutKind, NestedCheckout, RepositoryId, RepositoryKind, RootIdentity};
 use crate::semantic::BaseCheckoutSpec;
+use crate::settings::WalkSettings;
+use crate::source::WorkspacePath;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ProbeError {
@@ -56,23 +59,119 @@ pub trait CheckoutProbe: Send + Sync {
     fn identity(&self, directory: &Path) -> Result<Option<RootIdentity>, ProbeError>;
 }
 
-pub trait ChangeSink: Send + Sync {
-    fn changed(&self, paths: Vec<PathBuf>);
-
-    /// Events were lost. The root must be walked and hashed again.
-    fn rescan(&self);
+/// What decides which changes beneath a watched root count (ADR 0006 §2): the walk's own
+/// rules, as data the service builds from the last full walk. The watcher combines it with
+/// Git's ignore rules, which it reads itself.
+#[derive(Clone, Default)]
+pub struct WatchRules {
+    /// The plugins, in the walk's order, whose exclusions and file ownership apply.
+    pub plugins: Vec<Arc<dyn LanguagePlugin>>,
+    /// The `crosscut.toml` walk patterns.
+    pub walk: WalkSettings,
+    /// Gitignore-syntax patterns of files a semantic backend reads although the walk may
+    /// not list them: the plugins' [`SemanticInputs`](crate::project::SemanticInputs) files
+    /// and `read_from_disk` patterns. A change to one counts.
+    pub inputs: Vec<String>,
+    /// Directories of generated sources a backend reads; a change beneath one counts.
+    pub generated_roots: Vec<WorkspacePath>,
+    /// Checkouts of other repositories the walk entered beneath the root, each classified
+    /// under its own ignore rules.
+    pub nested: Vec<WorkspacePath>,
+    /// Checkouts beneath the root the walk does not enter: other worktrees of the root's own
+    /// repository, each a workspace of its own. Nothing beneath one counts.
+    pub skipped: Vec<WorkspacePath>,
 }
 
-/// Dropping the guard stops the watch.
-pub trait WatchGuard: Send + Sync {}
+/// Why events may have been lost, so the root must be walked and hashed again.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum RescanReason {
+    /// The watch's buffer overflowed.
+    Overflow,
+    /// The watch failed and is being re-established.
+    WatchFailed(String),
+    /// A file that changes what the walk includes or how it reads bytes changed: an ignore,
+    /// attributes or settings file.
+    RulesChanged(WorkspacePath),
+    /// A barrier's cookie was not seen in time, so events may be missing.
+    BarrierTimedOut,
+}
+
+/// Receives a watch's classified changes, on the watch's own classification thread.
+pub trait ChangeSink: Send + Sync {
+    /// Counted changes, relative to the watched root. A directory's creation, deletion or
+    /// rename arrives as the directory's own path.
+    fn changed(&self, paths: Vec<WorkspacePath>);
+
+    /// Events were lost or the rules changed: the root must be walked and hashed again.
+    /// Changes still pending are covered by that walk.
+    fn rescan(&self, reason: RescanReason);
+}
+
+/// Why a checkout is not watched, so nothing is known about its freshness.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum Unwatched {
+    /// On a remote volume: a UNC path, a mapped network drive, or a `subst` drive whose
+    /// target is either. Change notification over SMB is not trusted.
+    Remote,
+    /// The watch could not be started, or could not be re-established after it failed.
+    Failed(String),
+    /// The root was deleted or renamed; the handle is closed.
+    RootGone,
+    /// A cookie file cannot be created beneath the root.
+    CookieFailed(String),
+    /// Three barriers in a row timed out.
+    TimedOut,
+}
+
+impl std::fmt::Display for Unwatched {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Remote => f.write_str("the checkout is on a remote volume"),
+            Self::Failed(why) => write!(f, "the checkout's watch failed: {why}"),
+            Self::RootGone => f.write_str("the checkout's root was deleted or renamed"),
+            Self::CookieFailed(why) => write!(f, "a cookie file cannot be created: {why}"),
+            Self::TimedOut => f.write_str("three barriers in a row timed out"),
+        }
+    }
+}
+
+/// Why a barrier did not confirm that every change before it was delivered.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum BarrierError {
+    /// The cookie's event did not arrive within a second; a rescan is marked pending.
+    Timeout,
+    /// Events overflowed while the barrier waited. The barrier is resolved into the rescan
+    /// the sink was handed first.
+    Lost,
+    Unwatched(Unwatched),
+    Interrupted(Interruption),
+}
+
+/// A live watch of one checkout root. Dropping the guard closes its handle.
+pub trait WatchGuard: Send + Sync {
+    /// Replaces the classification rules, after each full walk. The watcher reads Git's
+    /// ignore rules afresh too.
+    fn set_rules(&self, rules: WatchRules);
+
+    /// Returns once every change completed before the call has been delivered to the sink
+    /// and counted (ADR 0006 §3): creates a cookie file and waits for its event, joining a
+    /// cookie whose creation began after the call. Waits at most a second, and no longer
+    /// than `cx` allows.
+    fn barrier(&self, cx: &RequestContext) -> Result<(), BarrierError>;
+
+    /// `None` while the watch is live.
+    fn unwatched(&self) -> Option<Unwatched>;
+}
 
 pub trait ChangeWatcher: Send + Sync {
-    /// One recursive watch per checkout root.
+    /// One recursive watch of a checkout root, established before this returns, so a walk
+    /// begun afterwards misses nothing the watch does not report.
     fn watch(
         &self,
         root: &Path,
+        rules: WatchRules,
         sink: Arc<dyn ChangeSink>,
-    ) -> Result<Box<dyn WatchGuard>, ProbeError>;
+    ) -> Result<Box<dyn WatchGuard>, Unwatched>;
 }
 
 /// What a base checkout is made from.

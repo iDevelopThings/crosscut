@@ -103,6 +103,7 @@ fn status() -> WorkspaceStatus {
                 indexed: 96,
                 with_parse_errors: 2,
             }),
+            unwatched: None,
         }),
     }
 }
@@ -335,6 +336,7 @@ fn lifecycle_response_fixtures_map_from_domain_values() {
         last: Some(Err(DomainError::Cancelled)),
         revision: None,
         counts: None,
+        unwatched: Some("the checkout is on a remote volume".into()),
     };
     check(
         "workspace_status.index_failed",

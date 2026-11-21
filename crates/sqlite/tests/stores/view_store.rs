@@ -575,7 +575,7 @@ fn calls_with_an_interrupted_context_run_nothing() {
         );
         refused(
             views
-                .collect_revisions(&context, WorkspaceId(1), 9, 5)
+                .collect_revisions(&context, WorkspaceId(1), &[], 5)
                 .map(drop),
         );
         refused(

@@ -674,8 +674,29 @@ fn every_statement_of_every_store_is_served_by_an_index_with_and_without_statist
                 &["INDEX entries_unposted (map=? AND id>?)"],
             ),
             (
-                "dead_entries",
-                &["INDEX entries_closed (map=? AND removed_seq<?)"],
+                "closed_between",
+                &[
+                    "SEARCH entries USING COVERING INDEX entries_closed (map=? AND removed_seq>? AND removed_seq<?)",
+                ],
+            ),
+            (
+                "retained_below",
+                &["SEARCH revisions USING PRIMARY KEY (map=? AND sequence<?)"],
+            ),
+            (
+                "first_revision_between",
+                &["SEARCH revisions USING PRIMARY KEY (map=? AND sequence>? AND sequence<?)"],
+            ),
+            (
+                "delete_revisions_between",
+                &[
+                    "SEARCH revisions USING PRIMARY KEY (map=? AND sequence=?)",
+                    "SEARCH revisions USING PRIMARY KEY (map=? AND sequence>? AND sequence<?)",
+                ],
+            ),
+            (
+                "doomed_by_id",
+                &["SEARCH entries USING INTEGER PRIMARY KEY (rowid=?)"],
             ),
             ("deleting_base", &["INDEX bases_deleting (state=?)"]),
             (
@@ -730,7 +751,7 @@ fn every_statement_of_every_store_is_served_by_an_index_with_and_without_statist
     assert_eq!(entries::statements().len(), 6);
     assert_eq!(views::statements().len(), 14);
     assert_eq!(postings::statements().len(), 8);
-    assert_eq!(collect::statements().len(), 19);
+    assert_eq!(collect::statements().len(), 20);
     assert_eq!(lookup::statements().len(), 7);
     // Every statement fits the per-connection cache with a quarter of it to spare.
     let total = all_statements().len();

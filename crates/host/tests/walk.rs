@@ -1153,3 +1153,178 @@ fn walk_a_named_checkout() {
         }
     }
 }
+
+/// What a walk of `paths` lists, keyed by path.
+fn walk_paths_under(
+    root: &Path,
+    settings: &WalkSettings,
+    paths: &[&str],
+) -> BTreeMap<String, WalkedFile> {
+    let plugins = plugins();
+    let paths: Vec<WorkspacePath> = paths
+        .iter()
+        .map(|p| WorkspacePath::new(p).expect("a workspace path"))
+        .collect();
+    let mut files = BTreeMap::new();
+    CheckoutWalker::new()
+        .walk_paths(
+            &RequestContext::interactive(),
+            root,
+            Selection {
+                plugins: &plugins,
+                settings,
+            },
+            &paths,
+            &mut |event| {
+                if let WalkEvent::File(file) = event {
+                    files.insert(file.path.as_str().to_owned(), file);
+                }
+            },
+        )
+        .unwrap_or_else(|error| panic!("walk of paths failed: {error:?}"));
+    files
+}
+
+/// A walk of paths lists exactly what the whole walk lists at or beneath each path, through
+/// every rule the whole walk applies: Git's ignores, tracked files beneath an ignored
+/// directory, the plugins' exclusions and trees, the settings' patterns, nested checkouts
+/// under their own rules, an ignored nested repository and worktrees that are not entered.
+#[test]
+fn a_walk_of_paths_lists_what_the_whole_walk_lists_beneath_each_path() {
+    for_each_root("walk-paths", |scratch| {
+        let (superproject, _) = superproject_with_submodule(scratch);
+        let vendored = init_repository(&superproject.join("vendor/tool"));
+        write(&vendored.join(".gitignore"), "secret.txt\n");
+        write(&vendored.join("secret.txt"), "ignored by the nested one\n");
+        write(&superproject.join("secret.txt"), "not ignored here\n");
+        write(&superproject.join(".gitignore"), "hidden/\nbuild/\n*.log\n");
+        init_repository(&superproject.join("hidden/repo"));
+        write(
+            &superproject.join("build/kept.alpha"),
+            "tracked though ignored\n",
+        );
+        git(&superproject, &["add", "-f", "build/kept.alpha"]);
+        write(&superproject.join("build/dropped.alpha"), "ignored\n");
+        write(&superproject.join("app.log"), "ignored\n");
+        write(&superproject.join("src/a.alpha"), "a\n");
+        write(
+            &superproject.join("src/out/b.alpha"),
+            "excluded for alpha\n",
+        );
+        write(&superproject.join("src/out/b.beta"), "kept for beta\n");
+        write(&superproject.join("deps/pkg/c.alpha"), "a tree\n");
+        write(&superproject.join("deps/pkg/keep.alpha"), "included\n");
+        write(
+            &superproject.join("gen/d.txt"),
+            "excluded by every plugin\n",
+        );
+        write(
+            &superproject.join("logs/noise.txt"),
+            "excluded by settings\n",
+        );
+        write(&superproject.join("crosscut.toml"), "\n");
+        add_worktree(&superproject, &superproject.join("wt"), "inner");
+        let settings = WalkSettings {
+            include: patterns(&["deps/pkg/keep.alpha"]),
+            exclude: patterns(&["logs/"]),
+        };
+        let whole = walk_under(&superproject, &plugins(), &settings);
+
+        let mut probes: Vec<String> = Vec::new();
+        for path in whole.paths() {
+            let mut at = String::new();
+            for segment in path.split('/') {
+                if !at.is_empty() {
+                    at.push('/');
+                }
+                at.push_str(segment);
+                probes.push(at.clone());
+            }
+        }
+        for extra in [
+            "build",
+            "build/dropped.alpha",
+            "app.log",
+            "hidden",
+            "hidden/repo/README.txt",
+            "wt",
+            "wt/README.txt",
+            "vendor/tool/secret.txt",
+            "src/out",
+            "deps",
+            "deps/pkg/c.alpha",
+            "gen/d.txt",
+            "logs",
+            "logs/noise.txt",
+            "missing/file.alpha",
+            "src/missing.alpha",
+        ] {
+            probes.push(extra.into());
+        }
+        probes.sort();
+        probes.dedup();
+        for probe in &probes {
+            let expected: Vec<&str> = whole
+                .paths()
+                .into_iter()
+                .filter(|p| p == probe || p.starts_with(&format!("{probe}/")))
+                .collect();
+            let listed = walk_paths_under(&superproject, &settings, &[probe]);
+            let listed: Vec<&str> = listed.keys().map(String::as_str).collect();
+            assert_eq!(listed, expected, "walk of {probe}");
+        }
+        let all: Vec<&str> = probes.iter().map(String::as_str).collect();
+        let listed = walk_paths_under(&superproject, &settings, &all);
+        assert_eq!(
+            listed.keys().map(String::as_str).collect::<Vec<_>>(),
+            whole.paths()
+        );
+        for (path, file) in &listed {
+            assert_eq!(file.stat, whole.file(path).stat, "{path}");
+            assert_eq!(file.language, whole.file(path).language, "{path}");
+        }
+        assert_eq!(
+            whole
+                .summary
+                .skipped
+                .iter()
+                .map(WorkspacePath::as_str)
+                .collect::<Vec<_>>(),
+            ["wt"]
+        );
+    });
+}
+
+/// A whole walk records the repository state files with their stat as it began, Git's index
+/// only where the index decided what was listed.
+#[test]
+fn a_walk_records_the_repository_state_files_it_depends_on() {
+    use crosscut_contracts::walk::StateRole;
+    for_each_root("walk-state", |scratch| {
+        let repo = init_repository(&scratch.join("app"));
+        let walked = walk(&repo);
+        let git_state = &walked.summary.checkouts[0].git.as_ref().unwrap().state;
+        let named = |end: &str| {
+            git_state
+                .iter()
+                .find(|f| f.path.to_string_lossy().replace('\\', "/").ends_with(end))
+                .unwrap_or_else(|| panic!("{end} not recorded: {git_state:?}"))
+        };
+        assert_eq!(named(".git/HEAD").role, StateRole::Head);
+        assert!(named(".git/HEAD").stat.is_some());
+        assert_eq!(named("refs/heads/main").role, StateRole::Head);
+        assert_eq!(named("info/exclude").role, StateRole::Rules);
+        assert_eq!(named(".git/config").role, StateRole::Rules);
+        assert!(
+            !git_state.iter().any(|f| f.role == StateRole::Index),
+            "nothing tracked is ignored, so the index decides nothing"
+        );
+
+        write(&repo.join(".gitignore"), "build/\n");
+        write(&repo.join("build/kept.txt"), "tracked\n");
+        git(&repo, &["add", "-f", "build/kept.txt"]);
+        let walked = walk(&repo);
+        let git_state = &walked.summary.checkouts[0].git.as_ref().unwrap().state;
+        assert!(git_state.iter().any(|f| f.role == StateRole::Index));
+    });
+}

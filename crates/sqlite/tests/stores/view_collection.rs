@@ -3,9 +3,12 @@
 //!
 //! [`ViewStore`]: crosscut_contracts::store::ViewStore
 
-use crosscut_contracts::revision::FileEntry;
+use crosscut_contracts::revision::{FileChange, FileEntry};
 use crosscut_contracts::scope::{Timestamp, WorkspaceId};
-use crosscut_contracts::store::{BaseMapState, IndexTarget, POSTING_ROW_BATCH, ViewStore};
+use crosscut_contracts::store::{
+    BATCH_LIMIT, BaseMapState, IndexTarget, KEEP_LIMIT, PAGE_LIMIT, POSTING_ROW_BATCH, StoreError,
+    ViewStore,
+};
 
 use crate::model::{ViewModel, assert_view};
 use crate::support::{
@@ -42,9 +45,9 @@ fn history(scratch: &Scratch, n: u64, rows: usize) -> Vec<ViewModel> {
     models
 }
 
-fn collect(views: &dyn ViewStore, keep_from: u64, limit: u32) -> bool {
+fn collect(views: &dyn ViewStore, keep: &[u64], limit: u32) -> bool {
     views
-        .collect_revisions(&cx(), WorkspaceId(1), keep_from, limit)
+        .collect_revisions(&cx(), WorkspaceId(1), keep, limit)
         .unwrap()
 }
 
@@ -55,20 +58,21 @@ fn collect_revisions_deletes_at_most_limit_oldest_first_never_the_latest_and_kee
     let (views, index) = (scratch.views(), scratch.index());
     let models = history(&scratch, 10, 1);
     let none = ViewModel::default();
-    assert!(!collect(views, 6, 2));
+    let held = [6, 7, 8, 9];
+    assert!(!collect(views, &held, 2));
     constraint(views.entry(&cx(), rev(1, 2), &path("a")));
     assert_view(views, index, rev(1, 3), &models[2], &none);
-    assert!(!collect(views, 6, 2));
-    assert!(collect(views, 6, 2), "only revision 5 was left below 6");
+    assert!(!collect(views, &held, 2));
+    assert!(collect(views, &held, 2), "only revision 5 was left unheld");
     for s in 6..=10 {
         assert_view(views, index, rev(1, s), &models[s as usize - 1], &none);
     }
     constraint(views.entry(&cx(), rev(1, 5), &path("a")));
     // Asked to keep nothing, it still keeps the latest.
-    assert!(collect(views, u64::MAX, 1024));
+    assert!(collect(views, &[], 1024));
     assert_view(views, index, rev(1, 10), &models[9], &none);
     assert_eq!(latest(views, 1).unwrap().revision, rev(1, 10));
-    assert!(collect(views, u64::MAX, 1024), "nothing is left to do");
+    assert!(collect(views, &[], 1024), "nothing is left to do");
 }
 
 #[test]
@@ -79,7 +83,7 @@ fn collect_revisions_deletes_at_most_the_row_limit_of_postings_per_call() {
     let rows = POSTING_ROW_BATCH * 2 / 5;
     history(&scratch, 4, rows);
     let mut calls = 1;
-    while !collect(views, 4, 1024) {
+    while !collect(views, &[], 1024) {
         calls += 1;
         assert!(calls < 10);
     }
@@ -97,6 +101,148 @@ fn collect_revisions_deletes_at_most_the_row_limit_of_postings_per_call() {
         &model,
         &ViewModel::default(),
     );
+}
+
+/// How many definition rows the overlay of workspace 1 has posted.
+fn overlay_defs(scratch: &Scratch) -> i64 {
+    scratch
+        .raw()
+        .query_row(
+            "SELECT count(*) FROM defs WHERE map = \
+             (SELECT id FROM maps WHERE workspace IS NOT NULL)",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap()
+}
+
+#[test]
+fn holding_an_old_revision_keeps_it_whole_and_collects_every_revision_after_it_but_the_latest() {
+    let scratch = Scratch::new("views-collect-hold-old");
+    let (views, index) = (scratch.views(), scratch.index());
+    let rows = 3;
+    let models = history(&scratch, 10, rows);
+    let none = ViewModel::default();
+    assert!(collect(views, &[3], 1024));
+    assert_view(views, index, rev(1, 3), &models[2], &none);
+    assert_view(views, index, rev(1, 10), &models[9], &none);
+    for s in (1..=2).chain(4..=9) {
+        constraint(views.entry(&cx(), rev(1, s), &path("a")));
+    }
+    // Revisions 3 and 10; `a` as of 3 and of 10, and `keep`; the postings of the two `a`s.
+    let (revisions, entries, _) = overlay_rows(&scratch);
+    assert_eq!((revisions, entries), (2, 3));
+    assert_eq!(overlay_defs(&scratch), 2 * rows as i64);
+    // Released, the held revision goes too.
+    assert!(collect(views, &[], 1024));
+    assert_eq!(overlay_rows(&scratch), (1, 2, true));
+    assert_eq!(overlay_defs(&scratch), rows as i64);
+    assert_view(views, index, rev(1, 10), &models[9], &none);
+}
+
+#[test]
+fn a_version_only_a_collected_revision_held_goes_and_one_a_kept_revision_also_holds_stays() {
+    let scratch = Scratch::new("views-collect-held-versions");
+    let (views, index) = (scratch.views(), scratch.index());
+    register(&scratch, 1, None);
+    // b@1 is held by 1 and 2; a@2 by 2 and 3; a@4 by 4 alone.
+    let steps: [Vec<_>; 5] = [
+        vec![upsert(file("a", 1, None)), upsert(file("b", 1, None))],
+        vec![upsert(file("a", 2, None))],
+        vec![upsert(file("b", 3, None))],
+        vec![upsert(file("a", 4, None))],
+        vec![upsert(file("a", 5, None))],
+    ];
+    let mut models = Vec::new();
+    let mut model = ViewModel::default();
+    for (s, changes) in (1..).zip(steps) {
+        model.apply(&changes);
+        models.push(model.clone());
+        if s == 1 {
+            replace(views, 1, s, None, changes).unwrap();
+        } else {
+            amend(views, 1, s - 1, s, changes).unwrap();
+        }
+    }
+    assert_eq!(overlay_rows(&scratch), (5, 6, true));
+    // Sequences that are not stored, and the latest, are ignored.
+    assert!(collect(views, &[2, 2, 5, 40, u64::MAX], 1024));
+    let none = ViewModel::default();
+    assert_view(views, index, rev(1, 2), &models[1], &none);
+    assert_view(views, index, rev(1, 5), &models[4], &none);
+    // a@1 and a@4 are gone; b@1, a@2, b@3 and a@5 are left.
+    assert_eq!(overlay_rows(&scratch), (2, 4, true));
+    for s in [1, 3, 4] {
+        constraint(views.entry(&cx(), rev(1, s), &path("a")));
+    }
+}
+
+#[test]
+fn a_keep_list_longer_than_the_limit_is_refused_and_deletes_nothing() {
+    let scratch = Scratch::new("views-collect-keep-limit");
+    let views = scratch.views();
+    history(&scratch, 3, 1);
+    let before = (overlay_rows(&scratch), overlay_defs(&scratch));
+    let too_many: Vec<u64> = (0..=KEEP_LIMIT as u64).collect();
+    let refused = views.collect_revisions(&cx(), WorkspaceId(1), &too_many, 1024);
+    assert_eq!(
+        refused,
+        Err(StoreError::BatchTooLarge {
+            items: KEEP_LIMIT + 1
+        })
+    );
+    assert_eq!((overlay_rows(&scratch), overlay_defs(&scratch)), before);
+    // The limit itself is accepted.
+    assert!(collect(views, &too_many[..KEEP_LIMIT], 1024));
+    assert_eq!(overlay_rows(&scratch), before.0);
+}
+
+#[test]
+fn collect_revisions_deletes_at_most_limit_revisions_skipping_the_held_ones() {
+    let scratch = Scratch::new("views-collect-limit-held");
+    let views = scratch.views();
+    history(&scratch, 10, 1);
+    let mut left = Vec::new();
+    loop {
+        let done = collect(views, &[5], 2);
+        left.push(overlay_rows(&scratch).0);
+        if done {
+            break;
+        }
+    }
+    assert_eq!(
+        left,
+        [8, 6, 4, 2],
+        "two of 1-4 and 6-9 per call, then 5 and 10"
+    );
+}
+
+#[test]
+fn collect_revisions_deletes_at_most_a_page_of_overlay_files_per_call_past_the_ones_held() {
+    let scratch = Scratch::new("views-collect-page");
+    let views = scratch.views();
+    register(&scratch, 1, None);
+    let n = u32::try_from(BATCH_LIMIT).unwrap();
+    let version = |s: u32| -> Vec<FileChange> {
+        (0..n)
+            .map(|i| upsert(file(&format!("f{i}"), s * n + i, None)))
+            .collect()
+    };
+    replace(views, 1, 1, None, version(1)).unwrap();
+    for s in 2..=4 {
+        amend(views, 1, u64::from(s) - 1, u64::from(s), version(s)).unwrap();
+    }
+    let total = 4 * i64::from(n);
+    assert_eq!(overlay_rows(&scratch), (4, total, true));
+    // Revision 2 is held: its whole overlay, closed by 3, lies in the range the versions
+    // only 3 held are found in, and is passed over on each call.
+    assert!(!collect(views, &[2], 1024));
+    assert_eq!(
+        overlay_rows(&scratch),
+        (2, total - i64::from(PAGE_LIMIT), true)
+    );
+    assert!(collect(views, &[2], 1024));
+    assert_eq!(overlay_rows(&scratch), (2, total - 2 * i64::from(n), true));
 }
 
 #[test]

@@ -73,6 +73,14 @@ impl SourceReader for GitSourceReader {
         )))
     }
 
+    fn stat(&self, path: &Path) -> Result<Option<FileStat>, ProbeError> {
+        match crate::walk::read_file_stat(path) {
+            Ok(Some(stat)) if !path.is_dir() => Ok(Some(stat)),
+            Ok(_) => Ok(None),
+            Err(error) => Err(ProbeError::Io(format!("{}: {error}", path.display()))),
+        }
+    }
+
     fn tree(
         &self,
         cx: &RequestContext,

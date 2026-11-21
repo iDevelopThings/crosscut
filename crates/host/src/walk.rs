@@ -27,8 +27,8 @@ use crosscut_contracts::scope::NestedKind;
 use crosscut_contracts::settings::SETTINGS_FILE;
 use crosscut_contracts::source::WorkspacePath;
 use crosscut_contracts::walk::{
-    FileStat, Selection, TreeWalker, WalkEvent, WalkGap, WalkGapReason, WalkSummary,
-    WalkedCheckout, WalkedFile, WalkedGit,
+    FileStat, Selection, StateFile, StateRole, TreeWalker, WalkEvent, WalkGap, WalkGapReason,
+    WalkSummary, WalkedCheckout, WalkedFile, WalkedGit,
 };
 use gix::bstr::ByteSlice;
 use gix::index::entry::Mode;
@@ -79,13 +79,7 @@ impl TreeWalker for CheckoutWalker {
         visit: &mut dyn FnMut(WalkEvent),
     ) -> Result<WalkSummary, ProbeError> {
         let rules = Rules::new(selection);
-        let mut walk = Walk {
-            cx,
-            rules: &rules,
-            visit,
-            checkouts: Vec::new(),
-            pending: VecDeque::new(),
-        };
+        let mut walk = Walk::new(cx, &rules, visit, true);
         let outcome = walk.run(root);
         if let Some(interruption) = cx.interruption() {
             return Err(ProbeError::Interrupted(interruption));
@@ -93,13 +87,31 @@ impl TreeWalker for CheckoutWalker {
         outcome?;
         Ok(WalkSummary {
             checkouts: walk.checkouts,
+            skipped: walk.skipped,
         })
+    }
+
+    fn walk_paths(
+        &self,
+        cx: &RequestContext,
+        root: &Path,
+        selection: Selection<'_>,
+        paths: &[WorkspacePath],
+        visit: &mut dyn FnMut(WalkEvent),
+    ) -> Result<(), ProbeError> {
+        let rules = Rules::new(selection);
+        let mut walk = Walk::new(cx, &rules, visit, false);
+        let outcome = walk.run_paths(root, paths);
+        if let Some(interruption) = cx.interruption() {
+            return Err(ProbeError::Interrupted(interruption));
+        }
+        outcome
     }
 }
 
 /// What the plugins and the workspace's walk settings decide about a path.
-pub(crate) struct Rules<'a> {
-    plugins: &'a [Arc<dyn LanguagePlugin>],
+pub(crate) struct Rules {
+    plugins: Vec<Arc<dyn LanguagePlugin>>,
     /// Each plugin's excluded directory names of either kind, lower-cased, in plugin order.
     exclusions: Vec<Vec<String>>,
     /// Names some plugin declares a dependency or build-output tree, lower-cased.
@@ -109,7 +121,7 @@ pub(crate) struct Rules<'a> {
 }
 
 /// One list of the walk settings' patterns, compiled.
-struct Patterns {
+pub(crate) struct Patterns {
     search: gix_ignore::Search,
     /// Where each positive pattern can match, for deciding whether a directory can hold a
     /// match.
@@ -160,7 +172,7 @@ impl Reach {
 }
 
 impl Patterns {
-    fn new(patterns: &[String]) -> Self {
+    pub(crate) fn new(patterns: &[String]) -> Self {
         let search = gix_ignore::Search::from_overrides(
             patterns.iter().map(String::as_str),
             gix_ignore::search::Ignore::default(),
@@ -183,7 +195,7 @@ impl Patterns {
     /// Whether the path, or a directory above it, matches. The path's own match decides
     /// first, so `!` takes a file beneath a matched directory back out; then each directory
     /// above it, nearest first.
-    fn matches(&self, path: &str, is_dir: bool) -> bool {
+    pub(crate) fn matches(&self, path: &str, is_dir: bool) -> bool {
         if self.empty {
             return false;
         }
@@ -227,8 +239,8 @@ fn reaches(reaches: &[Reach], directory: &str) -> bool {
     reaches.iter().any(|reach| reach.reaches(&segments))
 }
 
-impl<'a> Rules<'a> {
-    pub(crate) fn new(selection: Selection<'a>) -> Self {
+impl Rules {
+    pub(crate) fn new(selection: Selection<'_>) -> Self {
         let Selection { plugins, settings } = selection;
         let mut trees = Vec::new();
         let exclusions = plugins
@@ -248,7 +260,7 @@ impl<'a> Rules<'a> {
             })
             .collect();
         Self {
-            plugins,
+            plugins: plugins.to_vec(),
             exclusions,
             trees,
             include: Patterns::new(&settings.include),
@@ -312,6 +324,14 @@ impl<'a> Rules<'a> {
     }
 }
 
+/// What the walk does with a directory it meets.
+enum Directory {
+    Enter,
+    Skip,
+    /// The top of another checkout, walked after its parent when the kind is given.
+    Nested(Option<NestedKind>),
+}
+
 /// A checkout found beneath another, walked once its parent is done.
 struct Pending {
     path: PathBuf,
@@ -324,10 +344,34 @@ struct Pending {
 
 struct Walk<'a, 'v> {
     cx: &'a RequestContext,
-    rules: &'a Rules<'a>,
+    rules: &'a Rules,
     visit: &'v mut dyn FnMut(WalkEvent),
     checkouts: Vec<WalkedCheckout>,
     pending: VecDeque<Pending>,
+    /// Checkouts found and not entered: worktrees of a repository above them.
+    skipped: Vec<WorkspacePath>,
+    /// Whether this is a whole walk, which records each checkout's conversion hash and
+    /// repository state files. A walk of paths records neither.
+    whole: bool,
+}
+
+impl<'a, 'v> Walk<'a, 'v> {
+    fn new(
+        cx: &'a RequestContext,
+        rules: &'a Rules,
+        visit: &'v mut dyn FnMut(WalkEvent),
+        whole: bool,
+    ) -> Self {
+        Self {
+            cx,
+            rules,
+            visit,
+            checkouts: Vec::new(),
+            pending: VecDeque::new(),
+            skipped: Vec::new(),
+            whole,
+        }
+    }
 }
 
 impl Walk<'_, '_> {
@@ -370,6 +414,7 @@ impl Walk<'_, '_> {
                 .any(|above| same_directory(above, repository.common_dir()))
             {
                 // Another checkout of a repository above it: a workspace of its own.
+                self.skipped.push(next.relative_root.clone());
                 return Ok(Ok(()));
             }
             self.git(
@@ -402,7 +447,7 @@ impl Walk<'_, '_> {
         mut ancestors: Vec<PathBuf>,
     ) -> Result<Result<(), String>, ProbeError> {
         let index = repository.index_or_empty().map_err(git_error)?;
-        let git = GitCheckout::prepare(repository, &index)?;
+        let git = GitCheckout::prepare(repository, &index, self.whole)?;
         ancestors.push(repository.common_dir().to_path_buf());
         Ok(self.checkout(dir, prefix, nested, Some(git), &ancestors))
     }
@@ -434,9 +479,10 @@ impl Walk<'_, '_> {
                 head_tree: git.head_tree.clone(),
                 // Filled in below, once every attributes file has been seen.
                 conversion: [0; 32],
+                state: Vec::new(),
             }),
         });
-        let listed = self.traverse(dir, prefix.as_ref(), checkout, git.as_mut(), ancestors);
+        let listed = self.traverse(dir, dir, prefix.as_ref(), checkout, git.as_mut(), ancestors);
         if listed.is_err() {
             // Nothing in it was listed, and nothing was pushed after it.
             self.checkouts.truncate(checkout);
@@ -454,23 +500,27 @@ impl Walk<'_, '_> {
             );
         }
         if !self.stopped()
+            && self.whole
             && let Some(walked) = &mut self.checkouts[checkout].git
         {
+            walked.state = git.state();
             walked.conversion = git.conversion();
         }
         listed
     }
 
-    /// Lists everything beneath `dir`, the root of checkout `checkout`.
+    /// Lists everything beneath `start`, a directory at or beneath `dir`, the root of
+    /// checkout `checkout`.
     fn traverse(
         &mut self,
         dir: &Path,
+        start: &Path,
         prefix: Option<&WorkspacePath>,
         checkout: usize,
         mut git: Option<&mut GitCheckout<'_>>,
         ancestors: &[PathBuf],
     ) -> Result<(), String> {
-        let mut entries = walkdir::WalkDir::new(dir)
+        let mut entries = walkdir::WalkDir::new(start)
             .follow_links(false)
             .sort_by_file_name()
             .into_iter();
@@ -530,78 +580,289 @@ impl Walk<'_, '_> {
 
             if is_dir {
                 let name = entry.file_name().to_string_lossy();
-                // A directory an `include` pattern reaches into is entered whatever else would
-                // skip it; each file beneath is then decided on its own.
-                let forced = self.rules.included_beneath(path.as_str());
-                if !forced
-                    && (self.rules.skips(&name) || self.rules.excludes_directory(path.as_str()))
-                {
-                    entries.skip_current_dir();
-                    continue;
+                match self.directory(&name, &rel, &path, git.as_deref_mut(), entry.path()) {
+                    Directory::Enter => {}
+                    Directory::Skip => entries.skip_current_dir(),
+                    Directory::Nested(kind) => {
+                        entries.skip_current_dir();
+                        if let Some(kind) = kind {
+                            self.pending.push_back(Pending {
+                                path: entry.path().to_path_buf(),
+                                relative_root: path,
+                                kind,
+                                ancestors: ancestors.to_vec(),
+                            });
+                        }
+                    }
                 }
-                // An ignored directory is entered only for the tracked files beneath it.
-                let tracked_beneath = git.as_deref().is_none_or(|git| git.tracked_beneath(&rel));
-                let ignored = !forced
-                    && !tracked_beneath
-                    && git
-                        .as_deref_mut()
-                        .is_some_and(|git| git.is_excluded(&rel, true));
-                if has_git_marker(entry.path()) {
-                    entries.skip_current_dir();
-                    let submodule = git.as_deref().is_some_and(|git| git.is_gitlink(&rel));
-                    if submodule || !ignored {
+                continue;
+            }
+            self.entry(
+                entry.path(),
+                &rel,
+                path,
+                &display,
+                file_type,
+                git.as_deref_mut(),
+                checkout,
+            );
+        }
+        Ok(())
+    }
+
+    /// What the walk does with the directory `name` at checkout-relative `rel` and
+    /// workspace path `path`.
+    fn directory(
+        &mut self,
+        name: &str,
+        rel: &str,
+        path: &WorkspacePath,
+        mut git: Option<&mut GitCheckout<'_>>,
+        absolute: &Path,
+    ) -> Directory {
+        // A directory an `include` pattern reaches into is entered whatever else would
+        // skip it; each file beneath is then decided on its own.
+        let forced = self.rules.included_beneath(path.as_str());
+        if !forced && (self.rules.skips(name) || self.rules.excludes_directory(path.as_str())) {
+            return Directory::Skip;
+        }
+        // An ignored directory is entered only for the tracked files beneath it.
+        let tracked_beneath = git.as_deref().is_none_or(|git| git.tracked_beneath(rel));
+        let ignored = !forced
+            && !tracked_beneath
+            && git
+                .as_deref_mut()
+                .is_some_and(|git| git.is_excluded(rel, true));
+        if tracked_beneath
+            && self.whole
+            && let Some(git) = git.as_deref_mut()
+            && !git.tracked_under_ignore
+            && git.is_excluded(rel, true)
+        {
+            // Git's index now decides what the walk lists here.
+            git.tracked_under_ignore = true;
+        }
+        if has_git_marker(absolute) {
+            let submodule = git.as_deref().is_some_and(|git| git.is_gitlink(rel));
+            return Directory::Nested((submodule || !ignored).then_some(if submodule {
+                NestedKind::Submodule
+            } else {
+                NestedKind::Repository
+            }));
+        }
+        if ignored {
+            Directory::Skip
+        } else {
+            Directory::Enter
+        }
+    }
+
+    /// Lists the entry that is not a directory at checkout-relative `rel`, if the walk would.
+    #[allow(clippy::too_many_arguments)]
+    fn entry(
+        &mut self,
+        absolute: &Path,
+        rel: &str,
+        path: WorkspacePath,
+        display: &str,
+        file_type: fs::FileType,
+        mut git: Option<&mut GitCheckout<'_>>,
+        checkout: usize,
+    ) {
+        // Beneath an ignored directory every path is excluded too: `gix` matches each
+        // path against the excluded directories above it, as Git does.
+        let tracked = git.as_deref().is_some_and(|git| git.tracked(rel));
+        let dropped = !tracked
+            && git
+                .as_deref_mut()
+                .is_some_and(|git| git.is_excluded(rel, false));
+        let name = rel.rsplit('/').next().unwrap_or(rel);
+        if file_type.is_file()
+            && let Some(git) = git.as_deref_mut()
+            && name.eq_ignore_ascii_case(".gitattributes")
+        {
+            // Git reads an attributes file whether or not it is ignored.
+            git.record_attributes(rel, absolute);
+        }
+        if file_type.is_file()
+            && let Some(git) = git
+            && name.eq_ignore_ascii_case(".gitignore")
+        {
+            git.check_ignore_file(rel, absolute);
+        }
+        if !self.rules.lists(&path, dropped) {
+            return;
+        }
+        if file_type.is_symlink() {
+            self.gap(display, WalkGapReason::Link);
+            return;
+        }
+        if !file_type.is_file() {
+            self.gap(display, WalkGapReason::NotAFile);
+            return;
+        }
+        self.file(absolute, path, checkout);
+    }
+
+    /// Lists what a whole walk would list at or beneath each of `paths`.
+    fn run_paths(&mut self, root: &Path, paths: &[WorkspacePath]) -> Result<(), ProbeError> {
+        let identity = root_identity(root)?;
+        for path in paths {
+            if self.stopped() {
+                return Ok(());
+            }
+            self.at_path(root, path)?;
+        }
+        while let Some(next) = self.pending.pop_front() {
+            if self.stopped() {
+                return Ok(());
+            }
+            self.nested(next);
+        }
+        if root_identity(root)? != identity {
+            return Err(ProbeError::NotFound);
+        }
+        Ok(())
+    }
+
+    /// Lists what a whole walk would list at or beneath `path`: finds the checkout that
+    /// holds it, then decides each directory above it within that checkout, and the path
+    /// itself, as the whole walk does on its way down.
+    fn at_path(&mut self, root: &Path, path: &WorkspacePath) -> Result<(), ProbeError> {
+        let segments: Vec<&str> = path.as_str().split('/').collect();
+        let Some((last, above)) = segments.split_last() else {
+            return Ok(());
+        };
+        if segments.iter().any(|s| s.eq_ignore_ascii_case(".git")) {
+            return Ok(());
+        }
+        // The checkout holding the path: the deepest directory above it with a Git marker
+        // that the walk enters.
+        let mut checkout_dir = root.to_path_buf();
+        let mut checkout_at = 0;
+        let mut ancestors: Vec<PathBuf> = Vec::new();
+        if has_git_marker(root) {
+            ancestors.push(open(root)?.common_dir().to_path_buf());
+        }
+        let mut at = root.to_path_buf();
+        for (depth, segment) in above.iter().enumerate() {
+            at.push(segment);
+            if !has_git_marker(&at) {
+                continue;
+            }
+            let Ok(repository) = open(&at) else {
+                // The whole walk reports it as a gap; a walk of paths lists nothing in it.
+                return Ok(());
+            };
+            if ancestors
+                .iter()
+                .any(|above| same_directory(above, repository.common_dir()))
+            {
+                return Ok(());
+            }
+            // Whether the checkout above walks into it: a submodule, or not ignored.
+            let rel = above[checkout_at..=depth].join("/");
+            let entered = match open(&checkout_dir) {
+                Ok(parent) if has_git_marker(&checkout_dir) => {
+                    let index = parent.index_or_empty().map_err(git_error)?;
+                    let mut git = GitCheckout::prepare(&parent, &index, false)?;
+                    git.is_gitlink(&rel)
+                        || git.tracked_beneath(&rel)
+                        || !git.is_excluded(&rel, true)
+                }
+                // A plain directory above: nothing ignores it.
+                _ => true,
+            };
+            if !entered {
+                return Ok(());
+            }
+            ancestors.push(repository.common_dir().to_path_buf());
+            checkout_dir = at.clone();
+            checkout_at = depth + 1;
+        }
+        let prefix = (checkout_at > 0)
+            .then(|| WorkspacePath::new(&segments[..checkout_at].join("/")).ok())
+            .flatten();
+        let repository = if has_git_marker(&checkout_dir) {
+            Some(open(&checkout_dir)?)
+        } else {
+            None
+        };
+        let index = match &repository {
+            Some(repository) => Some(repository.index_or_empty().map_err(git_error)?),
+            None => None,
+        };
+        let mut git = match (&repository, &index) {
+            (Some(repository), Some(index)) => {
+                Some(GitCheckout::prepare(repository, index, false)?)
+            }
+            _ => None,
+        };
+        let checkout = self.checkouts.len();
+        self.checkouts.push(WalkedCheckout {
+            relative_root: prefix.clone(),
+            nested: None,
+            git: None,
+        });
+        // Each directory between the checkout and the path, as the walk meets it.
+        let mut at = checkout_dir.clone();
+        for (depth, segment) in above.iter().enumerate().skip(checkout_at) {
+            at.push(segment);
+            let rel = above[checkout_at..=depth].join("/");
+            let Ok(directory) = WorkspacePath::new(&above[..=depth].join("/")) else {
+                return Ok(());
+            };
+            match self.directory(segment, &rel, &directory, git.as_mut(), &at) {
+                Directory::Enter => {}
+                Directory::Skip | Directory::Nested(_) => return Ok(()),
+            }
+        }
+        let target = at.join(last);
+        let Ok(metadata) = fs::symlink_metadata(&target) else {
+            // Gone: nothing to list.
+            return Ok(());
+        };
+        let rel = segments[checkout_at..].join("/");
+        if metadata.is_dir() {
+            match self.directory(last, &rel, path, git.as_mut(), &target) {
+                Directory::Skip => {}
+                Directory::Nested(kind) => {
+                    if let Some(kind) = kind {
                         self.pending.push_back(Pending {
-                            path: entry.path().to_path_buf(),
-                            relative_root: path,
-                            kind: if submodule {
-                                NestedKind::Submodule
-                            } else {
-                                NestedKind::Repository
-                            },
-                            ancestors: ancestors.to_vec(),
+                            path: target,
+                            relative_root: path.clone(),
+                            kind,
+                            ancestors,
                         });
                     }
-                    continue;
                 }
-                if ignored {
-                    entries.skip_current_dir();
+                Directory::Enter => {
+                    let listed = self.traverse(
+                        &checkout_dir,
+                        &target,
+                        prefix.as_ref(),
+                        checkout,
+                        git.as_mut(),
+                        &ancestors,
+                    );
+                    if let Err(error) = listed
+                        && target.exists()
+                    {
+                        self.gap(path.as_str(), WalkGapReason::Unreadable(error));
+                    }
                 }
-                continue;
             }
-
-            // Beneath an ignored directory every path is excluded too: `gix` matches each
-            // path against the excluded directories above it, as Git does.
-            let tracked = git.as_deref().is_some_and(|git| git.tracked(&rel));
-            let dropped = !tracked
-                && git
-                    .as_deref_mut()
-                    .is_some_and(|git| git.is_excluded(&rel, false));
-            if file_type.is_file()
-                && let Some(git) = git.as_deref_mut()
-                && entry.file_name().eq_ignore_ascii_case(".gitattributes")
-            {
-                // Git reads an attributes file whether or not it is ignored.
-                git.record_attributes(&rel, entry.path());
-            }
-            if file_type.is_file()
-                && let Some(git) = git.as_deref_mut()
-                && entry.file_name().eq_ignore_ascii_case(".gitignore")
-            {
-                git.check_ignore_file(&rel, entry.path());
-            }
-            if !self.rules.lists(&path, dropped) {
-                continue;
-            }
-            if file_type.is_symlink() {
-                self.gap(&display, WalkGapReason::Link);
-                continue;
-            }
-            if !file_type.is_file() {
-                self.gap(&display, WalkGapReason::NotAFile);
-                continue;
-            }
-            self.file(entry.path(), path, checkout);
+            return Ok(());
         }
+        self.entry(
+            &target,
+            &rel,
+            path.clone(),
+            path.as_str(),
+            metadata.file_type(),
+            git.as_mut(),
+            checkout,
+        );
         Ok(())
     }
 
@@ -626,8 +887,22 @@ impl Walk<'_, '_> {
     }
 }
 
+/// Git's view of a checkout for classifying a change: its ignore rules and its index.
+pub(crate) type GitView<'r> = GitCheckout<'r>;
+
+impl<'r> GitView<'r> {
+    /// `None` when Git's state cannot be read; the classifier then decides by the walk's
+    /// own rules alone.
+    pub(crate) fn new(
+        repository: &'r gix::Repository,
+        index: &'r gix::index::State,
+    ) -> Option<Self> {
+        GitCheckout::prepare(repository, index, false).ok()
+    }
+}
+
 /// What `gix` knows about one checkout, all read before any of its files is listed.
-struct GitCheckout<'r> {
+pub(crate) struct GitCheckout<'r> {
     index: &'r gix::index::State,
     /// Case-folding lookups into `index`, built only when `core.ignorecase` is set.
     folded: Option<gix::index::AccelerateLookup<'r>>,
@@ -641,13 +916,24 @@ struct GitCheckout<'r> {
     hasher: blake3::Hasher,
     /// Repository-relative path and bytes of each `.gitattributes` on disk.
     attributes: Vec<(String, Vec<u8>)>,
+    /// The repository state files of a whole walk, stat as it began, with Git's index last.
+    state: Vec<StateFile>,
+    /// Whether the walk entered an ignored directory for the tracked files beneath it.
+    tracked_under_ignore: bool,
 }
 
 impl<'r> GitCheckout<'r> {
     fn prepare(
         repository: &'r gix::Repository,
         index: &'r gix::index::State,
+        whole: bool,
     ) -> Result<Self, ProbeError> {
+        // Before anything they decide is read, so a change after this is seen as one.
+        let state = if whole {
+            state_files(repository)
+        } else {
+            Vec::new()
+        };
         let head = repository.head().map_err(git_error)?;
         let head_tree = if head.is_unborn() {
             None
@@ -691,16 +977,23 @@ impl<'r> GitCheckout<'r> {
         // The Git installation's, the system's and the user's attributes files, in the order
         // Git reads them, then `info/attributes`. Each is labelled by its role, not its path: a
         // linked worktree reaches the shared `info/attributes` through another spelling.
-        let mut sources: Vec<(&[u8], PathBuf)> = repository
-            .attribute_global_paths()
-            .map_err(git_error)?
-            .into_iter()
-            .map(|path| (&b"global attributes"[..], path))
-            .collect();
-        sources.push((
-            b"info/attributes",
-            repository.common_dir().join("info").join("attributes"),
-        ));
+        let mut sources: Vec<(&[u8], PathBuf)> = if !whole {
+            Vec::new()
+        } else {
+            repository
+                .attribute_global_paths()
+                .map_err(git_error)?
+                .into_iter()
+                .map(|path| (&b"global attributes"[..], path))
+                .collect()
+        };
+        // A walk of paths has no conversion hash to compute.
+        if whole {
+            sources.push((
+                b"info/attributes",
+                repository.common_dir().join("info").join("attributes"),
+            ));
+        }
         for (label, source) in sources {
             part(&mut hasher, label, &read_source(&source));
         }
@@ -712,7 +1005,18 @@ impl<'r> GitCheckout<'r> {
             ignore_failure,
             hasher,
             attributes: Vec::new(),
+            state,
+            tracked_under_ignore: false,
         })
+    }
+
+    /// The state files the walk depends on: Git's index only when it decided what was listed.
+    fn state(&self) -> Vec<StateFile> {
+        self.state
+            .iter()
+            .filter(|file| file.role != StateRole::Index || self.tracked_under_ignore)
+            .cloned()
+            .collect()
     }
 
     /// The index's entry at `rel`, in any stage, matching case as `core.ignorecase` says.
@@ -728,12 +1032,12 @@ impl<'r> GitCheckout<'r> {
     }
 
     /// Whether the index has an entry at `rel`.
-    fn tracked(&self, rel: &str) -> bool {
+    pub(crate) fn tracked(&self, rel: &str) -> bool {
         self.entry(rel).is_some()
     }
 
     /// Whether the index has an entry beneath the directory `rel`, or a submodule at it.
-    fn tracked_beneath(&self, rel: &str) -> bool {
+    pub(crate) fn tracked_beneath(&self, rel: &str) -> bool {
         let path = rel.as_bytes().as_bstr();
         match &self.folded {
             Some(folded) => self.index.path_is_directory_icase(path, true, folded),
@@ -749,7 +1053,7 @@ impl<'r> GitCheckout<'r> {
 
     /// Whether Git's ignore rules exclude `rel`. Where an ignore file cannot be read nothing
     /// is excluded, so the walk lists more rather than less, and the failure is kept for a gap.
-    fn is_excluded(&mut self, rel: &str, is_dir: bool) -> bool {
+    pub(crate) fn is_excluded(&mut self, rel: &str, is_dir: bool) -> bool {
         match self
             .excludes
             .at_path(Path::new(rel), is_dir.then_some(Mode::DIR))
@@ -794,6 +1098,54 @@ impl<'r> GitCheckout<'r> {
         }
         *self.hasher.finalize().as_bytes()
     }
+}
+
+/// The files of ADR 0006 §2 that decide a checkout's walk or its base, each stat now. Read
+/// before the walk reads any of them, so a later stat that differs marks a change the walk
+/// may have missed.
+fn state_files(repository: &gix::Repository) -> Vec<StateFile> {
+    let common = repository.common_dir();
+    let info = common.join("info");
+    let mut files: Vec<(PathBuf, StateRole)> = vec![
+        (info.join("exclude"), StateRole::Rules),
+        (info.join("attributes"), StateRole::Rules),
+        (info.join("sparse-checkout"), StateRole::Rules),
+        (common.join("config"), StateRole::Rules),
+        (
+            repository.git_dir().join("config.worktree"),
+            StateRole::Rules,
+        ),
+        (repository.git_dir().join("HEAD"), StateRole::Head),
+        (common.join("packed-refs"), StateRole::Head),
+    ];
+    let config = repository.config_snapshot();
+    if let Some(excludes) = config
+        .trusted_path("core.excludesFile")
+        .ok()
+        .flatten()
+        .or_else(|| gix::path::env::xdg_config("ignore", &mut |name| std::env::var_os(name)))
+    {
+        files.push((excludes, StateRole::Rules));
+    }
+    if let Ok(Some(name)) = repository.head_name() {
+        let relative = PathBuf::from(name.as_bstr().to_str_lossy().replace('/', "\\"));
+        // Branches live in the common directory; a worktree's own refs in its Git directory.
+        let base = if name.as_bstr().starts_with(b"refs/heads/") {
+            common
+        } else {
+            repository.git_dir()
+        };
+        files.push((base.join(relative), StateRole::Head));
+    }
+    files.push((repository.index_path(), StateRole::Index));
+    files
+        .into_iter()
+        .map(|(path, role)| StateFile {
+            stat: read_file_stat(&path).ok().flatten(),
+            path,
+            role,
+        })
+        .collect()
 }
 
 /// Hashes one labelled part, length-prefixed so parts cannot run together.

@@ -63,6 +63,10 @@ pub const FACT_ROW_LIMIT: usize = 65_536;
 /// still written alone in one call, so that worst case remains for a generated file.
 pub const POSTING_ROW_BATCH: usize = 8_192;
 
+/// Most revision sequences one [`ViewStore::collect_revisions`] call is told to keep. A
+/// larger list is refused with [`StoreError::BatchTooLarge`] and nothing is deleted.
+pub const KEEP_LIMIT: usize = 256;
+
 /// Why a store call failed. Callers retry, report or refuse to start depending on the case.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum StoreError {
@@ -590,19 +594,21 @@ pub trait ViewStore: Send + Sync {
         limit: u32,
     ) -> StoreResult<Vec<FileChange>>;
 
-    /// Drops revisions of the workspace with a sequence below `keep_from`, oldest first and
-    /// each one whole, together with the overlay postings no remaining revision contains.
-    /// The caller owns the snapshots handed to readers and passes the oldest sequence any
-    /// of them still holds, so nothing a reader can see is dropped. The latest revision is
-    /// kept whatever `keep_from` says. One call deletes at most `limit` revisions, at most
+    /// Drops every revision of the workspace except the latest and those whose sequence is in
+    /// `keep`, oldest first and each one whole, together with the overlay versions and their
+    /// postings that no remaining revision holds (ADR 0006 §1, Paging). The caller owns the
+    /// snapshots and cursors handed to readers and passes every sequence any of them still
+    /// holds, so nothing a reader can see is dropped, and holding an old revision never keeps
+    /// the revisions after it. `keep` holds at most [`KEEP_LIMIT`] sequences; a sequence in it
+    /// that is not stored is ignored. One call deletes at most `limit` revisions, at most
     /// [`PAGE_LIMIT`] overlay files and at most [`POSTING_ROW_BATCH`] posting rows, and
-    /// returns `true` when nothing below `keep_from` is left. This is what keeps a
+    /// returns `true` when nothing but the latest and `keep` is left. This is what keeps a
     /// long-lived worktree's edit history out of its reads and lookups and off the disk.
     fn collect_revisions(
         &self,
         cx: &RequestContext,
         workspace: WorkspaceId,
-        keep_from: u64,
+        keep: &[u64],
         limit: u32,
     ) -> StoreResult<bool>;
 
