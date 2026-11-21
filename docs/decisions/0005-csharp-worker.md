@@ -18,15 +18,14 @@ The protocol layer is a library, not hand-written: [OmniSharp.Extensions.Languag
 
 Two of its defaults do not suit the worker, and configuration changes both:
 
-- **Scheduling.** The scheduler makes requests wait, or cancels them with `ContentModified`, only when processing switches between `Serial` and `Parallel`. Before this setting, a `didChange` would have waited for a references search or cancelled it, where a fork keeps each request on its own snapshot. The worker sets three things:
-  - `WithRequestProcessIdentifier` classifies every message as `Parallel`, so nothing waits and nothing is cancelled;
-  - `WithContentModifiedSupport(false)`;
-  - no `Concurrency` limit, which would queue notifications behind requests.
+- **Scheduling.** The scheduler makes requests wait, or cancels them with `ContentModified`, only when processing switches between `Serial` and `Parallel`. Before this setting, a `didChange` would have waited for a references search or cancelled it, where a fork keeps each request on its own snapshot. The worker:
+  - sets `WithRequestProcessIdentifier` to classify every message as `Parallel`, so nothing waits and nothing is cancelled. With no switch left, `ContentModified` support has nothing to act on and stays at its default;
+  - sets no `Concurrency` limit. A limit of n makes a message wait behind n requests in flight; OmniSharp takes 1 as no limit.
 
   Handlers still start in arrival order on the reader thread, so edits apply in order.
 - **The request id.** Handlers do not see it, and `$/crosscut/coverage` must carry it (§8). The worker's `IActivityTracingStrategy`, which the router applies to each inbound request, stores the id where the handler reads it. Output goes through one channel, so a notification sent before the handler returns precedes the response.
 
-Each setting has a worker test that fails with OmniSharp's default configuration. If an upgrade, or a need configuration cannot meet, requires changing the library, Crosscut forks it into `plugins/csharp/worker/third_party` with its license and a `PATCHES.md`. Hand-writing the protocol over StreamJsonRpc was rejected: it would grow with every operation added.
+Each of these choices has a worker test that fails when it is reverted: the identifier at OmniSharp's default, the concurrency at a limit of 2 or 3. If an upgrade, or a need configuration cannot meet, requires changing the library, Crosscut forks it into `plugins/csharp/worker/third_party` with its license and a `PATCHES.md`. Hand-writing the protocol over StreamJsonRpc was rejected: it would grow with every operation added.
 
 The listener is on loopback, so any local process could connect and read the base, as with gopls ([ADR 0003 §2](0003-semantic-workers.md#2-per-language)); for a personal tool on one machine that is accepted.
 

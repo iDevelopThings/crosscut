@@ -1,0 +1,12 @@
+<Project>
+  <ItemGroup>
+    <!-- The newest stable Roslyn, at least as new as the supported SDKs' compilers (ADR 0005 §9):
+         5.12.0 is SDK 11.0.100's compiler. -->
+    <PackageVersion Include="Microsoft.CodeAnalysis.CSharp.Workspaces" Version="5.12.0" />
+    <PackageVersion Include="Microsoft.CodeAnalysis.Workspaces.MSBuild" Version="5.12.0" />
+    <PackageVersion Include="Microsoft.CodeAnalysis.CSharp" Version="5.12.0" />
+    <!-- The language-server protocol layer, configured rather than forked: see README.md. -->
+    <PackageVersion Include="OmniSharp.Extensions.LanguageServer" Version="0.19.11" />
+    <PackageVersion Include="xunit.v3" Version="4.0.3" />
+  </ItemGroup>
+</Project>
