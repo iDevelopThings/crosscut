@@ -144,14 +144,20 @@ impl ChangeWatcher for DirectoryWatcher {
             options: self.options.clone(),
             stop: stop.0,
         });
+        // The watch exists once its first read is issued: Windows records nothing before
+        // that, so a change made earlier would never be reported, and neither would the
+        // first barrier's cookie.
+        let (ready, issued) = mpsc::sync_channel(1);
         let reader = {
             let shared = shared.clone();
             let sender = sender.clone();
             std::thread::Builder::new()
                 .name("crosscut-watch-read".into())
-                .spawn(move || read_loop(&shared, handle, &sender))
+                .spawn(move || read_loop(&shared, handle, &sender, Some(ready)))
                 .map_err(|error| Unwatched::Failed(error.to_string()))?
         };
+        // A first read that fails is handled by the reading thread like any failed read.
+        let _ = issued.recv();
         {
             let shared = shared.clone();
             std::thread::Builder::new()
@@ -493,7 +499,14 @@ enum Read {
 }
 
 /// Issues one read and waits for it or for the stop event.
-fn read_once(directory: &Directory, buffer: &mut [u32], io_event: &Event, stop: HANDLE) -> Read {
+/// One read of the handle. `ready` is told once the read is issued, the first time.
+fn read_once(
+    directory: &Directory,
+    buffer: &mut [u32],
+    io_event: &Event,
+    stop: HANDLE,
+    ready: &mut Option<mpsc::SyncSender<()>>,
+) -> Read {
     let filter = FILE_NOTIFY_CHANGE_FILE_NAME
         | FILE_NOTIFY_CHANGE_DIR_NAME
         | FILE_NOTIFY_CHANGE_SIZE
@@ -523,6 +536,9 @@ fn read_once(directory: &Directory, buffer: &mut [u32], io_event: &Event, stop: 
         if code != ERROR_IO_PENDING {
             return Read::Failed(std::io::Error::from_raw_os_error(code as i32).to_string());
         }
+    }
+    if let Some(ready) = ready.take() {
+        let _ = ready.send(());
     }
     let handles = [io_event.0, stop];
     // SAFETY: both handles are open.
@@ -591,7 +607,12 @@ fn parse(buffer: &[u32], filled: usize) -> Vec<(u32, OsString)> {
 
 /// The reading thread: reads until stopped, re-establishes a failed watch, and closes the
 /// handle at once when the root goes.
-fn read_loop(shared: &Shared, directory: Directory, sender: &Sender<Message>) {
+fn read_loop(
+    shared: &Shared,
+    directory: Directory,
+    sender: &Sender<Message>,
+    mut ready: Option<mpsc::SyncSender<()>>,
+) {
     let Ok(io_event) = Event::new() else {
         shared.unwatch(Unwatched::Failed("cannot create an event".into()));
         return;
@@ -600,7 +621,7 @@ fn read_loop(shared: &Shared, directory: Directory, sender: &Sender<Message>) {
     let mut directory = Some(directory);
     loop {
         let Some(open) = &directory else { return };
-        match read_once(open, &mut buffer, &io_event, shared.stop) {
+        match read_once(open, &mut buffer, &io_event, shared.stop, &mut ready) {
             Read::Events(events) => {
                 if sender.send(Message::Events(events)).is_err() {
                     return;
