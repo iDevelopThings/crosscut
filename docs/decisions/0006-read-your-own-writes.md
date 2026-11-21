@@ -1,6 +1,6 @@
 # ADR 0006 — Read your own writes
 
-Status: **proposed**, 2026-11-21. Amends [ADR 0002 §8](0002-identity-transport-and-backends.md#8-libraries) (how a watch is synchronised) and [ADR 0003 §4](0003-semantic-workers.md#4-contracts) (what a base view's freshness rests on, and when `CheckoutActivity` clears).
+Status: **accepted**, 2026-11-21. Amends [ADR 0002 §8](0002-identity-transport-and-backends.md#8-libraries) (how a watch is synchronised) and [ADR 0003 §4](0003-semantic-workers.md#4-contracts) (what a base view's freshness rests on, and when `CheckoutActivity` clears).
 
 ## Problem
 

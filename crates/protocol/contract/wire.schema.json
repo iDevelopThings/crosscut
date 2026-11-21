@@ -1371,7 +1371,6 @@
             "parse_error",
             "file_unreadable",
             "outside_project",
-            "checkout_changed",
             "other"
           ],
           "type": "string"
@@ -1384,6 +1383,21 @@
         {
           "const": "limit_reached",
           "description": "More gaps than are listed.",
+          "type": "string"
+        },
+        {
+          "const": "checkout_changed",
+          "description": "The answer may predate a change to the checkout; a retry can help.",
+          "type": "string"
+        },
+        {
+          "const": "checkout_unwatched",
+          "description": "The checkout is not watched, so its freshness is unknown; `workspace.index` updates it.",
+          "type": "string"
+        },
+        {
+          "const": "not_searched",
+          "description": "Reachable by the search but not searched, by the build's own structure.",
           "type": "string"
         }
       ]

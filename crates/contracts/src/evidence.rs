@@ -34,9 +34,17 @@ pub enum GapReason {
     OutsideProject,
     /// The backend stopped early at a limit.
     LimitReached,
-    /// The checkout changed on disk after the answer's revision, and the backend reads it
-    /// from disk, so the answer may come from newer bytes than the revision describes.
+    /// The answer may be older or newer than the checkout: a change completed before the call
+    /// was not caught up within its bound, or a backend reading the disk saw bytes newer than
+    /// the answer's revision (ADR 0006). The detail names the cause; a retry can help.
     CheckoutChanged,
+    /// The checkout cannot be watched, so nothing is known about its freshness. The detail
+    /// gives the reason; `workspace.index` brings it up to date (ADR 0006 §3).
+    CheckoutUnwatched,
+    /// A part of the view the search could have reached but, by the build's own structure, did
+    /// not: a project that uses the searched one as a built file, not a project reference
+    /// (ADR 0005 §8).
+    NotSearched,
     Other,
 }
 

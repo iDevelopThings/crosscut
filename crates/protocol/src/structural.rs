@@ -139,7 +139,12 @@ pub enum WireGapReason {
     OutsideProject,
     /// More gaps than are listed.
     LimitReached,
+    /// The answer may predate a change to the checkout; a retry can help.
     CheckoutChanged,
+    /// The checkout is not watched, so its freshness is unknown; `workspace.index` updates it.
+    CheckoutUnwatched,
+    /// Reachable by the search but not searched, by the build's own structure.
+    NotSearched,
     Other,
 }
 
@@ -268,6 +273,8 @@ fn gap(gap: &CoverageGap) -> WireGap {
             GapReason::OutsideProject => WireGapReason::OutsideProject,
             GapReason::LimitReached => WireGapReason::LimitReached,
             GapReason::CheckoutChanged => WireGapReason::CheckoutChanged,
+            GapReason::CheckoutUnwatched => WireGapReason::CheckoutUnwatched,
+            GapReason::NotSearched => WireGapReason::NotSearched,
             GapReason::Other => WireGapReason::Other,
         },
         path: gap.path.as_ref().map(|path| path.as_str().to_owned()),
