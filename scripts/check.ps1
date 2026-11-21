@@ -206,6 +206,8 @@ try {
     $required.Add('dispatch_runs_a_definition_by_line_or_by_offset', 0)
     $required.Add('semantic_tests::sixteen_views_over_eight_worktrees_and_two_repositories_share_a_worker_that_holds_eight', 0)
     $required.Add('semantic_tests::an_overlay_that_edits_a_semantic_input_reads_its_own_checkout_and_one_that_does_not_shares_the_base', 0)
+    $required.Add('semantic_tests::a_view_whose_inputs_change_is_closed_and_reopened_on_its_own_checkout', 0)
+    $required.Add('semantic_tests::a_shared_base_view_syncs_to_a_newer_revision_in_the_same_session', 0)
     $required.Add('semantic_tests::one_repositorys_burst_does_not_hold_up_another_repositorys_call_on_a_shared_worker', 0)
     $required.Add('semantic_tests::a_server_that_crashes_on_every_start_is_given_up_after_a_bounded_number_of_restarts', 0)
     $required.Add('semantic_tests::a_server_that_stops_is_restarted_and_its_views_reopened', 0)

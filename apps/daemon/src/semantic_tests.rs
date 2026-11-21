@@ -784,6 +784,103 @@ fn an_overlay_that_edits_a_semantic_input_reads_its_own_checkout_and_one_that_do
     });
 }
 
+/// Where the server of `session` was pointed, from its initialization options.
+fn server_root(world: &World, session: usize) -> PathBuf {
+    let initialize = world.fake.session(session).wait_method("initialize");
+    PathBuf::from(
+        initialize["params"]["initializationOptions"]["root"]
+            .as_str()
+            .unwrap(),
+    )
+}
+
+/// A view on the shared base whose worktree then edits a semantic input is closed and
+/// opened again on the worktree's own checkout: the base session ends, the new one is rooted
+/// at the worktree, and the answer is complete.
+#[test]
+fn a_view_whose_inputs_change_is_closed_and_reopened_on_its_own_checkout() {
+    for_each_root("semantic-reopen", |scratch| {
+        let world = World::new(
+            scratch,
+            shared(8, 4, None),
+            SemanticOptions::default(),
+            false,
+        );
+        let main = toy_repository(&scratch.join("repo"));
+        let worktree = scratch.join("wt");
+        add_worktree(&main, &worktree, "wt");
+        let workspace = world.open(&worktree);
+        let first = world.definition(workspace, "p1/main.toy", 1, 4).unwrap();
+        assert_alpha(&first, workspace, "p1/main.toy", 0);
+        assert_eq!(world.fake.session_count(), 1);
+        assert!(server_root(&world, 0).starts_with(scratch.join("base-checkouts")));
+
+        std::fs::write(worktree.join("p1/app.toyproj"), "project changed\n").unwrap();
+        let second = world.definition(workspace, "p1/main.toy", 1, 4).unwrap();
+        assert_alpha(&second, workspace, "p1/main.toy", 0);
+        assert!(second.revision.sequence > first.revision.sequence);
+        assert_eq!(world.fake.session_count(), 2, "the view was not reopened");
+        world.fake.session(0).wait_method("exit");
+        assert_eq!(server_root(&world, 1), worktree);
+        let placed = world.language.placed.lock().unwrap().clone();
+        assert_eq!(placed.last().unwrap().1, CheckoutChoice::Own);
+    });
+}
+
+/// A view on the shared base whose worktree then edits a source (not an input) keeps its
+/// session: the worker is sent the edited document before the next definition, which
+/// answers from the edit at the newer revision.
+#[test]
+fn a_shared_base_view_syncs_to_a_newer_revision_in_the_same_session() {
+    for_each_root("semantic-sync", |scratch| {
+        let world = World::new(
+            scratch,
+            shared(8, 4, None),
+            SemanticOptions::default(),
+            false,
+        );
+        let main = toy_repository(&scratch.join("repo"));
+        let worktree = scratch.join("wt");
+        add_worktree(&main, &worktree, "wt");
+        let workspace = world.open(&worktree);
+        let first = world.definition(workspace, "p1/main.toy", 1, 4).unwrap();
+        assert_alpha(&first, workspace, "p1/main.toy", 0);
+        assert!(server_root(&world, 0).starts_with(scratch.join("base-checkouts")));
+
+        std::fs::write(worktree.join("p1/main.toy"), source(1)).unwrap();
+        let second = world.definition(workspace, "p1/main.toy", 2, 4).unwrap();
+        assert_alpha(&second, workspace, "p1/main.toy", 1);
+        assert!(second.revision.sequence > first.revision.sequence);
+        assert_eq!(world.fake.session_count(), 1, "the view was reopened");
+        let received = world.fake.session(0).received();
+        let method = |m: &Value| m["method"].as_str().unwrap_or_default().to_owned();
+        assert!(!received.iter().any(|m| method(m) == "exit"));
+        let definitions: Vec<usize> = received
+            .iter()
+            .enumerate()
+            .filter(|(_, m)| method(m) == "textDocument/definition")
+            .map(|(n, _)| n)
+            .collect();
+        assert_eq!(definitions.len(), 2, "{received:#?}");
+        // The request's document is opened before the first call; the edit follows it.
+        let edited = received
+            .iter()
+            .enumerate()
+            .skip(definitions[0])
+            .position(|(_, m)| {
+                matches!(
+                    method(m).as_str(),
+                    "textDocument/didOpen" | "textDocument/didChange"
+                ) && m["params"]["textDocument"]["uri"]
+                    .as_str()
+                    .is_some_and(|uri| uri.ends_with("p1/main.toy"))
+            })
+            .map(|n| n + definitions[0])
+            .expect("the edited document reached the server");
+        assert!(edited < definitions[1], "{received:#?}");
+    });
+}
+
 /// A shared worker that serves one request at a time: while one repository has a burst of
 /// calls queued, a call from another repository is the next one served, not the last.
 #[test]
