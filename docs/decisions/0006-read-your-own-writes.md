@@ -58,7 +58,7 @@ The last two groups may lie outside the watched root: in a linked worktree's com
 
 ### 3. A watch and a barrier per checkout
 
-**The watch.** `crates/host` keeps one recursive `ReadDirectoryChangesW` watch per open checkout root, through `notify` 8 as ADR 0002 §8 chose. The service owns the map from root identity to watch. Every client attached to a checkout shares its watch, which is dropped when the last attachment is released.
+**The watch.** `crates/host` keeps one recursive `ReadDirectoryChangesW` watch per open checkout root, reading the handle itself with overlapped I/O and a 64 KiB buffer ([ADR 0002 §8](0002-identity-transport-and-backends.md#8-libraries) says why not `notify`). The service owns the map from root identity to watch. Every client attached to a checkout shares its watch, which is dropped when the last attachment is released.
 
 Each counted event:
 
@@ -210,7 +210,7 @@ Through the daemon, on the public multi-worktree fixture unless named.
 
 ## Risks
 
-- **Overflow during builds.** `notify` 8 reads into a buffer of its own choosing. If a build overflows it, as `obj` and `bin` writes can, every call during the build pays a full pass. The build measurement decides. If needed, the host reads the handle itself with a larger buffer.
+- **Overflow during builds.** If a build overflows the watch's 64 KiB buffer, as `obj` and `bin` writes can, every call during the build pays a full pass. A debug-build measurement on a GameEngine clone saw no overflows over a 209 s `dotnet build -m:4`, with a barrier p95 of 453 µs.
 - **Undetected misses.** A local filesystem that drops events without reporting an overflow goes undetected.
 - **Antivirus.** Scanning may lengthen the cookie's creation. The GameEngine measurement records it.
 - **Root-change triggers.** A tool that treats any change in the root as a trigger would rebuild on every query in a linked worktree. If one does, the cookie moves to a Crosscut-owned directory listed in the repository's `info/exclude`. That costs one write to the Git directory.
