@@ -953,3 +953,185 @@ fn a_catch_up_beside_eight_cold_passes_is_recorded() {
         );
     });
 }
+
+/// Recorded on a large checkout, not run by the check: `CROSSCUT_MEASURE_ROOT` names the
+/// checkout and `CROSSCUT_MEASURE_BUILD` the build command run in it (ADR 0006, Recorded on
+/// GameEngine). Prints the CPU this process spends with only the real watch running over an
+/// idle minute, the barrier's latency idle and during the build, the overflows and counted
+/// changes the build causes, and the process CPU over the build.
+#[test]
+#[ignore = "a measurement on a checkout named by CROSSCUT_MEASURE_ROOT"]
+fn measure_the_watch_on_a_large_checkout() {
+    let root = PathBuf::from(std::env::var("CROSSCUT_MEASURE_ROOT").unwrap());
+    let build = std::env::var("CROSSCUT_MEASURE_BUILD").unwrap();
+    #[derive(Default)]
+    struct Counting {
+        changed: AtomicUsize,
+        overflows: AtomicUsize,
+        rescans: AtomicUsize,
+    }
+    impl ChangeSink for Counting {
+        fn changed(&self, paths: Vec<WorkspacePath>) {
+            self.changed.fetch_add(paths.len(), Ordering::Relaxed);
+        }
+        fn rescan(&self, reason: RescanReason) {
+            self.rescans.fetch_add(1, Ordering::Relaxed);
+            if reason == RescanReason::Overflow {
+                self.overflows.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+    }
+    let sink = Arc::new(Counting::default());
+    let rules = WatchRules {
+        plugins: crate::plugins::all(),
+        ..WatchRules::default()
+    };
+    let guard = DirectoryWatcher::default()
+        .watch(&root, rules, sink.clone())
+        .unwrap();
+
+    let started = (Instant::now(), cpu());
+    std::thread::sleep(Duration::from_secs(60));
+    eprintln!(
+        "idle minute: watch CPU {:?} over {:?}, {} changes counted",
+        cpu() - started.1,
+        started.0.elapsed(),
+        sink.changed.load(Ordering::Relaxed)
+    );
+
+    let mut idle = Vec::new();
+    for _ in 0..200 {
+        let at = Instant::now();
+        guard.barrier(&cx()).unwrap();
+        idle.push(at.elapsed());
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    eprintln!("idle barrier: {}", percentiles(&mut idle));
+
+    let (changed, overflows) = (
+        sink.changed.load(Ordering::Relaxed),
+        sink.overflows.load(Ordering::Relaxed),
+    );
+    let started = (Instant::now(), cpu());
+    let mut child = std::process::Command::new("cmd")
+        .args(["/C", &build])
+        .current_dir(&root)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut during = Vec::new();
+    let mut failed = Vec::new();
+    while child.try_wait().unwrap().is_none() {
+        let at = Instant::now();
+        match guard.barrier(&cx()) {
+            Ok(()) => during.push(at.elapsed()),
+            Err(error) => failed.push(format!("{error:?} after {:?}", at.elapsed())),
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let status = child.wait().unwrap();
+    eprintln!(
+        "build ({status}) took {:?}: process CPU {:?}; {} changes counted; {} overflows; \
+         {} rescans; barrier {}; {} failed barriers {failed:?}; unwatched {:?}",
+        started.0.elapsed(),
+        cpu() - started.1,
+        sink.changed.load(Ordering::Relaxed) - changed,
+        sink.overflows.load(Ordering::Relaxed) - overflows,
+        sink.rescans.load(Ordering::Relaxed),
+        percentiles(&mut during),
+        failed.len(),
+        guard.unwatched()
+    );
+}
+
+/// Recorded on a large checkout like the test above: the cold pass, then 40 searches each
+/// after an edit of one source file, through the composed service. `CROSSCUT_MEASURE_FILE`
+/// names the file edited, relative to the root, and is restored afterwards.
+#[test]
+#[ignore = "a measurement on a checkout named by CROSSCUT_MEASURE_ROOT"]
+fn measure_a_search_after_a_one_file_edit_on_a_large_checkout() {
+    for_each_root("fresh-measure-search", |scratch| {
+        let root = PathBuf::from(std::env::var("CROSSCUT_MEASURE_ROOT").unwrap());
+        let file = root.join(std::env::var("CROSSCUT_MEASURE_FILE").unwrap());
+        let original = std::fs::read(&file).unwrap();
+        let harness = Harness::new(scratch);
+        let started = Instant::now();
+        let workspace = harness.open(&root);
+        eprintln!("cold open and pass: {:?}", started.elapsed());
+        let mut took = Vec::new();
+        let mut partial = 0;
+        for i in 0..40 {
+            let mut bytes = original.clone();
+            bytes.extend(
+                format!("\nnamespace CrosscutMeasure {{ class Measure{i} {{}} }}\n").bytes(),
+            );
+            std::fs::write(&file, bytes).unwrap();
+            let at = Instant::now();
+            let answer = harness.search(workspace, &format!("Measure{i}"));
+            took.push(at.elapsed());
+            // A checkout with files no rules index answers partial for them; only a freshness
+            // gap is a miss of the promise.
+            let fresh = !gaps(&answer).iter().any(|reason| {
+                matches!(
+                    reason,
+                    GapReason::CheckoutChanged | GapReason::CheckoutUnwatched
+                )
+            });
+            if !fresh || answer.value.items.len() != 1 {
+                partial += 1;
+                eprintln!(
+                    "{i}: {} found, gaps {:?}",
+                    answer.value.items.len(),
+                    gaps(&answer)
+                );
+            } else if i == 0 {
+                eprintln!("standing gaps: {:?}", gaps(&answer));
+            }
+        }
+        std::fs::write(&file, &original).unwrap();
+        eprintln!(
+            "search after a one-file edit: {}; {partial} of 40 missed or stale",
+            percentiles(&mut took)
+        );
+    });
+}
+
+/// This process's user and kernel CPU time.
+fn cpu() -> Duration {
+    use windows_sys::Win32::Foundation::FILETIME;
+    use windows_sys::Win32::System::Threading::{GetCurrentProcess, GetProcessTimes};
+    let zero = FILETIME {
+        dwLowDateTime: 0,
+        dwHighDateTime: 0,
+    };
+    let (mut created, mut exited, mut kernel, mut user) = (zero, zero, zero, zero);
+    // SAFETY: the pseudo-handle is always valid and the out-pointers are live locals.
+    let ok = unsafe {
+        GetProcessTimes(
+            GetCurrentProcess(),
+            &mut created,
+            &mut exited,
+            &mut kernel,
+            &mut user,
+        )
+    };
+    assert_ne!(ok, 0);
+    let ticks = |t: FILETIME| (u64::from(t.dwHighDateTime) << 32) | u64::from(t.dwLowDateTime);
+    Duration::from_nanos((ticks(kernel) + ticks(user)) * 100)
+}
+
+fn percentiles(samples: &mut [Duration]) -> String {
+    if samples.is_empty() {
+        return "no samples".into();
+    }
+    samples.sort();
+    let at = |p: usize| samples[(samples.len() * p / 100).min(samples.len() - 1)];
+    format!(
+        "n {}, p50 {:?}, p95 {:?}, max {:?}",
+        samples.len(),
+        at(50),
+        at(95),
+        samples[samples.len() - 1]
+    )
+}
