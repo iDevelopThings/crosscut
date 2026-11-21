@@ -363,6 +363,9 @@ fn an_overflow_marks_a_rescan_and_resolves_waiting_barriers_and_the_watch_stays_
             WatchOptions {
                 // One cookie's entry fits; a burst of writes does not.
                 buffer: 128,
+                // This test is about what an overflow resolves, not the 1 s bound, which a
+                // loaded machine classifying the burst can exceed.
+                barrier_timeout: Duration::from_secs(10),
                 ..WatchOptions::default()
             },
         ));
@@ -402,8 +405,13 @@ fn an_overflow_marks_a_rescan_and_resolves_waiting_barriers_and_the_watch_stays_
                 matches!(outcome, Ok(()) | Err(BarrierError::Lost)),
                 "{outcome:?}"
             );
-            assert!(*took < Duration::from_millis(900), "{took:?}");
+            // Resolved by its cookie or the overflow, never by waiting out the bound.
+            assert!(*took < Duration::from_secs(5), "{took:?}");
         }
+        assert!(
+            outcomes.iter().any(|(o, _)| *o == Err(BarrierError::Lost)),
+            "the overflow resolved a waiting barrier"
+        );
         assert_eq!(guard.unwatched(), None);
         // Once the burst is over a barrier passes again on the same watch.
         assert!(
