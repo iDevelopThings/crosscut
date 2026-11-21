@@ -6,7 +6,7 @@ Support Claude Code CLI/Desktop and Codex CLI/Desktop. The initial language plug
 
 ## Handoff
 
-**State.** Branch `milestone-1`. Milestone 1 is checked. In milestone 2, the transport, the direct client, the language-server worker, the index walk, Tree-sitter extraction, the indexer, `graph.search_symbols`, the maintenance scheduler and the walk half of project configuration are shipped, and gate A passed: the C# backend is a worker that forks one base solution per worktree ([Gate A](#gate-a)). Opening a workspace indexes it under its `crosscut.toml`, symbol search reads the index and the daemon keeps the store collected, but the daemon starts no language server. **Next:** the C# query through that worker in [section 5](#5-delivery-order-and-acceptance-gates); origin scoping and gates B and C are open beside it.
+**State.** Branch `milestone-1`. Milestone 1 is checked. In milestone 2, the transport, the direct client, the language-server worker, the index walk, Tree-sitter extraction, the indexer, `graph.search_symbols`, the maintenance scheduler and the walk half of project configuration are shipped, and gate A passed: the C# backend is a worker that forks one base solution per worktree ([Gate A](#gate-a)). Opening a workspace indexes it under its `crosscut.toml`, symbol search reads the index and the daemon keeps the store collected, but the daemon starts no language server. **Next:** the C# query through that worker in [section 5](#5-delivery-order-and-acceptance-gates); origin scoping and gate B are open beside it.
 
 Read [AGENTS.md](AGENTS.md), [the review checklist](docs/review.md) and ADRs [0001](docs/decisions/0001-service-boundaries.md), [0002](docs/decisions/0002-identity-transport-and-backends.md) and [0003](docs/decisions/0003-semantic-workers.md). Open work is every `- [ ]` line in this file: deliverables in section 5, the rest under [Follow-ups](#follow-ups).
 
@@ -142,6 +142,17 @@ What it sets for the gates:
   - Each fork adds 83 to 249 MiB of private commit; the base and eight forks hold 2.8 GiB, daemon sessions 6.9 GiB.
   - One load or two concurrent loads of the base change no file under `obj`.
 - **Not proven:** fork memory after wider queries; added or removed documents; the worker's idle CPU; one run on one busy machine.
+
+### Gate C
+
+[docs/baseline/2026-11-21-gate-c.md](docs/baseline/2026-11-21-gate-c.md) holds the run on the coordinator, its inputs and how to reproduce it with [scripts/gate-c](scripts/gate-c). typescript-language-server cannot serve a worktree from a base checkout, so the TypeScript plugin declares its own checkout ([ADR 0003 §2](docs/decisions/0003-semantic-workers.md#2-per-language)).
+
+- **Evidence:**
+  - A process rooted at the base with an overlay answers as one rooted at the worktree for edits of existing files, including a signature change whose error reaches its caller in that process alone, and as the base once the overlay closes.
+  - Of four added files, only one in an existing directory with a project importer joins the configured project, and only if it opens first or after a project reload; the others stay inferred, with `TS2307`. A deleted file shown empty gives `TS2305` where the worktree gives `TS2307`. Leaving one file out of a passing overlay makes the comparison fail.
+  - The passthrough's synchronous diagnostics answer for the last change sent in every round, and for an unopened file as tsc does.
+  - A coordinator checkout needs `node_modules` and `.hutch/devkit`; with both, tsc reports the main checkout's 84 errors.
+- **Not proven:** `tsc --lsp`; projects with references or several `tsconfig` files; installing `node_modules` per worktree; CPU with background analysis off, which 4.4.0 cannot do; one run on one machine.
 
 ### Language-server worker
 
@@ -290,10 +301,9 @@ This section is for work that is not a deliverable in [section 5](#5-delivery-or
 - [ ] `crates/lsp` **Unrelated progress may drop readiness.** Any work-done progress moves a notification-ready view to `Reloading`. Test: progress that is not a project load leaves the view `Ready`.
 - [ ] `crates/lsp` **Requests retry while edits stream in.** A request whose state a sync replaced runs again, up to three times, so frequent syncs multiply server work. Test: retries per request under an editing workload.
 - [ ] gate B **gopls once took 15.5 s and 1.16 GiB cold.** A cold Go build cache is the likely cause. Record the cache state when measuring.
-- [ ] gate C **typescript-language-server has not run through `LspWorker`.** Test: definition on the overload fixture.
-- [ ] gate C **TypeScript on a base checkout is unverified.** It is unknown whether tsserver puts an opened file that is absent from disk into the configured project; if it does not, added files are missing from answers. No step provides `node_modules` in a sparse checkout. Tests:
-  - references and definition resolve across an added `.ts` file and the file that imports it;
-  - the base loads without errors.
+- [ ] TypeScript plugin **typescript-language-server has not run through `LspWorker`.** Gate C drove it directly; no `ProcessHost` starts real processes outside tests, and the overload fixture is C#. Test: definition on a TypeScript fixture through `LspWorker` with the plugin's readiness signal and diagnostics mode.
+- [ ] `crates/lsp`, TypeScript plugin **TypeScript diagnostics are only ever last published.** The passthrough to tsserver's synchronous commands answers for the revision ([Gate C](#gate-c)), but `Diagnostics` has no mode that sends a command per file. Test: a TypeScript view's diagnostics after an edit are complete for its revision and name the new error.
+- [ ] TypeScript plugin **A checkout without `node_modules` resolves no packages,** now that each view reads its own. Its answers miss every package type and report it nowhere. Test: a view on a checkout without `node_modules` reports the missing packages as a gap.
 - [ ] origin scoping **Connections share the blocking pool first come, first served.** 32 busy connections fill tokio's 512 threads. Test: a cold scan in one repository across many connections leaves another repository's warm query within its target.
 - [ ] origin scoping **A call's scope is the path it names, not its repository.** Two worktrees of one repository, two spellings of a path, or an open and a status of one checkout each take a separate share. A client can widen its share up to the connection's limits. Test: opens of two worktrees of one repository share one half.
 - [ ] origin scoping **There are two fair schedulers.** `crates/sqlite/src/fair.rs` and `apps/daemon/src/turns.rs` both schedule fairly. Pick one owner for request admission instead of adding a third.
@@ -481,7 +491,8 @@ Each milestone's deliverables are a checklist. Tick an item in the change that d
 - [ ] Origin scoping: every store, budget and process call of a scoped operation uses `cx.for_repository`, and one owner admits requests. Test: a burst from one repository fills its own queue while another repository's calls succeed, through the pipe. The origin-scoping follow-ups close with it.
 - [x] Project configuration, designed before gate A, which needs it to choose the C# solution: the file and the walk ([Project configuration](#project-configuration)); its semantic half is a follow-up.
 - [x] Gate A from [ADR 0003 §5](docs/decisions/0003-semantic-workers.md#5-gates-moved-earlier), against the Roslyn baseline: the C# backend is the forked-solution worker, and the fallback a dedicated server, not `--daemon-mode` ([Gate A](#gate-a)).
-- [ ] Gates B (Go) and C (TypeScript) from [ADR 0003 §5](docs/decisions/0003-semantic-workers.md#5-gates-moved-earlier). The gate B and gate C follow-ups close with them.
+- [ ] Gate B (Go) from [ADR 0003 §5](docs/decisions/0003-semantic-workers.md#5-gates-moved-earlier). The gate B follow-ups close with it.
+- [x] Gate C (TypeScript) from [ADR 0003 §5](docs/decisions/0003-semantic-workers.md#5-gates-moved-earlier): TypeScript below 7 runs on each worktree's own checkout ([Gate C](#gate-c)).
 - [ ] One C# semantic query (definition) through the forked-solution worker, meeting [ADR 0003 §2](docs/decisions/0003-semantic-workers.md#2-per-language)'s C# requirements.
 - [ ] **Same connection, divergent worktrees.** Keep a C# caller byte-identical in A and B. Add an unstaged overload only in B. Concurrent queries through one MCP connection resolve differently. A reviewer attaching to B sees B’s result and creates no additional worker.
 - [ ] **Different sessions, different repositories.** Run GameEngine and Tracker concurrently with a lead and subagents in each. Give fixtures in both repositories the same symbol name and relative file path. Interleave searches, diagnostics, and rename previews. Each answer contains only evidence from its requested workspace. Applying a GameEngine edit plan with a Tracker ID fails before any write.

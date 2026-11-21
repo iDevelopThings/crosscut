@@ -1,0 +1,69 @@
+{
+  "about": "Gate C (ADR 0003 §5): typescript-language-server rooted at one base checkout with each worktree's differing files sent as open documents, against a process rooted at a worktree holding the same edits on disk. Edits are applied to the worktrees on disk by `gate_c.py prepare`; the overlay of a worktree is exactly its files that differ from the base, opened in path order as LspWorker opens them, a deleted file as an empty document (DeletedFile::EmptyDocument).",
+  "repository": "F:\\Node\\agent-coordinator-electrobun",
+  "commit": "10966dd",
+  "root": "F:\\global-agents\\crosscut-gate-c",
+  "prepared": {
+    "about": "Untracked inputs the coordinator's build prepares and its tsconfig reads: node_modules (`hutch install --frozen-lockfile`) and .hutch/devkit, which tsconfig's `electrobun` paths name (`hutch electrobun prepare`). Each checkout gets junctions to the main checkout's, as the baseline joined node_modules.",
+    "junctions": ["node_modules", ".hutch"]
+  },
+  "probes": [
+    {"op": "definition", "file": "src/runtime/external-agents.ts", "find": "gateCAdded(runtime, id)", "at": "gateCAdded", "expect": "src/runtime/gate-c-added.ts"},
+    {"op": "definition", "file": "src/runtime/gate-c-added.ts", "find": "gateCHelper(runtime.findRun(id))", "at": "gateCHelper", "expect": "src/gate-c/helper.ts"},
+    {"op": "references", "file": "src/runtime/gate-c-added.ts", "find": "export function gateCAdded(", "at": "gateCAdded"},
+    {"op": "references", "file": "src/gate-c/helper.ts", "find": "export function gateCHelper(", "at": "gateCHelper"},
+    {"op": "references", "file": "src/gate-c/standalone.ts", "find": "export function gateCStandalone(", "at": "gateCStandalone"},
+    {"op": "definition", "file": "src/gate-c/standalone.ts", "find": "runtime.findRun(id)?.name", "at": "findRun", "expect": "src/runtime/project-runtime.ts"},
+    {"op": "definition", "file": "src/runtime/gate-c-orphan.ts", "find": "runtime.findRun(id)?.chatId", "at": "findRun", "expect": "src/runtime/project-runtime.ts"},
+    {"op": "definition", "file": "src/runtime/lead.ts", "find": "await findTranscriptMessage(", "at": "findTranscriptMessage", "expect": "src/runtime/rewind.ts"},
+    {"op": "references", "file": "src/runtime/project-runtime.ts", "find": "answerPrompt(promptId: string", "at": "answerPrompt"}
+  ],
+  "diagnose": [
+    "src/runtime/review-workspaces.ts",
+    "src/views/inbox-view.ts",
+    "src/runtime/external-agents.ts",
+    "src/runtime/gate-c-added.ts",
+    "src/gate-c/helper.ts",
+    "src/gate-c/standalone.ts",
+    "src/runtime/gate-c-orphan.ts",
+    "src/runtime/lead.ts",
+    "src/runtime/project-runtime.ts",
+    "src/bun/host.ts"
+  ],
+  "worktrees": [
+    {
+      "name": "modify",
+      "about": "Two existing files each gain a function that calls findRun: its references grow by two.",
+      "edits": [
+        {"op": "append", "file": "src/runtime/review-workspaces.ts", "text": "\n/** Gate C: a further caller of findRun. */\nexport function gateCReviewRun(runtime: ProjectRuntime, id: string): string | undefined {\n\treturn runtime.findRun(id)?.name;\n}\n"},
+        {"op": "append", "file": "src/views/inbox-view.ts", "text": "\n/** Gate C: a further caller of findRun. */\nexport function gateCInboxRun(runtime: ProjectRuntime, id: string): string | undefined {\n\treturn runtime.findRun(id)?.chatId;\n}\n"}
+      ]
+    },
+    {
+      "name": "add",
+      "about": "Four files absent from the base. external-agents.ts imports gate-c-added.ts, which imports gate-c/helper.ts in a directory the base does not have. gate-c/standalone.ts, in that new directory, and runtime/gate-c-orphan.ts, beside existing files, are imported by nothing, as a new test or entry file would be. gate-c-added.ts has a parameter without a type, an error only under the project's strict options.",
+      "edits": [
+        {"op": "add", "file": "src/gate-c/helper.ts", "text": "import type {Run} from \"@/store/runs.ts\";\n\n/** Gate C: added in a new directory, imported by gate-c-added.ts. */\nexport function gateCHelper(run: Run | undefined): string | undefined {\n\treturn run?.name;\n}\n"},
+        {"op": "add", "file": "src/runtime/gate-c-added.ts", "text": "import {gateCHelper} from \"@/gate-c/helper.ts\";\nimport type {ProjectRuntime} from \"@/runtime/project-runtime.ts\";\n\n/** Gate C: added beside existing files, imported by external-agents.ts. */\nexport function gateCAdded(runtime: ProjectRuntime, id: string): string | undefined {\n\treturn gateCHelper(runtime.findRun(id));\n}\n\nexport function gateCLoose(value) {\n\treturn value;\n}\n"},
+        {"op": "add", "file": "src/runtime/gate-c-orphan.ts", "text": "import type {ProjectRuntime} from \"@/runtime/project-runtime.ts\";\n\n/** Gate C: added beside existing files and imported by nothing. */\nexport function gateCOrphan(runtime: ProjectRuntime, id: string): string | undefined {\n\treturn runtime.findRun(id)?.chatId;\n}\n"},
+        {"op": "add", "file": "src/gate-c/standalone.ts", "text": "import type {ProjectRuntime} from \"@/runtime/project-runtime.ts\";\n\n/** Gate C: added and imported by nothing. */\nexport function gateCStandalone(runtime: ProjectRuntime, id) {\n\treturn runtime.findRun(id)?.name;\n}\n"},
+        {"op": "prepend", "file": "src/runtime/external-agents.ts", "text": "import {gateCAdded} from \"@/runtime/gate-c-added.ts\";\n"},
+        {"op": "append", "file": "src/runtime/external-agents.ts", "text": "\n/** Gate C: uses the added module. */\nexport function gateCUse(runtime: ProjectRuntime, id: string): string | undefined {\n\treturn gateCAdded(runtime, id);\n}\n"}
+      ]
+    },
+    {
+      "name": "delete",
+      "about": "rewind.ts is deleted; lead.ts, its only importer, no longer resolves it.",
+      "edits": [
+        {"op": "delete", "file": "src/runtime/rewind.ts"}
+      ]
+    },
+    {
+      "name": "break",
+      "about": "answerPrompt gains a required parameter, so its one caller, host.ts, has an error in this worktree only.",
+      "edits": [
+        {"op": "replace", "file": "src/runtime/project-runtime.ts", "find": "answerPrompt(promptId: string, answers: Record<string, string>): void {", "with": "answerPrompt(promptId: string, answers: Record<string, string>, source: string): void {"}
+      ]
+    }
+  ]
+}
