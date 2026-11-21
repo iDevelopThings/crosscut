@@ -32,10 +32,12 @@ use crosscut_contracts::walk::{
 };
 use gix::bstr::ByteSlice;
 use gix::index::entry::Mode;
+use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
 use windows_sys::Win32::Storage::FileSystem::{
     FILE_BASIC_INFO, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
     FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_STANDARD_INFO,
-    FileBasicInfo, FileStandardInfo,
+    FileBasicInfo, FileStandardInfo, FindClose, FindExInfoBasic, FindExSearchNameMatch,
+    FindFirstFileExW, WIN32_FIND_DATAW,
 };
 
 use crate::identity::{IdentityRead, query, read_identity};
@@ -718,9 +720,17 @@ impl Walk<'_, '_> {
         // Each checkout with its paths, in the order they were first met.
         let mut groups: Vec<(Located, Vec<WorkspacePath>)> = Vec::new();
         let mut entered = HashMap::new();
+        let mut names = HashMap::new();
         for path in paths {
             if self.stopped() {
                 return Ok(());
+            }
+            // The file system matches names without regard to case, so after a rename that
+            // changed only case the old spelling still opens the renamed file. Nothing is
+            // listed under a spelling that differs from the disk's; the new spelling is a
+            // changed path of its own.
+            if !spelled_as_on_disk(root, path, &mut names) {
+                continue;
             }
             let Some(located) = locate(root, root_common.as_deref(), path, &mut entered)? else {
                 continue;
@@ -1280,6 +1290,71 @@ pub(crate) fn read_file_stat(path: &Path) -> io::Result<Option<FileStat>> {
         modified_ticks: u64::try_from(basic.LastWriteTime).unwrap_or(0),
         changed_ticks: u64::try_from(basic.ChangeTime).unwrap_or(0),
     }))
+}
+
+/// Whether every name in `path` that exists beneath `root` is spelled as the disk spells it.
+/// A name that does not exist matches: the path lists nothing either way. `names` keeps
+/// each name looked up, by its absolute path, for the rest of a batch.
+fn spelled_as_on_disk(
+    root: &Path,
+    path: &WorkspacePath,
+    names: &mut HashMap<PathBuf, Option<std::ffi::OsString>>,
+) -> bool {
+    let mut at = root.to_path_buf();
+    for segment in path.as_str().split('/') {
+        at.push(segment);
+        let on_disk = names.entry(at.clone()).or_insert_with(|| name_on_disk(&at));
+        match on_disk {
+            Some(name) if name.as_os_str() != std::ffi::OsStr::new(segment) => return false,
+            Some(_) => {}
+            None => return true,
+        }
+    }
+    true
+}
+
+/// The last name of `path` as the directory holding it spells it, or `None` when it cannot
+/// be found. Looks up the one name, without listing the directory.
+fn name_on_disk(path: &Path) -> Option<std::ffi::OsString> {
+    use std::os::windows::ffi::{OsStrExt, OsStringExt};
+    // Verbatim, so a path past the legacy length limit is found too.
+    let text = path.as_os_str();
+    let verbatim: std::ffi::OsString = match text.to_str() {
+        Some(t) if t.starts_with(r"\\?\") => text.to_owned(),
+        Some(t) if t.starts_with(r"\\") => format!(r"\\?\UNC\{}", &t[2..]).into(),
+        _ if path.is_absolute() => {
+            let mut prefixed = std::ffi::OsString::from(r"\\?\");
+            prefixed.push(text);
+            prefixed
+        }
+        _ => text.to_owned(),
+    };
+    let wide: Vec<u16> = verbatim.encode_wide().chain(Some(0)).collect();
+    // SAFETY: an all-zero WIN32_FIND_DATAW is a valid value of a plain C struct.
+    let mut data: WIN32_FIND_DATAW = unsafe { std::mem::zeroed() };
+    // SAFETY: `wide` is NUL-terminated and `data` outlives the call; a valid handle is
+    // closed before returning.
+    let handle = unsafe {
+        FindFirstFileExW(
+            wide.as_ptr(),
+            FindExInfoBasic,
+            (&raw mut data).cast(),
+            FindExSearchNameMatch,
+            std::ptr::null(),
+            0,
+        )
+    };
+    if handle == INVALID_HANDLE_VALUE {
+        return None;
+    }
+    // SAFETY: `handle` was returned by FindFirstFileExW and is closed once.
+    unsafe { FindClose(handle) };
+    let length = data
+        .cFileName
+        .iter()
+        .position(|&unit| unit == 0)
+        .unwrap_or(data.cFileName.len());
+    Some(std::ffi::OsString::from_wide(&data.cFileName[..length]))
 }
 
 /// The checkout holding a path of a walk of paths: the deepest directory above it with a
