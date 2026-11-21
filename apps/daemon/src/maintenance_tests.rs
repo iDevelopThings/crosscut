@@ -140,7 +140,7 @@ impl Parts {
                 symbols: self.store.clone(),
                 plugins,
                 clock: Arc::new(SystemClock),
-                watcher: Arc::new(crosscut_host::DirectoryWatcher::default()),
+                watcher: crate::indexing_tests::patient_watcher(),
             },
             IndexerOptions {
                 sweep_grace: grace,

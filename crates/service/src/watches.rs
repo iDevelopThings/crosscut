@@ -185,13 +185,13 @@ impl Watches {
         }
         let mut state = lock(&checkout.state);
         for (at, now) in moved {
-            // Another call may have applied this change meanwhile, or a pass recorded new
-            // files: apply it only to the same file still recorded with the old stat.
+            // Applied once: another call may have applied this change meanwhile, and a pass
+            // may have recorded its files since, with stats older than this one.
             let was = &recorded[at];
             let Some(file) = state
                 .repository
                 .iter_mut()
-                .find(|file| file.path == was.path && file.stat == was.stat)
+                .find(|file| file.path == was.path && file.stat != now)
             else {
                 continue;
             };

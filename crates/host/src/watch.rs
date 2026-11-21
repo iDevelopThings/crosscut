@@ -671,8 +671,11 @@ fn classify_loop(shared: &Shared, mut rules: WatchRules, receiver: &Receiver<Mes
     // overflow or a failed watch, any of which may change or hide what the rules decide.
     let mut stale = false;
     loop {
-        let repositories = Repositories::open(&shared.root, &rules);
-        let mut classifier = Classifier::new(&shared.root, &rules, &repositories);
+        // Opened when a change first needs classifying under these rules, not before: a
+        // cookie with no change before it resolves without waiting for a repository and
+        // its index to load.
+        let repositories = std::cell::OnceCell::new();
+        let mut classifier: Option<Classifier<'_>> = None;
         let next = loop {
             let Ok(message) = receiver.recv() else { return };
             match message {
@@ -703,6 +706,18 @@ fn classify_loop(shared: &Shared, mut rules: WatchRules, receiver: &Receiver<Mes
                             }
                             continue;
                         }
+                        // Git's own writes are never counted, so they never load the rules.
+                        if text
+                            .split('/')
+                            .any(|segment| segment.eq_ignore_ascii_case(".git"))
+                        {
+                            continue;
+                        }
+                        let classifier = classifier.get_or_insert_with(|| {
+                            let repositories = repositories
+                                .get_or_init(|| Repositories::open(&shared.root, &rules));
+                            Classifier::new(&shared.root, &rules, repositories)
+                        });
                         match classifier.classify(&text, action, stale) {
                             Class::Ignored => {}
                             Class::Counted(path) => {

@@ -154,7 +154,7 @@ impl Harness {
                 symbols: store.clone(),
                 plugins: plugins.clone(),
                 clock: Arc::new(SystemClock),
-                watcher: Arc::new(crosscut_host::DirectoryWatcher::default()),
+                watcher: crate::indexing_tests::patient_watcher(),
             },
             IndexerOptions::default(),
         );

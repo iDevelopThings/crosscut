@@ -743,7 +743,15 @@ fn repository_state_changes_are_seen_by_the_next_query_without_counting_anything
             &harness.search(a, "Gadget"),
             named("second_source").as_str(),
         );
-        assert_eq!(harness.last(a).overlay_len, 1);
+        let reset = harness.last(a);
+        assert_eq!(
+            reset.overlay_len,
+            1,
+            "{reset:?}; HEAD {}; walks {} path walks {}",
+            git(&root, &["rev-parse", "HEAD^{tree}"]),
+            harness.walker.walks.load(Ordering::SeqCst),
+            harness.walker.path_walks.load(Ordering::SeqCst)
+        );
         quiet(&|| {
             git(&root, &["switch", "-q", "gadget"]);
         });
