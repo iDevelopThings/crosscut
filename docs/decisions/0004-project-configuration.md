@@ -28,7 +28,8 @@ include = ["tools/bin/"]
 
 [languages.csharp]
 solution = ".lsp/Kiln.All.slnx"
-build = ["GameEngine.slnx", "samples/*/*.slnx"]
+build = ["GameEngine.slnx"]
+restore = ["samples/*/*.slnx"]
 inputs = ["**/project.kiln.json"]
 
 [languages.csharp.server]
@@ -78,4 +79,4 @@ The file passes arguments and environment to a language server. Opening a reposi
 - `include = ["bin/cli.ts"]` lists a file beneath a plugin's tree exclusion, and one beneath a Git-ignored directory.
 - A worktree that excludes more than an overlay holds gets the tree's base under its own settings, not a base keyed by the tree alone; a worktree with equal settings shares it.
 - A file with a parse error, an unknown core key, an unknown language or a table its plugin rejects fails the pass with the line or key named; the previous revision keeps serving, status reports the error, and a workspace with no revision reports it on query.
-- A checkout's `[languages.csharp] solution` selects the solution its C# view loads, its `build` list prepares the base and its `inputs` move a view that edits one to its own checkout (all land with the C# query); a changed table changes the view's `InputFingerprint`.
+- A checkout's `[languages.csharp] solution` selects the solution its C# view loads, its `build` and `restore` lists prepare the base and its `inputs` move a view that edits one to its own checkout (all land with the C# query); a changed table changes the view's `InputFingerprint`.

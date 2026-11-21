@@ -1,6 +1,6 @@
 # ADR 0005 — The C# worker: one base solution, a fork per view
 
-Status: **accepted**, 2026-11-21. Builds the C# backend that [gate A](../baseline/2026-11-20-gate-a.md) chose ([ADR 0003 §2](0003-semantic-workers.md#2-per-language)). Amends [ADR 0003](0003-semantic-workers.md): §1 (a C# base is a full checkout), §3 (a bounded warm after each load), §4 (a generated-document location, a not-searched gap, Crosscut extensions to the language-server protocol, a program shipped with the daemon). Amends [ADR 0004 §2](0004-project-configuration.md#2-shape) (`build` and `inputs`).
+Status: **accepted**, 2026-11-21. Builds the C# backend that [gate A](../baseline/2026-11-20-gate-a.md) chose ([ADR 0003 §2](0003-semantic-workers.md#2-per-language)). Amends [ADR 0003](0003-semantic-workers.md): §1 (a C# base is a full checkout), §3 (a bounded warm after each load), §4 (a generated-document location, a not-searched gap, Crosscut extensions to the language-server protocol, a program shipped with the daemon). Amends [ADR 0004 §2](0004-project-configuration.md#2-shape) (`build`, `restore` and `inputs`).
 
 ## Problem
 
@@ -20,7 +20,7 @@ The listener is on loopback, so any local process could connect and read the bas
 
 ### 2. One process per base solution
 
-`CSharpPlugin::place` gives a view on a shared base the sharing key `fork` + repository + tree + conversion hash + a hash of the canonical `[languages.csharp]` table without `server.settings` (which are answered per session). The table holds `solution`, `build`, `inputs`, and the `server` block's `args` and `environment`, which act on the process. One process serves every view with that key. Two bases never share a process:
+`CSharpPlugin::place` gives a view on a shared base the sharing key `fork` + repository + tree + conversion hash + a hash of the canonical `[languages.csharp]` table without `server.settings` (which are answered per session). The table holds `solution`, `build`, `restore`, `inputs`, and the `server` block's `args` and `environment`, which act on the process. One process serves every view with that key. Two bases never share a process:
 
 - generators and analyzers load into the process and cannot be unloaded, and two trees can carry different builds of the same generator;
 - its private commit is then that base's cost, which the budget and `daemon.usage` report per repository.
@@ -44,16 +44,17 @@ Files the loaded solution holds as documents are not inputs; the fork carries th
 The base is a `BaseCheckoutSpec` ([ADR 0003 §4](0003-semantic-workers.md#4-contracts)):
 
 - `include` is the whole tree, which amends ADR 0003 §1's sparse checkout for C#. A C# build reads props, targets, `global.json`, `NuGet.config`, `.editorconfig` and repository files that no fixed list names. Each base costs a checkout of its tree plus its build output on disk; GameEngine's is measured when the first one is prepared. Sparse patterns are an optimisation for later.
-- `prepare` is `dotnet restore <solution>` when the table has no `build`, otherwise `dotnet build <entry> -c Debug -m:<threads>` for each `build` entry in the order listed, each glob expanded in path order. Order matters: GameEngine's samples load the engine from its build output, so the engine's solution builds first. The environment sets `MSBUILDDISABLENODEREUSE=1` and `UseSharedCompilation=false`, so no build node or compiler server outlives the step in the job.
+- `prepare` runs `dotnet build <entry> -c Debug -m:<threads>` for each `build` entry, then `dotnet restore <entry>` for each `restore` entry, then `dotnet restore <solution>`, each list in the order written and each glob expanded in path order. Order matters: GameEngine's samples bind to the engine's build output, and a sample's restore runs the editor that build produced to generate the sample's plugin file. Nothing the worker only reads needs building: GameEngine's base builds the engine (93 s) and restores the samples and the solution (12 s); the samples are not built, and their answers equal those of a base where they were. The environment sets `MSBUILDDISABLENODEREUSE=1` and `UseSharedCompilation=false`, so no build node or compiler server outlives the step in the job.
 
 ```toml
 [languages.csharp]
 solution = ".lsp/Kiln.All.slnx"
-build = ["GameEngine.slnx", "samples/*/*.slnx"]
+build = ["GameEngine.slnx"]
+restore = ["samples/*/*.slnx"]
 inputs = ["**/project.kiln.json"]
 ```
 
-The program stays fixed, consistent with the file never naming a program. The plugin checks that each `build` entry is a relative path inside the workspace ending in a solution or project extension, or a glob that could match one.
+The program stays fixed, consistent with the file never naming a program. The plugin checks that each `build` and `restore` entry is a relative path inside the workspace ending in a solution or project extension, or a glob that could match one.
 
 Trust: a build runs more of a repository's code than a design-time load does, namely its targets, `Exec` tasks, build events, analyzers and generators, on the tree of whichever commit a worktree is on. [ADR 0004 §6](0004-project-configuration.md#6-trust) already accepts that opening a repository runs its code, and Crosscut is a personal tool serving the user's own repositories, so a build needs no separate consent.
 
@@ -128,7 +129,7 @@ Eight GameEngine worktrees on one tree claim 0.25 + 1.75 + 7 × 0.25 = 3.75 GiB 
 - In `crates/lsp`:
   - `LspServer::extensions() -> Extensions { coverage, generated_documents, failure }`;
   - `Program::{OnPath, Bundled}` for `Launch::program`.
-- The plugin's settings table travels with `ProjectDiscovery` and `ViewSpec`, and its canonical form is hashed into `InputFingerprint` ([ADR 0004 §3](0004-project-configuration.md#3-contracts)). `place` reads `solution`, `build` and `inputs` from it.
+- The plugin's settings table travels with `ProjectDiscovery` and `ViewSpec`, and its canonical form is hashed into `InputFingerprint` ([ADR 0004 §3](0004-project-configuration.md#3-contracts)). `place` reads `solution`, `build`, `restore` and `inputs` from it.
 - The C# plugin fills `SemanticInputs` (§3), and the service computes `ViewBase::inputs_changed` from them.
 
 ## Consequences
