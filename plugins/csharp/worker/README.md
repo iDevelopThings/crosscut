@@ -89,7 +89,10 @@ three are each covered by a test that fails without them.
    only where the process type switches from parallel to serial, as it does for every text
    synchronization notification by default. Handlers still start in arrival order, which the
    session's fork chain needs. `WithContentModifiedSupport(false)` states the intent too, though
-   with no serial handler it has nothing to do.
+   with no serial handler it has nothing to do. No `WithConcurrency` is set: a limit makes the
+   scheduler merge parallel requests through a bounded queue, so a message would again wait
+   behind requests in flight. The process's CPU is bounded by its launch environment instead
+   (`DOTNET_PROCESSOR_COUNT`, ADR 0005 §9).
    Test: `An_edit_during_a_slow_references_request_neither_waits_for_it_nor_cancels_it`. With
    OmniSharp's defaults the references request answers with an error; with the default
    identifier and ContentModified off, the definition waits for the references.
