@@ -19,6 +19,10 @@ Consequences:
 - Locations are translated at the worker boundary: a base path that the view's overlay does not replace maps to the same workspace path; an overlay document maps to itself.
 - A worktree whose semantic inputs differ from every base (an edited `.csproj`, `go.mod`, `tsconfig`, lockfile) gets its own base. That is a full load, accounted as one.
 
+Base checkouts count against a disk budget of their own, which the plan's configurable disk budget starts with (`crosscut_host::BaseCheckoutStore`, 32 GiB by default, `CROSSCUT_BASE_CHECKOUT_DISK_GIB` in the daemon). A new checkout is admitted on the size of the blobs it will write. When it does not fit, idle checkouts (those no view holds, still within their grace period) are deleted oldest first to make room, since a later view only pays a preparation again. If held checkouts leave no room it fails with `Busy`, and one larger than the whole budget with `OverBudget`. Build output is not known before preparation, so a checkout is measured once prepared and again after its last view releases it. The budget can be exceeded by what preparation and backends write; it bounds what is admitted, not what a build produces. `daemon.usage` reports the checkouts, how many are held or preparing, their bytes and the budget. The store's database is not yet counted in this budget.
+
+A checkout is trusted only once preparation finished. Its directory is named for its key and a nonce, and a marker beside it, written last, records the key and size, so a failed, cancelled or interrupted preparation leaves a directory no acquisition looks for, and a daemon that restarts keeps marked checkouts as idle and deletes the rest. The grace period starts at 30 minutes and is raised to each worker's idle stop as workers start (`BaseCheckoutStore::grace_at_least`). Preparation steps run through `ProcessHost`; the host's `JobProcessHost` starts each in a job of its own, nested in the daemon's, and sets CPU classes through the job's priority class.
+
 ### 2. Per language
 
 | | Base load | Overlay per worktree | Fallback |

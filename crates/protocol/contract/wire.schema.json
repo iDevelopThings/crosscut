@@ -4,6 +4,49 @@
       "pattern": "^att_[0-9a-f]{32}$",
       "type": "string"
     },
+    "BaseCheckoutsUsage": {
+      "additionalProperties": false,
+      "description": "What base checkouts occupy on disk. A checkout's bytes are measured once it is prepared and\nagain after its last view releases it, so build output a backend writes beneath a held\ncheckout is counted from its release.",
+      "properties": {
+        "budget_bytes": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "bytes": {
+          "description": "Bytes counted against the budget: prepared checkouts as last measured, preparations by\nthe size of the files they write, and checkouts waiting to be deleted.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "checkouts": {
+          "description": "Prepared checkouts, held or idle.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "held": {
+          "description": "Prepared checkouts at least one view holds.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "preparing": {
+          "description": "Checkouts being written or prepared.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "checkouts",
+        "held",
+        "preparing",
+        "bytes",
+        "budget_bytes"
+      ],
+      "type": "object"
+    },
     "DaemonStatus": {
       "additionalProperties": false,
       "description": "`daemon.status`: the daemon a client is managing, as it is now.",
@@ -76,6 +119,10 @@
       "additionalProperties": false,
       "description": "`daemon.usage`: what the daemon's process tree uses of the machine. The tree is every\nprocess the daemon started, directly or through others, as its job object records them.\nCounters are cumulative, so a client derives rates from two samples by `uptime_ms`: per\nprocess ID for `processes`, whose counters leave with an exited helper, or from\n`lifetime`, which keeps them.",
       "properties": {
+        "base_checkouts": {
+          "$ref": "#/$defs/BaseCheckoutsUsage",
+          "description": "The Crosscut-owned base checkouts semantic workers read, and the disk budget they\ncount against."
+        },
         "cpu_count": {
           "description": "Logical processors: CPU time can grow this many milliseconds a millisecond.",
           "format": "uint32",
@@ -109,7 +156,8 @@
         "cpu_count",
         "total",
         "processes",
-        "lifetime"
+        "lifetime",
+        "base_checkouts"
       ],
       "type": "object"
     },

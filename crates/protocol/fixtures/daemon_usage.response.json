@@ -1,4 +1,11 @@
 {
+  "base_checkouts": {
+    "budget_bytes": 34359738368,
+    "bytes": 3221225472,
+    "checkouts": 2,
+    "held": 1,
+    "preparing": 1
+  },
   "cpu_count": 16,
   "lifetime": {
     "cpu_time_ms": 2870,

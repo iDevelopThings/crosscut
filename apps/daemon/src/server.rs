@@ -28,13 +28,14 @@ use crosscut_contracts::resource::UsageSample;
 use crosscut_contracts::resource::{CancelSignal, RequestContext};
 use crosscut_contracts::scope::ConnectionId;
 use crosscut_contracts::workspace::Operations;
+use crosscut_host::{BaseCheckoutStore, BaseCheckoutUsage};
 use crosscut_protocol::rpc::{
     self, CancelParams, METHOD_CANCEL, METHOD_DAEMON_STATUS, METHOD_DAEMON_STOP,
     METHOD_DAEMON_USAGE,
 };
 use crosscut_protocol::{
-    Calls, DaemonStatus, DaemonUsage, LifetimeUsage, Mode, PROTOCOL_VERSION, Preamble,
-    PreambleReply, UsageTotals, WireError,
+    BaseCheckoutsUsage, Calls, DaemonStatus, DaemonUsage, LifetimeUsage, Mode, PROTOCOL_VERSION,
+    Preamble, PreambleReply, UsageTotals, WireError,
 };
 use serde_json::{Value, json};
 use tokio::io::{
@@ -107,6 +108,8 @@ struct Daemon {
     about: About,
     /// Measures the daemon and its helpers for `daemon.usage`, or why it cannot.
     measurer: Result<Arc<Measurer>, String>,
+    /// The base checkouts, whose disk use `daemon.usage` reports.
+    bases: Arc<BaseCheckoutStore>,
     /// Connections whose preamble was accepted and that have not closed.
     connections: Count,
     /// Calls holding a thread, until their work stops.
@@ -163,7 +166,7 @@ impl Daemon {
 }
 
 /// A measurement as `daemon.usage` reports it.
-fn daemon_usage(started: Instant, sample: UsageSample) -> DaemonUsage {
+fn daemon_usage(started: Instant, sample: UsageSample, bases: BaseCheckoutUsage) -> DaemonUsage {
     let processes: Vec<crosscut_protocol::ProcessUsage> = sample
         .processes
         .into_iter()
@@ -199,6 +202,13 @@ fn daemon_usage(started: Instant, sample: UsageSample) -> DaemonUsage {
             cpu_time_ms: sample.lifetime.cpu_time_ms,
             io_read_bytes: sample.lifetime.io_read_bytes,
             io_written_bytes: sample.lifetime.io_written_bytes,
+        },
+        base_checkouts: BaseCheckoutsUsage {
+            checkouts: bases.checkouts,
+            held: bases.held,
+            preparing: bases.preparing,
+            bytes: bases.bytes,
+            budget_bytes: bases.budget_bytes,
         },
     }
 }
@@ -239,11 +249,13 @@ pub async fn run(
     operations: Arc<dyn Operations>,
     about: About,
     measurer: Result<Arc<Measurer>, String>,
+    bases: Arc<BaseCheckoutStore>,
 ) -> io::Result<(Exit, NamedPipeServer)> {
     let idle = about.idle;
     let daemon = Arc::new(Daemon {
         operations,
         measurer,
+        bases,
         activity: Activity::new(),
         stop: CancellationToken::new(),
         next_connection: AtomicU64::new(1),
@@ -539,6 +551,7 @@ async fn direct<R, W>(
                 }
             };
             let started = daemon.about.started;
+            let bases = daemon.bases.clone();
             let lines = lines.clone();
             let closed = closed.clone();
             tokio::spawn(async move {
@@ -551,7 +564,7 @@ async fn direct<R, W>(
                 let usage = sample
                     .ok_or_else(|| DomainError::Internal("the measuring thread has ended".into()))
                     .and_then(|sample| {
-                        serde_json::to_value(daemon_usage(started, sample))
+                        serde_json::to_value(daemon_usage(started, sample, bases.usage()))
                             .map_err(|e| DomainError::Internal(e.to_string()))
                     })
                     .map_err(WireError::from);

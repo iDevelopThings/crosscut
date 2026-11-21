@@ -253,6 +253,13 @@ fn preamble_fixture() {
                 io_read_bytes: 3 << 20,
                 io_written_bytes: 5 << 20,
             },
+            base_checkouts: BaseCheckoutsUsage {
+                checkouts: 2,
+                held: 1,
+                preparing: 1,
+                bytes: 3 << 30,
+                budget_bytes: 32 << 30,
+            },
         },
     );
     check(

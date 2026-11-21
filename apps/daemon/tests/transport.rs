@@ -585,6 +585,15 @@ fn daemon_usage_counts_the_daemon_and_every_helper_it_started() {
             assert_eq!(processes[0]["parent_pid"], Value::Null, "{usage}");
             assert!(processes[0]["resident_bytes"].as_u64() > Some(0), "{usage}");
             assert!(usage["cpu_count"].as_u64() >= Some(1), "{usage}");
+            // The base checkouts' disk use, against the budget the daemon was configured
+            // with; no semantic view has asked for one yet.
+            assert_eq!(
+                usage["base_checkouts"],
+                json!({"checkouts": 0, "held": 0, "preparing": 0, "bytes": 0,
+                    "budget_bytes": BASE_DISK_GIB << 30}),
+                "{usage}"
+            );
+            assert!(scratch.join("home").join("base-checkouts").is_dir());
 
             // Three Git runs held, each a launcher with its own children: all are counted,
             // each under a parent already listed, and the totals are their sums.

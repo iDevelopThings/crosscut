@@ -52,6 +52,29 @@ impl ProcessTreeMeter {
         })
     }
 
+    /// Measures the job `job`, whose first process is `root`.
+    pub(crate) fn of_job(root: u32, job: OwnedHandle) -> Self {
+        Self { root, job }
+    }
+
+    pub(crate) fn job(&self) -> &OwnedHandle {
+        &self.job
+    }
+
+    /// Private commit summed over the job's live processes.
+    pub(crate) fn committed_bytes(&self) -> u64 {
+        let Ok(members) = self.members() else {
+            return 0;
+        };
+        match System::new() {
+            Ok(system) => measure(system, self.root, &members)
+                .iter()
+                .map(|p| p.committed_bytes)
+                .sum(),
+            Err(_) => 0,
+        }
+    }
+
     /// The job's live process IDs.
     fn members(&self) -> io::Result<Vec<u32>> {
         // The list is two `u32` counts and then the IDs as `usize`; a `usize` buffer keeps it

@@ -260,6 +260,7 @@ dependencies = [
  "gix-ignore",
  "serde",
  "sysinfo",
+ "tokio",
  "toml",
  "walkdir",
  "windows-sys",
