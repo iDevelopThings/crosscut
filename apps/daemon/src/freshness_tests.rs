@@ -40,7 +40,7 @@ use crosscut_service::registry::{Registry, RegistryOptions};
 use crosscut_sqlite::SqliteStore;
 
 use crate::indexing_tests::git_scratch::{Scratch, add_worktree, for_each_root, git};
-use crate::indexing_tests::{committed, cx};
+use crate::indexing_tests::{case, committed, cx, named};
 
 const CONNECTION: ConnectionId = ConnectionId(1);
 
@@ -369,11 +369,23 @@ fn gaps(answer: &Answer<Page<Symbol>>) -> Vec<GapReason> {
     }
 }
 
-/// Writes a TypeScript file defining one class, closing it before returning.
+/// The path of a source file at `stem` in the language `cases.json` defines new names in.
+fn source(stem: &str) -> String {
+    format!(
+        "{stem}.{}",
+        case("definition")["extension"].as_str().unwrap()
+    )
+}
+
+/// Writes a file defining `name` as `cases.json` says, closing it before returning.
 fn define(root: &Path, relative: &str, name: &str) {
     let file = root.join(relative);
     std::fs::create_dir_all(file.parent().unwrap()).unwrap();
-    std::fs::write(file, format!("export class {name} {{}}\n")).unwrap();
+    let text = case("definition")["text"]
+        .as_str()
+        .unwrap()
+        .replace("{name}", name);
+    std::fs::write(file, text).unwrap();
 }
 
 /// Asserts the answer found the one definition at `path` and is complete.
@@ -406,8 +418,11 @@ fn every_search_finds_the_name_written_just_before_it_although_the_watch_deliver
         let mut most = 0;
         for i in 0..200 {
             let name = format!("Fresh{i}");
-            define(&root, &format!("web/fresh{i}.ts"), &name);
-            found(&harness.search(a, &name), &format!("web/fresh{i}.ts"));
+            define(&root, &source(&format!("web/fresh{i}")).as_str(), &name);
+            found(
+                &harness.search(a, &name),
+                &source(&format!("web/fresh{i}")).as_str(),
+            );
             let retained = harness.retained(a);
             most = most.max(retained);
             // The latest and the cursor's; no reader holds one between searches.
@@ -449,7 +464,7 @@ fn touching_a_file_runs_one_pass_that_publishes_nothing_and_the_next_query_runs_
         let before = harness.search(a, "Widget");
         let passes = harness.walker.passes();
         let walks = harness.walker.walks.load(Ordering::SeqCst);
-        let file = root.join("web/widget.ts");
+        let file = root.join(named("second_source").as_str());
         std::fs::write(&file, std::fs::read(&file).unwrap()).unwrap();
 
         let started = Instant::now();
@@ -490,7 +505,11 @@ fn a_burst_of_fifty_edits_costs_one_or_two_passes_and_the_query_sees_every_edit(
         let passes = harness.walker.passes();
         let started = Instant::now();
         for i in 0..50 {
-            define(&root, &format!("web/burst{i}.ts"), &format!("Burst{i}"));
+            define(
+                &root,
+                &source(&format!("web/burst{i}")).as_str(),
+                &format!("Burst{i}"),
+            );
         }
         let burst = started.elapsed();
         let answer = harness
@@ -513,19 +532,28 @@ fn renames_unignores_and_walk_pattern_edits_are_seen_by_the_next_query() {
         let harness = Harness::new(scratch);
         let root = committed("repo-a", &scratch.join("a"));
         std::fs::write(root.join(".gitignore"), "hidden/\n").unwrap();
-        define(&root, "hidden/hidden.ts", "Hidden");
-        define(&root, "tools/tool.ts", "Tool");
+        define(&root, source("hidden/hidden").as_str(), "Hidden");
+        define(&root, source("tools/tool").as_str(), "Tool");
         let a = harness.open(&root);
         not_found(&harness.search(a, "Hidden"));
-        found(&harness.search(a, "Tool"), "tools/tool.ts");
+        found(&harness.search(a, "Tool"), source("tools/tool").as_str());
 
         std::fs::rename(root.join("web"), root.join("web2")).unwrap();
         let widgets = harness.search(a, "Widget");
-        assert_eq!(paths(&widgets), ["src/Widget.cs", "web2/widget.ts"]);
+        assert_eq!(
+            paths(&widgets),
+            [
+                named("first_source"),
+                named("second_source").replacen("web/", "web2/", 1)
+            ]
+        );
         assert_eq!(widgets.coverage, Coverage::Complete);
 
         std::fs::write(root.join(".gitignore"), "").unwrap();
-        found(&harness.search(a, "Hidden"), "hidden/hidden.ts");
+        found(
+            &harness.search(a, "Hidden"),
+            source("hidden/hidden").as_str(),
+        );
 
         std::fs::write(
             root.join("crosscut.toml"),
@@ -536,7 +564,7 @@ fn renames_unignores_and_walk_pattern_edits_are_seen_by_the_next_query() {
         // The new rules reached the watch: a later file there is not counted.
         std::thread::sleep(SETTLE);
         let delivered = harness.tap.delivered().len();
-        define(&root, "tools/later.ts", "Later");
+        define(&root, source("tools/later").as_str(), "Later");
         not_found(&harness.search(a, "Later"));
         std::thread::sleep(SETTLE);
         assert_eq!(
@@ -557,7 +585,7 @@ fn an_overflow_while_a_barrier_waits_resolves_it_into_a_full_catch_up() {
         let root = committed("repo-a", &scratch.join("a"));
         let a = harness.open(&root);
         let walks = harness.walker.walks.load(Ordering::SeqCst);
-        define(&root, "web/lost.ts", "Lost");
+        define(&root, source("web/lost").as_str(), "Lost");
         *harness.tap.hold.lock().unwrap() = true;
         let barriers = harness.tap.barriers.load(Ordering::SeqCst);
         let searching = {
@@ -570,7 +598,7 @@ fn an_overflow_while_a_barrier_waits_resolves_it_into_a_full_catch_up() {
         let injected = Instant::now();
         harness.tap.overflow();
         let answer = searching.join().unwrap();
-        found(&answer, "web/lost.ts");
+        found(&answer, source("web/lost").as_str());
         assert!(
             injected.elapsed() < Duration::from_secs(1),
             "{:?}",
@@ -592,9 +620,9 @@ fn an_overflow_after_the_barrier_sends_the_call_to_a_full_catch_up() {
         let root = committed("repo-a", &scratch.join("a"));
         let a = harness.open(&root);
         let walks = harness.walker.walks.load(Ordering::SeqCst);
-        define(&root, "web/after.ts", "After");
+        define(&root, source("web/after").as_str(), "After");
         harness.tap.overflow_after.store(true, Ordering::SeqCst);
-        found(&harness.search(a, "After"), "web/after.ts");
+        found(&harness.search(a, "After"), source("web/after").as_str());
         assert_eq!(
             harness.walker.walks.load(Ordering::SeqCst),
             walks + 1,
@@ -612,8 +640,8 @@ fn repository_state_changes_are_seen_by_the_next_query_without_counting_anything
     for_each_root("fresh-state", |scratch| {
         let harness = Harness::new(scratch);
         let root = committed("repo-a", &scratch.join("a"));
-        define(&root, "extra/extra.ts", "Extra");
-        define(&root, "more/more.ts", "More");
+        define(&root, source("extra/extra").as_str(), "Extra");
+        define(&root, source("more/more").as_str(), "More");
         let excludes = scratch.join("global-excludes");
         std::fs::write(&excludes, "").unwrap();
         git(
@@ -621,8 +649,8 @@ fn repository_state_changes_are_seen_by_the_next_query_without_counting_anything
             &["config", "core.excludesFile", &excludes.to_string_lossy()],
         );
         let a = harness.open(&root);
-        found(&harness.search(a, "Extra"), "extra/extra.ts");
-        found(&harness.search(a, "More"), "more/more.ts");
+        found(&harness.search(a, "Extra"), source("extra/extra").as_str());
+        found(&harness.search(a, "More"), source("more/more").as_str());
 
         let quiet = |change: &dyn Fn()| {
             std::thread::sleep(SETTLE);
@@ -649,13 +677,16 @@ fn repository_state_changes_are_seen_by_the_next_query_without_counting_anything
         not_found(&harness.search(a, "More"));
 
         // An edit makes an overlay; committing it moves `HEAD`, and the base is chosen again.
-        define(&root, "web/widget.ts", "Widget");
+        define(&root, named("second_source").as_str(), "Widget");
         let widgets = harness.search(a, "Widget");
-        assert_eq!(paths(&widgets), ["src/Widget.cs", "web/widget.ts"]);
+        assert_eq!(
+            paths(&widgets),
+            [named("first_source"), named("second_source")]
+        );
         let edited = harness.last(a);
         assert_eq!(edited.overlay_len, 1, "{edited:?}");
         quiet(&|| {
-            git(&root, &["add", "web/widget.ts"]);
+            git(&root, &["add", named("second_source").as_str()]);
             git(&root, &["commit", "-q", "-m", "edit"]);
         });
         let committed_answer = harness.search(a, "Widget");
@@ -666,18 +697,27 @@ fn repository_state_changes_are_seen_by_the_next_query_without_counting_anything
 
         // A branch whose tree holds what the checkout already has: switching to it changes no
         // file, and moves `HEAD`'s tree.
-        define(&root, "web/widget.ts", "Gadget");
-        found(&harness.search(a, "Gadget"), "web/widget.ts");
-        git(&root, &["add", "web/widget.ts"]);
+        define(&root, named("second_source").as_str(), "Gadget");
+        found(
+            &harness.search(a, "Gadget"),
+            named("second_source").as_str(),
+        );
+        git(&root, &["add", named("second_source").as_str()]);
         git(&root, &["commit", "-q", "-m", "gadget"]);
         git(&root, &["branch", "gadget"]);
         git(&root, &["reset", "-q", "--soft", "HEAD~1"]);
-        found(&harness.search(a, "Gadget"), "web/widget.ts");
+        found(
+            &harness.search(a, "Gadget"),
+            named("second_source").as_str(),
+        );
         assert_eq!(harness.last(a).overlay_len, 1);
         quiet(&|| {
             git(&root, &["switch", "-q", "gadget"]);
         });
-        found(&harness.search(a, "Gadget"), "web/widget.ts");
+        found(
+            &harness.search(a, "Gadget"),
+            named("second_source").as_str(),
+        );
         let switched = harness.last(a);
         assert_eq!(switched.overlay_len, 0, "{switched:?}");
     });
@@ -732,8 +772,8 @@ fn a_worktree_deleted_while_watched_is_gone_and_once_recreated_is_watched_again(
         );
         let second = harness.open(&feature);
         assert_eq!(harness.indexer.unwatched(second), None);
-        define(&feature, "web/back.ts", "Back");
-        found(&harness.search(second, "Back"), "web/back.ts");
+        define(&feature, source("web/back").as_str(), "Back");
+        found(&harness.search(second, "Back"), source("web/back").as_str());
     });
 }
 
@@ -787,7 +827,7 @@ fn a_catch_up_held_past_two_seconds_answers_partial() {
         let root = committed("repo-a", &scratch.join("a"));
         let a = harness.open(&root);
         harness.walker.set_hold(true);
-        define(&root, "web/slow.ts", "Slow");
+        define(&root, source("web/slow").as_str(), "Slow");
         let started = Instant::now();
         let answer = harness.search(a, "Slow");
         let took = started.elapsed();
@@ -797,7 +837,7 @@ fn a_catch_up_held_past_two_seconds_answers_partial() {
             took >= Duration::from_secs(2) && took < Duration::from_millis(2500),
             "{took:?}"
         );
-        found(&harness.search(a, "Slow"), "web/slow.ts");
+        found(&harness.search(a, "Slow"), source("web/slow").as_str());
     });
 }
 
@@ -821,7 +861,7 @@ fn a_cancelled_waiter_leaves_and_the_pass_publishes_for_the_other() {
         let root = committed("repo-a", &scratch.join("a"));
         let a = harness.open(&root);
         harness.walker.set_hold(true);
-        define(&root, "web/both.ts", "Both");
+        define(&root, source("web/both").as_str(), "Both");
         let flag = Arc::new(Flag(AtomicBool::new(false)));
         let mut leaving = cx();
         leaving.cancel = flag.clone();
@@ -841,7 +881,7 @@ fn a_cancelled_waiter_leaves_and_the_pass_publishes_for_the_other() {
         assert_eq!(left.join().unwrap().unwrap_err(), DomainError::Cancelled);
         assert!(cancelled.elapsed() < Duration::from_millis(200));
         harness.walker.set_hold(false);
-        found(&stays.join().unwrap(), "web/both.ts");
+        found(&stays.join().unwrap(), source("web/both").as_str());
     });
 }
 
@@ -854,7 +894,7 @@ fn a_late_cookie_fails_the_barrier_at_a_second_and_marks_a_rescan() {
         let root = committed("repo-a", &scratch.join("a"));
         let a = harness.open(&root);
         harness.tap.delay(Duration::from_millis(1500));
-        define(&root, "web/late.ts", "Late");
+        define(&root, source("web/late").as_str(), "Late");
         // The write's event is being delivered, so the cookie's waits behind it.
         std::thread::sleep(Duration::from_millis(100));
         let started = Instant::now();
@@ -874,7 +914,7 @@ fn a_late_cookie_fails_the_barrier_at_a_second_and_marks_a_rescan() {
                 .contains(&RescanReason::BarrierTimedOut)
         );
         harness.tap.delay(Duration::ZERO);
-        found(&harness.search(a, "Late"), "web/late.ts");
+        found(&harness.search(a, "Late"), source("web/late").as_str());
         assert_eq!(
             harness.indexer.unwatched(a),
             None,
@@ -892,7 +932,7 @@ fn an_unwatched_checkout_answers_unwatched_without_a_pass() {
         let root = committed("repo-a", &scratch.join("a"));
         let a = harness.open(&root);
         let passes = harness.walker.passes();
-        define(&root, "web/unseen.ts", "Unseen");
+        define(&root, source("web/unseen").as_str(), "Unseen");
         let answer = harness.search(a, "Unseen");
         assert!(answer.value.items.is_empty());
         assert_eq!(gaps(&answer), [GapReason::CheckoutUnwatched], "{answer:?}");
@@ -920,7 +960,11 @@ fn a_catch_up_beside_eight_cold_passes_is_recorded() {
         let harness = Harness::new(scratch);
         let busy = committed("repo-a", &scratch.join("busy"));
         for i in 0..400 {
-            define(&busy, &format!("gen/g{i}.ts"), &format!("Generated{i}"));
+            define(
+                &busy,
+                &source(&format!("gen/g{i}")).as_str(),
+                &format!("Generated{i}"),
+            );
         }
         git(&busy, &["add", "-A"]);
         git(&busy, &["commit", "-q", "-m", "more"]);
@@ -931,7 +975,11 @@ fn a_catch_up_beside_eight_cold_passes_is_recorded() {
                 let path = scratch.join(&format!("busy-{i}"));
                 add_worktree(&busy, &path, &format!("b{i}"));
                 for j in 0..50 {
-                    define(&path, &format!("own/o{j}.ts"), &format!("Own{i}x{j}"));
+                    define(
+                        &path,
+                        &source(&format!("own/o{j}")).as_str(),
+                        &format!("Own{i}x{j}"),
+                    );
                 }
                 path
             })
@@ -939,7 +987,7 @@ fn a_catch_up_beside_eight_cold_passes_is_recorded() {
         for path in &worktrees {
             harness.registry.open(&cx(), CONNECTION, path).unwrap();
         }
-        define(&quiet, "web/beside.ts", "Beside");
+        define(&quiet, source("web/beside").as_str(), "Beside");
         let started = Instant::now();
         let answer = harness.search(q, "Beside");
         let catch_up = started.elapsed();
@@ -1047,13 +1095,16 @@ fn measure_the_watch_on_a_large_checkout() {
 
 /// Recorded on a large checkout like the test above: the cold pass, then 40 searches each
 /// after an edit of one source file, through the composed service. `CROSSCUT_MEASURE_FILE`
-/// names the file edited, relative to the root, and is restored afterwards.
+/// names the file edited, relative to the root, and is restored afterwards;
+/// `CROSSCUT_MEASURE_DEFINITION` is the text appended to it, defining `{name}`.
 #[test]
 #[ignore = "a measurement on a checkout named by CROSSCUT_MEASURE_ROOT"]
 fn measure_a_search_after_a_one_file_edit_on_a_large_checkout() {
     for_each_root("fresh-measure-search", |scratch| {
         let root = PathBuf::from(std::env::var("CROSSCUT_MEASURE_ROOT").unwrap());
         let file = root.join(std::env::var("CROSSCUT_MEASURE_FILE").unwrap());
+        // Text appended to the file, defining `{name}` in its language.
+        let definition = std::env::var("CROSSCUT_MEASURE_DEFINITION").unwrap();
         let original = std::fs::read(&file).unwrap();
         let harness = Harness::new(scratch);
         let started = Instant::now();
@@ -1063,9 +1114,7 @@ fn measure_a_search_after_a_one_file_edit_on_a_large_checkout() {
         let mut partial = 0;
         for i in 0..40 {
             let mut bytes = original.clone();
-            bytes.extend(
-                format!("\nnamespace CrosscutMeasure {{ class Measure{i} {{}} }}\n").bytes(),
-            );
+            bytes.extend(definition.replace("{name}", &format!("Measure{i}")).bytes());
             std::fs::write(&file, bytes).unwrap();
             let at = Instant::now();
             let answer = harness.search(workspace, &format!("Measure{i}"));

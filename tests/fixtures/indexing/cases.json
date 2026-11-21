@@ -9,6 +9,7 @@
   "broken_source": "src/Broken.cs",
   "broken_source_bytes": "edits/broken-source",
   "unusable_extension": "go",
+  "definition": { "extension": "ts", "text": "export class {name} {}\n" },
   "members_prefix": "si",
   "members": [
     { "path": "src/Widget.cs", "qualified_name": "Shop.Widget.Size", "line": 5, "body_lines": [5, 5] },

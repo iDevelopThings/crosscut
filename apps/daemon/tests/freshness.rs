@@ -20,6 +20,23 @@ use serde_json::{Value, json};
 
 use daemon::*;
 
+/// How `tests/fixtures/indexing/cases.json` defines a new name: a file with its extension
+/// holding its text with `{name}` replaced.
+fn defined(key: &str) -> String {
+    let path =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/indexing/cases.json");
+    let cases: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    cases["definition"][key].as_str().unwrap().to_owned()
+}
+
+fn source(stem: &str) -> String {
+    format!("{stem}.{}", defined("extension"))
+}
+
+fn definition(name: &str) -> String {
+    defined("text").replace("{name}", name)
+}
+
 /// The store's size on disk: the database and its write-ahead log.
 fn disk_bytes(home: &Path) -> (u64, u64) {
     let size = |name: &str| std::fs::metadata(home.join(name)).map_or(0, |meta| meta.len());
@@ -53,8 +70,8 @@ fn checkout(scratch: &git_scratch::Scratch, linked: bool) -> std::path::PathBuf 
     let main = scratch.join("main");
     std::fs::create_dir_all(main.join("web")).unwrap();
     std::fs::write(
-        main.join("web/widget.ts"),
-        "export class Widget {}\nexport class WidgetPart {}\n",
+        main.join(source("web/widget")),
+        definition("Widget") + &definition("WidgetPart"),
     )
     .unwrap();
     git(&main, &["init", "-q"]);
@@ -109,8 +126,8 @@ fn write_then_search(scenario: &str, linked: bool) {
             for i in 0..200 {
                 let name = format!("Fresh{i}");
                 std::fs::write(
-                    root.join(format!("web/fresh{i}.ts")),
-                    format!("export class {name} {{}}\n"),
+                    root.join(source(&format!("web/fresh{i}"))),
+                    definition(&name),
                 )
                 .unwrap();
                 let call = Instant::now();
@@ -129,7 +146,10 @@ fn write_then_search(scenario: &str, linked: bool) {
                 );
                 let symbols = answer["symbols"].as_array().unwrap();
                 assert_eq!(symbols.len(), 1, "iteration {i}: {answer}");
-                assert_eq!(symbols[0]["path"], format!("web/fresh{i}.ts"));
+                assert_eq!(
+                    symbols[0]["path"],
+                    source(&format!("web/fresh{i}")).as_str()
+                );
                 let kept = retained(&daemon.home);
                 most = most.max(kept);
                 assert!(kept <= 2, "iteration {i}: {kept} revisions retained");
