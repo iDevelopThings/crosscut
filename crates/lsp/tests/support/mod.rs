@@ -508,6 +508,7 @@ pub struct Toy {
     pub accepts_base: bool,
     pub encoding: PositionEncoding,
     pub program: Program,
+    pub extensions: Extensions,
 }
 
 impl Toy {
@@ -520,6 +521,7 @@ impl Toy {
             accepts_base: true,
             encoding: PositionEncoding::Utf16,
             program: Program::OnPath("toy-server".into()),
+            extensions: Extensions::default(),
         }
     }
 
@@ -599,7 +601,7 @@ impl LspServer for Toy {
     }
 
     fn extensions(&self) -> Extensions {
-        Extensions::default()
+        self.extensions
     }
     fn shutdown_grace(&self) -> Duration {
         Duration::from_millis(500)

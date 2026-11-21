@@ -20,7 +20,8 @@ use crosscut_contracts::evidence::{CoverageGap, GapReason};
 use crosscut_contracts::resource::RequestContext;
 use crosscut_contracts::revision::{FileChange, Snapshot, SnapshotError};
 use crosscut_contracts::semantic::{
-    Diagnostic, PathMap, ResolvedFile, ResolvedLocation, Severity, ViewId, ViewSource, ViewSpec,
+    Diagnostic, GeneratedDocument, PathMap, ResolvedFile, ResolvedLocation, Severity, ViewId,
+    ViewSource, ViewSpec,
 };
 use crosscut_contracts::source::{ContentId, SourcePosition, WorkspacePath};
 use serde_json::{Value, json};
@@ -29,7 +30,7 @@ use tokio::sync::OnceCell;
 use crate::jsonrpc::CallError;
 use crate::session::Session;
 use crate::text::Text;
-use crate::uri::uri_path;
+use crate::uri::{GENERATED, uri_path};
 use crate::worker::{Proc, describe, gap, snapshot_error, superseded};
 
 /// Results shared by identical requests on one revision, so pages of one answer come from
@@ -418,16 +419,18 @@ impl View {
         Ok((text, position))
     }
 
+    /// A request's result, with the coverage gaps the server reported for it.
     pub(crate) async fn call(
         &self,
         cx: &RequestContext,
         operation: Operation,
         method: &str,
         params: Value,
-    ) -> Result<Value, DomainError> {
-        self.session
+    ) -> Result<(Value, Vec<CoverageGap>), DomainError> {
+        let reply = self
+            .session
             .connection
-            .request(cx, method, params)
+            .request_noted(cx, method, params)
             .await
             .map_err(|error| match error {
                 CallError::Interrupted(why) => why.into(),
@@ -435,38 +438,80 @@ impl View {
                     operation,
                     reason: self.proc.describe(&describe(&other)),
                 },
+            })?;
+        Ok((reply.result, self.coverage(&reply.notes)))
+    }
+
+    /// The gaps of `$/crosscut/coverage` notifications, with server paths translated into
+    /// the view. A path outside it stays in the detail.
+    fn coverage(&self, notes: &[Value]) -> Vec<CoverageGap> {
+        let listed = notes.iter().flat_map(|note| {
+            note.get("gaps")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+        });
+        listed
+            .map(|item| {
+                let field = |name: &str| item.get(name).and_then(Value::as_str);
+                let reason = match field("reason") {
+                    Some("outside_project") => GapReason::OutsideProject,
+                    Some("not_searched") => GapReason::NotSearched,
+                    _ => GapReason::Other,
+                };
+                let detail = field("detail").unwrap_or_default().to_owned();
+                let (path, detail) = match field("path").map(PathBuf::from) {
+                    None => (None, detail),
+                    Some(server) => match self.session.paths().resolve(&server) {
+                        ResolvedFile::Workspace(inside) => (Some(inside), detail),
+                        _ => (None, format!("{}: {detail}", server.display())),
+                    },
+                };
+                CoverageGap {
+                    reason,
+                    path,
+                    detail,
+                }
             })
+            .collect()
     }
 
     /// Locations in any of the forms a server returns, in the view's files. A location in a
     /// file the view deleted from its base is dropped. One in a file the revision does not
     /// hold is read from disk and kept, with a gap; one whose text cannot be read is dropped
-    /// with a gap.
+    /// with a gap. A generated document's location takes its text from `generated`, by URI;
+    /// one missing there is dropped, its gap already recorded.
     pub(crate) fn locations(
         &self,
         cx: &RequestContext,
         state: &ViewState,
         result: &Value,
+        generated: &HashMap<String, (GeneratedDocument, Arc<Text>)>,
         gaps: &mut Vec<CoverageGap>,
     ) -> Result<Vec<ResolvedLocation>, DomainError> {
-        let items: Vec<&Value> = match result {
-            Value::Null => Vec::new(),
-            Value::Array(items) => items.iter().collect(),
-            single => vec![single],
-        };
         let mut texts: HashMap<PathBuf, Option<Arc<Text>>> = HashMap::new();
         let mut out = Vec::new();
-        for item in items {
-            let uri = item
-                .get("targetUri")
-                .or_else(|| item.get("uri"))
-                .and_then(Value::as_str);
-            let range = item
-                .get("targetSelectionRange")
-                .or_else(|| item.get("range"));
-            let (Some(uri), Some(range)) = (uri, range) else {
+        for (uri, range) in location_items(result) {
+            if self.generated_documents() && uri.starts_with(GENERATED) {
+                let Some((document, text)) = generated.get(uri) else {
+                    continue;
+                };
+                match text.range(range, self.session.encoding) {
+                    Some(range) => out.push(ResolvedLocation {
+                        file: ResolvedFile::Generated(document.clone()),
+                        range,
+                    }),
+                    None => gaps.push(gap(
+                        GapReason::Other,
+                        &document.project,
+                        &format!(
+                            "the server returned a range outside the generated document {}: {range}",
+                            document.hint_name
+                        ),
+                    )),
+                }
                 continue;
-            };
+            }
             let Some(path) = uri_path(uri) else {
                 gaps.push(CoverageGap {
                     reason: GapReason::Other,
@@ -499,6 +544,11 @@ impl View {
             }
         }
         Ok(out)
+    }
+
+    /// Whether the server names generated documents with `crosscut-generated:` URIs.
+    pub(crate) fn generated_documents(&self) -> bool {
+        self.session.state.server().extensions().generated_documents
     }
 
     fn location_text(
@@ -731,6 +781,29 @@ impl View {
         modified.extend(operations);
         Ok(modified)
     }
+}
+
+/// The URI and range of each location in a definition or references result, in any of the
+/// forms a server returns.
+pub(crate) fn location_items(result: &Value) -> Vec<(&str, &Value)> {
+    let items: Vec<&Value> = match result {
+        Value::Null => Vec::new(),
+        Value::Array(items) => items.iter().collect(),
+        single => vec![single],
+    };
+    items
+        .into_iter()
+        .filter_map(|item| {
+            let uri = item
+                .get("targetUri")
+                .or_else(|| item.get("uri"))
+                .and_then(Value::as_str)?;
+            let range = item
+                .get("targetSelectionRange")
+                .or_else(|| item.get("range"))?;
+            Some((uri, range))
+        })
+        .collect()
 }
 
 fn text_or_unreadable(bytes: &[u8], path: &WorkspacePath) -> Lookup {

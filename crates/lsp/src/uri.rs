@@ -1,6 +1,65 @@
-//! `file:` URIs as servers send and receive them.
+//! `file:` URIs as servers send and receive them, and the `crosscut-generated:` URIs of
+//! generated documents (ADR 0005 §8).
 
 use std::path::{Path, PathBuf};
+
+use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, percent_decode_str, utf8_percent_encode};
+
+/// The scheme of a generated document's URI.
+pub(crate) const GENERATED: &str = "crosscut-generated:";
+
+/// What a query value keeps unencoded: the unreserved characters.
+const UNRESERVED: &AsciiSet = &NON_ALPHANUMERIC
+    .remove(b'-')
+    .remove(b'.')
+    .remove(b'_')
+    .remove(b'~');
+
+/// A generated document as its URI names it: the project file's server path, the
+/// generator, and the hint name.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct GeneratedUri {
+    pub project: PathBuf,
+    pub generator: String,
+    pub hint_name: String,
+}
+
+impl GeneratedUri {
+    /// `crosscut-generated:/<project path>?generator=<generator>&hint=<hint name>`: the
+    /// path encoded as a file URI's path, the values keeping only unreserved characters.
+    pub(crate) fn encode(&self) -> String {
+        let file = file_uri(&self.project);
+        let path = file.strip_prefix("file://").unwrap_or(&file);
+        format!(
+            "{GENERATED}{path}?generator={}&hint={}",
+            utf8_percent_encode(&self.generator, UNRESERVED),
+            utf8_percent_encode(&self.hint_name, UNRESERVED),
+        )
+    }
+
+    /// The parts of a generated document's URI, or `None` for another scheme or a URI
+    /// missing a part.
+    pub(crate) fn decode(uri: &str) -> Option<Self> {
+        let rest = uri.strip_prefix(GENERATED)?;
+        let (path, query) = rest.split_once('?')?;
+        let project = uri_path(&format!("file://{path}"))?;
+        let (mut generator, mut hint_name) = (None, None);
+        for pair in query.split('&') {
+            let (name, value) = pair.split_once('=')?;
+            let value = percent_decode_str(value).decode_utf8().ok()?.into_owned();
+            match name {
+                "generator" => generator = Some(value),
+                "hint" => hint_name = Some(value),
+                _ => {}
+            }
+        }
+        Some(Self {
+            project,
+            generator: generator?,
+            hint_name: hint_name?,
+        })
+    }
+}
 
 /// A `file:` URI for an absolute Windows or Unix path, percent-encoding what a URI path may
 /// not hold. Servers receive the checkout root and project files this way.
