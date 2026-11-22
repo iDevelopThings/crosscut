@@ -9,7 +9,7 @@ use crate::plugin::LanguageId;
 use crate::resource::{Interruption, RequestContext};
 use crate::revision::Snapshot;
 use crate::scope::{WorkspaceId, WorkspaceRevision};
-use crate::source::{ByteRange, CharSpan, ContentId, LineSpan, SourceLocation, WorkspacePath};
+use crate::source::{ByteRange, CharSpan, ContentId, LineSpan, WorkspacePath};
 use crate::store::NameMatch;
 
 /// Entry point of a compiled grammar, kept opaque so this crate needs no parser dependency.
@@ -205,6 +205,9 @@ pub struct ReferenceFact {
     pub name: String,
     pub kind: EdgeKind,
     pub range: ByteRange,
+    /// The zero-based line `range` starts on, as [`LineIndex`](crate::source::LineIndex)
+    /// counts lines.
+    pub line: u32,
     /// Index of the definition the reference occurs in.
     pub enclosing: Option<u32>,
     pub reach: Reach,
@@ -393,6 +396,17 @@ pub enum EdgeTarget {
     Unresolved(String),
 }
 
+/// Where an edge was found: the file, the bytes of the reference (or of the contained
+/// definition's name), and the zero-based line they start on, as
+/// [`LineIndex`](crate::source::LineIndex) counts lines, so a site can be cited without
+/// reading its file.
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+pub struct SiteLocation {
+    pub path: WorkspacePath,
+    pub range: ByteRange,
+    pub line: u32,
+}
+
 /// One relationship between two symbols, found at `site`.
 ///
 /// A [`Confidence::Inferred`] edge was matched by name alone: `to` is one of `candidates`
@@ -411,7 +425,7 @@ pub struct Edge {
     /// How many definitions the referenced name matched, up to the lookup's limit; 0 for an
     /// unresolved name. More than one means the edge is ambiguous.
     pub candidates: u32,
-    pub site: SourceLocation,
+    pub site: SiteLocation,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

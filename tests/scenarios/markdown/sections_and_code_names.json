@@ -72,10 +72,10 @@
          {"kind": "contains", "confidence": "resolved", "to": {"qualified_name": "Plan.Correction causes.Details"}},
          {"kind": "references", "confidence": "candidate", "candidates": 1, "name": "Area",
           "to": {"qualified_name": "Square.Area", "language": "go", "path": "shapes/shapes.go"},
-          "site": {"path": "docs/PLAN.md", "range": {"start": 91, "end": 95}}},
+          "site": {"path": "docs/PLAN.md", "range": {"start": 91, "end": 95}, "line": 7}},
          {"kind": "references", "confidence": "candidate", "candidates": 1, "name": "Scale",
           "to": {"qualified_name": "Scale", "language": "go"},
-          "site": {"path": "docs/PLAN.md", "range": {"start": 108, "end": 113}}}
+          "site": {"path": "docs/PLAN.md", "range": {"start": 108, "end": 113}, "line": 7}}
        ]}
      }},
     {"call": "graph.search_symbols", "params": {"workspace_id": "$a", "name": "Scale"},
@@ -85,13 +85,14 @@
      "call": "graph.neighbors", "params": {"workspace_id": "$a", "symbol": "$scale", "direction": "incoming"},
      "expect": {
        "edges": {"$unordered": [
-         {"kind": "calls", "confidence": "candidate", "from": {"name": "main", "language": "go"}},
+         {"kind": "calls", "confidence": "candidate", "from": {"name": "main", "language": "go"},
+          "site": {"path": "app/main.go", "line": 14}},
          {"kind": "references", "confidence": "candidate", "candidates": 1,
           "from": {"qualified_name": "Plan", "kind": "heading"},
-          "site": {"path": "docs/PLAN.md", "range": {"start": 34, "end": 39}}},
+          "site": {"path": "docs/PLAN.md", "range": {"start": 34, "end": 39}, "line": 3}},
          {"kind": "references", "confidence": "candidate", "candidates": 1,
           "from": {"qualified_name": "Plan.Correction causes", "kind": "heading"},
-          "site": {"path": "docs/PLAN.md", "range": {"start": 108, "end": 113}}}
+          "site": {"path": "docs/PLAN.md", "range": {"start": 108, "end": 113}, "line": 7}}
        ]}
      }},
     {"about": "Fan-in counts the doc's sites.",
@@ -142,7 +143,7 @@
          {"depth": 1, "edge": {"confidence": "candidate", "from": {"qualified_name": "Plan.Correction reasons"}, "to": {"name": "Scale"}}},
          {"depth": 1, "edge": {"candidates": 1, "name": "Helper", "from": {"qualified_name": "Later"}, "to": {"path": "shapes/helper.go"}}},
          {"depth": 1, "edge": {"candidates": 0, "name": "Unit", "from": {"qualified_name": "Later"}, "to": null,
-                               "site": {"path": "docs/LATER.md", "range": {"start": 33, "end": 37}}}}
+                               "site": {"path": "docs/LATER.md", "range": {"start": 33, "end": 37}, "line": 3}}}
        ]}
      }}
   ]

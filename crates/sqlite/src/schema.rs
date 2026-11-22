@@ -228,6 +228,7 @@ CREATE TABLE refs (
     kind TEXT NOT NULL,
     range_start INTEGER NOT NULL,
     range_end INTEGER NOT NULL,
+    line INTEGER NOT NULL,
     enclosing INTEGER,
     reach TEXT NOT NULL,
     PRIMARY KEY (map, name, file, idx)
@@ -239,6 +240,7 @@ CREATE TABLE stats (
     size INTEGER NOT NULL,
     modified_ticks INTEGER NOT NULL,
     changed_ticks INTEGER NOT NULL,
+    taken_ticks INTEGER NOT NULL,
     content BLOB NOT NULL CHECK (length(content) = 32),
     PRIMARY KEY (workspace, path)
 ) STRICT, WITHOUT ROWID;

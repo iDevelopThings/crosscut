@@ -23,12 +23,21 @@
          {"language": "csharp", "root": "src/App", "manifest": "src/App/App.csproj", "files": 1, "definitions": 2}
        ],
        "packages_total": 2,
-       "dependencies": [{"from": 1, "to": 0, "references": 3, "example": {"path": "src/App/Program.cs"}}],
+       "dependencies": [{"from": 1, "to": 0, "references": 3, "example": {"path": "src/App/Program.cs", "line": 3}}],
        "cycles": [],
        "entry_points": [{"role": "program", "symbol": {"qualified_name": "Program.Main", "path": "src/App/Program.cs"}}],
        "entry_points_total": 1,
        "coverage": {"complete": false, "gaps": {"$select": {"detail": {"$contains": "beneath no package manifest"}}, "$are": [{"detail": {"$starts": "1 `csharp` files"}}]}}
      }},
+    {"call": "graph.search_symbols", "params": {"workspace_id": "$a", "name": "Step"},
+     "expect": {"symbols": [{"qualified_name": "Lib.More.Step"}]},
+     "capture": {"step": "/symbols/0/handle"}},
+    {"about": "An edge's site carries its line, numbered from 1, beside its range.",
+     "call": "graph.neighbors", "params": {"workspace_id": "$a", "symbol": "$step", "direction": "incoming"},
+     "expect": {"edges": {"$select": {"kind": "calls"}, "$are": [
+       {"from": {"qualified_name": "Lib.Helper.Run"}, "name": "Step",
+        "site": {"path": "src/Lib/Helper.cs", "range": {"start": 93, "end": 97}, "line": 5}}
+     ]}}},
     {"call": "graph.unreferenced", "params": {"workspace_id": "$a"},
      "expect": {"symbols": [{"qualified_name": "Script", "path": "tools/Script.cs"}, {"qualified_name": "Script.Go"}],
                 "coverage": {"gaps": {"$select": {"detail": {"$starts": "left out, as run"}}, "$are": [{"detail": {"$contains": "1 entry points"}}]}}}},

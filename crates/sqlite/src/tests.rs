@@ -502,11 +502,11 @@ fn populate_and_analyze(tx: &Connection) {
                 1, 2, 0, 9, 0, 0, 1, NULL, '' FROM n;
          WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 20000)
          INSERT INTO refs
-         SELECT 1 + i % 44, 'N' || (i % 500), 1 + i % 10000, i, 'calls', 3, 4, NULL, 'any' FROM n;
+         SELECT 1 + i % 44, 'N' || (i % 500), 1 + i % 10000, i, 'calls', 3, 4, 0, NULL, 'any' FROM n;
          WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 4000)
          INSERT INTO stats
          SELECT CAST(printf('w%015d', 1 + i % 40) AS BLOB), 'p/' || i,
-                i, i, i, randomblob(32) FROM n;
+                i, i, i, i, randomblob(32) FROM n;
          ANALYZE;",
     )
     .unwrap();

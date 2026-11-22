@@ -41,13 +41,14 @@ use crosscut_contracts::analysis::{
 use crosscut_contracts::error::DomainError;
 use crosscut_contracts::evidence::{Cursor, GapReason, Page};
 use crosscut_contracts::graph::{
-    EdgeKind, ExtractionProfile, FactKey, FileFacts, GraphResult, Reach, Symbol, SymbolKind,
+    EdgeKind, ExtractionProfile, FactKey, FileFacts, GraphResult, Reach, SiteLocation, Symbol,
+    SymbolKind,
 };
 use crosscut_contracts::plugin::LanguageId;
 use crosscut_contracts::resource::RequestContext;
 use crosscut_contracts::revision::{FileChange, FileEntry, Snapshot};
 use crosscut_contracts::scope::{RepositoryId, WorkspaceId, WorkspaceRevision};
-use crosscut_contracts::source::{ByteRange, ContentId, SourceLocation, WorkspacePath};
+use crosscut_contracts::source::{ByteRange, ContentId, WorkspacePath};
 use crosscut_contracts::store::{BaseMapKey, PAGE_LIMIT};
 
 use crate::edges::{Gaps, View, answer};
@@ -130,12 +131,14 @@ struct Def {
     entry: u8,
 }
 
-/// The sites of one file whose name only package `to` defines: how many, and the first.
+/// The sites of one file whose name only package `to` defines: how many, and the first with
+/// its line.
 #[derive(Clone, Copy, Debug)]
 struct Dependency {
     to: u32,
     count: u32,
     first: ByteRange,
+    first_line: u32,
 }
 
 #[derive(Clone, Debug)]
@@ -461,8 +464,8 @@ impl Model {
 /// What a file contributes to its names' counts, and the records read from it.
 struct Read {
     defs: Vec<Def>,
-    /// Counted sites: name, reach, enclosing definition, range.
-    sites: Vec<(u32, Reach, Option<u32>, ByteRange)>,
+    /// Counted sites: name, reach, enclosing definition, range and its line.
+    sites: Vec<(u32, Reach, Option<u32>, ByteRange, u32)>,
 }
 
 /// A changed file read again: its entry, language, reading and package.
@@ -583,6 +586,7 @@ impl StoredGraph {
                         reference.reach,
                         reference.enclosing,
                         reference.range,
+                        reference.line,
                     )
                 })
                 .collect()
@@ -603,6 +607,7 @@ impl StoredGraph {
                         reference.reach,
                         reference.enclosing,
                         reference.range,
+                        reference.line,
                     ));
                 }
             }
@@ -649,7 +654,7 @@ fn contribute(stats: &mut dyn StatsMut, package: Option<u32>, read: &Read, add: 
             step(&mut s.interface_members);
         }
     }
-    for (name, reach, _, _) in &read.sites {
+    for (name, reach, _, _, _) in &read.sites {
         let s = stats.stats_of(*name);
         match reach {
             Reach::Any => step(&mut s.references),
@@ -665,7 +670,7 @@ fn derive<'a>(
     read: &mut Read,
 ) -> Box<[Dependency]> {
     let mut deps: Vec<Dependency> = Vec::new();
-    for (name, reach, enclosing, range) in &read.sites {
+    for (name, reach, enclosing, range, line) in &read.sites {
         let s = stats(*name);
         if s.defined(*reach) == 0 {
             continue;
@@ -682,6 +687,7 @@ fn derive<'a>(
                     to,
                     count: 1,
                     first: *range,
+                    first_line: *line,
                 }),
             }
         }
@@ -1561,7 +1567,7 @@ impl StoredGraph {
             .map(|package| all[*package as usize].clone())
             .collect();
         // Each listed dependency's first site, in path order.
-        let mut examples: HashMap<(u32, u32), SourceLocation> = HashMap::new();
+        let mut examples: HashMap<(u32, u32), SiteLocation> = HashMap::new();
         let wanted = model
             .packaging
             .dependencies
@@ -1580,9 +1586,10 @@ impl StoredGraph {
                     if listed.contains_key(&dep.to) {
                         examples
                             .entry((from, dep.to))
-                            .or_insert_with(|| SourceLocation {
+                            .or_insert_with(|| SiteLocation {
                                 path: item.file.path.clone(),
                                 range: dep.first,
+                                line: dep.first_line,
                             });
                     }
                 }

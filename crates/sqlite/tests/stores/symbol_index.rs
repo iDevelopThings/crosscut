@@ -63,6 +63,7 @@ fn facts(
                 name: (*name).into(),
                 kind: *kind,
                 range: range(1000 + i * 10),
+                line: 100 + i,
                 enclosing: *enclosing,
                 reach: Reach::Any,
             })

@@ -58,11 +58,12 @@ impl SourceReader for GitSourceReader {
         for _ in 0..READ_ATTEMPTS {
             match read_once(path) {
                 Ok(Outcome::Gone) => return Ok(None),
-                Ok(Outcome::Stable(bytes, stat)) => {
+                Ok(Outcome::Stable(bytes, stat, stat_taken_ticks)) => {
                     return Ok(Some(SourceBytes {
                         content: ContentId(*blake3::hash(&bytes).as_bytes()),
                         bytes,
                         stat,
+                        stat_taken_ticks,
                     }));
                 }
                 Ok(Outcome::Changed) => continue,
@@ -266,7 +267,8 @@ pub(crate) fn git_error(error: impl std::fmt::Display) -> ProbeError {
 
 enum Outcome {
     Gone,
-    Stable(Vec<u8>, FileStat),
+    /// The bytes, their stat and when it was taken.
+    Stable(Vec<u8>, FileStat, u64),
     /// Written while it was read.
     Changed,
 }
@@ -289,10 +291,24 @@ fn read_once(path: &Path) -> io::Result<Outcome> {
     let mut bytes = Vec::with_capacity(usize::try_from(before.size).unwrap_or(0));
     file.read_to_end(&mut bytes)?;
     let after = stat(&file)?;
+    let taken = now_ticks();
     if before != after || bytes.len() as u64 != after.size {
         return Ok(Outcome::Changed);
     }
-    Ok(Outcome::Stable(bytes, after))
+    Ok(Outcome::Stable(bytes, after, taken))
+}
+
+/// 100 ns ticks since 1601 by the system's precise clock (`SystemTime` reads
+/// `GetSystemTimePreciseAsFileTime`), the clock a file's stamps are coarse readings of.
+fn now_ticks() -> u64 {
+    /// From 1601-01-01 to 1970-01-01.
+    const UNIX_EPOCH_TICKS: u64 = 116_444_736_000_000_000;
+    let since = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default();
+    u64::try_from(since.as_nanos() / 100)
+        .unwrap_or(u64::MAX)
+        .saturating_add(UNIX_EPOCH_TICKS)
 }
 
 fn stat(file: &std::fs::File) -> io::Result<FileStat> {

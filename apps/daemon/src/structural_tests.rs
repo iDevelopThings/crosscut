@@ -162,6 +162,13 @@ fn render(bytes: &[u8], facts: &FileFacts) -> String {
             &bytes[range.start as usize..range.end as usize],
             reference.name.as_bytes()
         );
+        let at = position(bytes, range.start);
+        assert_eq!(
+            at.split(':').next(),
+            Some((reference.line + 1).to_string().as_str()),
+            "{}'s line",
+            reference.name
+        );
         writeln!(
             out,
             "ref {:?}{} {} at {} in {}",
@@ -171,7 +178,7 @@ fn render(bytes: &[u8], facts: &FileFacts) -> String {
                 Reach::Member => " member",
             },
             reference.name,
-            position(bytes, range.start),
+            at,
             name_of(reference.enclosing)
         )
         .unwrap();

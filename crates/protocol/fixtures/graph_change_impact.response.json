@@ -29,6 +29,7 @@
         "kind": "calls",
         "name": "render",
         "site": {
+          "line": 4,
           "path": "src/main.toy",
           "range": {
             "end": 36,
@@ -88,6 +89,7 @@
         "kind": "calls",
         "name": "blit",
         "site": {
+          "line": 5,
           "path": "src/main.toy",
           "range": {
             "end": 50,

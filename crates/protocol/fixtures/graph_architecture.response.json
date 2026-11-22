@@ -17,6 +17,7 @@
   "dependencies": [
     {
       "example": {
+        "line": 3,
         "path": "app/main.toy",
         "range": {
           "end": 34,
@@ -29,6 +30,7 @@
     },
     {
       "example": {
+        "line": 3,
         "path": "lib/canvas.toy",
         "range": {
           "end": 34,

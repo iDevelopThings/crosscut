@@ -13,7 +13,7 @@ use crate::error::WireError;
 use crate::id::{WireWorkspaceRevision, WorkspaceIdStr};
 use crate::structural::{
     WireCoverage, WireEdge, WireLines, WireProvenance, WireSite, WireSymbol, WireSymbolKind,
-    coverage, encode_cursor, page_request, path_param, provenance, range,
+    coverage, encode_cursor, page_request, path_param, provenance,
 };
 
 /// Callers' depth when a change impact request names none.
@@ -368,10 +368,7 @@ impl From<&Answer<Architecture>> for ArchitectureResponse {
                     from: dependency.from,
                     to: dependency.to,
                     references: dependency.references,
-                    example: WireSite {
-                        path: dependency.example.path.as_str().to_owned(),
-                        range: range(dependency.example.range),
-                    },
+                    example: WireSite::from(&dependency.example),
                 })
                 .collect(),
             cycles: value.cycles.clone(),

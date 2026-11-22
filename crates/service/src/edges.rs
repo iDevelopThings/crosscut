@@ -33,13 +33,13 @@ use crosscut_contracts::error::DomainError;
 use crosscut_contracts::evidence::{Confidence, Coverage, CoverageGap, Cursor, GapReason, Page};
 use crosscut_contracts::graph::{
     Direction, Edge, EdgeKind, EdgeTarget, FileFacts, GraphResult, NeighborQuery, Reach,
-    ReferenceFact, Symbol, SymbolHandle, SymbolKind, TraceQuery,
+    ReferenceFact, SiteLocation, Symbol, SymbolHandle, SymbolKind, TraceQuery,
 };
 use crosscut_contracts::plugin::LanguageId;
 use crosscut_contracts::resource::RequestContext;
 use crosscut_contracts::revision::Snapshot;
 use crosscut_contracts::scope::WorkspaceRevision;
-use crosscut_contracts::source::{SourceLocation, WorkspacePath};
+use crosscut_contracts::source::WorkspacePath;
 use crosscut_contracts::store::{BATCH_LIMIT, HitCursor, PAGE_LIMIT, ReferenceHit, SymbolIndex};
 
 use crate::graph::{EDGES_TOKEN, StoredGraph, foreign_cursor, symbol_of_hit, token_of};
@@ -471,7 +471,7 @@ fn inferred(
     to: Symbol,
     kind: EdgeKind,
     candidates: u32,
-    site: SourceLocation,
+    site: SiteLocation,
 ) -> Edge {
     Edge {
         from: Some(from.clone()),
@@ -731,9 +731,10 @@ impl<'a> View<'a> {
                 continue;
             };
             let member = self.symbol(&hit.path, &file, index);
-            let site = SourceLocation {
+            let site = SiteLocation {
                 path: hit.path.clone(),
                 range: member.handle.name_range,
+                line: member.name_line,
             };
             if hit.path == at.symbol.handle.path {
                 edges.push(Edge {
@@ -1027,9 +1028,10 @@ impl<'a> View<'a> {
                 }
             },
         };
-        let site = SourceLocation {
+        let site = SiteLocation {
             path: at.symbol.handle.path.clone(),
             range: at.symbol.handle.name_range,
+            line: at.symbol.name_line,
         };
         let mut targets = Vec::new();
         for holder in holders {
@@ -1117,9 +1119,10 @@ impl<'a> View<'a> {
         }
         if matches!(follow, Follow::All) && wanted(EdgeKind::Implements) {
             if at.symbol.kind == SymbolKind::Type {
-                let site = SourceLocation {
+                let site = SiteLocation {
                     path: at.symbol.handle.path.clone(),
                     range: at.symbol.handle.name_range,
+                    line: at.symbol.name_line,
                 };
                 let declared = self.declared_interfaces(at, gaps)?;
                 for interface in self.interfaces_by_method_set(at, gaps)? {
@@ -1160,9 +1163,10 @@ impl<'a> View<'a> {
                     let child = self.symbol(path, &at.file, index);
                     edges.push(Edge {
                         from: Some(at.symbol.clone()),
-                        site: SourceLocation {
+                        site: SiteLocation {
                             path: path.clone(),
                             range: child.handle.name_range,
+                            line: child.name_line,
                         },
                         to: EdgeTarget::Symbol(child),
                         kind: EdgeKind::Contains,
@@ -1173,9 +1177,10 @@ impl<'a> View<'a> {
                 Site::Held(edge) | Site::Derived(edge) => edges.push(*edge),
                 Site::Reference(index) => {
                     let reference = &facts.references[index as usize];
-                    let site = SourceLocation {
+                    let site = SiteLocation {
                         path: path.clone(),
                         range: reference.range,
+                        line: reference.line,
                     };
                     let found: Vec<&Symbol> = candidates[&reference.name]
                         .iter()
@@ -1238,7 +1243,7 @@ impl<'a> View<'a> {
         at: &Located,
         reference: &ReferenceFact,
         interfaces: &[&Symbol],
-        site: SourceLocation,
+        site: SiteLocation,
     ) -> Result<Vec<Edge>, DomainError> {
         let mut targets = Vec::new();
         for interface in interfaces {
@@ -1285,9 +1290,10 @@ impl<'a> View<'a> {
                 .types_with_methods(&required, &at.symbol.name, language, gaps)?
                 .into_iter()
                 .map(|(holder, _)| {
-                    let site = SourceLocation {
+                    let site = SiteLocation {
                         path: holder.handle.path.clone(),
                         range: holder.handle.name_range,
+                        line: holder.name_line,
                     };
                     Edge {
                         from: Some(holder),
@@ -1313,7 +1319,7 @@ impl<'a> View<'a> {
             .filter(|symbol| symbol.kind == SymbolKind::Interface)
             .count()
             .max(1) as u32;
-        let edge = |from: Symbol, site: SourceLocation| Edge {
+        let edge = |from: Symbol, site: SiteLocation| Edge {
             from: Some(from),
             to: EdgeTarget::Symbol(at.symbol.clone()),
             kind: EdgeKind::Implements,
@@ -1338,9 +1344,10 @@ impl<'a> View<'a> {
             };
             if is_explicit(&hit.reference, Some(&enclosing.kind)) {
                 if enclosing.name == at.symbol.name {
-                    let site = SourceLocation {
+                    let site = SiteLocation {
                         path: hit.path.clone(),
                         range: hit.reference.range,
+                        line: hit.reference.line,
                     };
                     edges.push(edge(self.symbol(&hit.path, &file, index), site));
                 }
@@ -1364,9 +1371,10 @@ impl<'a> View<'a> {
                 if is_implementing_member(&member.kind)
                     && !Self::implements_explicitly(&holder.file, index, None)
                 {
-                    let site = SourceLocation {
+                    let site = SiteLocation {
                         path: member.handle.path.clone(),
                         range: member.handle.name_range,
+                        line: member.name_line,
                     };
                     edges.push(edge(member, site));
                 }
@@ -1383,9 +1391,10 @@ impl<'a> View<'a> {
                     self.types_with_methods(&required, &interface.symbol.name, language, gaps)?
                 {
                     for member in methods.get(&at.symbol.name).into_iter().flatten() {
-                        let site = SourceLocation {
+                        let site = SiteLocation {
                             path: member.handle.path.clone(),
                             range: member.handle.name_range,
+                            line: member.name_line,
                         };
                         edges.push(edge(member.clone(), site));
                     }
@@ -1412,9 +1421,10 @@ impl<'a> View<'a> {
         let path = &at.symbol.handle.path;
         let me = &at.file.facts.definitions[at.index as usize];
         if after.is_none() && wanted(EdgeKind::Contains) {
-            let site = SourceLocation {
+            let site = SiteLocation {
                 path: path.clone(),
                 range: me.name_range,
+                line: me.name_line,
             };
             if let Some(container) = me.container {
                 edges.push(Edge {
@@ -1523,9 +1533,10 @@ impl<'a> View<'a> {
                 kind,
                 confidence: Confidence::Inferred,
                 candidates: count,
-                site: SourceLocation {
+                site: SiteLocation {
                     path: hit.path.clone(),
                     range: reference.range,
+                    line: reference.line,
                 },
             });
         }

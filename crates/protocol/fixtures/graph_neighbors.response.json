@@ -31,6 +31,7 @@
       "kind": "contains",
       "name": "render",
       "site": {
+        "line": 17,
         "path": "src/widget.toy",
         "range": {
           "end": 166,
@@ -86,6 +87,7 @@
       "kind": "calls",
       "name": "draw",
       "site": {
+        "line": 19,
         "path": "src/widget.toy",
         "range": {
           "end": 184,
@@ -141,6 +143,7 @@
       "kind": "calls",
       "name": "draw",
       "site": {
+        "line": 19,
         "path": "src/widget.toy",
         "range": {
           "end": 184,
@@ -196,6 +199,7 @@
       "kind": "calls",
       "name": "blit",
       "site": {
+        "line": 20,
         "path": "src/widget.toy",
         "range": {
           "end": 194,
@@ -209,6 +213,7 @@
       "kind": "references",
       "name": "render",
       "site": {
+        "line": 3,
         "path": "src/widget.toy",
         "range": {
           "end": 26,

@@ -94,6 +94,7 @@ fn facts(rng: &mut Rng) -> FileFacts {
                 name: name(rng.rank()),
                 kind: EdgeKind::Calls,
                 range: r(i * 20 + 5),
+                line: i,
                 enclosing: Some(i % DEFS),
                 reach: Reach::Any,
             })

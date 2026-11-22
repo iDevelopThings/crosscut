@@ -23,8 +23,8 @@ use crosscut_contracts::evidence::{
 };
 use crosscut_contracts::graph::{
     CoverageReport, Direction, Edge, EdgeKind, EdgeTarget, GraphResult, NeighborQuery, RankBasis,
-    RankQuery, RankedSymbol, StructuralQueries, Symbol, SymbolHandle, SymbolKind, SymbolQuery,
-    SymbolSource, TextMatch, TextQuery, TraceQuery,
+    RankQuery, RankedSymbol, SiteLocation, StructuralQueries, Symbol, SymbolHandle, SymbolKind,
+    SymbolQuery, SymbolSource, TextMatch, TextQuery, TraceQuery,
 };
 use crosscut_contracts::host::ProbeError;
 use crosscut_contracts::manage::*;
@@ -40,7 +40,7 @@ use crosscut_contracts::semantic::{
     SemanticResult, Severity,
 };
 use crosscut_contracts::source::{
-    ByteRange, CharPosition, CharSpan, ContentId, LineSpan, SourceLocation, WorkspacePath,
+    ByteRange, CharPosition, CharSpan, ContentId, LineSpan, WorkspacePath,
 };
 use crosscut_contracts::store::{BaseMapKey, IndexCounts, NameMatch, StoreError};
 use crosscut_contracts::workspace::*;
@@ -364,9 +364,10 @@ fn neighbors_answer() -> Answer<Page<Edge>> {
         SymbolKind::Method,
         160,
     );
-    let site = |at: u32, length: u32| SourceLocation {
+    let site = |at: u32, length: u32| SiteLocation {
         path: WorkspacePath::new("src/widget.toy").unwrap(),
         range: ByteRange::new(at, at + length).unwrap(),
+        line: at / 10,
     };
     let draw = |path: &str, at: u32| {
         EdgeTarget::Symbol(symbol(path, &[], "draw", SymbolKind::Function, at))
@@ -435,9 +436,10 @@ fn trace_answer() -> Answer<Vec<Vec<Edge>>> {
         kind: EdgeKind::Calls,
         confidence: Confidence::Inferred,
         candidates: 1,
-        site: SourceLocation {
+        site: SiteLocation {
             path: from.handle.path.clone(),
             range: ByteRange::new(at, at + to.name.len() as u32).unwrap(),
+            line: at / 10,
         },
     };
     Answer {
@@ -462,9 +464,10 @@ fn impact_answer() -> Answer<ChangeImpact> {
         160,
     );
     let main = symbol("src/main.toy", &[], "main", SymbolKind::Function, 10);
-    let site = |at: u32, length: u32| SourceLocation {
+    let site = |at: u32, length: u32| SiteLocation {
         path: WorkspacePath::new("src/main.toy").unwrap(),
         range: ByteRange::new(at, at + length).unwrap(),
+        line: at / 10,
     };
     let call = |to: EdgeTarget, candidates: u32, at: u32| Edge {
         from: Some(main.clone()),
@@ -556,9 +559,10 @@ fn architecture_answer() -> Answer<Architecture> {
         from,
         to,
         references: 2 + from,
-        example: SourceLocation {
+        example: SiteLocation {
             path: WorkspacePath::new(path).unwrap(),
             range: ByteRange::new(30, 34).unwrap(),
+            line: 2,
         },
     };
     Answer {

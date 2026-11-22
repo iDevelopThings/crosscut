@@ -10,12 +10,12 @@ use std::sync::Arc;
 
 use crate::BoxFuture;
 use crate::evidence::{CoverageGap, Page, PageRequest};
-use crate::graph::{Edge, FileFacts, GraphResult, Symbol, SymbolKind};
+use crate::graph::{Edge, FileFacts, GraphResult, SiteLocation, Symbol, SymbolKind};
 use crate::plugin::LanguageId;
 use crate::resource::RequestContext;
 use crate::revision::Snapshot;
 use crate::scope::WorkspaceId;
-use crate::source::{LineSpan, SourceLocation, WorkspacePath};
+use crate::source::{LineSpan, WorkspacePath};
 
 /// What a workspace's changes are measured against.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -176,7 +176,7 @@ pub struct PackageDependency {
     pub to: u32,
     pub references: u32,
     /// One of the sites.
-    pub example: SourceLocation,
+    pub example: SiteLocation,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]

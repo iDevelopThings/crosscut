@@ -62,6 +62,7 @@ fn facts(defs: &[&str], refs: &[&str]) -> FileFacts {
                 name: (*name).into(),
                 kind: EdgeKind::Calls,
                 range: r(i as u32 * 10 + 5),
+                line: i as u32,
                 enclosing: (!defs.is_empty()).then_some(0),
                 reach: Reach::Any,
             })
