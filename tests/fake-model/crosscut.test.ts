@@ -206,7 +206,7 @@ function answerOf<T>(result: Result, field: string): T {
 /** The C# worker processes in the daemon's tree, by process ID. */
 async function workers(direct: CrosscutClient): Promise<number[]> {
     const usage = await direct.usage();
-    return (usage?.processes ?? []).filter(process => process.name === WORKER).map(process => process.pid).sort();
+    return (usage?.processes ?? []).filter(process => process.name === WORKER).map(process => process.pid).sort((x, y) => x - y);
 }
 
 /**

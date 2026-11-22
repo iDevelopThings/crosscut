@@ -554,7 +554,7 @@ try {
                 foreach ($case in @(
                         "$cli CLI returns the stdio MCP receipt to the scripted model",
                         "$cli CLI receives the workspace, a symbol search, a definition and the typed error from the real Crosscut bridge",
-                        "$cli CLI asks one definition in two worktrees of a C# fixture and each answer carries its own workspace and revision")) {
+                        "$cli CLI registers, searches and asks a definition in two divergent worktrees at once on one connection, and a reviewer of B shares its worker")) {
                     if (@($passed -ceq $case).Count -ne 1) { throw "Missing passing harness case: $case" }
                 }
             }
