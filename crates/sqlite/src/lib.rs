@@ -17,7 +17,6 @@ mod entries;
 mod error;
 mod fact_body;
 mod facts;
-mod fair;
 mod hashes;
 mod hit_cursor;
 mod lookup;

@@ -34,8 +34,8 @@ use crosscut_contracts::store::{BATCH_LIMIT, PAGE_LIMIT, StoreError, StoreResult
 use rusqlite::{Connection, OpenFlags, Transaction, TransactionBehavior};
 
 use crate::error::SqlResultExt;
-use crate::fair::{FairPolicy, FairQueue, Ticket};
 use crate::migrate;
+use crosscut_contracts::fair::{FairPolicy, FairQueue, Ticket};
 
 #[derive(Clone, Debug)]
 pub struct DatabaseOptions {

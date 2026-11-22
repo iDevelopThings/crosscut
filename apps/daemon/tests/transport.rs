@@ -18,7 +18,7 @@ use std::process::{Child, Command, ExitStatus};
 use std::time::{Duration, Instant};
 
 use crosscut_protocol::endpoint;
-use git_scratch::{Scratch, for_each_root, init_repository};
+use git_scratch::{Scratch, add_worktree, for_each_root, init_repository};
 use serde_json::{Value, json};
 use tokio::io::AsyncWriteExt;
 use tokio::net::windows::named_pipe::NamedPipeClient;
@@ -86,6 +86,14 @@ impl GatedGit {
             );
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
+    }
+
+    /// Waits long enough for a run past a limit to be held too, then checks that exactly
+    /// `count` are.
+    async fn stays_held(&self, count: usize) {
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        let held = std::fs::read_dir(self.dir.join("held")).unwrap().count();
+        assert_eq!(held, count, "a run past a share's limit was started");
     }
 
     async fn wait_started(&self) {
@@ -494,8 +502,8 @@ fn the_daemon_exits_after_its_idle_period_and_never_while_a_client_is_connected(
 #[test]
 fn daemon_status_reports_the_daemon_and_is_answered_while_every_thread_is_held() {
     for_each_root("status", |scratch| {
-        // Two busy repositories and one more per reserved thread, to hold every thread.
-        let held: Vec<PathBuf> = (0..2 + RESERVED_RUNNING)
+        // As many busy repositories as it takes to hold every thread.
+        let held: Vec<PathBuf> = (0..RUNNING / SHARE_RUNNING)
             .map(|n| init_repository(&scratch.join(&format!("held-repo-{n}"))))
             .collect();
         let git = GatedGit::new(scratch, "held-repo");
@@ -513,9 +521,8 @@ fn daemon_status_reports_the_daemon_and_is_answered_while_every_thread_is_held()
             assert_eq!(status["calls_waiting"], 0, "{status}");
             assert!(status["version"].as_str().is_some_and(|v| !v.is_empty()));
 
-            // Every thread and every place of the connection taken: the first busy repository
-            // fills its places, the second fills the rest but one per reserved thread, and one
-            // call in each further repository spends the reserve.
+            // Every thread of the daemon taken: the first busy repository fills its share,
+            // running and waiting, and each other one runs its share.
             let _other = Client::connect(&daemon, "direct").await;
             let mut id = 100;
             let mut open = async |client: &mut Client, root: &Path| {
@@ -527,29 +534,21 @@ fn daemon_status_reports_the_daemon_and_is_answered_while_every_thread_is_held()
                     )
                     .await;
             };
-            for _ in 0..SCOPE_IN_FLIGHT {
+            for _ in 0..SHARE_RUNNING + SHARE_WAITING {
                 open(&mut manager, &held[0]).await;
             }
-            git.wait_held(SCOPE_RUNNING as usize).await;
-            for _ in 0..CALLS_IN_FLIGHT - SCOPE_IN_FLIGHT - RESERVED_RUNNING {
-                open(&mut manager, &held[1]).await;
+            for root in &held[1..] {
+                for _ in 0..SHARE_RUNNING {
+                    open(&mut manager, root).await;
+                }
             }
-            git.wait_held((CALLS_RUNNING - RESERVED_RUNNING) as usize)
-                .await;
-            for root in &held[2..] {
-                open(&mut manager, root).await;
-            }
-            git.wait_held(CALLS_RUNNING as usize).await;
+            git.wait_held(RUNNING as usize).await;
 
             // The status is answered at once, and counts the calls and the second connection.
             let status = manager.request(2, "daemon.status", json!(null)).await;
             assert_eq!(status["result"]["connections"], 2, "{status}");
-            assert_eq!(status["result"]["calls_running"], CALLS_RUNNING, "{status}");
-            assert_eq!(
-                status["result"]["calls_waiting"],
-                CALLS_IN_FLIGHT - CALLS_RUNNING,
-                "{status}"
-            );
+            assert_eq!(status["result"]["calls_running"], RUNNING, "{status}");
+            assert_eq!(status["result"]["calls_waiting"], SHARE_WAITING, "{status}");
             // Released, the counts return to zero once every call's work has stopped.
             git.open_gate();
             let deadline = Instant::now() + WAIT;
@@ -754,13 +753,12 @@ fn the_pipe_grants_access_to_the_current_user_alone() {
     });
 }
 
-/// The daemon's limits per connection and per scope, restated so a change to one is a
-/// deliberate change to this test too.
-const CALLS_RUNNING: i64 = 16;
-const CALLS_IN_FLIGHT: i64 = 256;
-const SCOPE_RUNNING: i64 = 8;
-const RESERVED_RUNNING: i64 = 4;
-const SCOPE_IN_FLIGHT: i64 = 128;
+/// The daemon's admission limits (`apps/daemon/src/admission.rs`), restated so a change to
+/// one is a deliberate change to these tests too.
+const RUNNING: i64 = 32;
+const SHARE_RUNNING: i64 = 8;
+const SHARE_WAITING: i64 = 120;
+const CONNECTION_CALLS: i64 = 256;
 
 #[test]
 fn a_direct_client_that_never_reads_is_no_longer_read_and_others_are_still_served() {
@@ -804,118 +802,138 @@ fn a_direct_client_that_never_reads_is_no_longer_read_and_others_are_still_serve
     });
 }
 
+/// A `workspace.open` request line.
+fn open_call(id: i64, root: &str) -> Value {
+    json!({"jsonrpc": "2.0", "id": id, "method": "workspace.open", "params": {"root": root}})
+}
+
+/// Reads `count` answers from `client`, each a result.
+async fn answered(client: &mut Client, count: usize) -> Vec<Value> {
+    let mut answers = Vec::new();
+    while answers.len() < count {
+        let answer = client
+            .next()
+            .await
+            .expect("an answer for every admitted call");
+        assert!(answer.get("result").is_some(), "{answer}");
+        answers.push(answer);
+    }
+    answers
+}
+
 #[test]
-fn one_connection_shares_its_calls_fairly_across_repositories_within_its_limits() {
-    for_each_root("fair", |scratch| {
+fn a_burst_from_one_repository_fills_its_own_queue_while_another_repositorys_calls_succeed() {
+    for_each_root("burst", |scratch| {
         let free = init_repository(&scratch.join("free-repo"));
-        let held: Vec<PathBuf> = (0..2 + RESERVED_RUNNING)
-            .map(|n| init_repository(&scratch.join(&format!("held-repo-{n}"))))
-            .collect();
-        let (held_a, held_b) = (&held[0], &held[1]);
+        let burst = text(&init_repository(&scratch.join("held-repo-burst")));
+        let other = text(&init_repository(&scratch.join("held-repo-other")));
         let git = GatedGit::new(scratch, "held-repo");
         let daemon = Daemon::start_with(scratch, 600, Some(&git.script()));
         block_on(async {
-            let mut flood = Client::connect(&daemon, "direct").await;
-            let opened = flood
+            let mut quiet = Client::connect(&daemon, "direct").await;
+            let opened = quiet
                 .request(1, "workspace.open", json!({"root": text(&free)}))
                 .await;
             let status = json!({"workspace_id": opened["result"]["workspace_id"]});
-            let status_call = |id: i64| {
-                json!({"jsonrpc": "2.0", "id": id, "method": "workspace.status",
-                    "params": status})
-            };
-            let open = |id: i64, root: &Path| {
-                json!({"jsonrpc": "2.0", "id": id, "method": "workspace.open",
-                    "params": {"root": text(root)}})
-            };
-            let answered_now = async |client: &mut Client, id: i64, why: &str| {
-                let answer = client
-                    .next_within(Duration::from_secs(5))
-                    .await
-                    .unwrap_or_else(|| panic!("{why}"));
-                assert_eq!(answer["id"], id, "{answer}");
-                assert_eq!(answer["result"]["attachments"], 1, "{answer}");
-            };
 
-            // As many slow calls in one repository as the connection has threads...
-            for id in 0..CALLS_RUNNING {
-                flood.send(&open(1000 + id, held_a)).await;
+            // One repository's share, running and waiting, sent over three connections, each
+            // far below its own limit...
+            let share = (SHARE_RUNNING + SHARE_WAITING) as usize;
+            let mut flood = Vec::new();
+            for _ in 0..3 {
+                flood.push(Client::connect(&daemon, "direct").await);
             }
-            git.wait_held(SCOPE_RUNNING as usize).await;
-            // ...leave room for another repository's call on the same connection.
-            flood.send(&status_call(2)).await;
-            answered_now(
-                &mut flood,
-                2,
-                "a call in another repository waited behind one repository's calls",
-            )
-            .await;
+            for n in 0..share {
+                flood[n % 3].send(&open_call(1000 + n as i64, &burst)).await;
+            }
+            // ...runs only that share's threads, whichever connections sent it.
+            git.wait_held(SHARE_RUNNING as usize).await;
+            git.stays_held(SHARE_RUNNING as usize).await;
 
-            // A second busy repository takes what busy repositories may share...
-            for id in 0..CALLS_RUNNING - SCOPE_RUNNING {
-                flood.send(&open(3000 + id, held_b)).await;
-            }
-            git.wait_held((CALLS_RUNNING - RESERVED_RUNNING) as usize)
-                .await;
-            // ...and a third repository's call still runs at once.
-            flood.send(&status_call(3)).await;
-            answered_now(
-                &mut flood,
-                3,
-                "a call in a third repository waited behind two busy repositories",
-            )
-            .await;
-
-            // One slow call in each of as many more repositories spends the reserve; now
-            // every thread is held and the next call waits...
-            for (n, root) in held[2..].iter().enumerate() {
-                flood.send(&open(4000 + n as i64, root)).await;
-            }
-            git.wait_held(CALLS_RUNNING as usize).await;
-            flood.send(&status_call(4)).await;
-            assert_eq!(
-                flood.next_within(Duration::from_millis(500)).await,
-                None,
-                "a call past the connection's running limit was answered while it was held"
-            );
-            // ...while another connection is served.
-            let mut other = Client::connect(&daemon, "direct").await;
-            let theirs = other.request(1, "workspace.status", status.clone()).await;
-            assert_eq!(theirs["result"]["attachments"], 1, "{theirs}");
-
-            // One repository's burst fills its own places and is refused past them...
-            for id in CALLS_RUNNING..SCOPE_IN_FLIGHT {
-                flood.send(&open(1000 + id, held_a)).await;
-            }
-            flood.send(&open(9998, held_a)).await;
-            let refused = flood
+            // Its next call is refused at once, on a connection of its own...
+            let mut late = Client::connect(&daemon, "direct").await;
+            late.send(&open_call(9998, &burst)).await;
+            let refused = late
                 .next_within(Duration::from_secs(5))
                 .await
-                .expect("one repository took more than its share of the connection's places");
+                .expect("one repository's burst was admitted past its share");
             assert_eq!(refused["id"], 9998, "{refused}");
             assert_eq!(data_code(&refused), "busy", "{refused}");
-            // ...while another repository's calls are still admitted, up to the connection's
-            // places, and past those any call is refused.
-            let placed = SCOPE_IN_FLIGHT + (CALLS_RUNNING - SCOPE_RUNNING) + RESERVED_RUNNING + 1;
-            for id in 0..CALLS_IN_FLIGHT - placed {
-                flood.send(&open(5000 + id, held_b)).await;
-            }
-            flood.send(&status_call(9999)).await;
-            let refused = flood.next().await.unwrap();
-            assert_eq!(refused["id"], 9999, "{refused}");
-            assert_eq!(data_code(&refused), "busy", "{refused}");
+
+            // ...while another repository's calls are admitted and run beside it, from a
+            // flooding connection and from another.
+            let answer = flood[0]
+                .request(2, "workspace.status", status.clone())
+                .await;
+            assert_eq!(answer["result"]["attachments"], 1, "{answer}");
+            quiet.send(&open_call(3, &other)).await;
+            git.wait_held(SHARE_RUNNING as usize + 1).await;
+            let answer = late.request(4, "workspace.status", status).await;
+            assert_eq!(answer["result"]["attachments"], 1, "{answer}");
 
             // Released, every call that was admitted is answered.
             git.open_gate();
-            let mut answered = 0;
-            while answered < CALLS_IN_FLIGHT {
-                let answer = flood
-                    .next()
-                    .await
-                    .expect("an answer for every admitted call");
-                assert!(answer.get("result").is_some(), "{answer}");
-                answered += 1;
+            let mut answers = answered(&mut quiet, 1).await;
+            for (n, client) in flood.iter_mut().enumerate() {
+                answers.extend(answered(client, share / 3 + usize::from(n < share % 3)).await);
             }
+            assert_eq!(answers.len(), share + 1);
+        });
+    });
+}
+
+#[test]
+fn two_worktrees_and_two_spellings_of_one_repository_share_its_share() {
+    for_each_root("one-share", |scratch| {
+        let main = init_repository(&scratch.join("held-repo-main"));
+        let worktree = scratch.join("held-repo-linked");
+        add_worktree(&main, &worktree, "linked");
+        let spellings = [
+            text(&main),
+            text(&worktree),
+            // Another spelling of a path in the main checkout: a subdirectory, with
+            // backslashes and other casing.
+            format!("{}\\SRC", text(&main).replace('/', "\\")),
+        ];
+        let git = GatedGit::new(scratch, "held-repo");
+        let daemon = Daemon::start_with(scratch, 600, Some(&git.script()));
+        block_on(async {
+            let mut client = Client::connect(&daemon, "direct").await;
+            // Each spelling takes no more than the one repository's threads together...
+            let share = (SHARE_RUNNING + SHARE_WAITING) as usize;
+            for n in 0..share {
+                client
+                    .send(&open_call(1000 + n as i64, &spellings[n % spellings.len()]))
+                    .await;
+            }
+            git.wait_held(SHARE_RUNNING as usize).await;
+            git.stays_held(SHARE_RUNNING as usize).await;
+            // ...and its waiting calls together: past them, any spelling is refused.
+            for (n, spelling) in spellings.iter().enumerate() {
+                client.send(&open_call(9000 + n as i64, spelling)).await;
+                let refused = client
+                    .next_within(Duration::from_secs(5))
+                    .await
+                    .expect("a spelling was admitted past its repository's share");
+                assert_eq!(refused["id"], 9000 + n as i64, "{refused}");
+                assert_eq!(data_code(&refused), "busy", "{refused}");
+            }
+
+            git.open_gate();
+            let answers = answered(&mut client, share).await;
+            // The main checkout's spellings open one workspace; the worktree is another
+            // workspace of the same repository.
+            let workspace = |n: usize| {
+                answers
+                    .iter()
+                    .find(|answer| answer["id"] == 1000 + n as i64)
+                    .unwrap()["result"]
+                    .clone()
+            };
+            let (main_ws, linked_ws, sub_ws) = (workspace(0), workspace(1), workspace(2));
+            assert_eq!(main_ws["workspace_id"], sub_ws["workspace_id"]);
+            assert_ne!(main_ws["workspace_id"], linked_ws["workspace_id"]);
+            assert_eq!(main_ws["repository_id"], linked_ws["repository_id"]);
         });
     });
 }
@@ -939,10 +957,10 @@ fn an_mcp_connection_refuses_a_call_past_its_places() {
         let daemon = Daemon::start_with(scratch, 600, Some(&git.script()));
         block_on(async {
             let mut client = Client::mcp(&daemon).await;
-            // Two repositories' full shares, then one call in a third.
+            // Two repositories' full shares fill the connection, then one call in a third.
             let mut id = 0;
             for root in &held[..2] {
-                for _ in 0..SCOPE_IN_FLIGHT {
+                for _ in 0..SHARE_RUNNING + SHARE_WAITING {
                     id += 1;
                     client
                         .call_tool(id, "workspace_open", json!({"root": text(root)}))
@@ -959,7 +977,7 @@ fn an_mcp_connection_refuses_a_call_past_its_places() {
                 .expect("every call was admitted past the connection's places");
             assert!(tool_busy(&refused), "{refused}");
             git.open_gate();
-            for _ in 0..CALLS_IN_FLIGHT {
+            for _ in 0..CONNECTION_CALLS {
                 let answer = client
                     .next()
                     .await

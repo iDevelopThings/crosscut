@@ -117,10 +117,10 @@ pub fn visit_operations(visitor: &mut impl OperationVisitor) {
 }
 
 /// What a call names, before anything resolves it: the path an open names, or the workspace
-/// a status or release names. A transport shares a connection's threads fairly across scopes,
-/// so one repository's burst cannot hold up a call for another. Two spellings of one path, or
-/// an open and a status of the same checkout, are different scopes; the repository's own fair
-/// queues take over once the operation knows it.
+/// a status or release names. The daemon admits the call under the repository this names
+/// (`WorkspaceLifecycle::share_of_root` and `share_of_workspace`), so two spellings of one
+/// path, two worktrees of one repository, or an open and a status of one checkout take turns
+/// as one repository.
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub enum CallScope {
     Root(String),

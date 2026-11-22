@@ -17,7 +17,7 @@ use crosscut_contracts::graph::{
 use crosscut_contracts::host::ProbeError;
 use crosscut_contracts::plugin::LanguageId;
 use crosscut_contracts::project::ProjectCandidate;
-use crosscut_contracts::resource::{Interruption, RequestContext};
+use crosscut_contracts::resource::{Interruption, RequestContext, Share};
 use crosscut_contracts::scope::*;
 use crosscut_contracts::semantic::{
     AnsweredDiagnostic, AnsweredDiagnostics, AnsweredLocation, DefinitionQuery, DiagnosticScope,
@@ -1763,6 +1763,14 @@ impl Fake {
 impl WorkspaceLifecycle for Fake {
     fn connect(&self, _: ConnectionId) {
         self.transport_calls.lock().unwrap().push("connect");
+    }
+
+    fn share_of_root(&self, _: &Path) -> Option<Share> {
+        None
+    }
+
+    fn share_of_workspace(&self, _: WorkspaceId) -> Option<Share> {
+        None
     }
 
     fn open(

@@ -7,7 +7,7 @@ use std::time::Instant;
 
 use crate::BoxFuture;
 use crate::error::DomainError;
-use crate::scope::RepositoryId;
+use crate::scope::{RepositoryId, RootIdentity};
 
 /// Interactive reads run ahead of background indexing.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
@@ -115,6 +115,13 @@ impl RequestContext {
         self.interruption().map_or(Ok(()), Err)
     }
 }
+
+/// The repository a request is admitted under, known before the request runs: the identity
+/// of the repository's anchor (its Git common directory, or a plain directory's root), which
+/// is what the store keys a repository by. Every worktree of a repository and every spelling
+/// of a path inside it name one share.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub struct Share(pub RootIdentity);
 
 /// A share of the machine-wide memory budget. Dropping it returns the share.
 pub trait MemoryGrant: Send + Sync {

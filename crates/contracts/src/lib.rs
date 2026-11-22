@@ -7,6 +7,7 @@ pub mod capability;
 pub mod edit;
 pub mod error;
 pub mod evidence;
+pub mod fair;
 pub mod graph;
 pub mod host;
 pub mod plugin;

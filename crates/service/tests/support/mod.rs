@@ -454,6 +454,13 @@ impl CheckoutProbe for FakeProbe {
         answer
     }
 
+    fn anchor(&self, path: &Path) -> Result<Option<RootIdentity>, ProbeError> {
+        Ok(self
+            .resolve(path)
+            .ok()
+            .map(|checkout| checkout.repository_anchor_identity))
+    }
+
     fn identity(&self, directory: &Path) -> Result<Option<RootIdentity>, ProbeError> {
         self.identities.fetch_add(1, Ordering::SeqCst);
         if let Some(gate) = Self::take_hold(&self.hold_identity, directory) {
