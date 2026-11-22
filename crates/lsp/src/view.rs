@@ -215,13 +215,14 @@ impl View {
             } else if !doc.persistent {
                 doc.holders += 1;
             }
-            if doc.text.body() != text.body() {
+            let counting = self.session.counting;
+            if doc.text.document(counting) != text.document(counting) {
                 let version = self.next_version.fetch_add(1, Ordering::Relaxed);
                 self.session.connection.notify(
                     "textDocument/didChange",
                     json!({
                         "textDocument": {"uri": self.session.uri(path), "version": version},
-                        "contentChanges": [{"text": text.body()}],
+                        "contentChanges": [{"text": text.document(counting)}],
                     }),
                 );
                 self.session.touched(path);
@@ -243,7 +244,7 @@ impl View {
                 "uri": self.session.uri(path),
                 "languageId": language,
                 "version": version,
-                "text": text.body(),
+                "text": text.document(self.session.counting),
             }}),
         );
         self.session.touched(path);
@@ -408,7 +409,7 @@ impl View {
     ) -> Result<(Arc<Text>, Value), DomainError> {
         let text = self.requested_text(cx, state, &at.path)?;
         let position = text
-            .position(at.offset, self.session.encoding)
+            .position(at.offset, self.session.counting)
             .ok_or_else(|| {
                 DomainError::InvalidArgument(format!(
                     "offset {} is not a character boundary in {}",
@@ -507,7 +508,7 @@ impl View {
                 let Some((document, text)) = generated.get(uri) else {
                     continue;
                 };
-                match text.range(range, self.session.encoding) {
+                match text.range(range, self.session.counting) {
                     Some(range) => out.push(ResolvedLocation {
                         file: ResolvedFile::Generated(document.clone()),
                         range,
@@ -541,7 +542,7 @@ impl View {
                 }
             };
             let Some(text) = text else { continue };
-            match text.range(range, self.session.encoding) {
+            match text.range(range, self.session.counting) {
                 Some(range) => out.push(ResolvedLocation { file, range }),
                 None => gaps.push(CoverageGap {
                     reason: GapReason::Other,
@@ -636,7 +637,7 @@ impl View {
         items
             .iter()
             .filter_map(|item| {
-                let range = text.range(item.get("range")?, self.session.encoding)?;
+                let range = text.range(item.get("range")?, self.session.counting)?;
                 let severity = match item.get("severity").and_then(Value::as_u64) {
                     Some(2) => Severity::Warning,
                     Some(3) => Severity::Information,
@@ -766,7 +767,7 @@ impl View {
             for item in list {
                 let range = item
                     .get("range")
-                    .and_then(|range| text.range(range, self.session.encoding))
+                    .and_then(|range| text.range(range, self.session.counting))
                     .ok_or_else(|| {
                         DomainError::InvalidArgument(format!(
                             "the rename's edit range in {} is outside the file",

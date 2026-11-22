@@ -605,6 +605,10 @@ fn preview(
         .map(|edit| PreviewEdit {
             range: edit.range,
             lines: index.span(edit.range),
+            // `check` found both ends on character boundaries.
+            span: index
+                .char_span(bytes, edit.range)
+                .expect("a checked range ends on characters"),
             old_text: text[edit.range.start as usize..edit.range.end as usize].to_owned(),
             new_text: edit.new_text.clone(),
         })

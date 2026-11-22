@@ -26,6 +26,16 @@
       "range": {
         "end": 126,
         "start": 120
+      },
+      "span": {
+        "end": {
+          "column": 14,
+          "line": 13
+        },
+        "start": {
+          "column": 8,
+          "line": 13
+        }
       }
     },
     {

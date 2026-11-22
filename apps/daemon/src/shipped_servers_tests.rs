@@ -36,14 +36,14 @@ use crate::shipped_tests::{World, settled, write};
 /// A first load on a cold machine; a warm one answers in seconds.
 const LOAD: Duration = Duration::from_secs(120);
 
-fn fixture(name: &str) -> PathBuf {
+pub(crate) fn fixture(name: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../../tests/fixtures")
         .join(name)
 }
 
 /// Copies every file beneath `from` into `to`, keeping relative paths.
-fn copy_tree(from: &Path, to: &Path) {
+pub(crate) fn copy_tree(from: &Path, to: &Path) {
     for entry in std::fs::read_dir(from).unwrap() {
         let entry = entry.unwrap();
         let target = to.join(entry.file_name());
@@ -178,7 +178,7 @@ fn messages(diagnostics: &[AnsweredDiagnostic]) -> Vec<String> {
         .collect()
 }
 
-fn go_world(scratch: &Scratch) -> World {
+pub(crate) fn go_world(scratch: &Scratch) -> World {
     let plugin = Arc::new(GoPlugin::new(scratch.path.join("logs")));
     World::with_primary(&scratch.path, true, plugin, Vec::new())
 }
@@ -371,13 +371,13 @@ fn an_edited_go_mod_or_embedded_file_moves_a_go_view_to_its_own_checkout_in_the_
     });
 }
 
-fn typescript_world(scratch: &Scratch) -> World {
+pub(crate) fn typescript_world(scratch: &Scratch) -> World {
     let plugin = Arc::new(TypeScriptPlugin::new(scratch.path.join("logs")));
     World::with_primary(&scratch.path, true, plugin, Vec::new())
 }
 
 /// What an install puts in a checkout: the fixture's `node_modules`.
-fn install(root: &Path) {
+pub(crate) fn install(root: &Path) {
     copy_tree(
         &fixture("typescript-project").join("node_modules"),
         &root.join("node_modules"),

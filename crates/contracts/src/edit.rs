@@ -9,7 +9,7 @@ use crate::project::InputFingerprint;
 use crate::resource::RequestContext;
 use crate::scope::{ProjectContextId, WorkspaceId, WorkspaceRevision};
 use crate::semantic::QueryPosition;
-use crate::source::{ByteRange, ContentId, LineSpan, WorkspacePath};
+use crate::source::{ByteRange, CharSpan, ContentId, LineSpan, WorkspacePath};
 
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct EditPlanId(pub u128);
@@ -76,6 +76,8 @@ pub struct PreviewEdit {
     pub range: ByteRange,
     /// The lines of the expected content the range spans.
     pub lines: LineSpan,
+    /// Where the range starts and ends in the expected content, in characters.
+    pub span: CharSpan,
     /// The text the range holds now.
     pub old_text: String,
     pub new_text: String,

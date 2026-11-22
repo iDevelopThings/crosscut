@@ -11,7 +11,9 @@ use serde::{Deserialize, Serialize};
 use crate::error::WireError;
 use crate::id::{ContextIdStr, EditPlanIdStr, WireWorkspaceRevision, WorkspaceIdStr};
 use crate::semantic::{position, workspace_path};
-use crate::structural::{WireCoverage, WireLines, WireProvenance, WireRange, coverage, range};
+use crate::structural::{
+    WireCoverage, WireLines, WireProvenance, WireRange, WireSpan, coverage, range, span,
+};
 
 /// `semantic.prepare_rename`: the position as `semantic.definition` names it, and the new
 /// name.
@@ -24,7 +26,8 @@ pub struct PrepareRenameRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(range(min = 1))]
     pub line: Option<u32>,
-    /// The character within `line`, numbered from 1; 1 when absent.
+    /// The character within `line`, numbered from 1 and counted as a location's `span`
+    /// counts them; 1 when absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(range(min = 1))]
     pub column: Option<u32>,
@@ -42,6 +45,8 @@ pub struct WirePreviewEdit {
     pub range: WireRange,
     /// The lines the range spans, numbered from 1.
     pub lines: WireLines,
+    /// Where the range starts and ends, in lines and characters.
+    pub span: WireSpan,
     pub old_text: String,
     pub new_text: String,
 }
@@ -157,6 +162,7 @@ impl From<&Answer<PreparedEdit>> for PrepareRenameResponse {
                                 first: edit.lines.first.saturating_add(1),
                                 last: edit.lines.last.saturating_add(1),
                             },
+                            span: span(edit.span),
                             old_text: edit.old_text.clone(),
                             new_text: edit.new_text.clone(),
                         })

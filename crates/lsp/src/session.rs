@@ -14,7 +14,7 @@ use tokio::sync::watch;
 
 use crate::jsonrpc::{CallError, Connection, Incoming, METHOD_NOT_FOUND, RpcError};
 use crate::settings::ServerBlock;
-use crate::text::encoding_name;
+use crate::text::{Counting, encoding_name};
 use crate::uri::{file_uri, uri_path};
 use crate::{LspServer, Program, ReadyWhen, ViewContext};
 
@@ -402,7 +402,7 @@ impl Incoming for SessionState {
 pub(crate) struct Session {
     pub connection: Arc<Connection>,
     pub state: Arc<SessionState>,
-    pub encoding: PositionEncoding,
+    pub counting: Counting,
     pub server_info: (String, String),
     /// When each document was last opened or changed, for settling unversioned diagnostics.
     pub changed: Mutex<HashMap<WorkspacePath, Instant>>,
@@ -480,7 +480,10 @@ impl Session {
         Ok(Self {
             connection,
             state,
-            encoding,
+            counting: Counting {
+                encoding,
+                mark: server.byte_order_mark(),
+            },
             server_info: (name, version),
             changed: Mutex::default(),
         })

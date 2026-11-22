@@ -126,6 +126,35 @@ pub struct LinePosition {
     pub character: u32,
 }
 
+/// Zero-based line and column as a reader counts them: the column is the number of
+/// characters (Unicode scalar values) before the position on its line. A leading byte-order
+/// mark is not a character, and a byte that is not UTF-8 counts as one.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub struct CharPosition {
+    pub line: u32,
+    pub column: u32,
+}
+
+/// Where a range starts and ends, as [`CharPosition`]s.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub struct CharSpan {
+    pub start: CharPosition,
+    pub end: CharPosition,
+}
+
+const BOM_BYTES: &[u8] = "\u{feff}".as_bytes();
+
+/// The characters of `bytes`, each with its length in bytes: a byte that is not UTF-8 is one.
+fn char_lengths(bytes: &[u8]) -> impl Iterator<Item = usize> + '_ {
+    bytes.utf8_chunks().flat_map(|chunk| {
+        chunk
+            .valid()
+            .chars()
+            .map(char::len_utf8)
+            .chain(std::iter::repeat_n(1, chunk.invalid().len()))
+    })
+}
+
 /// Zero-based lines of a range, as [`LineIndex`] counts them: the line its first byte is
 /// on and the line its last byte is on. An empty range is on one line.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
@@ -248,6 +277,74 @@ impl LineIndex {
         // straddles the column.
         (units <= position.character).then_some((start + line.len()) as u32)
     }
+
+    /// Where the first byte of `line` that a reader sees is: past a leading byte-order mark.
+    fn visible_start(&self, bytes: &[u8], line: usize) -> usize {
+        let start = self.starts[line] as usize;
+        if start == 0 && bytes.starts_with(BOM_BYTES) {
+            BOM_BYTES.len()
+        } else {
+            start
+        }
+    }
+
+    /// The [`CharPosition`] of a byte offset of `bytes`. `None` past the end or inside a
+    /// character; an offset inside a leading byte-order mark is column 0.
+    pub fn char_position(&self, bytes: &[u8], offset: u32) -> Option<CharPosition> {
+        let at = offset as usize;
+        if at > bytes.len() {
+            return None;
+        }
+        let line = self.starts.partition_point(|&start| start <= offset) - 1;
+        let start = self.visible_start(bytes, line);
+        if at <= start {
+            return Some(CharPosition {
+                line: line as u32,
+                column: 0,
+            });
+        }
+        let mut walked = start;
+        let mut column = 0u32;
+        for len in char_lengths(&bytes[start..]) {
+            if walked == at {
+                break;
+            }
+            walked += len;
+            column += 1;
+            if walked > at {
+                return None;
+            }
+        }
+        Some(CharPosition {
+            line: line as u32,
+            column,
+        })
+    }
+
+    /// The [`CharSpan`] of `range` in `bytes`; `None` when either end is not a position.
+    pub fn char_span(&self, bytes: &[u8], range: ByteRange) -> Option<CharSpan> {
+        Some(CharSpan {
+            start: self.char_position(bytes, range.start)?,
+            end: self.char_position(bytes, range.end)?,
+        })
+    }
+
+    /// The byte offset of a [`CharPosition`] of `bytes`. A column past the line's end is its
+    /// end; `None` for a line past the last.
+    pub fn char_offset(&self, bytes: &[u8], at: CharPosition) -> Option<u32> {
+        let line = at.line as usize;
+        let (_, next) = self.line_bounds(at.line, u32::try_from(bytes.len()).ok()?)?;
+        let start = self.visible_start(bytes, line);
+        let text = &bytes[start..next as usize];
+        let body = text.len()
+            - text
+                .iter()
+                .rev()
+                .take_while(|b| matches!(b, b'\r' | b'\n'))
+                .count();
+        let within: usize = char_lengths(&text[..body]).take(at.column as usize).sum();
+        Some((start + within) as u32)
+    }
 }
 
 #[cfg(test)]
@@ -297,6 +394,33 @@ mod tests {
         assert_eq!(span(at(b'b'), at(b'c')), LineSpan { first: 1, last: 1 });
         assert_eq!(span(at(b'a'), at(b'd') + 1), LineSpan { first: 0, last: 3 });
         assert_eq!(span(at(b'c'), at(b'c')), LineSpan { first: 2, last: 2 });
+    }
+
+    /// Columns count characters: a surrogate pair and a combining mark are one each, a
+    /// leading byte-order mark is none, and a byte that is not UTF-8 is one.
+    #[test]
+    fn character_columns_skip_a_byte_order_mark_and_count_scalar_values() {
+        let bytes = "\u{feff}e\u{301}😀x\r\n😀e\u{301}y\r\n".as_bytes();
+        let index = LineIndex::of_bytes(bytes).unwrap();
+        let find = |needle: &str| {
+            let text = std::str::from_utf8(bytes).unwrap();
+            text.find(needle).unwrap() as u32
+        };
+        let at = |line, column| CharPosition { line, column };
+        for (offset, position) in [(find("x"), at(0, 3)), (find("y"), at(1, 3)), (3, at(0, 0))] {
+            assert_eq!(index.char_position(bytes, offset), Some(position));
+            assert_eq!(index.char_offset(bytes, position), Some(offset));
+        }
+        assert_eq!(index.char_position(bytes, 0), Some(at(0, 0)));
+        assert_eq!(index.char_position(bytes, find("x") - 1), None);
+        // Past the line's end is its end, before the CRLF.
+        assert_eq!(index.char_offset(bytes, at(1, 99)), Some(find("y") + 1));
+        assert_eq!(index.char_offset(bytes, at(3, 0)), None);
+
+        let invalid = b"\xffa";
+        let index = LineIndex::of_bytes(invalid).unwrap();
+        assert_eq!(index.char_position(invalid, 1), Some(at(0, 1)));
+        assert_eq!(index.char_offset(invalid, at(0, 1)), Some(1));
     }
 
     #[test]

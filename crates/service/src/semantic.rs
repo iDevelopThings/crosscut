@@ -53,7 +53,7 @@ use crosscut_contracts::semantic::{
     SemanticWorker, ViewBase, ViewId, ViewSource, ViewSpec, WorkerKey, WorkerPolicy,
 };
 use crosscut_contracts::settings::{SettingValue, SettingsReader};
-use crosscut_contracts::source::{LineIndex, SourcePosition, WorkspacePath};
+use crosscut_contracts::source::{CharPosition, LineIndex, SourcePosition, WorkspacePath};
 use crosscut_contracts::store::{BaseMapKey, PAGE_LIMIT, WorkspaceRecord};
 
 use crate::indexer::Indexer;
@@ -1287,13 +1287,16 @@ impl<T> Routed<T> {
     }
 }
 
+/// A file's bytes at the answer's revision, with its lines.
+type Read = (Arc<[u8]>, LineIndex);
+
 /// Gives locations the lines they span, reading each workspace file once at the answer's
 /// revision. A file outside the workspace, a generated document, or a revision the service
 /// no longer holds has none.
 struct Lines<'c> {
     cx: &'c RequestContext,
     snapshot: Option<Arc<dyn Snapshot>>,
-    texts: HashMap<WorkspacePath, Option<LineIndex>>,
+    texts: HashMap<WorkspacePath, Option<Read>>,
 }
 
 impl<'c> Lines<'c> {
@@ -1306,24 +1309,23 @@ impl<'c> Lines<'c> {
     }
 
     fn locate(&mut self, location: ResolvedLocation) -> AnsweredLocation {
-        let lines = match (&location.file, &self.snapshot) {
+        let read = match (&location.file, &self.snapshot) {
             (ResolvedFile::Workspace(path), Some(snapshot)) => self
                 .texts
                 .entry(path.clone())
                 .or_insert_with(|| {
-                    snapshot
-                        .read(self.cx, path)
-                        .ok()
-                        .and_then(|bytes| LineIndex::of_bytes(&bytes))
+                    let bytes = snapshot.read(self.cx, path).ok()?;
+                    let index = LineIndex::of_bytes(&bytes)?;
+                    Some((bytes, index))
                 })
-                .as_ref()
-                .map(|index| index.span(location.range)),
+                .as_ref(),
             _ => None,
         };
         AnsweredLocation {
+            lines: read.map(|(_, index)| index.span(location.range)),
+            span: read.and_then(|(bytes, index)| index.char_span(bytes, location.range)),
             file: location.file,
             range: location.range,
-            lines,
         }
     }
 }
@@ -1602,25 +1604,16 @@ fn position(
             }
             offset
         }
-        QueryPosition::Line { line, column } => {
-            let index = LineIndex::of_bytes(&bytes)
-                .ok_or_else(|| DomainError::InvalidArgument("the file is too large".into()))?;
-            let (start, end) = index.line_bounds(line, len).ok_or_else(|| {
+        QueryPosition::Line { line, column } => LineIndex::of_bytes(&bytes)
+            .ok_or_else(|| DomainError::InvalidArgument("the file is too large".into()))?
+            .char_offset(&bytes, CharPosition { line, column })
+            .ok_or_else(|| {
                 DomainError::InvalidArgument(format!(
                     "line {} is past the end of {}",
                     line + 1,
                     path.as_str()
                 ))
-            })?;
-            let text = String::from_utf8_lossy(&bytes[start as usize..end as usize]);
-            let within: usize = text
-                .chars()
-                .take_while(|c| *c != '\r' && *c != '\n')
-                .take(column as usize)
-                .map(char::len_utf8)
-                .sum();
-            start + within as u32
-        }
+            })?,
     };
     Ok(SourcePosition {
         path: path.clone(),

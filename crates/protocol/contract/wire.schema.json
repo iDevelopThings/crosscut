@@ -219,7 +219,7 @@
       "description": "`semantic.definition`: name the position by `offset`, or by `line` and optionally\n`column`, not both.",
       "properties": {
         "column": {
-          "description": "The character within `line`, numbered from 1; 1 when absent. A column past the end\nof the line is its end.",
+          "description": "The character within `line`, numbered from 1 and counted as a location's `span`\ncounts them; 1 when absent. A column past the end of the line is its end.",
           "format": "uint32",
           "minimum": 1,
           "type": [
@@ -1556,7 +1556,7 @@
       "description": "`semantic.prepare_rename`: the position as `semantic.definition` names it, and the new\nname.",
       "properties": {
         "column": {
-          "description": "The character within `line`, numbered from 1; 1 when absent.",
+          "description": "The character within `line`, numbered from 1 and counted as a location's `span`\ncounts them; 1 when absent.",
           "format": "uint32",
           "minimum": 1,
           "type": [
@@ -1713,7 +1713,7 @@
       "description": "`semantic.references`: the position as `semantic.definition` names it.",
       "properties": {
         "column": {
-          "description": "The character within `line`, numbered from 1; 1 when absent.",
+          "description": "The character within `line`, numbered from 1 and counted as a location's `span`\ncounts them; 1 when absent.",
           "format": "uint32",
           "minimum": 1,
           "type": [
@@ -2639,6 +2639,17 @@
             },
             "range": {
               "$ref": "#/$defs/WireRange"
+            },
+            "span": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/WireSpan"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Where the range starts and ends, in lines and characters, when the file could be\nread at the answer's revision."
             }
           },
           "required": [
@@ -2769,6 +2780,26 @@
       ],
       "type": "object"
     },
+    "WirePoint": {
+      "description": "A line and a column, both numbered from 1. The column counts characters (Unicode scalar\nvalues), as a request's `column` does: a surrogate pair or a combining mark is one, and a\nleading byte-order mark is none.",
+      "properties": {
+        "column": {
+          "format": "uint32",
+          "minimum": 1,
+          "type": "integer"
+        },
+        "line": {
+          "format": "uint32",
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "line",
+        "column"
+      ],
+      "type": "object"
+    },
     "WirePreviewEdit": {
       "description": "One edit a plan would make.",
       "properties": {
@@ -2785,11 +2816,16 @@
         "range": {
           "$ref": "#/$defs/WireRange",
           "description": "The bytes it replaces, in the file as the plan's revision holds it."
+        },
+        "span": {
+          "$ref": "#/$defs/WireSpan",
+          "description": "Where the range starts and ends, in lines and characters."
         }
       },
       "required": [
         "range",
         "lines",
+        "span",
         "old_text",
         "new_text"
       ],
@@ -2936,6 +2972,22 @@
       "required": [
         "path",
         "range"
+      ],
+      "type": "object"
+    },
+    "WireSpan": {
+      "description": "Where a range starts and where it ends, the end being the position just after its last\ncharacter.",
+      "properties": {
+        "end": {
+          "$ref": "#/$defs/WirePoint"
+        },
+        "start": {
+          "$ref": "#/$defs/WirePoint"
+        }
+      },
+      "required": [
+        "start",
+        "end"
       ],
       "type": "object"
     },

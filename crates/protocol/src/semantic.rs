@@ -13,8 +13,8 @@ use serde::{Deserialize, Serialize};
 use crate::error::WireError;
 use crate::id::{ContextIdStr, WireWorkspaceRevision, WorkspaceIdStr};
 use crate::structural::{
-    WireCoverage, WireLines, WireProvenance, WireRange, coverage, decode_cursor, encode_cursor,
-    range,
+    WireCoverage, WireLines, WireProvenance, WireRange, WireSpan, coverage, decode_cursor,
+    encode_cursor, range, span,
 };
 
 /// Locations or diagnostics per page when a request names no limit.
@@ -31,8 +31,8 @@ pub struct DefinitionRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(range(min = 1))]
     pub line: Option<u32>,
-    /// The character within `line`, numbered from 1; 1 when absent. A column past the end
-    /// of the line is its end.
+    /// The character within `line`, numbered from 1 and counted as a location's `span`
+    /// counts them; 1 when absent. A column past the end of the line is its end.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(range(min = 1))]
     pub column: Option<u32>,
@@ -54,6 +54,10 @@ pub enum WireLocation {
         /// answer's revision.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         lines: Option<WireLines>,
+        /// Where the range starts and ends, in lines and characters, when the file could be
+        /// read at the answer's revision.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        span: Option<WireSpan>,
     },
     /// A file outside the workspace, such as an SDK's or a package's.
     External {
@@ -96,7 +100,8 @@ pub struct ReferencesRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(range(min = 1))]
     pub line: Option<u32>,
-    /// The character within `line`, numbered from 1; 1 when absent.
+    /// The character within `line`, numbered from 1 and counted as a location's `span`
+    /// counts them; 1 when absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(range(min = 1))]
     pub column: Option<u32>,
@@ -337,6 +342,7 @@ fn location(location: &AnsweredLocation) -> WireLocation {
                 first: lines.first.saturating_add(1),
                 last: lines.last.saturating_add(1),
             }),
+            span: location.span.map(span),
         },
         ResolvedFile::External(path) => WireLocation::External {
             path: path.to_string_lossy().into_owned(),

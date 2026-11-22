@@ -30,7 +30,9 @@ use crosscut_contracts::semantic::{
     DiagnosticsQuery, GeneratedDocument, GeneratedTextQuery, QueryPosition, ReferencesQuery,
     ResolvedFile, SemanticQueries, SemanticResult, Severity,
 };
-use crosscut_contracts::source::{ByteRange, ContentId, LineSpan, SourceLocation, WorkspacePath};
+use crosscut_contracts::source::{
+    ByteRange, CharPosition, CharSpan, ContentId, LineSpan, SourceLocation, WorkspacePath,
+};
 use crosscut_contracts::store::{BaseMapKey, IndexCounts, NameMatch, StoreError};
 use crosscut_contracts::workspace::*;
 use crosscut_protocol::*;
@@ -420,11 +422,23 @@ fn definition_answer() -> Answer<Vec<AnsweredLocation>> {
                     first: 12,
                     last: 12,
                 }),
+                // A character column, not a byte one: the line holds non-ASCII text before.
+                span: Some(CharSpan {
+                    start: CharPosition {
+                        line: 12,
+                        column: 7,
+                    },
+                    end: CharPosition {
+                        line: 12,
+                        column: 13,
+                    },
+                }),
             },
             AnsweredLocation {
                 file: ResolvedFile::External(PathBuf::from(r"C:\sdk\toy\core.toy")),
                 range: ByteRange::new(4, 9).unwrap(),
                 lines: None,
+                span: None,
             },
             AnsweredLocation {
                 file: ResolvedFile::Generated(GeneratedDocument {
@@ -434,6 +448,7 @@ fn definition_answer() -> Answer<Vec<AnsweredLocation>> {
                 }),
                 range: ByteRange::new(30, 36).unwrap(),
                 lines: None,
+                span: None,
             },
         ],
     }
@@ -500,11 +515,18 @@ fn generated_text_answer() -> Answer<String> {
 
 /// A rename of `Size` to `Extent` in two files, one with two edits.
 fn rename_answer() -> Answer<PreparedEdit> {
-    let edit = |start, line, old: &str| PreviewEdit {
+    let edit = |start, line, column, old: &str| PreviewEdit {
         range: ByteRange::new(start, start + old.len() as u32).unwrap(),
         lines: LineSpan {
             first: line,
             last: line,
+        },
+        span: CharSpan {
+            start: CharPosition { line, column },
+            end: CharPosition {
+                line,
+                column: column + old.chars().count() as u32,
+            },
         },
         old_text: old.into(),
         new_text: "Extent".into(),
@@ -518,11 +540,11 @@ fn rename_answer() -> Answer<PreparedEdit> {
             files: vec![
                 PreviewFile {
                     path: WorkspacePath::new("src/main.toy").unwrap(),
-                    edits: vec![edit(40, 2, "Size")],
+                    edits: vec![edit(40, 2, 4, "Size")],
                 },
                 PreviewFile {
                     path: WorkspacePath::new("src/widget.toy").unwrap(),
-                    edits: vec![edit(12, 0, "Size"), edit(90, 6, "Size")],
+                    edits: vec![edit(12, 0, 12, "Size"), edit(90, 6, 8, "Size")],
                 },
             ],
         },
