@@ -207,6 +207,9 @@ try {
     $required.Add('dispatch_runs_a_symbol_search_with_every_parameter', 0)
     # Semantic routing (ADR 0003): the composed service over a scripted server (apps/daemon/src/semantic_tests.rs).
     $required.Add('dispatch_runs_a_definition_by_line_or_by_offset', 0)
+    $required.Add('dispatch_runs_references_diagnostics_and_generated_text', 0)
+    $required.Add('semantic_tests::references_and_diagnostics_answer_each_worktree_from_its_own_bytes_as_they_stand', 0)
+    $required.Add('semantic_tests::a_generated_locations_text_is_readable_at_its_revision_and_expires_after_a_sync', 0)
     $required.Add('semantic_tests::sixteen_views_over_eight_worktrees_and_two_repositories_share_a_worker_that_holds_eight', 0)
     $required.Add('semantic_tests::an_overlay_that_edits_a_semantic_input_reads_its_own_checkout_and_one_that_does_not_shares_the_base', 0)
     $required.Add('semantic_tests::a_view_whose_inputs_change_is_closed_and_reopened_on_its_own_checkout', 0)
@@ -229,6 +232,8 @@ try {
     $required.Add('its_disk_use_is_reported_and_counted_against_the_budget', 0)
     $required.Add('a_written_files_bytes_equal_the_base_maps_under_two_autocrlf_settings', 0)
     $required.Add('a_failed_prepare_step_leaves_nothing_a_later_acquire_reuses', 0)
+    $required.Add('a_prepare_step_sees_the_repository_of_its_tree_without_touching_the_source', 0)
+    $required.Add('a_bare_program_name_starts_a_cmd_shim_on_the_processes_path', 0)
     $required.Add('a_step_for_each_matching_file_runs_once_per_written_file_in_path_order', 0)
     $required.Add('a_prepared_checkout_outlives_its_store_and_an_unprepared_one_does_not', 0)
     $required.Add('grace_at_least_lengthens_the_grace_period_and_never_shortens_it', 0)
@@ -245,10 +250,10 @@ try {
     $required.Add('tests::the_settings_table_takes_a_solution_builds_restores_inputs_and_the_server_block', 0)
     # The C# plugin (ADR 0005 §2-4): placement and sharing keys, prepare steps, its two servers,
     # and its routing over the daemon's real parts (apps/daemon/src/shipped_tests.rs).
-    $required.Add('tests::it_recognizes_its_files_and_offers_definition_alone', 0)
+    $required.Add('tests::it_recognizes_its_files_and_offers_definition_references_and_diagnostics', 0)
     $required.Add('backend::tests::views_share_a_process_only_when_their_table_agrees_on_what_acts_on_it', 0)
     $required.Add('backend::tests::a_fork_key_starts_the_csharp_worker_and_an_own_key_the_dedicated_server', 0)
-    $required.Add('backend::tests::the_base_builds_then_restores_in_order_expanding_patterns', 0)
+    $required.Add('backend::tests::the_base_restores_its_solution_then_builds_and_restores_each_entry_expanding_patterns', 0)
     $required.Add('worker::tests::the_worker_description_is_consistent_and_names_the_views_solution_beneath_the_base', 0)
     $required.Add('shipped_tests::an_overlay_editing_a_load_input_reads_its_own_checkout_and_one_editing_editorconfig_shares_the_base', 0)
     $required.Add('shipped_tests::a_checkouts_solution_selects_what_its_view_loads_and_a_changed_table_a_new_fingerprint', 0)

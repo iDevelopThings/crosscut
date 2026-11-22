@@ -366,6 +366,26 @@ async fn readiness_follows_each_signal_and_answers_while_loading_are_partial() {
         rig1.worker.readiness(view) == Readiness::Ready
     })
     .await;
+    // Progress that is no load batch: the signal never comes, and the end of the last such
+    // progress makes the session ready again.
+    for token in [2, 3] {
+        server.notify(
+            "$/progress",
+            json!({"token": token, "value": {"kind": "begin", "title": "Work"}}),
+        );
+    }
+    eventually("reloading", || {
+        rig1.worker.readiness(view) == Readiness::Reloading
+    })
+    .await;
+    server.notify("$/progress", json!({"token": 2, "value": {"kind": "end"}}));
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(rig1.worker.readiness(view), Readiness::Reloading);
+    server.notify("$/progress", json!({"token": 3, "value": {"kind": "end"}}));
+    eventually("ready after its progress", || {
+        rig1.worker.readiness(view) == Readiness::Ready
+    })
+    .await;
 
     // A progress that begins only once a document is open.
     let fake = Fake::new(unscripted);

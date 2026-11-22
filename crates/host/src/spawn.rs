@@ -88,9 +88,33 @@ impl ProcessHost for JobProcessHost {
     }
 }
 
+/// The program to start: a bare name is looked up on the `PATH` the process will have, with
+/// each of `PATHEXT`'s extensions, as a shell would. `Command` itself tries only `.exe`, so a
+/// tool installed as a `.cmd` shim (a .NET global tool, an npm package's command) would not
+/// start. A name found nowhere is passed on, to fail as not found.
+fn on_path(spec: &ProcessSpec) -> PathBuf {
+    let program = &spec.program;
+    if program.components().count() != 1 || program.is_absolute() {
+        return program.clone();
+    }
+    let path = spec
+        .environment
+        .iter()
+        .rev()
+        .find(|(name, _)| name.eq_ignore_ascii_case("PATH"))
+        .map(|(_, value)| std::ffi::OsString::from(value))
+        .or_else(|| std::env::var_os("PATH"));
+    let directory = spec
+        .working_directory
+        .clone()
+        .or_else(|| std::env::current_dir().ok())
+        .unwrap_or_default();
+    which::which_in(program, path, directory).unwrap_or_else(|_| program.clone())
+}
+
 fn start(spec: &ProcessSpec) -> std::io::Result<JobProcess> {
     let job = Job::with_priority(Some(priority(spec.cpu)))?;
-    let mut command = Command::new(&spec.program);
+    let mut command = Command::new(on_path(spec));
     command
         .args(&spec.args)
         .envs(spec.environment.iter().map(|(k, v)| (k, v)))

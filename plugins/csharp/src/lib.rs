@@ -34,6 +34,13 @@ const EXTENSIONS: &[&str] = &[".cs"];
 const TREES: &[&str] = &["bin", "obj"];
 
 /// Registered by the daemon.
+/// What [`CSharpPlugin`] answers through its worker.
+const SEMANTIC_OPERATIONS: [Operation; 3] = [
+    Operation::Definition,
+    Operation::References,
+    Operation::Diagnostics,
+];
+
 pub struct CSharpPlugin {
     discovery: Discovery,
     backend: Backend,
@@ -63,10 +70,15 @@ impl LanguagePlugin for CSharpPlugin {
         EXTENSIONS.iter().any(|ext| lower.ends_with(ext))
     }
 
+    /// The operations the service routes to the C# worker; generated text is read through
+    /// a location one of them returned.
     fn capabilities(&self) -> CapabilitySet {
-        let mut set =
-            CapabilitySet::all_unavailable("the service routes only definition to the C# backend");
-        set.set(Operation::Definition, Availability::Available);
+        let mut set = CapabilitySet::all_unavailable(
+            "the service routes only definition, references and diagnostics to the C# backend",
+        );
+        for operation in SEMANTIC_OPERATIONS {
+            set.set(operation, Availability::Available);
+        }
         set
     }
 
@@ -219,7 +231,7 @@ mod tests {
     }
 
     #[test]
-    fn it_recognizes_its_files_and_offers_definition_alone() {
+    fn it_recognizes_its_files_and_offers_definition_references_and_diagnostics() {
         let plugin = plugin();
         let own = WorkspacePath::new(&format!("src/File{}", EXTENSIONS[0].to_uppercase())).unwrap();
         assert!(plugin.recognizes(&own));
@@ -227,7 +239,7 @@ mod tests {
         assert!(plugin.projects().is_some() && plugin.semantic().is_some());
         for operation in Operation::ALL {
             let availability = plugin.capabilities().get(operation);
-            if operation == Operation::Definition {
+            if SEMANTIC_OPERATIONS.contains(&operation) {
                 assert_eq!(availability, Availability::Available);
             } else {
                 assert!(matches!(

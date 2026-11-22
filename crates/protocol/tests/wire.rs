@@ -20,8 +20,9 @@ use crosscut_contracts::project::ProjectCandidate;
 use crosscut_contracts::resource::{Interruption, RequestContext};
 use crosscut_contracts::scope::*;
 use crosscut_contracts::semantic::{
-    AnsweredLocation, DefinitionQuery, GeneratedDocument, QueryPosition, ResolvedFile,
-    SemanticQueries, SemanticResult,
+    AnsweredDiagnostic, AnsweredDiagnostics, AnsweredLocation, DefinitionQuery, DiagnosticScope,
+    DiagnosticsQuery, GeneratedDocument, GeneratedTextQuery, QueryPosition, ReferencesQuery,
+    ResolvedFile, SemanticQueries, SemanticResult, Severity,
 };
 use crosscut_contracts::source::{ByteRange, LineSpan, WorkspacePath};
 use crosscut_contracts::store::{BaseMapKey, IndexCounts, NameMatch, StoreError};
@@ -236,6 +237,65 @@ fn definition_answer() -> Answer<Vec<AnsweredLocation>> {
     }
 }
 
+/// A page of references: the definition answer's locations, with a cursor for more.
+fn references_answer() -> Answer<Page<AnsweredLocation>> {
+    let definitions = definition_answer();
+    Answer {
+        revision: definitions.revision,
+        provenance: definitions.provenance,
+        coverage: definitions.coverage,
+        value: Page {
+            items: definitions.value,
+            next: Some(Cursor {
+                revision: revision(),
+                token: "0a0b".into(),
+            }),
+        },
+    }
+}
+
+/// A file's diagnostics: an error with a code in the workspace and a warning without one in
+/// a generated document.
+fn diagnostics_answer() -> Answer<AnsweredDiagnostics> {
+    let mut locations = definition_answer().value.into_iter();
+    let in_file = locations.next().unwrap();
+    let generated = locations.nth(1).unwrap();
+    Answer {
+        revision: revision(),
+        provenance: definition_answer().provenance,
+        coverage: Coverage::Complete,
+        value: AnsweredDiagnostics {
+            analyzed: DiagnosticScope::File(WorkspacePath::new("src/widget.toy").unwrap()),
+            diagnostics: Page {
+                items: vec![
+                    AnsweredDiagnostic {
+                        location: in_file,
+                        severity: Severity::Error,
+                        code: Some("TOY0103".into()),
+                        message: "`Size` does not exist".into(),
+                    },
+                    AnsweredDiagnostic {
+                        location: generated,
+                        severity: Severity::Warning,
+                        code: None,
+                        message: "unused".into(),
+                    },
+                ],
+                next: None,
+            },
+        },
+    }
+}
+
+fn generated_text_answer() -> Answer<String> {
+    Answer {
+        revision: revision(),
+        provenance: definition_answer().provenance,
+        coverage: Coverage::Complete,
+        value: "partial class Widget { int Size; }\n".into(),
+    }
+}
+
 fn cursor_text() -> String {
     format!("{}.1763600000000.0a0b", WorkspaceIdStr(WorkspaceId(WS)))
 }
@@ -379,6 +439,40 @@ fn lifecycle_request_fixtures() {
             offset: None,
         },
     );
+    check(
+        "semantic_references.request",
+        &ReferencesRequest {
+            workspace_id: WorkspaceId(WS).into(),
+            path: "src/main.toy".into(),
+            line: None,
+            column: None,
+            offset: Some(120),
+            include_declaration: Some(false),
+            limit: Some(3),
+            cursor: Some(cursor_text()),
+        },
+    );
+    check(
+        "semantic_diagnostics.request",
+        &DiagnosticsRequest {
+            workspace_id: WorkspaceId(WS).into(),
+            path: "src/widget.toy".into(),
+            scope: WireDiagnosticsScope::Project,
+            limit: None,
+            cursor: None,
+        },
+    );
+    check(
+        "semantic_generated_text.request",
+        &GeneratedTextRequest {
+            workspace_id: WorkspaceId(WS).into(),
+            path: "src/main.toy".into(),
+            project: "src/app.toyproj".into(),
+            generator: "ToyGen.Widgets".into(),
+            hint_name: "Widget.g.toy".into(),
+            revision: revision().into(),
+        },
+    );
 }
 
 #[test]
@@ -400,6 +494,18 @@ fn lifecycle_response_fixtures_map_from_domain_values() {
     check(
         "semantic_definition.response",
         &DefinitionResponse::from(&definition_answer()),
+    );
+    check(
+        "semantic_references.response",
+        &ReferencesResponse::from(&references_answer()),
+    );
+    check(
+        "semantic_diagnostics.response",
+        &DiagnosticsResponse::from(&diagnostics_answer()),
+    );
+    check(
+        "semantic_generated_text.response",
+        &GeneratedTextResponse::from(&generated_text_answer()),
     );
     let failed = IndexStatus {
         running: false,
@@ -1035,6 +1141,9 @@ fn the_checked_in_wire_schema_is_current_and_lists_every_operation() {
             METHOD_INDEX,
             METHOD_SEARCH_SYMBOLS,
             METHOD_DEFINITION,
+            METHOD_REFERENCES,
+            METHOD_DIAGNOSTICS,
+            METHOD_GENERATED_TEXT,
         ]
     );
     assert_eq!(actual["protocol"], json!(PROTOCOL_VERSION));
@@ -1431,6 +1540,30 @@ fn every_fixture_validates_against_its_generated_schema() {
             "semantic_definition.response",
             serde_json::to_value(schema_for!(DefinitionResponse)).unwrap(),
         ),
+        (
+            "semantic_references.request",
+            serde_json::to_value(schema_for!(ReferencesRequest)).unwrap(),
+        ),
+        (
+            "semantic_references.response",
+            serde_json::to_value(schema_for!(ReferencesResponse)).unwrap(),
+        ),
+        (
+            "semantic_diagnostics.request",
+            serde_json::to_value(schema_for!(DiagnosticsRequest)).unwrap(),
+        ),
+        (
+            "semantic_diagnostics.response",
+            serde_json::to_value(schema_for!(DiagnosticsResponse)).unwrap(),
+        ),
+        (
+            "semantic_generated_text.request",
+            serde_json::to_value(schema_for!(GeneratedTextRequest)).unwrap(),
+        ),
+        (
+            "semantic_generated_text.response",
+            serde_json::to_value(schema_for!(GeneratedTextResponse)).unwrap(),
+        ),
     ];
     let mut checked = 0;
     for entry in std::fs::read_dir(fixture_path("x").parent().unwrap()).unwrap() {
@@ -1558,6 +1691,9 @@ struct Fake {
     searches: Mutex<Vec<(WorkspaceId, SymbolQuery)>>,
     /// Workspace and query of each `definition`.
     definitions: Mutex<Vec<(WorkspaceId, DefinitionQuery)>>,
+    references: Mutex<Vec<(WorkspaceId, ReferencesQuery)>>,
+    diagnostics: Mutex<Vec<(WorkspaceId, DiagnosticsQuery)>>,
+    generated: Mutex<Vec<(WorkspaceId, GeneratedTextQuery)>>,
 }
 
 impl SemanticQueries for Fake {
@@ -1569,6 +1705,36 @@ impl SemanticQueries for Fake {
     ) -> SemanticResult<Vec<AnsweredLocation>> {
         self.definitions.lock().unwrap().push((workspace, query));
         self.describe(workspace).map(|_| definition_answer())
+    }
+
+    fn references(
+        &self,
+        _: &RequestContext,
+        workspace: WorkspaceId,
+        query: ReferencesQuery,
+    ) -> SemanticResult<Page<AnsweredLocation>> {
+        self.references.lock().unwrap().push((workspace, query));
+        self.describe(workspace).map(|_| references_answer())
+    }
+
+    fn diagnostics(
+        &self,
+        _: &RequestContext,
+        workspace: WorkspaceId,
+        query: DiagnosticsQuery,
+    ) -> SemanticResult<AnsweredDiagnostics> {
+        self.diagnostics.lock().unwrap().push((workspace, query));
+        self.describe(workspace).map(|_| diagnostics_answer())
+    }
+
+    fn generated_text(
+        &self,
+        _: &RequestContext,
+        workspace: WorkspaceId,
+        query: GeneratedTextQuery,
+    ) -> SemanticResult<String> {
+        self.generated.lock().unwrap().push((workspace, query));
+        self.describe(workspace).map(|_| generated_text_answer())
     }
 }
 
@@ -1900,6 +2066,149 @@ fn dispatch_runs_a_definition_by_line_or_by_offset() {
     assert_eq!(operations.definitions.lock().unwrap().len(), calls);
 }
 
+/// References, diagnostics and generated text reach their operations with every field, and
+/// answer as their fixtures; a malformed position, limit, cursor or scope reaches nothing.
+#[test]
+fn dispatch_runs_references_diagnostics_and_generated_text() {
+    let operations = Fake::default();
+    let cx = RequestContext::interactive();
+    let workspace = WorkspaceIdStr(WorkspaceId(WS));
+    let call =
+        |method: &str, params: Value| dispatch(&operations, &cx, ConnectionId(1), method, params);
+    let response = call(
+        METHOD_REFERENCES,
+        json!({"workspace_id": workspace, "path": "src/main.toy", "line": 4, "column": 9,
+            "limit": 3, "cursor": cursor_text()}),
+    )
+    .unwrap();
+    assert_eq!(
+        response,
+        serde_json::to_value(ReferencesResponse::from(&references_answer())).unwrap()
+    );
+    assert_eq!(response["next_cursor"], json!(cursor_text()));
+    assert_eq!(
+        operations.references.lock().unwrap()[0],
+        (
+            WorkspaceId(WS),
+            ReferencesQuery {
+                path: WorkspacePath::new("src/main.toy").unwrap(),
+                at: QueryPosition::Line { line: 3, column: 8 },
+                include_declaration: true,
+                page: PageRequest {
+                    limit: 3,
+                    after: Some(Cursor {
+                        revision: revision(),
+                        token: "0a0b".into(),
+                    }),
+                },
+            }
+        )
+    );
+    call(
+        METHOD_REFERENCES,
+        json!({"workspace_id": workspace, "path": "src/main.toy", "offset": 7,
+            "include_declaration": false}),
+    )
+    .unwrap();
+    let asked = operations.references.lock().unwrap()[1].1.clone();
+    assert_eq!(
+        (asked.at, asked.include_declaration, asked.page.limit),
+        (QueryPosition::Offset(7), false, 100)
+    );
+
+    let response = call(
+        METHOD_DIAGNOSTICS,
+        json!({"workspace_id": workspace, "path": "src/widget.toy"}),
+    )
+    .unwrap();
+    assert_eq!(
+        response,
+        serde_json::to_value(DiagnosticsResponse::from(&diagnostics_answer())).unwrap()
+    );
+    assert_eq!(response["diagnostics"][0]["severity"], json!("error"));
+    assert_eq!(response["analyzed"]["kind"], json!("file"));
+    call(
+        METHOD_DIAGNOSTICS,
+        json!({"workspace_id": workspace, "path": "src/widget.toy", "scope": "project",
+            "limit": 5}),
+    )
+    .unwrap();
+    let asked: Vec<(bool, u32)> = operations
+        .diagnostics
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|(_, query)| (query.whole_project, query.page.limit))
+        .collect();
+    assert_eq!(asked, [(false, 100), (true, 5)]);
+
+    let response = call(
+        METHOD_GENERATED_TEXT,
+        json!({"workspace_id": workspace, "path": "src/main.toy",
+            "project": "src/app.toyproj", "generator": "ToyGen.Widgets",
+            "hint_name": "Widget.g.toy", "revision": WireWorkspaceRevision::from(revision())}),
+    )
+    .unwrap();
+    assert_eq!(
+        response,
+        serde_json::to_value(GeneratedTextResponse::from(&generated_text_answer())).unwrap()
+    );
+    assert_eq!(
+        operations.generated.lock().unwrap()[0],
+        (
+            WorkspaceId(WS),
+            GeneratedTextQuery {
+                path: WorkspacePath::new("src/main.toy").unwrap(),
+                document: GeneratedDocument {
+                    project: WorkspacePath::new("src/app.toyproj").unwrap(),
+                    generator: "ToyGen.Widgets".into(),
+                    hint_name: "Widget.g.toy".into(),
+                },
+                revision: revision(),
+            }
+        )
+    );
+
+    for (method, params) in [
+        (
+            METHOD_REFERENCES,
+            json!({"workspace_id": workspace, "path": "src/main.toy"}),
+        ),
+        (
+            METHOD_REFERENCES,
+            json!({"workspace_id": workspace, "path": "src/main.toy", "line": 1, "limit": 0}),
+        ),
+        (
+            METHOD_REFERENCES,
+            json!({"workspace_id": workspace, "path": "src/main.toy", "line": 1,
+                "cursor": "not-a-cursor"}),
+        ),
+        (
+            METHOD_DIAGNOSTICS,
+            json!({"workspace_id": workspace, "path": "src/main.toy", "limit": 1025}),
+        ),
+        (
+            METHOD_DIAGNOSTICS,
+            json!({"workspace_id": workspace, "path": "src/main.toy", "scope": "folder"}),
+        ),
+        (
+            METHOD_GENERATED_TEXT,
+            json!({"workspace_id": workspace, "path": "src/main.toy",
+                "project": "../app.toyproj", "generator": "g", "hint_name": "h",
+                "revision": WireWorkspaceRevision::from(revision())}),
+        ),
+    ] {
+        let error = call(method, params.clone()).unwrap_err();
+        assert!(
+            matches!(error.data, ErrorData::InvalidArgument(_)),
+            "{params}: {error:?}"
+        );
+    }
+    assert_eq!(operations.references.lock().unwrap().len(), 2);
+    assert_eq!(operations.diagnostics.lock().unwrap().len(), 2);
+    assert_eq!(operations.generated.lock().unwrap().len(), 1);
+}
+
 #[test]
 fn a_malformed_search_is_refused_before_it_reaches_the_operation() {
     let operations = Fake::default();
@@ -2048,6 +2357,9 @@ fn the_operation_list_and_dispatch_name_the_same_methods() {
             METHOD_INDEX,
             METHOD_SEARCH_SYMBOLS,
             METHOD_DEFINITION,
+            METHOD_REFERENCES,
+            METHOD_DIAGNOSTICS,
+            METHOD_GENERATED_TEXT,
         ]
     );
     let lifecycle = Fake::default();
@@ -2110,6 +2422,23 @@ fn every_listed_operation_names_its_scope_and_malformed_params_name_none() {
         (
             METHOD_DEFINITION,
             json!({"workspace_id": workspace, "path": "a.toy", "line": 1}),
+            CallScope::Workspace(WorkspaceId(0xa1)),
+        ),
+        (
+            METHOD_REFERENCES,
+            json!({"workspace_id": workspace, "path": "a.toy", "line": 1}),
+            CallScope::Workspace(WorkspaceId(0xa1)),
+        ),
+        (
+            METHOD_DIAGNOSTICS,
+            json!({"workspace_id": workspace, "path": "a.toy"}),
+            CallScope::Workspace(WorkspaceId(0xa1)),
+        ),
+        (
+            METHOD_GENERATED_TEXT,
+            json!({"workspace_id": workspace, "path": "a.toy", "project": "a.toyproj",
+                "generator": "g", "hint_name": "h",
+                "revision": {"workspace_id": workspace, "sequence": "1"}}),
             CallScope::Workspace(WorkspaceId(0xa1)),
         ),
     ];

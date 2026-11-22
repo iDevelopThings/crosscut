@@ -1,6 +1,6 @@
 //! One LSP session: a connection, what the server told it, and what it asked for.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
@@ -38,6 +38,11 @@ pub(crate) struct SessionState {
     readiness: watch::Sender<(Readiness, u64)>,
     /// Work-done progress tokens in flight, with their titles.
     progress: Mutex<HashMap<String, String>>,
+    /// The tokens of progress begun once a notification-signalled server was ready. While
+    /// any is open the session is reloading; it is ready again at the next signal, or once
+    /// all of them have ended, since a server sends its signal once per load batch and not
+    /// for other work it reports as progress.
+    reloads: Mutex<HashSet<String>>,
     /// Registrations by ID: the method and its options.
     registrations: Mutex<HashMap<String, (String, Value)>>,
     diagnostics: Mutex<HashMap<WorkspacePath, Published>>,
@@ -66,6 +71,7 @@ impl SessionState {
             paths,
             readiness: watch::channel((Readiness::Loading, 0)).0,
             progress: Mutex::default(),
+            reloads: Mutex::default(),
             registrations: Mutex::default(),
             diagnostics: Mutex::default(),
             published: watch::channel(0).0,
@@ -301,6 +307,7 @@ impl Incoming for SessionState {
         if let ReadyWhen::Notification(signal) = &ready
             && method == signal
         {
+            self.reloads.lock().unwrap().clear();
             self.set_readiness(Readiness::Ready);
             return;
         }
@@ -318,16 +325,22 @@ impl Incoming for SessionState {
                         self.progress
                             .lock()
                             .unwrap()
-                            .insert(token, title.to_owned());
+                            .insert(token.clone(), title.to_owned());
                         match &ready {
                             ReadyWhen::ProgressEnds(prefix)
                                 if title.starts_with(prefix.as_str()) =>
                             {
                                 self.mark_loading()
                             }
-                            // A load batch in progress: answers may be stale until the next
-                            // signal.
-                            ReadyWhen::Notification(_) if self.readiness() == Readiness::Ready => {
+                            // A load batch, or other work, in progress: answers may be stale
+                            // until the next signal or until that work ends.
+                            ReadyWhen::Notification(_)
+                                if matches!(
+                                    self.readiness(),
+                                    Readiness::Ready | Readiness::Reloading
+                                ) =>
+                            {
+                                self.reloads.lock().unwrap().insert(token);
                                 self.set_readiness(Readiness::Reloading)
                             }
                             _ => {}
@@ -339,6 +352,16 @@ impl Incoming for SessionState {
                             && title.starts_with(prefix.as_str())
                         {
                             self.set_readiness(Readiness::Ready);
+                        }
+                        if let ReadyWhen::Notification(_) = &ready {
+                            let mut reloads = self.reloads.lock().unwrap();
+                            if reloads.remove(&token)
+                                && reloads.is_empty()
+                                && self.readiness() == Readiness::Reloading
+                            {
+                                drop(reloads);
+                                self.set_readiness(Readiness::Ready);
+                            }
                         }
                     }
                     _ => {}

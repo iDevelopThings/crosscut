@@ -92,8 +92,11 @@ fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// How a base checkout is made: the whole tree, then each `build` entry built, each
-/// `restore` entry restored, and the solution the view loads restored, in that order.
+/// How a base checkout is made: the whole tree, then the solution the view loads restored,
+/// each `build` entry built and each `restore` entry restored, in that order (ADR 0005 §4).
+/// The solution's restore comes first so that it restores only what no entry covers: an
+/// entry restores its projects in its own solution's graph, and a solution holding them too
+/// would otherwise restore them again in its graph, which differs.
 pub(crate) fn base_spec(view: &ViewSpec, anchor: &WorkspacePath) -> BaseCheckoutSpec {
     let table = Table::of(&view.settings);
     let threads = crosscut_lsp::settings::ServerBlock::of(&view.settings)
@@ -103,7 +106,12 @@ pub(crate) fn base_spec(view: &ViewSpec, anchor: &WorkspacePath) -> BaseCheckout
         .and_then(|(_, value)| value.parse::<u32>().ok())
         .filter(|&n| n > 0);
     let parallel = threads.map_or_else(|| "-m".to_owned(), |n| format!("-m:{n}"));
-    let mut prepare = Vec::new();
+    let mut prepare = vec![step(
+        "restore",
+        anchor.as_str(),
+        &["-nologo"],
+        RESTORE_BYTES,
+    )];
     for entry in &table.build {
         prepare.push(step(
             "build",
@@ -112,11 +120,7 @@ pub(crate) fn base_spec(view: &ViewSpec, anchor: &WorkspacePath) -> BaseCheckout
             BUILD_BYTES,
         ));
     }
-    for entry in table
-        .restore
-        .iter()
-        .chain(std::iter::once(&anchor.as_str().to_owned()))
-    {
+    for entry in &table.restore {
         prepare.push(step("restore", entry, &["-nologo"], RESTORE_BYTES));
     }
     BaseCheckoutSpec {
@@ -328,11 +332,11 @@ mod tests {
         );
     }
 
-    /// The base builds each `build` entry, restores each `restore` entry, then restores the
-    /// solution the view loads, in that order; a pattern runs for each file it matches, and
-    /// the project's thread cap reaches the build.
+    /// The base restores the solution the view loads, then builds each `build` entry and
+    /// restores each `restore` entry, in that order; a pattern runs for each file it matches,
+    /// and the project's thread cap reaches the build.
     #[test]
-    fn the_base_builds_then_restores_in_order_expanding_patterns() {
+    fn the_base_restores_its_solution_then_builds_and_restores_each_entry_expanding_patterns() {
         let settings = table(vec![
             ("solution", value(".lsp/Kiln.All.slnx")),
             ("build", strings(&["GameEngine.slnx"])),
@@ -361,6 +365,7 @@ mod tests {
         assert_eq!(
             shown,
             [
+                (args(&["restore", ".lsp/Kiln.All.slnx", "-nologo"]), None),
                 (
                     args(&["build", "GameEngine.slnx", "-c", "Debug", "-m:4", "-nologo"]),
                     None
@@ -372,7 +377,6 @@ mod tests {
                         at: 1
                     })
                 ),
-                (args(&["restore", ".lsp/Kiln.All.slnx", "-nologo"]), None),
             ]
         );
         for step in &spec.prepare {

@@ -38,7 +38,7 @@ use std::time::{Duration, Instant};
 
 use crosscut_contracts::capability::Operation;
 use crosscut_contracts::error::DomainError;
-use crosscut_contracts::evidence::{Answer, Coverage};
+use crosscut_contracts::evidence::{Answer, Coverage, CoverageGap, Page, PageRequest};
 use crosscut_contracts::host::{BaseCheckoutRequest, BaseCheckouts};
 use crosscut_contracts::plugin::{LanguageId, LanguagePlugin};
 use crosscut_contracts::project::{ProjectCandidate, SemanticInputs};
@@ -46,9 +46,10 @@ use crosscut_contracts::resource::{ProcessHost, RequestContext, WorkClass};
 use crosscut_contracts::revision::{FileChange, RevisionDelta, Snapshot, SnapshotError};
 use crosscut_contracts::scope::{ProjectContextId, WorkspaceId, WorkspaceRevision};
 use crosscut_contracts::semantic::{
-    AnsweredLocation, CheckoutActivity, CheckoutChoice, DefinitionQuery, Placement, QueryPosition,
-    Readiness, ResolvedFile, SemanticResult, SemanticWorker, ViewBase, ViewId, ViewSource,
-    ViewSpec, WorkerKey, WorkerPolicy,
+    AnsweredDiagnostic, AnsweredDiagnostics, AnsweredLocation, CheckoutActivity, CheckoutChoice,
+    DefinitionQuery, DiagnosticScope, DiagnosticsQuery, GeneratedTextQuery, Placement,
+    QueryPosition, Readiness, ReferencesQuery, ResolvedFile, ResolvedLocation, SemanticResult,
+    SemanticWorker, ViewBase, ViewId, ViewSource, ViewSpec, WorkerKey, WorkerPolicy,
 };
 use crosscut_contracts::settings::{SettingValue, SettingsReader};
 use crosscut_contracts::source::{LineIndex, SourcePosition, WorkspacePath};
@@ -187,6 +188,8 @@ type ViewRow = (ViewId, ViewSpec, WorkspaceRevision);
 
 /// The view a call needs, before any worker is involved.
 struct Plan {
+    /// What the call asks, which a refusal names.
+    operation: Operation,
     key: ViewKey,
     spec: ViewSpec,
     placement: Placement,
@@ -212,55 +215,190 @@ impl Semantic {
         query: DefinitionQuery,
     ) -> SemanticResult<Vec<AnsweredLocation>> {
         let cx = cx.for_repository(record.repository);
-        let plugin = self.plugin_for(&query.path)?;
-        // Every change completed before the call, or the gap that says why not (ADR 0006 §1).
-        let current = self.parts.indexer.current(&cx, record.clone())?;
-        let snapshot: Arc<dyn Snapshot> = Arc::new(current.snapshot);
-        let at = position(&cx, snapshot.as_ref(), &query)?;
-        let plan = self.plan(&cx, &plugin, record, &snapshot, &query.path)?;
         let cx_ref = &cx;
-        let (answer, used) = self.route(&cx, &plugin, &plan, &snapshot, |worker, view| {
-            let at = at.clone();
-            Box::pin(async move { worker.definition(cx_ref, view, at).await })
+        let routed = self.routed(
+            &cx,
+            record,
+            Operation::Definition,
+            &query.path,
+            Some(&query.at),
+            |worker, view, at| {
+                Box::pin(
+                    async move { worker.definition(cx_ref, view, at.expect("asked at")).await },
+                )
+            },
+        )?;
+        let mut lines = Lines::new(&cx, routed.lines.clone());
+        let value = routed
+            .answer
+            .value
+            .iter()
+            .cloned()
+            .map(|location| lines.locate(location))
+            .collect();
+        Ok(routed.finish(value))
+    }
+
+    /// The references at `query`, a page at a time, for a workspace the caller has validated.
+    pub fn references(
+        &self,
+        cx: &RequestContext,
+        record: WorkspaceRecord,
+        query: ReferencesQuery,
+    ) -> SemanticResult<Page<AnsweredLocation>> {
+        owned_cursor(record.id, &query.page)?;
+        let cx = cx.for_repository(record.repository);
+        let cx_ref = &cx;
+        let (include, page) = (query.include_declaration, &query.page);
+        let routed = self.routed(
+            &cx,
+            record,
+            Operation::References,
+            &query.path,
+            Some(&query.at),
+            |worker, view, at| {
+                let page = page.clone();
+                Box::pin(async move {
+                    worker
+                        .references(cx_ref, view, at.expect("asked at"), include, page)
+                        .await
+                })
+            },
+        )?;
+        let mut lines = Lines::new(&cx, routed.lines.clone());
+        let found = &routed.answer.value;
+        let value = Page {
+            items: found
+                .items
+                .iter()
+                .cloned()
+                .map(|location| lines.locate(location))
+                .collect(),
+            next: found.next.clone(),
+        };
+        Ok(routed.finish(value))
+    }
+
+    /// The diagnostics `query` asks for, a page at a time, for a workspace the caller has
+    /// validated.
+    pub fn diagnostics(
+        &self,
+        cx: &RequestContext,
+        record: WorkspaceRecord,
+        query: DiagnosticsQuery,
+    ) -> SemanticResult<AnsweredDiagnostics> {
+        owned_cursor(record.id, &query.page)?;
+        let cx = cx.for_repository(record.repository);
+        let cx_ref = &cx;
+        let scope = if query.whole_project {
+            DiagnosticScope::Project
+        } else {
+            DiagnosticScope::File(query.path.clone())
+        };
+        let (scope_ref, page) = (&scope, &query.page);
+        let routed = self.routed(
+            &cx,
+            record,
+            Operation::Diagnostics,
+            &query.path,
+            None,
+            |worker, view, _| {
+                let (scope, page) = (scope_ref.clone(), page.clone());
+                Box::pin(async move { worker.diagnostics(cx_ref, view, scope, page).await })
+            },
+        )?;
+        let mut lines = Lines::new(&cx, routed.lines.clone());
+        let report = &routed.answer.value;
+        let value = AnsweredDiagnostics {
+            analyzed: report.analyzed.clone(),
+            diagnostics: Page {
+                items: report
+                    .diagnostics
+                    .items
+                    .iter()
+                    .map(|diagnostic| AnsweredDiagnostic {
+                        location: lines.locate(diagnostic.location.clone()),
+                        severity: diagnostic.severity,
+                        code: diagnostic.code.clone(),
+                        message: diagnostic.message.clone(),
+                    })
+                    .collect(),
+                next: report.diagnostics.next.clone(),
+            },
+        };
+        Ok(routed.finish(value))
+    }
+
+    /// A generated document's text at the revision `query` names, for a workspace the caller
+    /// has validated. The view is moved to the latest revision first, as for every call, so
+    /// a revision the workspace has moved past is [`DomainError::RevisionExpired`].
+    pub fn generated_text(
+        &self,
+        cx: &RequestContext,
+        record: WorkspaceRecord,
+        query: GeneratedTextQuery,
+    ) -> SemanticResult<String> {
+        if query.revision.workspace_id != record.id {
+            return Err(DomainError::InvalidArgument(
+                "the revision is another workspace's".into(),
+            ));
+        }
+        let cx = cx.for_repository(record.repository);
+        let cx_ref = &cx;
+        let (document, revision) = (&query.document, query.revision);
+        let routed = self.routed(
+            &cx,
+            record,
+            Operation::Definition,
+            &query.path,
+            None,
+            |worker, view, _| {
+                Box::pin(async move {
+                    worker
+                        .generated_text(cx_ref, view, document, revision)
+                        .await
+                })
+            },
+        )?;
+        let text = routed.answer.value.clone();
+        Ok(routed.finish(text))
+    }
+
+    /// Runs `call` on the view of `path`'s project: settles the workspace's freshness first
+    /// (ADR 0006 §1), checks `at` against the file's bytes at that revision, then routes.
+    /// `cx` is already scoped to the workspace's repository.
+    fn routed<'c, T>(
+        &self,
+        cx: &'c RequestContext,
+        record: WorkspaceRecord,
+        operation: Operation,
+        path: &WorkspacePath,
+        at: Option<&QueryPosition>,
+        call: impl Fn(
+            Arc<dyn SemanticWorker>,
+            ViewId,
+            Option<SourcePosition>,
+        ) -> crosscut_contracts::BoxFuture<'c, SemanticResult<T>>,
+    ) -> Result<Routed<T>, DomainError> {
+        let plugin = self.plugin_for(operation, path)?;
+        // Every change completed before the call, or the gap that says why not (ADR 0006 §1).
+        let current = self.parts.indexer.current(cx, record.clone())?;
+        let snapshot: Arc<dyn Snapshot> = Arc::new(current.snapshot);
+        let at = at
+            .map(|at| position(cx, snapshot.as_ref(), path, at))
+            .transpose()?;
+        let plan = self.plan(cx, &plugin, operation, record, &snapshot, path)?;
+        let (answer, used) = self.route(cx, &plugin, &plan, &snapshot, |worker, view| {
+            call(worker, view, at.clone())
         })?;
-        let lines_from = [&snapshot, &used]
+        let lines = [&snapshot, &used]
             .into_iter()
             .find(|candidate| candidate.revision() == answer.revision)
             .cloned();
-        let mut texts: HashMap<WorkspacePath, Option<LineIndex>> = HashMap::new();
-        let mut value = Vec::with_capacity(answer.value.len());
-        for location in answer.value {
-            let lines = match (&location.file, &lines_from) {
-                (ResolvedFile::Workspace(path), Some(snapshot)) => texts
-                    .entry(path.clone())
-                    .or_insert_with(|| {
-                        snapshot
-                            .read(&cx, path)
-                            .ok()
-                            .and_then(|bytes| LineIndex::of_bytes(&bytes))
-                    })
-                    .as_ref()
-                    .map(|index| index.span(location.range)),
-                _ => None,
-            };
-            value.push(AnsweredLocation {
-                file: location.file,
-                range: location.range,
-                lines,
-            });
-        }
-        let mut coverage = answer.coverage;
-        if !current.gaps.is_empty() {
-            match &mut coverage {
-                Coverage::Complete => coverage = Coverage::Partial(current.gaps),
-                Coverage::Partial(gaps) => gaps.extend(current.gaps),
-            }
-        }
-        Ok(Answer {
-            revision: answer.revision,
-            provenance: answer.provenance,
-            coverage,
-            value,
+        Ok(Routed {
+            answer,
+            lines,
+            gaps: current.gaps,
         })
     }
 
@@ -360,19 +498,23 @@ impl Semantic {
     }
 
     /// The plugin that owns `path` and can answer semantic calls for it.
-    fn plugin_for(&self, path: &WorkspacePath) -> Result<Arc<dyn LanguagePlugin>, DomainError> {
+    fn plugin_for(
+        &self,
+        operation: Operation,
+        path: &WorkspacePath,
+    ) -> Result<Arc<dyn LanguagePlugin>, DomainError> {
         let owner = self
             .parts
             .plugins
             .iter()
             .find(|plugin| plugin.recognizes(path))
             .ok_or_else(|| DomainError::Unavailable {
-                operation: Operation::Definition,
+                operation,
                 reason: format!("no language owns {}", path.as_str()),
             })?;
         if owner.semantic().is_none() || owner.projects().is_none() {
             return Err(DomainError::Unavailable {
-                operation: Operation::Definition,
+                operation,
                 reason: format!(
                     "{} has no compiler-backed provider in this daemon",
                     owner.display_name()
@@ -387,6 +529,7 @@ impl Semantic {
         &self,
         cx: &RequestContext,
         plugin: &Arc<dyn LanguagePlugin>,
+        operation: Operation,
         record: WorkspaceRecord,
         snapshot: &Arc<dyn Snapshot>,
         path: &WorkspacePath,
@@ -406,7 +549,7 @@ impl Semantic {
             .into_iter()
             .next()
             .ok_or_else(|| DomainError::Unavailable {
-                operation: Operation::Definition,
+                operation,
                 reason: format!(
                     "no {} project in the workspace interprets {}",
                     plugin.display_name(),
@@ -470,6 +613,7 @@ impl Semantic {
             checkout: placement.checkout.clone(),
         };
         Ok(Plan {
+            operation,
             key,
             spec,
             placement,
@@ -564,7 +708,7 @@ impl Semantic {
             if let Some(reason) = &state.failed {
                 let reason = reason.clone();
                 state.remember(plan.key, &plan.spec.project);
-                return Err(given_up(&entry.plugin, &reason));
+                return Err(given_up(&entry.plugin, plan.operation, &reason));
             }
             if let Some(running) = &state.running {
                 return Ok(running.clone());
@@ -594,7 +738,7 @@ impl Semantic {
                     if state.failures > self.options.restarts {
                         state.failed = Some(error.to_string());
                         state.remember(plan.key, &plan.spec.project);
-                        return Err(given_up(&entry.plugin, &error.to_string()));
+                        return Err(given_up(&entry.plugin, plan.operation, &error.to_string()));
                     }
                 }
                 Err(error)
@@ -643,7 +787,7 @@ impl Semantic {
                 state.failed = Some(reason.clone());
                 state.remember(plan.key, &plan.spec.project);
                 entry.changed.notify_all();
-                return Err(given_up(&entry.plugin, &reason));
+                return Err(given_up(&entry.plugin, plan.operation, &reason));
             }
             state.failures
         };
@@ -675,7 +819,11 @@ impl Semantic {
         loop {
             cx.check().map_err(|why| Failure::Plain(why.into()))?;
             if let Some(reason) = &state.failed {
-                return Err(Failure::Plain(given_up(&entry.plugin, reason)));
+                return Err(Failure::Plain(given_up(
+                    &entry.plugin,
+                    plan.operation,
+                    reason,
+                )));
             }
             if state.generation != running.generation {
                 return Ok(None);
@@ -1026,6 +1174,86 @@ impl Semantic {
     }
 }
 
+/// A call's answer from its worker, with the snapshot whose bytes its locations are read
+/// against (the one at the answer's revision, if the service still holds it) and the gaps
+/// freshness left.
+struct Routed<T> {
+    answer: Answer<T>,
+    lines: Option<Arc<dyn Snapshot>>,
+    gaps: Vec<CoverageGap>,
+}
+
+impl<T> Routed<T> {
+    /// The answer carrying `value`, with the freshness gaps joined to its coverage.
+    fn finish<U>(self, value: U) -> Answer<U> {
+        let mut coverage = self.answer.coverage;
+        if !self.gaps.is_empty() {
+            match &mut coverage {
+                Coverage::Complete => coverage = Coverage::Partial(self.gaps),
+                Coverage::Partial(gaps) => gaps.extend(self.gaps),
+            }
+        }
+        Answer {
+            revision: self.answer.revision,
+            provenance: self.answer.provenance,
+            coverage,
+            value,
+        }
+    }
+}
+
+/// Gives locations the lines they span, reading each workspace file once at the answer's
+/// revision. A file outside the workspace, a generated document, or a revision the service
+/// no longer holds has none.
+struct Lines<'c> {
+    cx: &'c RequestContext,
+    snapshot: Option<Arc<dyn Snapshot>>,
+    texts: HashMap<WorkspacePath, Option<LineIndex>>,
+}
+
+impl<'c> Lines<'c> {
+    fn new(cx: &'c RequestContext, snapshot: Option<Arc<dyn Snapshot>>) -> Self {
+        Self {
+            cx,
+            snapshot,
+            texts: HashMap::new(),
+        }
+    }
+
+    fn locate(&mut self, location: ResolvedLocation) -> AnsweredLocation {
+        let lines = match (&location.file, &self.snapshot) {
+            (ResolvedFile::Workspace(path), Some(snapshot)) => self
+                .texts
+                .entry(path.clone())
+                .or_insert_with(|| {
+                    snapshot
+                        .read(self.cx, path)
+                        .ok()
+                        .and_then(|bytes| LineIndex::of_bytes(&bytes))
+                })
+                .as_ref()
+                .map(|index| index.span(location.range)),
+            _ => None,
+        };
+        AnsweredLocation {
+            file: location.file,
+            range: location.range,
+            lines,
+        }
+    }
+}
+
+/// A cursor names the workspace it was issued for; another workspace's is refused before
+/// anything is routed.
+fn owned_cursor(workspace: WorkspaceId, page: &PageRequest) -> Result<(), DomainError> {
+    match &page.after {
+        Some(cursor) if cursor.revision.workspace_id != workspace => Err(
+            DomainError::InvalidArgument("the cursor was issued for another workspace".into()),
+        ),
+        _ => Ok(()),
+    }
+}
+
 /// Why a lease failed: a view that would not open counts against the worker.
 enum Failure {
     Plain(DomainError),
@@ -1105,9 +1333,9 @@ fn counts(error: &DomainError) -> bool {
     )
 }
 
-fn given_up(plugin: &Arc<dyn LanguagePlugin>, reason: &str) -> DomainError {
+fn given_up(plugin: &Arc<dyn LanguagePlugin>, operation: Operation, reason: &str) -> DomainError {
     DomainError::Unavailable {
-        operation: Operation::Definition,
+        operation,
         reason: format!(
             "the {} worker failed too often and was given up: {reason}",
             plugin.display_name()
@@ -1267,25 +1495,24 @@ fn changed_path(change: &FileChange) -> &WorkspacePath {
 fn position(
     cx: &RequestContext,
     snapshot: &dyn Snapshot,
-    query: &DefinitionQuery,
+    path: &WorkspacePath,
+    at: &QueryPosition,
 ) -> Result<SourcePosition, DomainError> {
-    let bytes = snapshot
-        .read(cx, &query.path)
-        .map_err(|error| match error {
-            SnapshotError::NotInRevision(path) => DomainError::InvalidArgument(format!(
-                "{} is not a file of the workspace's latest revision",
-                path.as_str()
-            )),
-            other => snapshot_error(other),
-        })?;
+    let bytes = snapshot.read(cx, path).map_err(|error| match error {
+        SnapshotError::NotInRevision(path) => DomainError::InvalidArgument(format!(
+            "{} is not a file of the workspace's latest revision",
+            path.as_str()
+        )),
+        other => snapshot_error(other),
+    })?;
     let len = u32::try_from(bytes.len())
         .map_err(|_| DomainError::InvalidArgument("the file is too large".into()))?;
-    let offset = match query.at {
+    let offset = match *at {
         QueryPosition::Offset(offset) => {
             if offset > len {
                 return Err(DomainError::InvalidArgument(format!(
                     "offset {offset} is past the end of {}, which has {len} bytes",
-                    query.path.as_str()
+                    path.as_str()
                 )));
             }
             offset
@@ -1297,7 +1524,7 @@ fn position(
                 DomainError::InvalidArgument(format!(
                     "line {} is past the end of {}",
                     line + 1,
-                    query.path.as_str()
+                    path.as_str()
                 ))
             })?;
             let text = String::from_utf8_lossy(&bytes[start as usize..end as usize]);
@@ -1311,7 +1538,7 @@ fn position(
         }
     };
     Ok(SourcePosition {
-        path: query.path.clone(),
+        path: path.clone(),
         offset,
     })
 }

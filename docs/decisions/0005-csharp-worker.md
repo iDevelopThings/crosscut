@@ -55,13 +55,13 @@ Files the loaded solution holds as documents are not inputs; the fork carries th
 The base is a `BaseCheckoutSpec` ([ADR 0003 §4](0003-semantic-workers.md#4-contracts)):
 
 - `include` is the whole tree, which amends ADR 0003 §1's sparse checkout for C#. A C# build reads props, targets, `global.json`, `NuGet.config`, `.editorconfig` and repository files that no fixed list names. Each base costs a checkout of its tree plus its build output on disk; GameEngine's is measured when the first one is prepared. Sparse patterns are an optimisation for later.
-- `prepare` runs `dotnet build <entry> -c Debug -m:<threads>` for each `build` entry, then `dotnet restore <entry>` for each `restore` entry, then `dotnet restore <solution>`, each list in the order written and each glob expanded in path order. A glob runs its step once for each file of the written tree it matches (`PrepareStep::each`), so the same tree and spec always run the same steps. Order matters: GameEngine's samples bind to the engine's build output, and a sample's restore runs the editor that build produced to generate the sample's plugin file. Nothing the worker only reads needs building: GameEngine's base builds the engine (93 s) and restores the samples and the solution (12 s); the samples are not built, and their answers equal those of a base where they were. The environment sets `MSBUILDDISABLENODEREUSE=1` and `UseSharedCompilation=false`, so no build node or compiler server outlives the step in the job.
+- `prepare` runs `dotnet restore <solution>`, then `dotnet build <entry> -c Debug -m:<threads>` for each `build` entry, then `dotnet restore <entry>` for each `restore` entry, each list in the order written and each glob expanded in path order. A glob runs its step once for each file of the written tree it matches (`PrepareStep::each`), so the same tree and spec always run the same steps. Order matters. The solution is restored first because a restore rewrites the assets of every project in its graph: restored last, the solution re-restores in its own graph a project an entry already restored in its entry's graph, and GameEngine's `Coop.Game` then names engine projects beneath the plugin projects it references as built files, which the load reports as project references without metadata references. Restored first, it restores only what no entry covers, and each entry leaves its projects restored as its build saw them. GameEngine's samples bind to the engine's build output, and a sample's build runs the editor that build produced to generate the sample's plugin file. GameEngine's base builds the engine and then each sample: a sample only restored references plugin assemblies that were never built, and the load removes them as unresolved metadata references. The environment sets `MSBUILDDISABLENODEREUSE=1` and `UseSharedCompilation=false`, so no build node or compiler server outlives the step in the job.
+- The checkout is a linked worktree of its repository when the repository's `HEAD` commit has the checkout's tree: its `.git` holds that commit as a detached `HEAD` and a `commondir` naming the repository's common directory, and is not registered with the repository. A step that asks Git about its repository then gets the answer any worktree on that commit gets: GameEngine's build finds its ISPC compiler in the tool cache beneath `git rev-parse --git-common-dir`. Nothing Git does in the checkout changes the repository's worktree list, `HEAD` or index. When `HEAD` has moved to another tree the checkout has no `.git`, and such a step sees no repository rather than the wrong commit.
 
 ```toml
 [languages.csharp]
 solution = ".lsp/Kiln.All.slnx"
-build = ["GameEngine.slnx"]
-restore = ["samples/*/*.slnx"]
+build = ["GameEngine.slnx", "samples/*/*.slnx"]
 inputs = ["**/project.kiln.json"]
 ```
 
@@ -125,7 +125,7 @@ The worker runs on the .NET runtime it targets, with workstation non-concurrent 
 - These are fixed estimates until a worker reports its measured cost per base.
 - `WorkerPolicy`: 16 views, 4 concurrent requests, idle stop after 15 minutes. A restart loads from the prepared base without preparing again, and warms again.
 
-Eight GameEngine worktrees on one tree claim 0.25 + 1.75 + 7 × 0.25 = 3.75 GiB of the 4 GiB semantic budget. Worktrees on different trees each get their own base, process and first-view claim. When claims exceed the budget, the service queues new views and stops idle workers as [ADR 0003](0003-semantic-workers.md#decision) decides; another repository's first C# view therefore waits for GameEngine's idle views to be evicted.
+Eight GameEngine worktrees on one tree claim 0.25 + 1.75 + 7 × 0.25 = 3.75 GiB of the 4 GiB semantic budget. A worktree on another tree shares a base while its overlay against it fits a batch, as the indexer chooses ([ADR 0002 §7](0002-identity-transport-and-backends.md#7-index-storage-details)); one further away gets the base of its own tree, with its own process and first-view claim. When claims exceed the budget, the service queues new views and stops idle workers as [ADR 0003](0003-semantic-workers.md#decision) decides; another repository's first C# view therefore waits for GameEngine's idle views to be evicted.
 
 ## Contracts
 
@@ -156,7 +156,7 @@ Eight GameEngine worktrees on one tree claim 0.25 + 1.75 + 7 × 0.25 = 3.75 GiB 
 - On GameEngine, prepared from its `crosscut.toml`: references and diagnostics equal a dedicated server's on a probe that samples do not use (`OperationException.InvalidParams`), in the base and in two worktrees with edits, one of which breaks a dependent project.
 - References of an engine symbol that a sample uses report the sample's project as `NotSearched`; a location in generated code is `Generated`, and its text at that revision is readable, and expired after a sync.
 - A view that edits a `.csproj`, `Directory.Build.props` or a file matching `inputs` is served by the dedicated server on its own checkout; one that edits `.editorconfig` stays on the base and its diagnostics follow the edit.
-- Two worktrees of one repository on different trees get two processes, and a second repository's view waits for or evicts the first's idle views within the budget.
+- Two worktrees of one repository on trees more than a batch of files apart get two processes, and a second repository's view waits for or evicts the first's idle views within the budget.
 - The worker's process tree, BuildHost included, appears in `daemon.usage` under its repository.
 - A base whose load fails reports `Failed` with the reason, and the worker restarts under backoff.
 

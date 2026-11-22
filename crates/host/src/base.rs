@@ -1271,13 +1271,44 @@ fn write_checkout(
                     .map_err(|e| ProbeError::Io(format!("{}: {e}", path.display())))?;
                 files.push(text.to_owned());
             }
-            Ok(())
+            link_repository(repository, &request.tree, directory)
         },
     );
     admitted?;
     written.map_err(probe_error)?;
     files.sort();
     Ok(files)
+}
+
+/// Makes the checkout a detached linked worktree of its repository on the source's `HEAD`
+/// commit, when that commit's tree is the checkout's (ADR 0003 §1): a `.git` directory of its
+/// own holding `HEAD` and a `commondir` naming the repository's common directory. A prepare
+/// step that asks Git about its repository, such as the location of a tool cache shared by
+/// every worktree, is then answered as it would be in any worktree on that commit. The
+/// worktree is not registered with the repository, and its `HEAD` and index are its own, so
+/// nothing Git does inside it changes the source's worktree list, `HEAD` or index.
+fn link_repository(
+    repository: &gix::Repository,
+    tree: &TreeId,
+    directory: &Path,
+) -> Result<(), ProbeError> {
+    let Ok(head) = repository.head_commit() else {
+        return Ok(());
+    };
+    let wanted = gix::ObjectId::from_hex(tree.0.as_bytes()).ok();
+    if head.tree_id().ok().map(|found| found.detach()) != wanted || wanted.is_none() {
+        // Another commit is checked out now; steps see no repository rather than the wrong one.
+        return Ok(());
+    }
+    let admin = directory.join(".git");
+    let common = repository.common_dir().to_string_lossy().replace('\\', "/");
+    let write = |name: &str, text: String| {
+        let path = admin.join(name);
+        fs::write(&path, text).map_err(|e| ProbeError::Io(format!("{}: {e}", path.display())))
+    };
+    fs::create_dir_all(&admin).map_err(|e| ProbeError::Io(format!("{}: {e}", admin.display())))?;
+    write("commondir", format!("{common}\n"))?;
+    write("HEAD", format!("{}\n", head.id))
 }
 
 /// The runs of `step`: once, or once per written file its `each` pattern matches, in path

@@ -1,8 +1,10 @@
 //! Compiler-backed query requests and responses, with their domain conversions.
 
-use crosscut_contracts::evidence::Answer;
+use crosscut_contracts::evidence::{Answer, Page, PageRequest, Provenance};
+use crosscut_contracts::scope::WorkspaceRevision;
 use crosscut_contracts::semantic::{
-    AnsweredLocation, DefinitionQuery, QueryPosition, ResolvedFile,
+    AnsweredDiagnostics, AnsweredLocation, DefinitionQuery, DiagnosticScope, DiagnosticsQuery,
+    GeneratedDocument, GeneratedTextQuery, QueryPosition, ReferencesQuery, ResolvedFile, Severity,
 };
 use crosscut_contracts::source::WorkspacePath;
 use schemars::JsonSchema;
@@ -10,7 +12,13 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::WireError;
 use crate::id::{ContextIdStr, WireWorkspaceRevision, WorkspaceIdStr};
-use crate::structural::{WireCoverage, WireLines, WireProvenance, WireRange, coverage, range};
+use crate::structural::{
+    WireCoverage, WireLines, WireProvenance, WireRange, coverage, decode_cursor, encode_cursor,
+    range,
+};
+
+/// Locations or diagnostics per page when a request names no limit.
+pub const DEFAULT_SEMANTIC_LIMIT: u32 = 100;
 
 /// `semantic.definition`: name the position by `offset`, or by `line` and optionally
 /// `column`, not both.
@@ -33,7 +41,7 @@ pub struct DefinitionRequest {
     pub offset: Option<u32>,
 }
 
-/// Where a definition is.
+/// Where a definition, a reference or a diagnostic is.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum WireLocation {
@@ -55,6 +63,7 @@ pub enum WireLocation {
     },
     /// A document a source generator produced, which exists on no disk: named by the
     /// project that ran the generator, the generator and the hint name it gave the document.
+    /// `semantic.generated_text` reads it at the answer's revision.
     Generated {
         /// The project's file, relative to the workspace root.
         project: String,
@@ -77,37 +86,244 @@ pub struct DefinitionResponse {
     pub definitions: Vec<WireLocation>,
 }
 
+/// `semantic.references`: the position as `semantic.definition` names it.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ReferencesRequest {
+    pub workspace_id: WorkspaceIdStr,
+    /// Forward-slash path relative to the workspace root.
+    pub path: String,
+    /// The line, numbered from 1.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 1))]
+    pub line: Option<u32>,
+    /// The character within `line`, numbered from 1; 1 when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 1))]
+    pub column: Option<u32>,
+    /// A byte offset in the file, instead of `line`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub offset: Option<u32>,
+    /// Whether the symbol's own declarations are listed too; true when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub include_declaration: Option<bool>,
+    /// Most locations in the page, 1 to 1024; 100 when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u32>,
+    /// `next_cursor` of the previous page of the same query, valid while the workspace
+    /// stays at its revision.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<String>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ReferencesResponse {
+    /// The revision the answer is for.
+    pub revision: WireWorkspaceRevision,
+    pub provenance: WireProvenance,
+    /// The project the file was interpreted in, when the provider names one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<ContextIdStr>,
+    /// What the search reached. A project it did not search, such as one using the
+    /// symbol's project as a built file, is a `not_searched` gap.
+    pub coverage: WireCoverage,
+    pub references: Vec<WireLocation>,
+    /// Present when there are more: pass it as `cursor` to continue.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_cursor: Option<String>,
+}
+
+/// What `semantic.diagnostics` analyzes.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum WireDiagnosticsScope {
+    /// The file named.
+    #[default]
+    File,
+    /// The project the file is interpreted in.
+    Project,
+}
+
+/// `semantic.diagnostics`
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct DiagnosticsRequest {
+    pub workspace_id: WorkspaceIdStr,
+    /// Forward-slash path relative to the workspace root.
+    pub path: String,
+    /// `file` when absent.
+    #[serde(default)]
+    pub scope: WireDiagnosticsScope,
+    /// Most diagnostics in the page, 1 to 1024; 100 when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u32>,
+    /// `next_cursor` of the previous page of the same query, valid while the workspace
+    /// stays at its revision.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<String>,
+}
+
+/// What was analyzed. An empty answer for open files only does not show a project clean.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum WireAnalyzed {
+    File {
+        /// Forward-slash path relative to the workspace root.
+        path: String,
+    },
+    Project,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum WireSeverity {
+    Error,
+    Warning,
+    Information,
+    Hint,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct WireDiagnostic {
+    pub location: WireLocation,
+    pub severity: WireSeverity,
+    /// The provider's code, such as `CS0103`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub code: Option<String>,
+    pub message: String,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct DiagnosticsResponse {
+    /// The revision the answer is for.
+    pub revision: WireWorkspaceRevision,
+    pub provenance: WireProvenance,
+    /// The project the file was interpreted in, when the provider names one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<ContextIdStr>,
+    pub coverage: WireCoverage,
+    pub analyzed: WireAnalyzed,
+    pub diagnostics: Vec<WireDiagnostic>,
+    /// Present when there are more: pass it as `cursor` to continue.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_cursor: Option<String>,
+}
+
+/// `semantic.generated_text`: a `generated` location's document, at the revision of the
+/// answer that located it.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct GeneratedTextRequest {
+    pub workspace_id: WorkspaceIdStr,
+    /// The file the locating answer was asked about, which selects the project.
+    pub path: String,
+    /// The location's `project`, `generator` and `hint_name`.
+    pub project: String,
+    pub generator: String,
+    pub hint_name: String,
+    /// The locating answer's `revision`. A workspace that has moved past it answers
+    /// `revision_expired`: ask the query again.
+    pub revision: WireWorkspaceRevision,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct GeneratedTextResponse {
+    pub revision: WireWorkspaceRevision,
+    pub provenance: WireProvenance,
+    pub coverage: WireCoverage,
+    /// The document's text, against which the location's byte range is read.
+    pub text: String,
+}
+
+fn workspace_path(name: &str, text: &str) -> Result<WorkspacePath, WireError> {
+    WorkspacePath::new(text).map_err(|e| WireError::invalid_params(format!("{name}: {e:?}")))
+}
+
+/// A position named by `offset`, or by `line` and optionally `column`, not both.
+fn position(
+    offset: Option<u32>,
+    line: Option<u32>,
+    column: Option<u32>,
+) -> Result<QueryPosition, WireError> {
+    match (offset, line, column) {
+        (Some(offset), None, None) => Ok(QueryPosition::Offset(offset)),
+        (None, Some(line), column) => {
+            let column = column.unwrap_or(1);
+            if line == 0 || column == 0 {
+                return Err(WireError::invalid_params(
+                    "line and column are numbered from 1",
+                ));
+            }
+            Ok(QueryPosition::Line {
+                line: line - 1,
+                column: column - 1,
+            })
+        }
+        (Some(_), _, _) => Err(WireError::invalid_params(
+            "name the position by offset or by line, not both",
+        )),
+        (None, None, _) => Err(WireError::invalid_params(
+            "name the position by offset or by line",
+        )),
+    }
+}
+
+fn page(limit: Option<u32>, cursor: Option<&String>) -> Result<PageRequest, WireError> {
+    let limit = limit.unwrap_or(DEFAULT_SEMANTIC_LIMIT);
+    if !(1..=crosscut_contracts::store::PAGE_LIMIT).contains(&limit) {
+        return Err(WireError::invalid_params("limit must be from 1 to 1024"));
+    }
+    Ok(PageRequest {
+        limit,
+        after: cursor.map(|cursor| decode_cursor(cursor)).transpose()?,
+    })
+}
+
 impl DefinitionRequest {
     /// The domain query, after checking every field.
     pub fn query(&self) -> Result<DefinitionQuery, WireError> {
-        let path = WorkspacePath::new(&self.path)
-            .map_err(|e| WireError::invalid_params(format!("path: {e:?}")))?;
-        let at = match (self.offset, self.line, self.column) {
-            (Some(offset), None, None) => QueryPosition::Offset(offset),
-            (None, Some(line), column) => {
-                let column = column.unwrap_or(1);
-                if line == 0 || column == 0 {
-                    return Err(WireError::invalid_params(
-                        "line and column are numbered from 1",
-                    ));
-                }
-                QueryPosition::Line {
-                    line: line - 1,
-                    column: column - 1,
-                }
-            }
-            (Some(_), _, _) => {
-                return Err(WireError::invalid_params(
-                    "name the position by offset or by line, not both",
-                ));
-            }
-            (None, None, _) => {
-                return Err(WireError::invalid_params(
-                    "name the position by offset or by line",
-                ));
-            }
-        };
-        Ok(DefinitionQuery { path, at })
+        Ok(DefinitionQuery {
+            path: workspace_path("path", &self.path)?,
+            at: position(self.offset, self.line, self.column)?,
+        })
+    }
+}
+
+impl ReferencesRequest {
+    /// The domain query, after checking every field.
+    pub fn query(&self) -> Result<ReferencesQuery, WireError> {
+        Ok(ReferencesQuery {
+            path: workspace_path("path", &self.path)?,
+            at: position(self.offset, self.line, self.column)?,
+            include_declaration: self.include_declaration.unwrap_or(true),
+            page: page(self.limit, self.cursor.as_ref())?,
+        })
+    }
+}
+
+impl DiagnosticsRequest {
+    /// The domain query, after checking every field.
+    pub fn query(&self) -> Result<DiagnosticsQuery, WireError> {
+        Ok(DiagnosticsQuery {
+            path: workspace_path("path", &self.path)?,
+            whole_project: self.scope == WireDiagnosticsScope::Project,
+            page: page(self.limit, self.cursor.as_ref())?,
+        })
+    }
+}
+
+impl GeneratedTextRequest {
+    /// The domain query, after checking every field.
+    pub fn query(&self) -> Result<GeneratedTextQuery, WireError> {
+        Ok(GeneratedTextQuery {
+            path: workspace_path("path", &self.path)?,
+            document: GeneratedDocument {
+                project: workspace_path("project", &self.project)?,
+                generator: self.generator.clone(),
+                hint_name: self.hint_name.clone(),
+            },
+            revision: WorkspaceRevision {
+                workspace_id: self.revision.workspace_id.0,
+                sequence: self.revision.sequence.0,
+            },
+        })
     }
 }
 
@@ -135,17 +351,84 @@ fn location(location: &AnsweredLocation) -> WireLocation {
     }
 }
 
+fn provenance(provenance: &Provenance) -> WireProvenance {
+    WireProvenance {
+        provider: provenance.provider.name.clone(),
+        version: provenance.provider.version.clone(),
+    }
+}
+
+fn next_cursor<T>(page: &Page<T>) -> Option<String> {
+    page.next.as_ref().map(encode_cursor)
+}
+
 impl From<&Answer<Vec<AnsweredLocation>>> for DefinitionResponse {
     fn from(answer: &Answer<Vec<AnsweredLocation>>) -> Self {
         Self {
             revision: answer.revision.into(),
-            provenance: WireProvenance {
-                provider: answer.provenance.provider.name.clone(),
-                version: answer.provenance.provider.version.clone(),
-            },
+            provenance: provenance(&answer.provenance),
             project_id: answer.provenance.project.map(ContextIdStr),
             coverage: coverage(&answer.coverage),
             definitions: answer.value.iter().map(location).collect(),
+        }
+    }
+}
+
+impl From<&Answer<Page<AnsweredLocation>>> for ReferencesResponse {
+    fn from(answer: &Answer<Page<AnsweredLocation>>) -> Self {
+        Self {
+            revision: answer.revision.into(),
+            provenance: provenance(&answer.provenance),
+            project_id: answer.provenance.project.map(ContextIdStr),
+            coverage: coverage(&answer.coverage),
+            references: answer.value.items.iter().map(location).collect(),
+            next_cursor: next_cursor(&answer.value),
+        }
+    }
+}
+
+impl From<&Answer<AnsweredDiagnostics>> for DiagnosticsResponse {
+    fn from(answer: &Answer<AnsweredDiagnostics>) -> Self {
+        let report = &answer.value;
+        Self {
+            revision: answer.revision.into(),
+            provenance: provenance(&answer.provenance),
+            project_id: answer.provenance.project.map(ContextIdStr),
+            coverage: coverage(&answer.coverage),
+            analyzed: match &report.analyzed {
+                DiagnosticScope::File(path) => WireAnalyzed::File {
+                    path: path.as_str().to_owned(),
+                },
+                DiagnosticScope::Project => WireAnalyzed::Project,
+            },
+            diagnostics: report
+                .diagnostics
+                .items
+                .iter()
+                .map(|diagnostic| WireDiagnostic {
+                    location: location(&diagnostic.location),
+                    severity: match diagnostic.severity {
+                        Severity::Error => WireSeverity::Error,
+                        Severity::Warning => WireSeverity::Warning,
+                        Severity::Information => WireSeverity::Information,
+                        Severity::Hint => WireSeverity::Hint,
+                    },
+                    code: diagnostic.code.clone(),
+                    message: diagnostic.message.clone(),
+                })
+                .collect(),
+            next_cursor: next_cursor(&report.diagnostics),
+        }
+    }
+}
+
+impl From<&Answer<String>> for GeneratedTextResponse {
+    fn from(answer: &Answer<String>) -> Self {
+        Self {
+            revision: answer.revision.into(),
+            provenance: provenance(&answer.provenance),
+            coverage: coverage(&answer.coverage),
+            text: answer.value.clone(),
         }
     }
 }

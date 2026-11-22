@@ -20,6 +20,9 @@ import {
   type ClientOptions,
   type DaemonUsage,
   type DefinitionRequest,
+  type DiagnosticsRequest,
+  type GeneratedTextRequest,
+  type ReferencesRequest,
   type SearchSymbolsRequest,
   type WireSymbolKind,
   type WireError,
@@ -486,6 +489,9 @@ describe("stand-in daemons", () => {
       ["workspace.index", "workspace_index.response"],
       ["graph.search_symbols", "graph_search_symbols.response"],
       ["semantic.definition", "semantic_definition.response"],
+      ["semantic.references", "semantic_references.response"],
+      ["semantic.diagnostics", "semantic_diagnostics.response"],
+      ["semantic.generated_text", "semantic_generated_text.response"],
       ["daemon.status", "daemon_status.response"],
       ["daemon.usage", "daemon_usage.response"],
     ];
@@ -526,6 +532,16 @@ describe("stand-in daemons", () => {
         hint_name: "Widget.g.toy",
         range: { start: 30, end: 36 },
       });
+      const references = (await fixture("semantic_references.request")) as ReferencesRequest;
+      const referenced = await client.references(references);
+      expect(referenced).toEqual(responses.get("semantic.references") as never);
+      expect(referenced.next_cursor).toBeDefined();
+      const diagnostics = (await fixture("semantic_diagnostics.request")) as DiagnosticsRequest;
+      const diagnosed = await client.diagnostics(diagnostics);
+      expect(diagnosed).toEqual(responses.get("semantic.diagnostics") as never);
+      expect(diagnosed.diagnostics.map((diagnostic) => diagnostic.severity)).toEqual(["error", "warning"]);
+      const generated = (await fixture("semantic_generated_text.request")) as GeneratedTextRequest;
+      expect(await client.generatedText(generated)).toEqual(responses.get("semantic.generated_text") as never);
       expect(await crosscut.status()).toEqual(responses.get("daemon.status") as never);
       expect(await crosscut.usage()).toEqual(responses.get("daemon.usage") as never);
       const sent = server.requests.map(({ method, params }) => ({ method, params }));
@@ -536,6 +552,9 @@ describe("stand-in daemons", () => {
         { method: "workspace.index", params: index },
         { method: "graph.search_symbols", params: search },
         { method: "semantic.definition", params: definition },
+        { method: "semantic.references", params: references },
+        { method: "semantic.diagnostics", params: diagnostics },
+        { method: "semantic.generated_text", params: generated },
         { method: "daemon.status", params: undefined },
         { method: "daemon.usage", params: undefined },
       ]);

@@ -1,0 +1,11 @@
+{
+  "generator": "ToyGen.Widgets",
+  "hint_name": "Widget.g.toy",
+  "path": "src/main.toy",
+  "project": "src/app.toyproj",
+  "revision": {
+    "sequence": "1763600000000",
+    "workspace_id": "ws_00000000000000000000000000002222"
+  },
+  "workspace_id": "ws_00000000000000000000000000002222"
+}

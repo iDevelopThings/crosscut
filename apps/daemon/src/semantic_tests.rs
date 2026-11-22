@@ -22,7 +22,7 @@ use std::time::{Duration, Instant};
 use crosscut_contracts::BoxFuture;
 use crosscut_contracts::capability::{Availability, CapabilitySet, Operation};
 use crosscut_contracts::error::DomainError;
-use crosscut_contracts::evidence::{Coverage, ProviderInfo};
+use crosscut_contracts::evidence::{Coverage, Cursor, Page, PageRequest, ProviderInfo};
 use crosscut_contracts::graph::StructuralRules;
 use crosscut_contracts::plugin::{LanguageId, LanguagePlugin, WalkExclusion};
 use crosscut_contracts::project::{ProjectCandidate, ProjectDiscovery, SemanticInputs};
@@ -30,9 +30,10 @@ use crosscut_contracts::resource::{ManagedProcess, ProcessHost, ProcessSpec, Req
 use crosscut_contracts::revision::Snapshot;
 use crosscut_contracts::scope::{ConnectionId, WorkspaceId};
 use crosscut_contracts::semantic::{
-    BaseCheckoutSpec, CheckoutChoice, DefinitionQuery, Placement, QueryPosition, Readiness,
-    ResolvedFile, SemanticBackend, SemanticQueries, SemanticWorker, SharingKey, ViewSpec,
-    WorkerPolicy,
+    AnsweredDiagnostics, AnsweredLocation, BaseCheckoutSpec, CheckoutChoice, DefinitionQuery,
+    DiagnosticScope, DiagnosticsQuery, GeneratedDocument, GeneratedTextQuery, Placement,
+    QueryPosition, Readiness, ReferencesQuery, ResolvedFile, SemanticBackend, SemanticQueries,
+    SemanticResult, SemanticWorker, Severity, SharingKey, ViewSpec, WorkerPolicy,
 };
 use crosscut_contracts::settings::{SettingValue, SettingsProblem};
 use crosscut_contracts::source::{PositionEncoding, WorkspacePath};
@@ -330,8 +331,12 @@ impl Script {
     }
 
     fn answer(&self, session: &FakeSession, method: &str, params: &Value) -> Reply {
-        if method != "textDocument/definition" {
-            return Reply::Result(Value::Null);
+        match method {
+            "textDocument/definition" => {}
+            "textDocument/references" => return Reply::Result(references(session, params)),
+            "textDocument/diagnostic" => return Reply::Result(diagnostics(session, params)),
+            "crosscut/generatedText" => return Reply::Result(json!({"text": GENERATED})),
+            _ => return Reply::Result(Value::Null),
         }
         let now = self.in_flight.fetch_add(1, Ordering::SeqCst) + 1;
         self.in_flight_peak.fetch_max(now, Ordering::SeqCst);
@@ -364,6 +369,12 @@ impl Script {
                 start -= 1;
             }
             let word: String = at[start..].iter().take_while(|c| word_char(c)).collect();
+            if word == "made" {
+                return Some(json!([{
+                    "uri": generated_uri(&uri),
+                    "range": fake::range(0, 6, 0, 10),
+                }]));
+            }
             let wanted = format!("def {word}");
             let found = text.lines().position(|l| l == wanted)? as u32;
             Some(json!([{
@@ -374,6 +385,80 @@ impl Script {
         self.in_flight.fetch_sub(1, Ordering::SeqCst);
         Reply::Result(reply.unwrap_or(json!([])))
     }
+}
+
+/// The text of every generated document: `made` is at line 0, characters 6 to 10.
+const GENERATED: &str = "class made {}\n";
+
+/// The generated document `made.g.toy` of the project beside the document at `uri`.
+fn generated_uri(uri: &str) -> String {
+    let project = crosscut_lsp::uri_path(uri)
+        .unwrap()
+        .with_file_name("app.toyproj");
+    let file = crosscut_lsp::file_uri(&project);
+    format!(
+        "crosscut-generated:{}?generator=Toy.Gen&hint=made.g.toy",
+        file.strip_prefix("file://").unwrap()
+    )
+}
+
+/// An open document's text, else the file on disk, as a server reads it.
+fn document(session: &FakeSession, uri: &str) -> Option<String> {
+    session
+        .docs()
+        .get(uri)
+        .map(|(_, text)| text.clone())
+        .or_else(|| std::fs::read_to_string(crosscut_lsp::uri_path(uri)?).ok())
+}
+
+/// Every `def <word>` and `use <word>` line of the document for the word at the position,
+/// the `def` lines only when declarations are asked for.
+fn references(session: &FakeSession, params: &Value) -> Value {
+    let uri = params["textDocument"]["uri"].as_str().unwrap();
+    let line = params["position"]["line"].as_u64().unwrap() as usize;
+    let declarations = params["context"]["includeDeclaration"]
+        .as_bool()
+        .unwrap_or(true);
+    let Some(text) = document(session, uri) else {
+        return json!([]);
+    };
+    let Some(word) = text
+        .lines()
+        .nth(line)
+        .and_then(|l| l.split_once(' '))
+        .map(|(_, w)| w)
+    else {
+        return json!([]);
+    };
+    let found: Vec<Value> = text
+        .lines()
+        .enumerate()
+        .filter(|(_, l)| {
+            *l == format!("use {word}") || (declarations && *l == format!("def {word}"))
+        })
+        .map(|(n, _)| {
+            let n = n as u32;
+            json!({"uri": uri, "range": fake::range(n, 4, n, 4 + word.chars().count() as u32)})
+        })
+        .collect();
+    json!(found)
+}
+
+/// An error, code `T1`, on every line of the document that starts with `bad`.
+fn diagnostics(session: &FakeSession, params: &Value) -> Value {
+    let uri = params["textDocument"]["uri"].as_str().unwrap();
+    let text = document(session, uri).unwrap_or_default();
+    let items: Vec<Value> = text
+        .lines()
+        .enumerate()
+        .filter(|(_, l)| l.starts_with("bad"))
+        .map(|(n, l)| {
+            let n = n as u32;
+            json!({"range": fake::range(n, 0, n, l.chars().count() as u32), "severity": 1,
+                "code": "T1", "message": "bad line"})
+        })
+        .collect();
+    json!({"kind": "full", "items": items})
 }
 
 /// Each spawn's process exits as it starts, as a server that crashes on every start does.
@@ -1268,5 +1353,286 @@ fn an_edit_made_while_a_definition_runs_makes_it_partial_and_the_next_one_comple
             "{second}"
         );
         served.abort();
+    });
+}
+
+// --- references, diagnostics and generated text ---
+
+/// The toy server with pulled diagnostics and generated documents, as a shipped worker has.
+fn answering() -> Server {
+    Server {
+        toy: Toy {
+            diagnostics: Diagnostics::Pull,
+            extensions: Extensions {
+                generated_documents: true,
+                ..Extensions::default()
+            },
+            ..Toy::daemon()
+        },
+        policy: WorkerPolicy {
+            max_views: 8,
+            max_concurrent_requests: 4,
+            idle_stop: None,
+        },
+    }
+}
+
+/// A world whose server answers references, pulled diagnostics and generated text.
+fn answering_world(scratch: &Scratch) -> World {
+    let world = World::new(scratch, answering(), SemanticOptions::default(), false);
+    *world.fake.initialize.lock().unwrap() =
+        json!({"capabilities": {"diagnosticProvider": {"interFileDependencies": true}}});
+    world
+}
+
+impl World {
+    fn references(
+        &self,
+        workspace: WorkspaceId,
+        file: &str,
+        line: u32,
+        limit: u32,
+        after: Option<Cursor>,
+    ) -> SemanticResult<Page<AnsweredLocation>> {
+        self.registry.references(
+            &cx(),
+            workspace,
+            ReferencesQuery {
+                path: path(file),
+                at: QueryPosition::Line { line, column: 5 },
+                include_declaration: true,
+                page: PageRequest { limit, after },
+            },
+        )
+    }
+
+    fn diagnostics(
+        &self,
+        workspace: WorkspaceId,
+        file: &str,
+    ) -> SemanticResult<AnsweredDiagnostics> {
+        self.registry.diagnostics(
+            &cx(),
+            workspace,
+            DiagnosticsQuery {
+                path: path(file),
+                whole_project: false,
+                page: PageRequest {
+                    limit: 100,
+                    after: None,
+                },
+            },
+        )
+    }
+}
+
+/// The first line of each location.
+fn first_lines(locations: &[AnsweredLocation]) -> Vec<u32> {
+    locations
+        .iter()
+        .map(|location| location.lines.expect("the service read the lines").first)
+        .collect()
+}
+
+/// References and diagnostics through the composed service, as definition is routed: two
+/// worktrees of one repository share one worker and one base checkout, and each answer is
+/// for its own workspace's bytes as they stood when the call was made, an edit just before
+/// it included, with the lines of every location read at the answer's revision. Pages
+/// continue with their cursor; one from another workspace is refused, and one from a
+/// revision the workspace has moved past is expired.
+#[test]
+fn references_and_diagnostics_answer_each_worktree_from_its_own_bytes_as_they_stand() {
+    for_each_root("semantic-references", |scratch| {
+        let world = answering_world(scratch);
+        let main = toy_repository(&scratch.join("repo"));
+        let worktree = scratch.join("wt");
+        add_worktree(&main, &worktree, "wt");
+        let a = world.open(&main);
+        let b = world.open(&worktree);
+        // Not indexed before the calls: the service settles it.
+        std::fs::write(
+            worktree.join("p1").join("main.toy"),
+            "def alpha\nuse alpha\nuse alpha\nbad line\nuse alpha\n",
+        )
+        .unwrap();
+
+        let in_a = world.references(a, "p1/main.toy", 1, 10, None).unwrap();
+        assert_eq!(in_a.revision.workspace_id, a);
+        assert_eq!(in_a.coverage, Coverage::Complete, "{in_a:?}");
+        assert_eq!(first_lines(&in_a.value.items), [0, 1]);
+        let uses = world
+            .registry
+            .references(
+                &cx(),
+                a,
+                ReferencesQuery {
+                    path: path("p1/main.toy"),
+                    at: QueryPosition::Line { line: 1, column: 5 },
+                    include_declaration: false,
+                    page: PageRequest {
+                        limit: 10,
+                        after: None,
+                    },
+                },
+            )
+            .unwrap();
+        assert_eq!(
+            first_lines(&uses.value.items),
+            [1],
+            "without the declaration"
+        );
+        assert!(in_a.value.next.is_none());
+        let first = world.references(b, "p1/main.toy", 1, 3, None).unwrap();
+        assert_eq!(first.revision.workspace_id, b);
+        assert_eq!(first.coverage, Coverage::Complete, "{first:?}");
+        assert!(
+            first
+                .value
+                .items
+                .iter()
+                .all(|l| l.file == ResolvedFile::Workspace(path("p1/main.toy")))
+        );
+        assert_eq!(first_lines(&first.value.items), [0, 1, 2]);
+        let cursor = first.value.next.clone().expect("a fourth reference");
+        let rest = world
+            .references(b, "p1/main.toy", 1, 3, Some(cursor.clone()))
+            .unwrap();
+        assert_eq!(first_lines(&rest.value.items), [4]);
+        assert!(rest.value.next.is_none());
+        assert_eq!(rest.revision, first.revision);
+
+        let foreign = world.references(a, "p1/main.toy", 1, 3, Some(cursor.clone()));
+        assert!(
+            matches!(foreign, Err(DomainError::InvalidArgument(_))),
+            "{foreign:?}"
+        );
+
+        let clean = world.diagnostics(a, "p1/main.toy").unwrap();
+        assert_eq!(clean.coverage, Coverage::Complete, "{clean:?}");
+        assert!(clean.value.diagnostics.items.is_empty(), "{clean:?}");
+        let broken = world.diagnostics(b, "p1/main.toy").unwrap();
+        assert_eq!(broken.coverage, Coverage::Complete, "{broken:?}");
+        assert_eq!(
+            broken.value.analyzed,
+            DiagnosticScope::File(path("p1/main.toy"))
+        );
+        let found = &broken.value.diagnostics.items;
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert_eq!(found[0].severity, Severity::Error);
+        assert_eq!(found[0].code.as_deref(), Some("T1"));
+        assert_eq!(found[0].location.lines.map(|l| l.first), Some(3));
+        // The project's: what the server reports for the documents it has, and says so.
+        let project = world
+            .registry
+            .diagnostics(
+                &cx(),
+                b,
+                DiagnosticsQuery {
+                    path: path("p1/main.toy"),
+                    whole_project: true,
+                    page: PageRequest {
+                        limit: 100,
+                        after: None,
+                    },
+                },
+            )
+            .unwrap();
+        assert_eq!(project.value.analyzed, DiagnosticScope::Project);
+        assert!(
+            matches!(&project.coverage, Coverage::Partial(gaps) if gaps.iter().any(|g| g.reason == crosscut_contracts::evidence::GapReason::Other)),
+            "{project:?}"
+        );
+        assert_eq!(
+            project
+                .value
+                .diagnostics
+                .items
+                .iter()
+                .map(|d| (&d.location.file, d.location.lines.map(|l| l.first)))
+                .collect::<Vec<_>>(),
+            [(&ResolvedFile::Workspace(path("p1/main.toy")), Some(3))]
+        );
+
+        // The workspace moves on: the cursor's revision is gone.
+        std::fs::write(
+            worktree.join("p1").join("main.toy"),
+            "def alpha\nuse alpha\n",
+        )
+        .unwrap();
+        let expired = world.references(b, "p1/main.toy", 1, 3, Some(cursor));
+        assert!(
+            matches!(expired, Err(DomainError::RevisionExpired { .. })),
+            "{expired:?}"
+        );
+        let now = world.references(b, "p1/main.toy", 1, 3, None).unwrap();
+        assert!(now.revision.sequence > first.revision.sequence);
+        assert_eq!(first_lines(&now.value.items), [0, 1]);
+        assert_eq!(world.language.starts.load(Ordering::SeqCst), 1);
+        assert_eq!(world.bases.usage().checkouts, 1, "one base checkout");
+    });
+}
+
+/// ADR 0005's generated-document case through the composed service: a definition resolves
+/// to a generated document, named by its project, generator and hint name; its text is
+/// readable at the answer's revision, and once the workspace has moved past it the text is
+/// expired until a new answer names the new revision. A revision of another workspace is
+/// refused.
+#[test]
+fn a_generated_locations_text_is_readable_at_its_revision_and_expires_after_a_sync() {
+    for_each_root("semantic-generated", |scratch| {
+        let world = answering_world(scratch);
+        let main = toy_repository(&scratch.join("repo"));
+        let worktree = scratch.join("wt");
+        add_worktree(&main, &worktree, "wt");
+        std::fs::write(main.join("p1").join("main.toy"), "def alpha\nuse made\n").unwrap();
+        let a = world.open(&main);
+        let b = world.open(&worktree);
+        let answer = world.definition(a, "p1/main.toy", 1, 5).unwrap();
+        assert_eq!(answer.coverage, Coverage::Complete, "{answer:?}");
+        let document = GeneratedDocument {
+            project: path("p1/app.toyproj"),
+            generator: "Toy.Gen".into(),
+            hint_name: "made.g.toy".into(),
+        };
+        assert_eq!(
+            answer.value.iter().map(|l| &l.file).collect::<Vec<_>>(),
+            [&ResolvedFile::Generated(document.clone())]
+        );
+        assert_eq!(answer.value[0].lines, None);
+        let text = |workspace: WorkspaceId, revision| {
+            world.registry.generated_text(
+                &cx(),
+                workspace,
+                GeneratedTextQuery {
+                    path: path("p1/main.toy"),
+                    document: document.clone(),
+                    revision,
+                },
+            )
+        };
+        let read = text(a, answer.revision).unwrap();
+        assert_eq!(read.value, GENERATED);
+        assert_eq!(read.revision, answer.revision);
+        let range = answer.value[0].range;
+        assert_eq!(
+            &read.value[range.start as usize..range.end as usize],
+            "made"
+        );
+
+        let foreign = text(b, answer.revision);
+        assert!(
+            matches!(foreign, Err(DomainError::InvalidArgument(_))),
+            "{foreign:?}"
+        );
+
+        std::fs::write(main.join("p1").join("main.toy"), "def alpha\n\nuse made\n").unwrap();
+        let expired = text(a, answer.revision);
+        assert!(
+            matches!(expired, Err(DomainError::RevisionExpired { .. })),
+            "{expired:?}"
+        );
+        let again = world.definition(a, "p1/main.toy", 2, 5).unwrap();
+        assert!(again.revision.sequence > answer.revision.sequence);
+        assert_eq!(text(a, again.revision).unwrap().value, GENERATED);
     });
 }
