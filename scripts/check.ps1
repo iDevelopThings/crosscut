@@ -161,6 +161,12 @@ try {
     $required.Add('search_tests::files_no_rules_index_are_counted_by_a_walk_of_changed_paths', 0)
     $required.Add('search_tests::an_answer_before_this_daemons_first_pass_ends_says_coverage_is_not_known', 0)
     $required.Add('search_tests::rules_that_cannot_be_used_are_unavailable_in_status_and_a_gap_where_their_files_are', 0)
+    $required.Add('edge_tests::neighbors_give_callers_and_callees_with_their_sites_in_each_language', 0)
+    $required.Add('edge_tests::an_edit_made_just_before_the_call_is_in_the_edges', 0)
+    $required.Add('edge_tests::two_same_named_definitions_in_different_files_give_ambiguous_candidates', 0)
+    $required.Add('edge_tests::a_trace_gives_the_paths_within_its_depth_and_says_when_a_bound_cut_it', 0)
+    $required.Add('edge_tests::a_deleted_declarations_edges_are_gone_at_the_next_revision', 0)
+    $required.Add('edge_tests::another_workspaces_handle_or_cursor_is_refused', 0)
     $required.Add('snapshot::tests::a_revision_collected_between_reading_latest_and_holding_it_is_refused', 0)
     $required.Add('snapshot::tests::a_held_revision_is_kept_and_holds_none_of_the_revisions_after_it', 0)
     $required.Add('snapshot::tests::a_workspace_first_seen_holds_nothing_older_than_its_latest_revision', 0)
@@ -206,6 +212,7 @@ try {
     $required.Add('view_collection::collect_revisions_deletes_at_most_limit_revisions_skipping_the_held_ones', 0)
     $required.Add('view_collection::collect_revisions_deletes_at_most_a_page_of_overlay_files_per_call_past_the_ones_held', 0)
     $required.Add('dispatch_runs_a_symbol_search_with_every_parameter', 0)
+    $required.Add('dispatch_runs_neighbors_and_a_trace_with_every_parameter', 0)
     # Semantic routing (ADR 0003): the composed service over a scripted server (apps/daemon/src/semantic_tests.rs).
     $required.Add('dispatch_runs_a_definition_by_line_or_by_offset', 0)
     $required.Add('dispatch_runs_references_diagnostics_and_generated_text', 0)
@@ -222,6 +229,7 @@ try {
     $required.Add('semantic_tests::an_edit_made_while_a_definition_runs_makes_it_partial_and_the_next_one_complete_once_the_view_syncs', 0)
     $required.Add('a_malformed_search_is_refused_before_it_reaches_the_operation', 0)
     $required.Add('structural::tests::a_cursor_round_trips_and_a_malformed_one_is_refused', 0)
+    $required.Add('structural::tests::a_handle_round_trips_and_a_malformed_one_is_refused', 0)
     # Source bytes for the indexer (crates/host/tests/source.rs).
     $required.Add('a_trees_files_are_the_bytes_a_fresh_clone_writes_and_the_files_its_walk_lists', 0)
     $required.Add('a_trees_bytes_follow_its_own_attributes_not_the_worktrees', 0)

@@ -23,18 +23,21 @@ use std::time::Duration;
 
 use crate::indexer::{Drain, Indexer};
 use crate::semantic::Semantic;
+use crosscut_contracts::BoxFuture;
 use crosscut_contracts::capability::{Availability, Operation};
 use crosscut_contracts::error::DomainError;
-use crosscut_contracts::evidence::{Coverage, CoverageGap, GapReason, Page};
+use crosscut_contracts::evidence::{Coverage, CoverageGap, Cursor, GapReason, Page};
 use crosscut_contracts::graph::{
-    GraphProvider, GraphResult, StructuralQueries, Symbol, SymbolKind, SymbolQuery,
+    Edge, GraphProvider, GraphResult, NeighborQuery, StructuralQueries, Symbol, SymbolKind,
+    SymbolQuery, TraceQuery,
 };
 use crosscut_contracts::host::{CheckoutProbe, ProbeError, ProbedCheckout};
 use crosscut_contracts::plugin::LanguagePlugin;
 use crosscut_contracts::resource::{RequestContext, Share};
+use crosscut_contracts::revision::Snapshot;
 use crosscut_contracts::scope::{
     AttachmentId, CheckoutKind, Clock, ConnectionId, IdSource, NestedCheckout, NestedKind,
-    RepositoryId, RepositoryKind, RootIdentity, Timestamp, WorkspaceId,
+    RepositoryId, RepositoryKind, RootIdentity, Timestamp, WorkspaceId, WorkspaceRevision,
 };
 use crosscut_contracts::semantic::{
     AnsweredDiagnostics, AnsweredLocation, DefinitionQuery, DiagnosticsQuery, GeneratedTextQuery,
@@ -868,7 +871,8 @@ impl WorkspaceLifecycle for Registry {
             Some(indexer) => Some(indexer.status(cx, workspace)?),
             None => None,
         };
-        // Symbol search is answered from the index, whatever the plugin's own backend can do.
+        // The structural operations are answered from the index, whatever the plugin's own
+        // backend can do.
         let rules = self.structure().map(|(indexer, _)| indexer.rules());
         Ok(WorkspaceStatus {
             description,
@@ -880,24 +884,28 @@ impl WorkspaceLifecycle for Registry {
                 .map(|plugin| {
                     let id = plugin.id();
                     let mut capabilities = plugin.capabilities();
-                    capabilities.set(
-                        Operation::SearchSymbols,
-                        match rules {
-                            Some(rules) => rules
-                                .languages
-                                .iter()
-                                .find(|(language, _)| *language == id)
-                                .map_or_else(
-                                    || Availability::Unavailable {
-                                        reason: "the plugin has no structural rules".into(),
-                                    },
-                                    |(_, availability)| availability.clone(),
-                                ),
-                            None => Availability::Unavailable {
-                                reason: "this daemon was composed without an index".into(),
-                            },
+                    let structural = match rules {
+                        Some(rules) => rules
+                            .languages
+                            .iter()
+                            .find(|(language, _)| *language == id)
+                            .map_or_else(
+                                || Availability::Unavailable {
+                                    reason: "the plugin has no structural rules".into(),
+                                },
+                                |(_, availability)| availability.clone(),
+                            ),
+                        None => Availability::Unavailable {
+                            reason: "this daemon was composed without an index".into(),
                         },
-                    );
+                    };
+                    for operation in [
+                        Operation::SearchSymbols,
+                        Operation::GraphNeighbors,
+                        Operation::TracePaths,
+                    ] {
+                        capabilities.set(operation, structural.clone());
+                    }
                     // A worker given up for this workspace's views makes the operation
                     // unavailable here, with the reason.
                     if let Some(reason) = self
@@ -1230,22 +1238,12 @@ struct Drained {
 }
 
 impl StructuralQueries for Registry {
-    /// [`WorkspaceLifecycle::resolve`], one store snapshot for the record, a held revision,
-    /// then the provider. A cursor is checked against the workspace before the revision it
-    /// names is held.
     fn search_symbols(
         &self,
         cx: &RequestContext,
         workspace: WorkspaceId,
         query: SymbolQuery,
     ) -> GraphResult<Page<Symbol>> {
-        let Some((indexer, graph)) = self.structure() else {
-            return Err(DomainError::Unavailable {
-                operation: Operation::SearchSymbols,
-                reason: "this daemon was composed without an index".into(),
-            });
-        };
-        let cx = &cx.for_repository(self.resolve(cx, workspace)?.repository);
         if let Some(unknown) = query.kinds.iter().find(|kind| !self.defines_kind(kind)) {
             return Err(DomainError::InvalidArgument(format!(
                 "no language defines symbols of kind `{}`; the common kinds are {}",
@@ -1256,17 +1254,92 @@ impl StructuralQueries for Registry {
             )));
         }
         let at = query.page.after.as_ref().map(|cursor| cursor.revision);
-        if let Some(at) = at
-            && at.workspace_id != workspace
-        {
-            return Err(DomainError::WrongScope {
-                expected: workspace,
-                actual: at.workspace_id,
+        self.structural(
+            cx,
+            workspace,
+            Operation::SearchSymbols,
+            at,
+            &[],
+            |graph, cx, snapshot| graph.search_symbols(cx, snapshot, query),
+            |page| page.next.as_ref(),
+        )
+    }
+
+    fn neighbors(
+        &self,
+        cx: &RequestContext,
+        workspace: WorkspaceId,
+        query: NeighborQuery,
+    ) -> GraphResult<Page<Edge>> {
+        let at = query.page.after.as_ref().map(|cursor| cursor.revision);
+        let handle = query.symbol.revision;
+        self.structural(
+            cx,
+            workspace,
+            Operation::GraphNeighbors,
+            at,
+            &[handle],
+            |graph, cx, snapshot| graph.neighbors(cx, snapshot, query),
+            |page| page.next.as_ref(),
+        )
+    }
+
+    fn trace_paths(
+        &self,
+        cx: &RequestContext,
+        workspace: WorkspaceId,
+        query: TraceQuery,
+    ) -> GraphResult<Vec<Vec<Edge>>> {
+        let handles = [query.from.revision, query.to.revision];
+        self.structural(
+            cx,
+            workspace,
+            Operation::TracePaths,
+            None,
+            &handles,
+            |graph, cx, snapshot| graph.trace_paths(cx, snapshot, query),
+            |_| None,
+        )
+    }
+}
+
+impl Registry {
+    /// A structural call: [`WorkspaceLifecycle::resolve`], one store snapshot for the record,
+    /// a held revision, then the provider. A cursor (`at`) and every handle are checked
+    /// against the workspace before any revision is held. A first page reflects every change
+    /// completed before the call, or says why not; a later page continues at its first
+    /// page's revision (ADR 0006 §1). The answer's coverage adds the files no rules index.
+    #[allow(clippy::too_many_arguments)]
+    fn structural<T>(
+        &self,
+        cx: &RequestContext,
+        workspace: WorkspaceId,
+        operation: Operation,
+        at: Option<WorkspaceRevision>,
+        handles: &[WorkspaceRevision],
+        ask: impl for<'a> FnOnce(
+            &'a dyn GraphProvider,
+            &'a RequestContext,
+            Arc<dyn Snapshot>,
+        ) -> BoxFuture<'a, GraphResult<T>>,
+        next: impl FnOnce(&T) -> Option<&Cursor>,
+    ) -> GraphResult<T> {
+        let Some((indexer, graph)) = self.structure() else {
+            return Err(DomainError::Unavailable {
+                operation,
+                reason: "this daemon was composed without an index".into(),
             });
+        };
+        let cx = &cx.for_repository(self.resolve(cx, workspace)?.repository);
+        for revision in at.iter().chain(handles) {
+            if revision.workspace_id != workspace {
+                return Err(DomainError::WrongScope {
+                    expected: workspace,
+                    actual: revision.workspace_id,
+                });
+            }
         }
         let record = self.record(cx, workspace)?;
-        // A first page reflects every change completed before the call, or says why not; a
-        // later page continues at its first page's revision (ADR 0006 §1).
         let (snapshot, mut fresh) = match at {
             None => {
                 let current = indexer.current(cx, record)?;
@@ -1274,13 +1347,13 @@ impl StructuralQueries for Registry {
             }
             Some(at) => (indexer.snapshot(cx, record, Some(at))?, Vec::new()),
         };
-        let snapshot = Arc::new(snapshot);
+        let snapshot: Arc<dyn Snapshot> = Arc::new(snapshot);
         // The provider answers from the store without waiting on anything else, so its future
         // is driven on this thread, which the transport already runs off its runtime.
         let held = snapshot.clone();
-        let mut answer = futures_executor::block_on(graph.search_symbols(cx, snapshot, query))?;
+        let mut answer = futures_executor::block_on(ask(&**graph, cx, snapshot))?;
         // Kept while the snapshot still holds the revision, so no pass collects it between.
-        if let Some(next) = &answer.value.next {
+        if let Some(next) = next(&answer.value) {
             indexer.keep_cursor(next.revision);
         }
         drop(held);
@@ -1289,8 +1362,7 @@ impl StructuralQueries for Registry {
             vec![CoverageGap {
                 reason: GapReason::BackendLoading,
                 path: None,
-                detail: "which files no structural rules index is known once this daemon's \
-                         first pass of the workspace ends"
+                detail: "which files no structural rules index is known once this daemon's                          first pass of the workspace ends"
                     .into(),
             }]
         });

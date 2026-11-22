@@ -1,0 +1,26 @@
+{
+  "sources": ["csharp/Shapes.cs", "go/shapes.go", "typescript/shapes.ts"],
+  "calls": [
+    { "path": "go/shapes.go", "caller": "NewCircle", "callee": "register" },
+    { "path": "csharp/Shapes.cs", "caller": "Demo.Shapes.Circle.Circle", "callee": "Demo.Shapes.Circle.Log" },
+    { "path": "typescript/shapes.ts", "caller": "Circle.area", "callee": "square" }
+  ],
+  "container": { "path": "csharp/Shapes.cs", "outer": "Demo.Shapes.Circle", "inner": "Demo.Shapes.Circle.Log" },
+  "edit": {
+    "path": "go/shapes.go",
+    "caller": "NewCircle",
+    "callee": "register",
+    "appended": "\nfunc Caller() {\n\tregister(\"x\", nil)\n}\n",
+    "appended_caller": "Caller",
+    "deleted_from": "func NewCircle",
+    "deleted_to": "\n}\n"
+  },
+  "duplicate": {
+    "path": "go/other.go",
+    "text": "package shapes\n\nfunc register(name string, s Shape) {}\n"
+  },
+  "chain": {
+    "path": "go/chain.go",
+    "text": "package shapes\n\nfunc a() { b(); c() }\n\nfunc b() { c() }\n\nfunc c() { d() }\n\nfunc d() {}\n"
+  }
+}

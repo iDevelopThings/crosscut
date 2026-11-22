@@ -22,7 +22,10 @@ use crate::semantic::{
     DefinitionRequest, DefinitionResponse, DiagnosticsRequest, DiagnosticsResponse,
     GeneratedTextRequest, GeneratedTextResponse, ReferencesRequest, ReferencesResponse,
 };
-use crate::structural::{SearchSymbolsRequest, SearchSymbolsResponse};
+use crate::structural::{
+    NeighborsRequest, NeighborsResponse, SearchSymbolsRequest, SearchSymbolsResponse,
+    TracePathsRequest, TracePathsResponse,
+};
 
 // The wire methods. `connect`, `disconnect` and `maintain` of the lifecycle are deliberately
 // absent: the transport announces and closes connections, and the daemon schedules maintenance,
@@ -32,6 +35,8 @@ pub const METHOD_STATUS: &str = "workspace.status";
 pub const METHOD_RELEASE: &str = "workspace.release";
 pub const METHOD_INDEX: &str = "workspace.index";
 pub const METHOD_SEARCH_SYMBOLS: &str = "graph.search_symbols";
+pub const METHOD_NEIGHBORS: &str = "graph.neighbors";
+pub const METHOD_TRACE_PATHS: &str = "graph.trace_paths";
 pub const METHOD_DEFINITION: &str = "semantic.definition";
 pub const METHOD_REFERENCES: &str = "semantic.references";
 pub const METHOD_DIAGNOSTICS: &str = "semantic.diagnostics";
@@ -46,6 +51,8 @@ pub fn reads_only(method: &str) -> bool {
         method,
         METHOD_STATUS
             | METHOD_SEARCH_SYMBOLS
+            | METHOD_NEIGHBORS
+            | METHOD_TRACE_PATHS
             | METHOD_DEFINITION
             | METHOD_REFERENCES
             | METHOD_DIAGNOSTICS
@@ -94,6 +101,24 @@ pub fn visit_operations(visitor: &mut impl OperationVisitor) {
          answer names its revision, the provider and whether it is complete; an incomplete \
          one lists the files it may have missed. Waits for the first index pass of a \
          workspace that has none. Page with next_cursor.",
+    );
+    visitor.operation::<NeighborsRequest, NeighborsResponse>(
+        METHOD_NEIGHBORS,
+        "List the edges into (incoming: callers, references, the containing definition) or \
+         out of (outgoing: callees, references, contained definitions) one symbol, named by a \
+         handle from graph.search_symbols or an edge, in the workspace's latest revision. \
+         Edges are matched by name: a candidate edge's target is one of `candidates` \
+         same-named definitions, so more than 1 means ambiguous; containment is resolved. \
+         Each edge gives its site's path and byte range. The answer reflects every edit made \
+         before the call and says whether it is complete. Page with next_cursor.",
+    );
+    visitor.operation::<TracePathsRequest, TracePathsResponse>(
+        METHOD_TRACE_PATHS,
+        "Find call and reference paths from one symbol to another, both named by handles, \
+         shortest first, each at most max_depth edges, in the workspace's latest revision. \
+         Edges are name-matched candidates, as graph.neighbors gives them. A trace cut short \
+         by max_depth, max_paths or its own budget is incomplete with a limit_reached gap, \
+         so no paths and complete means none exist within the depth.",
     );
     visitor.operation::<DefinitionRequest, DefinitionResponse>(
         METHOD_DEFINITION,
@@ -160,6 +185,12 @@ pub fn scope_of(method: &str, params: &Value) -> Option<CallScope> {
             .ok()
             .map(|request| CallScope::Workspace(request.workspace_id.0)),
         METHOD_SEARCH_SYMBOLS => SearchSymbolsRequest::deserialize(params)
+            .ok()
+            .map(|request| CallScope::Workspace(request.workspace_id.0)),
+        METHOD_NEIGHBORS => NeighborsRequest::deserialize(params)
+            .ok()
+            .map(|request| CallScope::Workspace(request.workspace_id.0)),
+        METHOD_TRACE_PATHS => TracePathsRequest::deserialize(params)
             .ok()
             .map(|request| CallScope::Workspace(request.workspace_id.0)),
         METHOD_DEFINITION => DefinitionRequest::deserialize(params)
@@ -251,6 +282,18 @@ pub fn dispatch(
             let query = request.query()?;
             let answer = operations.search_symbols(cx, request.workspace_id.0, query)?;
             encode(&SearchSymbolsResponse::from(&answer))
+        }
+        METHOD_NEIGHBORS => {
+            let request: NeighborsRequest = parse(params)?;
+            let query = request.query()?;
+            let answer = operations.neighbors(cx, request.workspace_id.0, query)?;
+            encode(&NeighborsResponse::from(&answer))
+        }
+        METHOD_TRACE_PATHS => {
+            let request: TracePathsRequest = parse(params)?;
+            let query = request.query()?;
+            let answer = operations.trace_paths(cx, request.workspace_id.0, query)?;
+            encode(&TracePathsResponse::from(&answer))
         }
         METHOD_DEFINITION => {
             let request: DefinitionRequest = parse(params)?;

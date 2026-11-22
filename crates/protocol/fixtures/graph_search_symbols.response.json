@@ -28,6 +28,7 @@
         "first": 13,
         "last": 15
       },
+      "handle": "ws_00000000000000000000000000002222.1763600000000.120.126.14.src/widget.toyWidget",
       "kind": "type",
       "language": "toy",
       "line": 13,
@@ -48,6 +49,7 @@
         "first": 31,
         "last": 33
       },
+      "handle": "ws_00000000000000000000000000002222.1763600000000.300.312.14.src/widget.toyWidget.widget_count",
       "kind": "rule",
       "language": "toy",
       "line": 31,

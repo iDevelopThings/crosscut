@@ -1868,15 +1868,21 @@ fn an_unknown_toy_language_appears_in_status_with_its_capabilities() {
     let ids: Vec<_> = languages.iter().map(|l| l.id.0.as_str()).collect();
     assert_eq!(ids, ["toy", "toy2"]);
     assert_eq!(languages[0].display_name, "toy language");
-    // Symbol search is answered from the index, so the service, not the plugin, says whether
-    // it is available: here, composed without one, it is not.
+    // Symbol search, neighbors and traces are answered from the index, so the service, not
+    // the plugin, says whether they are available: here, composed without one, they are not.
     let mut expected = Toy::capabilities();
-    expected.set(
+    for operation in [
         Operation::SearchSymbols,
-        Availability::Unavailable {
-            reason: "this daemon was composed without an index".into(),
-        },
-    );
+        Operation::GraphNeighbors,
+        Operation::TracePaths,
+    ] {
+        expected.set(
+            operation,
+            Availability::Unavailable {
+                reason: "this daemon was composed without an index".into(),
+            },
+        );
+    }
     assert_eq!(languages[0].capabilities, expected);
     assert_eq!(
         languages[0].capabilities.get(Operation::FileOutline),

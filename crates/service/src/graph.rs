@@ -1,8 +1,9 @@
 //! A [`GraphProvider`] that answers from the stored index: the facts the indexer extracted,
 //! looked up through [`SymbolIndex`] for exactly the files of one revision.
 //!
-//! Only symbol search is served so far. The other operations are refused as
-//! [`DomainError::Unavailable`], with the reason, until their milestone adds them.
+//! Symbol search, neighbors and traces are served; neighbors and traces are in
+//! [`crate::edges`]. The other operations are refused as [`DomainError::Unavailable`], with
+//! the reason, until their milestone adds them.
 
 use std::sync::Arc;
 
@@ -18,15 +19,18 @@ use crosscut_contracts::graph::{
 };
 use crosscut_contracts::resource::RequestContext;
 use crosscut_contracts::revision::Snapshot;
+use crosscut_contracts::scope::WorkspaceRevision;
 use crosscut_contracts::source::WorkspacePath;
-use crosscut_contracts::store::{GapFile, GapKind, HitCursor, PAGE_LIMIT, SymbolIndex};
+use crosscut_contracts::store::{
+    DefinitionHit, GapFile, GapKind, HitCursor, PAGE_LIMIT, SymbolIndex,
+};
 
 /// Most files an answer lists as gaps. More are summed up in one gap that says so.
 pub const LISTED_GAPS: u32 = 16;
 
 /// Answers from the stored index.
 pub struct StoredGraph {
-    symbols: Arc<dyn SymbolIndex>,
+    pub(crate) symbols: Arc<dyn SymbolIndex>,
     provider: ProviderInfo,
 }
 
@@ -43,17 +47,9 @@ impl StoredGraph {
         query: &SymbolQuery,
     ) -> GraphResult<Page<Symbol>> {
         let revision = snapshot.revision();
-        let after = match &query.page.after {
-            None => None,
-            Some(cursor) if cursor.revision != revision => {
-                return Err(DomainError::InvalidArgument(
-                    "the cursor names another revision than the one being read".into(),
-                ));
-            }
-            Some(cursor) => Some(HitCursor(hex::decode(&cursor.token).map_err(|_| {
-                DomainError::InvalidArgument("the cursor was not issued by this provider".into())
-            })?)),
-        };
+        let after = token_of(&query.page, revision)?
+            .map(hit_cursor)
+            .transpose()?;
         let limit = query.page.limit.clamp(1, PAGE_LIMIT);
         let page = self.symbols.definitions(
             cx,
@@ -67,33 +63,46 @@ impl StoredGraph {
         let items = page
             .hits
             .into_iter()
-            .map(|hit| Symbol {
-                handle: SymbolHandle {
-                    revision,
-                    path: hit.path,
-                    name_range: hit.definition.name_range,
-                },
-                name: hit.definition.name,
-                containers: hit.containers,
-                kind: hit.definition.kind,
-                language: hit.language,
-                body: hit.definition.body_range,
-                name_line: hit.definition.name_line,
-                body_lines: hit.definition.body_lines,
-            })
+            .map(|hit| symbol_of_hit(revision, hit))
             .collect();
         let next = page.next.map(|next| Cursor {
             revision,
             token: hex::encode(next.0),
         });
+        self.answer(
+            cx,
+            snapshot,
+            query.under.as_ref(),
+            Vec::new(),
+            Page { items, next },
+        )
+    }
+
+    /// An answer at the snapshot's revision, with this provider's provenance and the store's
+    /// coverage beneath `under`, plus the operation's own `extra` gaps.
+    pub(crate) fn answer<T>(
+        &self,
+        cx: &RequestContext,
+        snapshot: &dyn Snapshot,
+        under: Option<&WorkspacePath>,
+        extra: Vec<CoverageGap>,
+        value: T,
+    ) -> GraphResult<T> {
+        let mut coverage = self.coverage_of(cx, snapshot, under)?;
+        if !extra.is_empty() {
+            match &mut coverage {
+                Coverage::Complete => coverage = Coverage::Partial(extra),
+                Coverage::Partial(gaps) => gaps.extend(extra),
+            }
+        }
         Ok(Answer {
-            revision,
+            revision: snapshot.revision(),
             provenance: Provenance {
                 provider: self.provider.clone(),
                 project: None,
             },
-            coverage: self.coverage_of(cx, snapshot, query.under.as_ref())?,
-            value: Page { items, next },
+            coverage,
+            value,
         })
     }
 
@@ -128,6 +137,48 @@ impl StoredGraph {
             });
         }
         Ok(Coverage::Partial(gaps))
+    }
+}
+
+/// The token of the page's cursor, checked to name the revision being read.
+pub(crate) fn token_of(
+    page: &PageRequest,
+    revision: WorkspaceRevision,
+) -> Result<Option<&str>, DomainError> {
+    match &page.after {
+        None => Ok(None),
+        Some(cursor) if cursor.revision != revision => Err(DomainError::InvalidArgument(
+            "the cursor names another revision than the one being read".into(),
+        )),
+        Some(cursor) => Ok(Some(&cursor.token)),
+    }
+}
+
+/// A cursor token this provider did not issue.
+pub(crate) fn foreign() -> DomainError {
+    DomainError::InvalidArgument("the cursor was not issued by this provider".into())
+}
+
+/// The store's cursor a token carries.
+pub(crate) fn hit_cursor(token: &str) -> Result<HitCursor, DomainError> {
+    hex::decode(token).map(HitCursor).map_err(|_| foreign())
+}
+
+pub(crate) fn symbol_of_hit(revision: WorkspaceRevision, hit: DefinitionHit) -> Symbol {
+    Symbol {
+        handle: SymbolHandle {
+            revision,
+            path: hit.path,
+            name_range: hit.definition.name_range,
+            qualified_name: SymbolHandle::qualify(&hit.containers, &hit.definition.name),
+        },
+        name: hit.definition.name,
+        containers: hit.containers,
+        kind: hit.definition.kind,
+        language: hit.language,
+        body: hit.definition.body_range,
+        name_line: hit.definition.name_line,
+        body_lines: hit.definition.body_lines,
     }
 }
 
@@ -178,20 +229,20 @@ impl GraphProvider for StoredGraph {
 
     fn neighbors<'a>(
         &'a self,
-        _cx: &'a RequestContext,
-        _snapshot: Arc<dyn Snapshot>,
-        _query: NeighborQuery,
+        cx: &'a RequestContext,
+        snapshot: Arc<dyn Snapshot>,
+        query: NeighborQuery,
     ) -> BoxFuture<'a, GraphResult<Page<Edge>>> {
-        Box::pin(async { unavailable(Operation::GraphNeighbors) })
+        Box::pin(async move { crate::edges::neighbors(self, cx, &*snapshot, &query) })
     }
 
     fn trace_paths<'a>(
         &'a self,
-        _cx: &'a RequestContext,
-        _snapshot: Arc<dyn Snapshot>,
-        _query: TraceQuery,
+        cx: &'a RequestContext,
+        snapshot: Arc<dyn Snapshot>,
+        query: TraceQuery,
     ) -> BoxFuture<'a, GraphResult<Vec<Vec<Edge>>>> {
-        Box::pin(async { unavailable(Operation::TracePaths) })
+        Box::pin(async move { crate::edges::trace(self, cx, &*snapshot, &query) })
     }
 
     fn coverage<'a>(
