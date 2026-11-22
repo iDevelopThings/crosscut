@@ -22,6 +22,7 @@ use crosscut_contracts::capability::{Availability, CapabilitySet, Operation};
 use crosscut_contracts::error::DomainError;
 use crosscut_contracts::graph::StructuralRules;
 use crosscut_contracts::host::ProbeError;
+use crosscut_contracts::manage::Management;
 use crosscut_contracts::plugin::{LanguageId, LanguagePlugin};
 use crosscut_contracts::project::ProjectDiscovery;
 use crosscut_contracts::resource::{CancelSignal, Interruption, RequestContext};
@@ -174,6 +175,47 @@ fn unrelated_repositories_with_the_same_leaf_names_get_distinct_ids() {
     assert_ne!(one.workspace, two.workspace);
     assert_eq!(one.root, PathBuf::from("/one/app"));
     assert_eq!(two.root, PathBuf::from("/two/app"));
+}
+
+#[test]
+fn the_workspace_listing_pages_by_repository_then_workspace_and_names_who_holds_each() {
+    let f = Fixture::new();
+    f.probe.primary("/one/app");
+    f.probe.worktree("/one/app", "/one/review");
+    f.probe.primary("/two/app");
+    f.probe.primary("/three/app");
+    let registry = f.registry(Vec::new());
+    let mut opened: Vec<(RepositoryId, WorkspaceId)> =
+        ["/one/app", "/one/review", "/two/app", "/three/app"]
+            .into_iter()
+            .map(|path| {
+                let d = open(&registry, A, path).description;
+                (d.repository, d.workspace)
+            })
+            .collect();
+    opened.sort_by_key(|(repository, workspace)| (repository.0, workspace.0));
+
+    let mut listed = Vec::new();
+    let mut after = None;
+    let mut pages = 0;
+    loop {
+        let page = registry.workspaces(&cx(), after, 3).unwrap();
+        pages += 1;
+        assert!(page.entries.len() <= 3, "{page:?}");
+        for entry in &page.entries {
+            assert_eq!(entry.attachments.len(), 1);
+            assert_eq!(entry.attachments[0].client, "test");
+            listed.push((entry.description.repository, entry.description.workspace));
+        }
+        match page.next {
+            Some(next) => after = Some(next),
+            None => break,
+        }
+    }
+    assert_eq!(listed, opened);
+    assert_eq!(pages, 2);
+    // A page that ends exactly at the last workspace says no other follows.
+    assert!(registry.workspaces(&cx(), None, 4).unwrap().next.is_none());
 }
 
 #[test]

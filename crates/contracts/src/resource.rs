@@ -120,8 +120,15 @@ impl RequestContext {
 /// of the repository's anchor (its Git common directory, or a plain directory's root), which
 /// is what the store keys a repository by. Every worktree of a repository and every spelling
 /// of a path inside it name one share.
+///
+/// Management calls that span repositories (listing workspaces, maintenance, the workers)
+/// share [`Share::Management`], so they neither wait behind one repository's backlog nor
+/// share the share of calls whose repository is unknown.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
-pub struct Share(pub RootIdentity);
+pub enum Share {
+    Repository(RootIdentity),
+    Management,
+}
 
 /// A share of the machine-wide memory budget. Dropping it returns the share.
 pub trait MemoryGrant: Send + Sync {

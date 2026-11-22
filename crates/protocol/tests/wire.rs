@@ -123,6 +123,16 @@ fn workspace_entries() -> Vec<WorkspaceEntry> {
     }]
 }
 
+fn workspace_page() -> WorkspacePage {
+    WorkspacePage {
+        entries: workspace_entries(),
+        next: Some(WorkspaceCursor {
+            repository: RepositoryId(REPO),
+            workspace: WorkspaceId(WS),
+        }),
+    }
+}
+
 fn maintenance_status() -> MaintenanceStatus {
     MaintenanceStatus {
         scheduled: true,
@@ -144,6 +154,7 @@ fn maintenance_status() -> MaintenanceStatus {
             retired_at: Timestamp(1_762_000_000_000),
             drain_after: Timestamp(1_764_592_000_000),
         }],
+        retired_truncated: false,
     }
 }
 
@@ -1112,8 +1123,15 @@ fn lifecycle_response_fixtures_map_from_domain_values() {
         &PrepareRenameResponse::from(&rename_answer()),
     );
     check(
+        "workspace_list.request",
+        &WorkspaceListRequest {
+            limit: Some(20),
+            cursor: workspace_page().next.map(Into::into),
+        },
+    );
+    check(
         "workspace_list.response",
-        &WorkspaceListResponse::from(workspace_entries().as_slice()),
+        &WorkspaceListResponse::from(&workspace_page()),
     );
     check(
         "maintenance.response",
@@ -2268,6 +2286,10 @@ fn every_fixture_validates_against_its_generated_schema() {
             serde_json::to_value(schema_for!(ApplyEditResponse)).unwrap(),
         ),
         (
+            "workspace_list.request",
+            serde_json::to_value(schema_for!(WorkspaceListRequest)).unwrap(),
+        ),
+        (
             "workspace_list.response",
             serde_json::to_value(schema_for!(WorkspaceListResponse)).unwrap(),
         ),
@@ -2450,6 +2472,8 @@ struct Fake {
     index_deadlines: Mutex<Vec<Option<Instant>>>,
     /// Calls of `connect`, `disconnect` and `maintain`, none of which a client may reach.
     transport_calls: Mutex<Vec<&'static str>>,
+    /// Cursor and limit of each `workspaces`.
+    listings: Mutex<Vec<(Option<WorkspaceCursor>, u32)>>,
     /// Workspace and query of each `search_symbols`.
     searches: Mutex<Vec<(WorkspaceId, SymbolQuery)>>,
     neighbors: Mutex<Vec<(WorkspaceId, NeighborQuery)>>,
@@ -2599,8 +2623,14 @@ impl Fake {
 }
 
 impl Management for Fake {
-    fn workspaces(&self, _: &RequestContext) -> Result<Vec<WorkspaceEntry>, DomainError> {
-        Ok(workspace_entries())
+    fn workspaces(
+        &self,
+        _: &RequestContext,
+        after: Option<WorkspaceCursor>,
+        limit: u32,
+    ) -> Result<WorkspacePage, DomainError> {
+        self.listings.lock().unwrap().push((after, limit));
+        Ok(workspace_page())
     }
 
     fn maintenance(&self, _: &RequestContext) -> Result<MaintenanceStatus, DomainError> {
@@ -2820,8 +2850,26 @@ fn dispatch_runs_each_management_method() {
         |method: &str, params: Value| dispatch(&operations, &cx, ConnectionId(1), method, params);
     assert_eq!(
         call(METHOD_WORKSPACE_LIST, Value::Null).unwrap(),
-        serde_json::to_value(WorkspaceListResponse::from(workspace_entries().as_slice())).unwrap()
+        serde_json::to_value(WorkspaceListResponse::from(&workspace_page())).unwrap()
     );
+    let cursor = WireWorkspaceCursor::from(workspace_page().next.unwrap());
+    call(
+        METHOD_WORKSPACE_LIST,
+        json!({ "limit": 7, "cursor": cursor }),
+    )
+    .unwrap();
+    assert_eq!(
+        *operations.listings.lock().unwrap(),
+        [(None, 50), (workspace_page().next, 7)]
+    );
+    for limit in [0, 257] {
+        assert!(matches!(
+            call(METHOD_WORKSPACE_LIST, json!({ "limit": limit }))
+                .unwrap_err()
+                .data,
+            ErrorData::InvalidArgument(_)
+        ));
+    }
     assert_eq!(
         call(METHOD_MAINTENANCE_STATUS, json!({})).unwrap(),
         serde_json::to_value(MaintenanceResponse::from(&maintenance_status())).unwrap()
@@ -3849,6 +3897,50 @@ fn every_listed_operation_names_its_scope_and_malformed_params_name_none() {
         None
     );
     assert_eq!(scope_of("connect", &json!({"root": "C:/src/one"})), None);
+
+    // A management call names its workspace, or is admitted under the management share.
+    let managed = [
+        (
+            METHOD_WORKSPACE_LIST,
+            json!({"limit": 5}),
+            CallScope::Management,
+        ),
+        (
+            METHOD_MAINTENANCE_STATUS,
+            Value::Null,
+            CallScope::Management,
+        ),
+        (METHOD_MAINTENANCE_RUN, json!({}), CallScope::Management),
+        (METHOD_WORKERS, json!({}), CallScope::Management),
+        (
+            METHOD_WORKERS,
+            json!({"workspace_id": workspace}),
+            CallScope::Workspace(WorkspaceId(0xa1)),
+        ),
+        (
+            METHOD_RESTART_WORKER,
+            json!({"worker": 3}),
+            CallScope::Management,
+        ),
+        (
+            METHOD_WARM,
+            json!({"workspace_id": workspace}),
+            CallScope::Workspace(WorkspaceId(0xa1)),
+        ),
+    ];
+    let mut listed = Methods(Vec::new());
+    visit_management(&mut listed);
+    let mut covered: Vec<_> = managed.iter().map(|(method, ..)| *method).collect();
+    covered.dedup();
+    assert_eq!(listed.0, covered);
+    for (method, params, scope) in managed {
+        assert_eq!(scope_of(method, &params), Some(scope), "{method}");
+    }
+    assert_eq!(
+        scope_of(METHOD_WORKSPACE_LIST, &json!({"limit": "x"})),
+        None
+    );
+    assert_eq!(scope_of(METHOD_RESTART_WORKER, &json!({})), None);
 }
 
 #[test]

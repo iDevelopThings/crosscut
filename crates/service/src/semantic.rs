@@ -33,7 +33,7 @@
 //! one task per worker that waits for it to stop or idle runs there too. The two mutexes
 //! guard maps only and are never held across a worker, store or checkout call.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::{Duration, Instant};
@@ -168,8 +168,9 @@ struct EntryState {
     /// Give-ups since the last answer, which double the wait before a retry.
     give_ups: u32,
     views: HashMap<ViewKey, OpenView>,
-    /// Views being opened, which count against `max_views`.
-    opening: usize,
+    /// Views being opened, which count against `max_views`. A caller wanting one of them
+    /// waits for it rather than opening it a second time.
+    opening: HashSet<ViewKey>,
     /// Requests running on the worker.
     in_flight: usize,
     /// The views that were open, or asked for, when the worker was given up.
@@ -1283,6 +1284,11 @@ impl Semantic {
                 return Ok(None);
             }
             let wanted = snapshot.revision().sequence;
+            // Another caller is opening this view: use theirs once it is open.
+            if !state.views.contains_key(&plan.key) && state.opening.contains(&plan.key) {
+                state = wait(&entry.changed, state);
+                continue;
+            }
             match state.views.get_mut(&plan.key) {
                 Some(view)
                     if view.generation == running.generation && view.identity == plan.identity =>
@@ -1359,7 +1365,7 @@ impl Semantic {
                         .values()
                         .filter(|view| view.generation == running.generation)
                         .count()
-                        + state.opening;
+                        + state.opening.len();
                     if held >= running.policy.max_views as usize {
                         // Make room by closing the view used longest ago that nothing uses.
                         let victim = state
@@ -1380,11 +1386,11 @@ impl Semantic {
                         state = lock(&entry.state);
                         continue;
                     }
-                    state.opening += 1;
+                    state.opening.insert(plan.key);
                     drop(state);
                     let opened = self.open(cx, running, plan, snapshot);
                     state = lock(&entry.state);
-                    state.opening -= 1;
+                    state.opening.remove(&plan.key);
                     entry.changed.notify_all();
                     match opened {
                         Ok((id, source)) => {
@@ -1515,7 +1521,7 @@ impl Semantic {
                 return true;
             }
             let quiet = state.in_flight == 0
-                && state.opening == 0
+                && state.opening.is_empty()
                 && state
                     .views
                     .values()

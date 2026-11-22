@@ -5,7 +5,7 @@ use std::path::Path;
 use std::pin::Pin;
 
 use crosscut_contracts::error::DomainError;
-use crosscut_contracts::manage::WorkerNumber;
+use crosscut_contracts::manage::{DEFAULT_LISTED_WORKSPACES, MAX_LISTED_WORKSPACES, WorkerNumber};
 use crosscut_contracts::resource::RequestContext;
 use crosscut_contracts::scope::{ConnectionId, WorkspaceId};
 use crosscut_contracts::workspace::Operations;
@@ -272,6 +272,8 @@ pub fn visit_management(visitor: &mut impl OperationVisitor) {
 pub enum CallScope {
     Root(String),
     Workspace(WorkspaceId),
+    /// A management call that spans repositories, admitted under its own share.
+    Management,
 }
 
 /// The scope `method` names in `params`, or `None` when they do not parse, a call that fails
@@ -326,6 +328,22 @@ pub fn scope_of(method: &str, params: &Value) -> Option<CallScope> {
         METHOD_WARM => WarmRequest::deserialize(params)
             .ok()
             .map(|request| CallScope::Workspace(request.workspace_id.0)),
+        METHOD_WORKERS => optional::<WorkersRequest>(params).map(|request| {
+            request
+                .workspace_id
+                .map_or(CallScope::Management, |workspace| {
+                    CallScope::Workspace(workspace.0)
+                })
+        }),
+        METHOD_WORKSPACE_LIST => {
+            optional::<WorkspaceListRequest>(params).map(|_| CallScope::Management)
+        }
+        METHOD_MAINTENANCE_STATUS | METHOD_MAINTENANCE_RUN => {
+            optional::<MaintenanceRequest>(params).map(|_| CallScope::Management)
+        }
+        METHOD_RESTART_WORKER => RestartWorkerRequest::deserialize(params)
+            .ok()
+            .map(|_| CallScope::Management),
         _ => None,
     }
 }
@@ -368,6 +386,14 @@ fn parse_optional<T: DeserializeOwned + Default>(params: Value) -> Result<T, Wir
         return Ok(T::default());
     }
     parse(params)
+}
+
+/// The request of params that may be absent, or `None` when they do not parse.
+fn optional<T: DeserializeOwned + Default>(params: &Value) -> Option<T> {
+    if params.is_null() {
+        return Some(T::default());
+    }
+    T::deserialize(params).ok()
 }
 
 fn encode<T: Serialize>(response: &T) -> Result<Value, WireError> {
@@ -473,9 +499,13 @@ pub fn dispatch(
             encode(&ApplyEditResponse::from(&outcome))
         }
         METHOD_WORKSPACE_LIST => {
-            let WorkspaceListRequest {} = parse_optional(params)?;
-            let entries = operations.workspaces(cx)?;
-            encode(&WorkspaceListResponse::from(entries.as_slice()))
+            let request: WorkspaceListRequest = parse_optional(params)?;
+            let limit = request.limit.unwrap_or(DEFAULT_LISTED_WORKSPACES);
+            if !(1..=MAX_LISTED_WORKSPACES).contains(&limit) {
+                return Err(WireError::invalid_params("limit must be from 1 to 256"));
+            }
+            let page = operations.workspaces(cx, request.cursor.map(Into::into), limit)?;
+            encode(&WorkspaceListResponse::from(&page))
         }
         METHOD_MAINTENANCE_STATUS => {
             let MaintenanceRequest {} = parse_optional(params)?;

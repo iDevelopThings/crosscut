@@ -359,6 +359,10 @@ try {
     $required.Add('log::tests::the_tail_is_the_last_lines_oldest_first_and_says_when_more_came_before', 0)
     $required.Add('indexing_tests::a_running_pass_reports_its_phase_and_what_it_has_walked_and_read', 0)
     $required.Add('dispatch_runs_each_management_method', 0)
+    $required.Add('the_workspace_listing_pages_by_repository_then_workspace_and_names_who_holds_each', 0)
+    $required.Add('semantic_tests::restarting_a_given_up_worker_clears_its_failures_and_serves_at_once', 0)
+    $required.Add('semantic_tests::a_call_in_flight_when_its_worker_is_restarted_is_answered_by_the_successor', 0)
+    $required.Add('semantic_tests::warming_while_the_first_query_runs_opens_the_view_once_and_both_are_answered', 0)
     # Wire (crates/protocol): JSON-RPC error objects with typed data, schemas, dispatch surface.
     $required.Add('every_error_code_has_a_fixture', 0)
     $required.Add('id::tests::revision_sequence_round_trips_u64_max_as_a_string', 0)

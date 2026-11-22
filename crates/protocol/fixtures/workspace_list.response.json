@@ -1,4 +1,8 @@
 {
+  "next_cursor": {
+    "repository_id": "repo_00000000000000000000000000001111",
+    "workspace_id": "ws_00000000000000000000000000002222"
+  },
   "workspaces": [
     {
       "attachments": [

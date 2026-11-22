@@ -238,7 +238,7 @@ mod tests {
     use tokio::task::JoinHandle;
 
     fn share(n: u128) -> Option<Share> {
-        Some(Share(RootIdentity {
+        Some(Share::Repository(RootIdentity {
             volume_serial: 1,
             file_id: n,
             created_ticks: 0,

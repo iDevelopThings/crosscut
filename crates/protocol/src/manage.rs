@@ -4,7 +4,8 @@
 
 use crosscut_contracts::manage::{
     AttachmentInfo, CycleReport, MaintenanceStatus, RetiredWorkspace, ViewCheckout, ViewState,
-    WarmOutcome, WarmReport, WarmedView, WorkerRun, WorkerState, WorkspaceEntry,
+    WarmOutcome, WarmReport, WarmedView, WorkerRun, WorkerState, WorkspaceCursor, WorkspaceEntry,
+    WorkspacePage,
 };
 use crosscut_contracts::semantic::Readiness;
 use crosscut_contracts::workspace::{PassPhase, PassProgress};
@@ -19,15 +20,33 @@ fn millis(duration: std::time::Duration) -> u64 {
     u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
 }
 
-/// `workspace.list` takes no parameters.
+/// `workspace.list`: a page of live workspaces.
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct WorkspaceListRequest {}
+pub struct WorkspaceListRequest {
+    /// Most workspaces to list, from 1 to 256; 50 when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u32>,
+    /// The previous page's `next_cursor`, to continue after it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<WireWorkspaceCursor>,
+}
 
-/// Every live registered workspace, by repository then workspace ID.
+/// Where a listing continues: after this workspace of this repository.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct WireWorkspaceCursor {
+    pub repository_id: RepositoryIdStr,
+    pub workspace_id: WorkspaceIdStr,
+}
+
+/// A page of live registered workspaces, by repository then workspace ID.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct WorkspaceListResponse {
     pub workspaces: Vec<WireWorkspaceEntry>,
+    /// Present when more follow: pass it back as `cursor`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_cursor: Option<WireWorkspaceCursor>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -39,7 +58,8 @@ pub struct WireWorkspaceEntry {
     /// Live attachments across every connection, oldest connection first. Release one with
     /// `workspace.release` from any connection.
     pub attachments: Vec<WireAttachment>,
-    /// Its index's progress and coverage; absent when this daemon does not index.
+    /// Its index's pass state and latest revision, without the totals `workspace.status`
+    /// gives; absent when this daemon does not index.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub index: Option<WireIndexStatus>,
 }
@@ -103,8 +123,11 @@ pub struct MaintenanceResponse {
     /// When the last cycle ended, in milliseconds since the Unix epoch.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_ended_at_ms: Option<u64>,
-    /// Retired workspaces still recorded, awaiting draining and pruning, oldest first.
+    /// Retired workspaces still recorded, awaiting draining and pruning, oldest first; at
+    /// most 1023.
     pub retired: Vec<WireRetiredWorkspace>,
+    /// Whether more are recorded than `retired` lists.
+    pub retired_truncated: bool,
 }
 
 /// What one maintenance cycle did.
@@ -322,10 +345,29 @@ impl From<&WorkspaceEntry> for WireWorkspaceEntry {
     }
 }
 
-impl From<&[WorkspaceEntry]> for WorkspaceListResponse {
-    fn from(entries: &[WorkspaceEntry]) -> Self {
+impl From<&WorkspacePage> for WorkspaceListResponse {
+    fn from(page: &WorkspacePage) -> Self {
         Self {
-            workspaces: entries.iter().map(WireWorkspaceEntry::from).collect(),
+            workspaces: page.entries.iter().map(WireWorkspaceEntry::from).collect(),
+            next_cursor: page.next.map(WireWorkspaceCursor::from),
+        }
+    }
+}
+
+impl From<WorkspaceCursor> for WireWorkspaceCursor {
+    fn from(cursor: WorkspaceCursor) -> Self {
+        Self {
+            repository_id: cursor.repository.into(),
+            workspace_id: cursor.workspace.into(),
+        }
+    }
+}
+
+impl From<WireWorkspaceCursor> for WorkspaceCursor {
+    fn from(cursor: WireWorkspaceCursor) -> Self {
+        Self {
+            repository: cursor.repository_id.0,
+            workspace: cursor.workspace_id.0,
         }
     }
 }
@@ -368,6 +410,7 @@ impl From<&MaintenanceStatus> for MaintenanceResponse {
                 .iter()
                 .map(WireRetiredWorkspace::from)
                 .collect(),
+            retired_truncated: status.retired_truncated,
         }
     }
 }

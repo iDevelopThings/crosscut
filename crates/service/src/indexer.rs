@@ -750,6 +750,25 @@ impl Indexer {
         cx: &RequestContext,
         workspace: WorkspaceId,
     ) -> Result<IndexStatus, DomainError> {
+        self.status_of(cx, workspace, true)
+    }
+
+    /// The pass state and latest revision alone, without the totals: one map lookup and one
+    /// store read, for a listing of many workspaces.
+    pub fn pass_state(
+        &self,
+        cx: &RequestContext,
+        workspace: WorkspaceId,
+    ) -> Result<IndexStatus, DomainError> {
+        self.status_of(cx, workspace, false)
+    }
+
+    fn status_of(
+        &self,
+        cx: &RequestContext,
+        workspace: WorkspaceId,
+        totals: bool,
+    ) -> Result<IndexStatus, DomainError> {
         let (running, last, progress) = lock(&self.passes)
             .get(&workspace)
             .map(|slot| {
@@ -770,7 +789,9 @@ impl Indexer {
             .unwrap_or_default();
         let mut revision = self.parts.views.latest(cx, workspace)?.map(|r| r.revision);
         let counts = loop {
-            let Some(asked) = revision else { break None };
+            let Some(asked) = revision.filter(|_| totals) else {
+                break None;
+            };
             match self.parts.symbols.counts(cx, asked) {
                 Ok(counts) => break Some(counts),
                 Err(error) => {

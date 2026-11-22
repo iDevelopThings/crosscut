@@ -1526,11 +1526,15 @@
           ]
         },
         "retired": {
-          "description": "Retired workspaces still recorded, awaiting draining and pruning, oldest first.",
+          "description": "Retired workspaces still recorded, awaiting draining and pruning, oldest first; at\nmost 1023.",
           "items": {
             "$ref": "#/$defs/WireRetiredWorkspace"
           },
           "type": "array"
+        },
+        "retired_truncated": {
+          "description": "Whether more are recorded than `retired` lists.",
+          "type": "boolean"
         },
         "scheduled": {
           "description": "Whether a scheduler runs in this daemon.",
@@ -1542,7 +1546,8 @@
         "cycle_running",
         "cycles",
         "interval_secs",
-        "retired"
+        "retired",
+        "retired_truncated"
       ],
       "type": "object"
     },
@@ -4031,6 +4036,23 @@
         }
       ]
     },
+    "WireWorkspaceCursor": {
+      "additionalProperties": false,
+      "description": "Where a listing continues: after this workspace of this repository.",
+      "properties": {
+        "repository_id": {
+          "$ref": "#/$defs/RepositoryIdStr"
+        },
+        "workspace_id": {
+          "$ref": "#/$defs/WorkspaceIdStr"
+        }
+      },
+      "required": [
+        "repository_id",
+        "workspace_id"
+      ],
+      "type": "object"
+    },
     "WireWorkspaceEntry": {
       "description": "Fields shared by the open and status responses.",
       "properties": {
@@ -4053,7 +4075,7 @@
               "type": "null"
             }
           ],
-          "description": "Its index's progress and coverage; absent when this daemon does not index."
+          "description": "Its index's pass state and latest revision, without the totals `workspace.status`\ngives; absent when this daemon does not index."
         },
         "last_opened_at_ms": {
           "description": "When it was last opened, in milliseconds since the Unix epoch.",
@@ -4147,12 +4169,45 @@
     },
     "WorkspaceListRequest": {
       "additionalProperties": false,
-      "description": "`workspace.list` takes no parameters.",
+      "description": "`workspace.list`: a page of live workspaces.",
+      "properties": {
+        "cursor": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/WireWorkspaceCursor"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The previous page's `next_cursor`, to continue after it."
+        },
+        "limit": {
+          "description": "Most workspaces to list, from 1 to 256; 50 when absent.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
       "type": "object"
     },
     "WorkspaceListResponse": {
-      "description": "Every live registered workspace, by repository then workspace ID.",
+      "description": "A page of live registered workspaces, by repository then workspace ID.",
       "properties": {
+        "next_cursor": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/WireWorkspaceCursor"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Present when more follow: pass it back as `cursor`."
+        },
         "workspaces": {
           "items": {
             "$ref": "#/$defs/WireWorkspaceEntry"

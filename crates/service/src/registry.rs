@@ -37,8 +37,9 @@ use crosscut_contracts::graph::{
 };
 use crosscut_contracts::host::{CheckoutProbe, ProbeError, ProbedCheckout};
 use crosscut_contracts::manage::{
-    AttachmentInfo, Change, ChangeSink, MaintenanceStatus, Management, Notifier, RetiredWorkspace,
-    WarmReport, WorkerNumber, WorkerState, WorkspaceEntry,
+    AttachmentInfo, Change, ChangeSink, MAX_LISTED_RETIRED, MAX_LISTED_WORKSPACES,
+    MaintenanceStatus, Management, Notifier, RetiredWorkspace, WarmReport, WorkerNumber,
+    WorkerState, WorkspaceCursor, WorkspaceEntry, WorkspacePage,
 };
 use crosscut_contracts::plugin::LanguagePlugin;
 use crosscut_contracts::resource::{RequestContext, Share};
@@ -606,7 +607,6 @@ impl Registry {
         self
     }
 
-    /// Prepares and applies edit plans through `edits` (ADR 0007).
     /// Sends the changes of this registry, its indexer and its semantic service to `sink`.
     pub fn notify_to(&self, sink: Arc<dyn ChangeSink>) {
         if let Some(indexer) = &self.indexer {
@@ -623,6 +623,7 @@ impl Registry {
         *lock(&self.scheduler) = Some(Arc::downgrade(maintenance));
     }
 
+    /// Prepares and applies edit plans through `edits` (ADR 0007).
     pub fn with_edits(mut self, edits: Arc<Edits>) -> Self {
         self.edits = Some(edits);
         self
@@ -820,7 +821,7 @@ impl Registry {
             (None, None) => repository_ids[0],
         };
         // A plain repository's anchor is its root.
-        let share = Share(match &reuse {
+        let share = Share::Repository(match &reuse {
             Some(reuse) => reuse.identity,
             None => checkout.repository_anchor_identity,
         });
@@ -1091,7 +1092,11 @@ impl WorkspaceLifecycle for Registry {
 
     /// The probe's filesystem-only anchor of the path.
     fn share_of_root(&self, path: &Path) -> Option<Share> {
-        self.probe.anchor(path).ok().flatten().map(Share)
+        self.probe
+            .anchor(path)
+            .ok()
+            .flatten()
+            .map(Share::Repository)
     }
 
     /// A map lookup, filled by every `open` and `resolve`.
@@ -1130,7 +1135,7 @@ impl WorkspaceLifecycle for Registry {
             return Err(DomainError::UnknownWorkspace(workspace));
         };
         let kind = repository.kind;
-        lock(&self.shares).insert(workspace, Share(repository.anchor_identity));
+        lock(&self.shares).insert(workspace, Share::Repository(repository.anchor_identity));
 
         let on_disk = self.identity_of(&record.root)?;
         if !record.is_live() {
@@ -1691,8 +1696,13 @@ impl Registry {
     ) -> Result<MaintenanceStatus, DomainError> {
         let retention = self.options.retention;
         let retired = self.store.view(cx, move |registry| {
-            let ids = registry
-                .retired_workspaces_before(Timestamp(i64::MAX.unsigned_abs()), PAGE_LIMIT)?;
+            // One more than listed, to tell whether the listing is all of them.
+            let mut ids = registry.retired_workspaces_before(
+                Timestamp(i64::MAX.unsigned_abs()),
+                MAX_LISTED_RETIRED + 1,
+            )?;
+            let truncated = ids.len() > MAX_LISTED_RETIRED as usize;
+            ids.truncate(MAX_LISTED_RETIRED as usize);
             let mut retired = Vec::with_capacity(ids.len());
             for id in ids {
                 let Some(record) = registry.workspace(id)? else {
@@ -1710,8 +1720,9 @@ impl Registry {
                     drain_after: Timestamp(retired_at.0.saturating_add(after)),
                 });
             }
-            Ok(retired)
+            Ok((retired, truncated))
         })?;
+        let (retired, retired_truncated) = retired;
         Ok(MaintenanceStatus {
             scheduled: state.running,
             cycle_running: state.in_cycle,
@@ -1720,6 +1731,7 @@ impl Registry {
             last_ended_at: state.last_ended_at,
             interval,
             retired,
+            retired_truncated,
         })
     }
 
@@ -1735,24 +1747,40 @@ impl Registry {
 }
 
 impl Management for Registry {
-    /// One store snapshot for the records, then per workspace a map lookup for its
-    /// attachments and its index status.
-    fn workspaces(&self, cx: &RequestContext) -> Result<Vec<WorkspaceEntry>, DomainError> {
-        let records = self.store.view(cx, |registry| {
-            let mut found = Vec::new();
-            let mut after_repository = None;
-            loop {
+    /// One store snapshot for the page, reading one record more than it lists to tell
+    /// whether another page follows, and the repositories it passes, which maintenance
+    /// prunes once nothing is registered in them. Then per entry a map lookup for its
+    /// attachments and its pass state.
+    fn workspaces(
+        &self,
+        cx: &RequestContext,
+        after: Option<WorkspaceCursor>,
+        limit: u32,
+    ) -> Result<WorkspacePage, DomainError> {
+        let limit = limit.clamp(1, MAX_LISTED_WORKSPACES) as usize;
+        let want = limit + 1;
+        let mut records = self.store.view(cx, |registry| {
+            let mut found: Vec<(WorkspaceRecord, RepositoryKind)> = Vec::with_capacity(want);
+            // The rest of the cursor's repository first, if it is still registered.
+            if let Some(cursor) = after
+                && let Some(repository) = registry.repository(cursor.repository)?
+            {
+                let page = registry.live_workspaces_in(
+                    repository.id,
+                    Some(cursor.workspace),
+                    u32::try_from(want).unwrap_or(PAGE_LIMIT),
+                )?;
+                found.extend(page.into_iter().map(|record| (record, repository.kind)));
+            }
+            let mut after_repository = after.map(|cursor| cursor.repository);
+            'pages: while found.len() < want {
                 let repositories = registry.repositories(after_repository, PAGE_LIMIT)?;
                 for repository in &repositories {
-                    let mut after = None;
-                    loop {
-                        let page = registry.live_workspaces_in(repository.id, after, PAGE_LIMIT)?;
-                        after = page.last().map(|record| record.id);
-                        let full = page.len() >= PAGE_LIMIT as usize;
-                        found.extend(page.into_iter().map(|record| (record, repository.kind)));
-                        if !full {
-                            break;
-                        }
+                    let left = u32::try_from(want - found.len()).unwrap_or(PAGE_LIMIT);
+                    let page = registry.live_workspaces_in(repository.id, None, left)?;
+                    found.extend(page.into_iter().map(|record| (record, repository.kind)));
+                    if found.len() >= want {
+                        break 'pages;
                     }
                 }
                 if repositories.len() < PAGE_LIMIT as usize {
@@ -1762,13 +1790,22 @@ impl Management for Registry {
             }
             Ok(found)
         })?;
+        let next = if records.len() > limit {
+            records.truncate(limit);
+            records.last().map(|(record, _)| WorkspaceCursor {
+                repository: record.repository,
+                workspace: record.id,
+            })
+        } else {
+            None
+        };
         let mut entries = Vec::with_capacity(records.len());
         for (record, kind) in records {
             cx.check()?;
             let attachments = lock(&self.connections).of_workspace(record.id);
             let index = match &self.indexer {
                 Some(indexer) => {
-                    Some(indexer.status(&cx.for_repository(record.repository), record.id)?)
+                    Some(indexer.pass_state(&cx.for_repository(record.repository), record.id)?)
                 }
                 None => None,
             };
@@ -1779,7 +1816,7 @@ impl Management for Registry {
                 index,
             });
         }
-        Ok(entries)
+        Ok(WorkspacePage { entries, next })
     }
 
     fn maintenance(&self, cx: &RequestContext) -> Result<MaintenanceStatus, DomainError> {

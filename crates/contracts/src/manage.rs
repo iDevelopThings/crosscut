@@ -28,6 +28,27 @@ pub struct AttachmentInfo {
     pub client: String,
 }
 
+/// Where a listing of workspaces continues: after this workspace of this repository.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct WorkspaceCursor {
+    pub repository: RepositoryId,
+    pub workspace: WorkspaceId,
+}
+
+/// One page of live workspaces, by repository then workspace ID, and where the next starts.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct WorkspacePage {
+    pub entries: Vec<WorkspaceEntry>,
+    pub next: Option<WorkspaceCursor>,
+}
+
+/// Most workspaces one page lists, and how many when a request names no limit.
+pub const MAX_LISTED_WORKSPACES: u32 = 256;
+pub const DEFAULT_LISTED_WORKSPACES: u32 = 50;
+
+/// Most retired workspaces the maintenance status lists.
+pub const MAX_LISTED_RETIRED: u32 = crate::store::PAGE_LIMIT - 1;
+
 /// A live registered workspace as the client manages it.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct WorkspaceEntry {
@@ -35,6 +56,7 @@ pub struct WorkspaceEntry {
     pub last_opened_at: Timestamp,
     /// Live attachments across every connection, oldest connection first.
     pub attachments: Vec<AttachmentInfo>,
+    /// Its pass state and latest revision, without the totals `workspace.status` adds.
     /// `None` when nothing in this process indexes workspaces.
     pub index: Option<IndexStatus>,
 }
@@ -79,8 +101,10 @@ pub struct MaintenanceStatus {
     /// The period from one cycle's start to the next's.
     pub interval: Duration,
     /// Retired workspaces still recorded, oldest retirement first, at most
-    /// [`crate::store::PAGE_LIMIT`].
+    /// [`MAX_LISTED_RETIRED`].
     pub retired: Vec<RetiredWorkspace>,
+    /// Whether more are recorded than `retired` lists.
+    pub retired_truncated: bool,
 }
 
 /// A worker's number in this daemon, given when its key is first used. It names the worker
@@ -183,10 +207,17 @@ pub const MAX_WARMED: u32 = 64;
 /// The management surface. The workspace registry implements it over the indexer, the
 /// semantic service and the maintenance scheduler it was composed with.
 pub trait Management: Send + Sync {
-    /// Every live registered workspace with its attachments and its index's progress and
-    /// coverage, by repository then workspace ID. Bounded by the registered workspaces;
-    /// each costs a map lookup and its index status.
-    fn workspaces(&self, cx: &RequestContext) -> Result<Vec<WorkspaceEntry>, DomainError>;
+    /// A page of at most `limit` live registered workspaces (clamped to
+    /// `1..=MAX_LISTED_WORKSPACES`), by repository then workspace ID, starting after
+    /// `after`, with their attachments and their index's pass state. Costs one store
+    /// snapshot of the page (plus the repositories it passes), and per entry a map lookup
+    /// and its latest revision.
+    fn workspaces(
+        &self,
+        cx: &RequestContext,
+        after: Option<WorkspaceCursor>,
+        limit: u32,
+    ) -> Result<WorkspacePage, DomainError>;
 
     /// Where maintenance stands, with the retired workspaces still recorded.
     fn maintenance(&self, cx: &RequestContext) -> Result<MaintenanceStatus, DomainError>;

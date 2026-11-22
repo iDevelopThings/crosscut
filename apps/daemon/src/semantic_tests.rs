@@ -24,6 +24,7 @@ use crosscut_contracts::capability::{Availability, CapabilitySet, Operation};
 use crosscut_contracts::error::DomainError;
 use crosscut_contracts::evidence::{Coverage, Cursor, Page, PageRequest, ProviderInfo};
 use crosscut_contracts::graph::StructuralRules;
+use crosscut_contracts::manage::{Management, WarmOutcome, WorkerRun, WorkerState};
 use crosscut_contracts::plugin::{LanguageId, LanguagePlugin, WalkExclusion};
 use crosscut_contracts::project::{ProjectCandidate, ProjectDiscovery, SemanticInputs};
 use crosscut_contracts::resource::{ManagedProcess, ProcessHost, ProcessSpec, RequestContext};
@@ -1295,6 +1296,178 @@ fn a_worker_restarted_after_its_idle_stop_finds_its_base_checkout_prepared() {
         assert_eq!((usage.checkouts, usage.held), (1, 1), "{usage:?}");
         assert_eq!(world.language.starts.load(Ordering::SeqCst), 2);
     });
+}
+
+// --- management: restart and warm ---
+
+/// The one worker serving `workspace`'s views.
+fn only_worker(world: &World, workspace: WorkspaceId) -> WorkerState {
+    let workers = world.registry.workers(&cx(), Some(workspace)).unwrap();
+    assert_eq!(workers.len(), 1, "{workers:?}");
+    workers.into_iter().next().unwrap()
+}
+
+/// Restarting a worker the service gave up on starts it at once, long before its retry is
+/// due, with its failures, give-ups and retry cleared, and the view answers.
+#[test]
+fn restarting_a_given_up_worker_clears_its_failures_and_serves_at_once() {
+    on_one_root("semantic-restart-given-up", |scratch| {
+        let options = SemanticOptions {
+            restarts: 1,
+            restart_backoff: Duration::from_millis(10),
+            retry_given_up: Duration::from_secs(600),
+            ..SemanticOptions::default()
+        };
+        let installable: Arc<OnceLock<Arc<Uninstalled>>> = Arc::default();
+        let made = installable.clone();
+        let world = World::with_host(
+            scratch,
+            per_view(),
+            options,
+            BaseCheckoutOptions::default().grace,
+            move |fake| {
+                let host = Arc::new(Uninstalled {
+                    fake,
+                    installed: std::sync::atomic::AtomicBool::new(false),
+                    attempts: AtomicUsize::new(0),
+                });
+                made.set(host.clone()).ok().unwrap();
+                host
+            },
+        );
+        let host = installable.get().unwrap().clone();
+        let workspace = world.open(&toy_repository(&scratch.join("repo")));
+        world
+            .definition(workspace, "p1/main.toy", 1, 4)
+            .unwrap_err();
+        let given_up = only_worker(&world, workspace);
+        assert!(
+            matches!(&given_up.run, WorkerRun::GivenUp { retry_in, .. } if retry_in.is_some()),
+            "{given_up:?}"
+        );
+        assert!(given_up.failures > 0, "{given_up:?}");
+        host.installed.store(true, Ordering::SeqCst);
+
+        let restarted = world
+            .registry
+            .restart_worker(&cx(), given_up.number)
+            .unwrap();
+        assert_eq!(restarted.number, given_up.number);
+        assert_eq!(restarted.run, WorkerRun::Running, "{restarted:?}");
+        assert_eq!(restarted.failures, 0, "{restarted:?}");
+        let answer = world.definition(workspace, "p1/main.toy", 1, 4).unwrap();
+        assert_alpha(&answer, workspace, "p1/main.toy", 0);
+        let after = only_worker(&world, workspace);
+        assert_eq!(
+            (&after.run, after.failures),
+            (&WorkerRun::Running, 0),
+            "{after:?}"
+        );
+        assert_eq!(after.views.len(), 1, "{after:?}");
+    });
+}
+
+/// A definition held in the server while its worker is restarted is answered by the
+/// successor: the old worker's session ends under it, and the call goes again.
+#[test]
+fn a_call_in_flight_when_its_worker_is_restarted_is_answered_by_the_successor() {
+    on_one_root("semantic-restart-in-flight", |scratch| {
+        let world = World::new(scratch, per_view(), SemanticOptions::default(), false);
+        let workspace = world.open(&toy_repository(&scratch.join("repo")));
+        let first = world.definition(workspace, "p1/main.toy", 1, 4).unwrap();
+        assert_alpha(&first, workspace, "p1/main.toy", 0);
+        let number = only_worker(&world, workspace).number;
+        let (arrived_tx, arrived) = mpsc::channel();
+        let (release, release_rx) = mpsc::channel();
+        *world.script.gate.lock().unwrap() = Some((arrived_tx, release_rx));
+        std::thread::scope(|threads| {
+            // Another column of the same name, so it does not share the first call's answer.
+            let held = threads.spawn(|| world.definition(workspace, "p1/main.toy", 1, 6));
+            arrived
+                .recv_timeout(Duration::from_secs(30))
+                .expect("the call reached the server");
+            let restart = threads.spawn(|| world.registry.restart_worker(&cx(), number));
+            let deadline = Instant::now() + Duration::from_secs(30);
+            while world.language.starts.load(Ordering::SeqCst) < 2 && !restart.is_finished() {
+                assert!(Instant::now() < deadline, "the worker was never restarted");
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            let restarted = restart.join().unwrap().unwrap();
+            assert_eq!(restarted.run, WorkerRun::Running, "{restarted:?}");
+            // The old session's held answer now goes nowhere.
+            let _ = release.send(());
+            let answer = held.join().unwrap().unwrap();
+            assert_alpha(&answer, workspace, "p1/main.toy", 0);
+        });
+        assert_eq!(world.language.starts.load(Ordering::SeqCst), 2);
+        let asked: Vec<u64> = world.script.arrivals.lock().unwrap().clone();
+        assert_eq!(
+            asked.iter().filter(|&&column| column == 6).count(),
+            2,
+            "the held call went again to the successor: {asked:?}"
+        );
+    });
+}
+
+/// Warming a workspace while its first query opens the same view opens it once, and both
+/// are answered.
+#[test]
+fn warming_while_the_first_query_runs_opens_the_view_once_and_both_are_answered() {
+    on_one_root("semantic-warm-race", |scratch| {
+        // A server per view, two views to a worker, so warming both projects closes none.
+        let server = Server {
+            toy: Toy::per_view(),
+            policy: WorkerPolicy {
+                max_views: 2,
+                max_concurrent_requests: 4,
+                idle_stop: None,
+            },
+        };
+        let world = World::new(scratch, server, SemanticOptions::default(), false);
+        let workspace = world.open(&toy_repository(&scratch.join("repo")));
+        let barrier = std::sync::Barrier::new(2);
+        let (warmed, answer) = std::thread::scope(|threads| {
+            let warm = threads.spawn(|| {
+                barrier.wait();
+                world.registry.warm(&cx(), workspace)
+            });
+            let query = threads.spawn(|| {
+                barrier.wait();
+                world.definition(workspace, "p1/main.toy", 1, 4)
+            });
+            (
+                warm.join().unwrap().unwrap(),
+                query.join().unwrap().unwrap(),
+            )
+        });
+        assert_alpha(&answer, workspace, "p1/main.toy", 0);
+        assert!(warmed.complete, "{warmed:?}");
+        // Both projects warmed; p1's view is the query's, opened once between them.
+        assert_eq!(warmed.views.len(), 2, "{warmed:?}");
+        assert!(
+            warmed
+                .views
+                .iter()
+                .all(|v| matches!(v.outcome, WarmOutcome::Opened | WarmOutcome::AlreadyOpen)),
+            "{warmed:?}"
+        );
+        // One worker with a session per view: two sessions ever, both still open.
+        assert_eq!(world.language.starts.load(Ordering::SeqCst), 1);
+        assert_eq!(world.fake.session_count(), 2, "a view was opened twice");
+        assert_eq!(world.script.open_sessions(), 2);
+        assert_eq!(only_worker_views(&world, workspace), 2);
+    });
+}
+
+/// The views of every worker serving `workspace`.
+fn only_worker_views(world: &World, workspace: WorkspaceId) -> usize {
+    world
+        .registry
+        .workers(&cx(), Some(workspace))
+        .unwrap()
+        .iter()
+        .map(|worker| worker.views.len())
+        .sum()
 }
 
 // --- through the MCP connection ---

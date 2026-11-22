@@ -974,6 +974,9 @@ impl Calls for ConnectionCalls {
             let admitted = async {
                 let share = match scope {
                     None => None,
+                    Some(CallScope::Management) => {
+                        Some(crosscut_contracts::resource::Share::Management)
+                    }
                     Some(CallScope::Workspace(workspace)) => {
                         operations.share_of_workspace(workspace)
                     }

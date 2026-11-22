@@ -169,6 +169,24 @@ async fn tools_are_the_protocol_operations_with_their_request_schemas() {
             "edit_apply"
         ]
     );
+    // The management methods are the direct client's alone, never a model's tools.
+    struct Managed(Vec<String>);
+    impl crosscut_protocol::OperationVisitor for Managed {
+        fn operation<Request, Response>(&mut self, method: &'static str, _: &'static str)
+        where
+            Request: schemars::JsonSchema + 'static,
+            Response: schemars::JsonSchema + 'static,
+        {
+            self.0.push(method.replace('.', "_"));
+        }
+    }
+    let mut managed = Managed(Vec::new());
+    crosscut_protocol::visit_management(&mut managed);
+    assert_eq!(managed.0.len(), 6);
+    assert!(
+        managed.0.iter().all(|m| !names.contains(&m.as_str())),
+        "{names:?}"
+    );
     let open = &tools[0];
     assert_eq!(open["inputSchema"]["type"], "object");
     assert_eq!(open["inputSchema"]["required"], json!(["root"]));

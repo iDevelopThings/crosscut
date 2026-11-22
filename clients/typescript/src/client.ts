@@ -29,6 +29,7 @@ import {
   type WarmResponse,
   type WireChange,
   type WorkersResponse,
+  type WorkspaceListRequest,
   type WorkspaceListResponse,
   type DefinitionRequest,
   type FileOutlineRequest,
@@ -340,12 +341,14 @@ export class CrosscutClient {
   }
 
   /**
-   * Every live workspace (`workspace.list`): its identity and revision, when it was last
-   * opened, its attachments by connection and client name, and its index's progress. Release
-   * one for the user with {@link releaseAttachment}. `undefined` when no daemon runs.
+   * A page of the live workspaces (`workspace.list`), by repository then workspace ID: each
+   * one's identity, its index's revision and pass progress, when it was last opened, and its
+   * attachments by connection and client name. At most `limit` (default 50, at most 256);
+   * pass `next_cursor` back as `cursor` for the next page. Release an attachment for the user
+   * with {@link releaseAttachment}. `undefined` when no daemon runs.
    */
-  workspaces(): Promise<WorkspaceListResponse | undefined> {
-    return this.#ask("workspace.list", {}) as Promise<WorkspaceListResponse | undefined>;
+  workspaces(page: WorkspaceListRequest = {}): Promise<WorkspaceListResponse | undefined> {
+    return this.#ask("workspace.list", page) as Promise<WorkspaceListResponse | undefined>;
   }
 
   /**
