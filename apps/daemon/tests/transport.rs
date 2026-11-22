@@ -37,7 +37,8 @@ fn real_git() -> PathBuf {
         .expect("git.exe on PATH")
 }
 
-/// A `git` wrapper that holds every run naming `held` until the gate file exists.
+/// A `git` wrapper that holds every run naming `held` until the gate file exists. Once the gate
+/// is open a run goes straight to the real Git, so a released queue drains at Git's own pace.
 struct GatedGit {
     dir: PathBuf,
 }
@@ -50,13 +51,15 @@ impl GatedGit {
             dir.join("git.cmd"),
             format!(
                 "@echo off\r\n\
+                 if exist \"%~dp0gate\" goto run\r\n\
                  echo %* | findstr /C:\"{held}\" >nul\r\n\
-                 if not errorlevel 1 if not exist \"%~dp0gate\" (\r\n\
+                 if not errorlevel 1 (\r\n\
                  echo started>\"%~dp0started.txt\"\r\n\
                  powershell.exe -NoProfile -NonInteractive -Command \
                  \"New-Item -ItemType File -Path ('%~dp0held\\' + [guid]::NewGuid()) | Out-Null; \
                  while (-not (Test-Path -LiteralPath '%~dp0gate')) {{ Start-Sleep -Milliseconds 20 }}\"\r\n\
                  )\r\n\
+                 :run\r\n\
                  \"{}\" %*\r\n\
                  exit /b %ERRORLEVEL%\r\n",
                 real_git().display()
@@ -110,9 +113,22 @@ impl GatedGit {
 }
 
 impl Drop for GatedGit {
-    /// A held run left behind would keep the scratch directory busy.
+    /// A held run left behind would keep the scratch directory busy. After a failed assertion
+    /// whatever is left of the wrapper is ended too: a leftover outlived the test binary once
+    /// and stalled the run that started it.
     fn drop(&mut self) {
         self.open_gate();
+        if std::thread::panicking() {
+            let query = format!(
+                "Get-CimInstance Win32_Process | Where-Object {{ $_.ProcessId -ne $PID -and \
+                 $_.CommandLine -and $_.CommandLine.Contains('{}') }} | \
+                 ForEach-Object {{ Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }}",
+                self.dir.display()
+            );
+            let _ = Command::new("powershell.exe")
+                .args(["-NoProfile", "-NonInteractive", "-Command", &query])
+                .output();
+        }
     }
 }
 
@@ -549,9 +565,10 @@ fn daemon_status_reports_the_daemon_and_is_answered_while_every_thread_is_held()
             assert_eq!(status["result"]["connections"], 2, "{status}");
             assert_eq!(status["result"]["calls_running"], RUNNING, "{status}");
             assert_eq!(status["result"]["calls_waiting"], SHARE_WAITING, "{status}");
-            // Released, the counts return to zero once every call's work has stopped.
+            // Released, the counts return to zero once every call's work has stopped. A hundred
+            // and more opens are queued, so the bound is wider than one call's.
             git.open_gate();
-            let deadline = Instant::now() + WAIT;
+            let deadline = Instant::now() + 3 * WAIT;
             loop {
                 let status = manager.request(5, "daemon.status", json!(null)).await;
                 if status["result"]["calls_running"] == 0 && status["result"]["calls_waiting"] == 0
