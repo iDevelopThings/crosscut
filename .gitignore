@@ -4,3 +4,6 @@
 **/bin/Release/
 **/obj/
 /clients/typescript/node_modules/
+
+# Session scratch clones and logs (AGENTS.md)
+.scratch/
