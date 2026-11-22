@@ -564,38 +564,50 @@ impl StoredGraph {
                 }
             }
         }
-        // A site in a language whose references name any language counts towards the name in
-        // each language, as its edges' candidates are found in each.
-        let named: Vec<u16> = if self
-            .any_language
-            .contains(&tables.languages[language as usize])
-        {
-            self.languages
-                .iter()
-                .map(|other| intern(&mut tables.languages, other) as u16)
-                .collect()
-        } else {
-            vec![language]
-        };
-        let mut sites = Vec::new();
-        for reference in &facts.references {
-            if !counted(
+        let counted_references = facts.references.iter().filter(|reference| {
+            counted(
                 reference.kind,
                 reference
                     .enclosing
                     .map(|i| &facts.definitions[i as usize].kind),
-            ) {
-                continue;
+            )
+        });
+        let sites = if !self
+            .any_language
+            .contains(&tables.languages[language as usize])
+        {
+            counted_references
+                .map(|reference| {
+                    (
+                        namer.id(language, &reference.name),
+                        reference.reach,
+                        reference.enclosing,
+                        reference.range,
+                    )
+                })
+                .collect()
+        } else {
+            // A site of a language whose references name any language counts towards the
+            // name in each language with rules, as its edges' candidates are found in each.
+            // Only such a file pays for it; a code-only view reads as it did.
+            let named: Vec<u16> = self
+                .languages
+                .iter()
+                .map(|other| intern(&mut tables.languages, other) as u16)
+                .collect();
+            let mut sites = Vec::new();
+            for reference in counted_references {
+                for &each in &named {
+                    sites.push((
+                        namer.id(each, &reference.name),
+                        reference.reach,
+                        reference.enclosing,
+                        reference.range,
+                    ));
+                }
             }
-            for &each in &named {
-                sites.push((
-                    namer.id(each, &reference.name),
-                    reference.reach,
-                    reference.enclosing,
-                    reference.range,
-                ));
-            }
-        }
+            sites
+        };
         Read { defs, sites }
     }
 }
