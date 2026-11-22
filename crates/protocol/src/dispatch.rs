@@ -22,7 +22,10 @@ use crate::semantic::{
     DefinitionRequest, DefinitionResponse, DiagnosticsRequest, DiagnosticsResponse,
     GeneratedTextRequest, GeneratedTextResponse, ReferencesRequest, ReferencesResponse,
 };
-use crate::structural::{SearchSymbolsRequest, SearchSymbolsResponse};
+use crate::structural::{
+    FileOutlineRequest, FileOutlineResponse, IndexCoverageRequest, IndexCoverageResponse,
+    SearchSymbolsRequest, SearchSymbolsResponse,
+};
 
 // The wire methods. `connect`, `disconnect` and `maintain` of the lifecycle are deliberately
 // absent: the transport announces and closes connections, and the daemon schedules maintenance,
@@ -32,6 +35,8 @@ pub const METHOD_STATUS: &str = "workspace.status";
 pub const METHOD_RELEASE: &str = "workspace.release";
 pub const METHOD_INDEX: &str = "workspace.index";
 pub const METHOD_SEARCH_SYMBOLS: &str = "graph.search_symbols";
+pub const METHOD_FILE_OUTLINE: &str = "graph.file_outline";
+pub const METHOD_INDEX_COVERAGE: &str = "graph.index_coverage";
 pub const METHOD_DEFINITION: &str = "semantic.definition";
 pub const METHOD_REFERENCES: &str = "semantic.references";
 pub const METHOD_DIAGNOSTICS: &str = "semantic.diagnostics";
@@ -46,6 +51,8 @@ pub fn reads_only(method: &str) -> bool {
         method,
         METHOD_STATUS
             | METHOD_SEARCH_SYMBOLS
+            | METHOD_FILE_OUTLINE
+            | METHOD_INDEX_COVERAGE
             | METHOD_DEFINITION
             | METHOD_REFERENCES
             | METHOD_DIAGNOSTICS
@@ -94,6 +101,21 @@ pub fn visit_operations(visitor: &mut impl OperationVisitor) {
          answer names its revision, the provider and whether it is complete; an incomplete \
          one lists the files it may have missed. Waits for the first index pass of a \
          workspace that has none. Page with next_cursor.",
+    );
+    visitor.operation::<FileOutlineRequest, FileOutlineResponse>(
+        METHOD_FILE_OUTLINE,
+        "List the declarations of one file in a workspace's latest indexed revision, with \
+         their kinds, qualified names, lines and byte ranges, reflecting every edit made \
+         before the call. A file that did not parse throughout, or has no facts, answers \
+         incomplete with the reason, so an empty outline is never mistaken for a file \
+         without declarations. Page with next_cursor.",
+    );
+    visitor.operation::<IndexCoverageRequest, IndexCoverageResponse>(
+        METHOD_INDEX_COVERAGE,
+        "Report what a workspace's latest indexed revision covers: how many files it holds, \
+         how many are indexed and how many did not parse throughout, the files beneath an \
+         optional directory that a structural answer may miss and why, and workspace-wide \
+         gaps such as a language no rules index. Page the gaps with next_cursor.",
     );
     visitor.operation::<DefinitionRequest, DefinitionResponse>(
         METHOD_DEFINITION,
@@ -160,6 +182,12 @@ pub fn scope_of(method: &str, params: &Value) -> Option<CallScope> {
             .ok()
             .map(|request| CallScope::Workspace(request.workspace_id.0)),
         METHOD_SEARCH_SYMBOLS => SearchSymbolsRequest::deserialize(params)
+            .ok()
+            .map(|request| CallScope::Workspace(request.workspace_id.0)),
+        METHOD_FILE_OUTLINE => FileOutlineRequest::deserialize(params)
+            .ok()
+            .map(|request| CallScope::Workspace(request.workspace_id.0)),
+        METHOD_INDEX_COVERAGE => IndexCoverageRequest::deserialize(params)
             .ok()
             .map(|request| CallScope::Workspace(request.workspace_id.0)),
         METHOD_DEFINITION => DefinitionRequest::deserialize(params)
@@ -251,6 +279,18 @@ pub fn dispatch(
             let query = request.query()?;
             let answer = operations.search_symbols(cx, request.workspace_id.0, query)?;
             encode(&SearchSymbolsResponse::from(&answer))
+        }
+        METHOD_FILE_OUTLINE => {
+            let request: FileOutlineRequest = parse(params)?;
+            let (path, page) = request.query()?;
+            let answer = operations.file_outline(cx, request.workspace_id.0, path, page)?;
+            encode(&FileOutlineResponse::from(&answer))
+        }
+        METHOD_INDEX_COVERAGE => {
+            let request: IndexCoverageRequest = parse(params)?;
+            let (under, page) = request.query()?;
+            let answer = operations.coverage(cx, request.workspace_id.0, under, page)?;
+            encode(&IndexCoverageResponse::from(&answer))
         }
         METHOD_DEFINITION => {
             let request: DefinitionRequest = parse(params)?;

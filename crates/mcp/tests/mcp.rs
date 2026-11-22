@@ -157,6 +157,8 @@ async fn tools_are_the_protocol_operations_with_their_request_schemas() {
             "workspace_release",
             "workspace_index",
             "graph_search_symbols",
+            "graph_file_outline",
+            "graph_index_coverage",
             "semantic_definition",
             "semantic_references",
             "semantic_diagnostics",
@@ -185,6 +187,8 @@ async fn tools_are_the_protocol_operations_with_their_request_schemas() {
         [
             "workspace_status",
             "graph_search_symbols",
+            "graph_file_outline",
+            "graph_index_coverage",
             "semantic_definition",
             "semantic_references",
             "semantic_diagnostics",

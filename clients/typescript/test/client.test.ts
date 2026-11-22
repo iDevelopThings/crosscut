@@ -24,6 +24,8 @@ import {
   type GeneratedTextRequest,
   type ReferencesRequest,
   type SearchSymbolsRequest,
+  type FileOutlineRequest,
+  type IndexCoverageRequest,
   type WireSymbolKind,
   type WireError,
   type WorkspaceIdStr,
@@ -488,6 +490,8 @@ describe("stand-in daemons", () => {
       ["workspace.release", "workspace_release.response"],
       ["workspace.index", "workspace_index.response"],
       ["graph.search_symbols", "graph_search_symbols.response"],
+      ["graph.file_outline", "graph_file_outline.response"],
+      ["graph.index_coverage", "graph_index_coverage.response"],
       ["semantic.definition", "semantic_definition.response"],
       ["semantic.references", "semantic_references.response"],
       ["semantic.diagnostics", "semantic_diagnostics.response"],
@@ -520,6 +524,14 @@ describe("stand-in daemons", () => {
       expect(await client.index(index.workspace_id)).toEqual(responses.get("workspace.index") as never);
       const search = (await fixture("graph_search_symbols.request")) as SearchSymbolsRequest;
       expect(await client.searchSymbols(search)).toEqual(responses.get("graph.search_symbols") as never);
+      const outline = (await fixture("graph_file_outline.request")) as FileOutlineRequest;
+      const outlined = await client.fileOutline(outline);
+      expect(outlined).toEqual(responses.get("graph.file_outline") as never);
+      expect(outlined.coverage.gaps.map((gap) => gap.reason)).toEqual(["parse_error"]);
+      const covering = (await fixture("graph_index_coverage.request")) as IndexCoverageRequest;
+      const covered = await client.indexCoverage(covering);
+      expect(covered).toEqual(responses.get("graph.index_coverage") as never);
+      expect(covered.gaps.map((gap) => gap.path)).toEqual(["src/broken.toy", "src/new.toy"]);
       // A generated location and an unsearched project come through the pipe as the fixture holds them.
       const definition = (await fixture("semantic_definition.request")) as DefinitionRequest;
       const defined = await client.definition(definition);
@@ -551,6 +563,8 @@ describe("stand-in daemons", () => {
         { method: "workspace.release", params: release },
         { method: "workspace.index", params: index },
         { method: "graph.search_symbols", params: search },
+        { method: "graph.file_outline", params: outline },
+        { method: "graph.index_coverage", params: covering },
         { method: "semantic.definition", params: definition },
         { method: "semantic.references", params: references },
         { method: "semantic.diagnostics", params: diagnostics },

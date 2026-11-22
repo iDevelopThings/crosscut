@@ -1,8 +1,8 @@
 //! A [`GraphProvider`] that answers from the stored index: the facts the indexer extracted,
 //! looked up through [`SymbolIndex`] for exactly the files of one revision.
 //!
-//! Only symbol search is served so far. The other operations are refused as
-//! [`DomainError::Unavailable`], with the reason, until their milestone adds them.
+//! Symbol search, file outlines and coverage reports are served. The other operations are
+//! refused as [`DomainError::Unavailable`], with the reason, until their milestone adds them.
 
 use std::sync::Arc;
 
@@ -13,16 +13,50 @@ use crosscut_contracts::evidence::{
     Answer, Coverage, CoverageGap, Cursor, GapReason, Page, PageRequest, Provenance, ProviderInfo,
 };
 use crosscut_contracts::graph::{
-    CoverageReport, Edge, GraphProvider, GraphResult, NeighborQuery, Symbol, SymbolHandle,
-    SymbolQuery, TraceQuery,
+    CoverageReport, DefinitionFact, Edge, GraphProvider, GraphResult, NeighborQuery, Symbol,
+    SymbolHandle, SymbolQuery, TraceQuery,
 };
 use crosscut_contracts::resource::RequestContext;
 use crosscut_contracts::revision::Snapshot;
+use crosscut_contracts::scope::WorkspaceRevision;
 use crosscut_contracts::source::WorkspacePath;
 use crosscut_contracts::store::{GapFile, GapKind, HitCursor, PAGE_LIMIT, SymbolIndex};
 
 /// Most files an answer lists as gaps. More are summed up in one gap that says so.
 pub const LISTED_GAPS: u32 = 16;
+
+/// The first word of an outline's cursor token, and of a coverage report's. A search token is
+/// bare hex, so no operation's cursor is ever read as another's.
+const OUTLINE_TOKEN: &str = "outline.";
+const GAPS_TOKEN: &str = "gaps.";
+
+fn foreign_cursor() -> DomainError {
+    DomainError::InvalidArgument("the cursor was not issued by this operation".into())
+}
+
+/// The token of `page`'s cursor, which must name the revision being read.
+fn token_of(page: &PageRequest, revision: WorkspaceRevision) -> Result<Option<&str>, DomainError> {
+    match &page.after {
+        None => Ok(None),
+        Some(cursor) if cursor.revision != revision => Err(DomainError::InvalidArgument(
+            "the cursor names another revision than the one being read".into(),
+        )),
+        Some(cursor) => Ok(Some(&cursor.token)),
+    }
+}
+
+/// The names of the definitions `definition` is inside, outermost first.
+fn containers_of(definitions: &[DefinitionFact], definition: &DefinitionFact) -> Vec<String> {
+    let mut names = Vec::new();
+    let mut at = definition.container;
+    // The store refuses a container that is not an earlier definition of the same file.
+    while let Some(container) = at.and_then(|index| definitions.get(index as usize)) {
+        names.push(container.name.clone());
+        at = container.container;
+    }
+    names.reverse();
+    names
+}
 
 /// Answers from the stored index.
 pub struct StoredGraph {
@@ -36,6 +70,18 @@ impl StoredGraph {
         Self { symbols, provider }
     }
 
+    fn answer<T>(&self, revision: WorkspaceRevision, coverage: Coverage, value: T) -> Answer<T> {
+        Answer {
+            revision,
+            provenance: Provenance {
+                provider: self.provider.clone(),
+                project: None,
+            },
+            coverage,
+            value,
+        }
+    }
+
     fn search(
         &self,
         cx: &RequestContext,
@@ -43,16 +89,9 @@ impl StoredGraph {
         query: &SymbolQuery,
     ) -> GraphResult<Page<Symbol>> {
         let revision = snapshot.revision();
-        let after = match &query.page.after {
+        let after = match token_of(&query.page, revision)? {
             None => None,
-            Some(cursor) if cursor.revision != revision => {
-                return Err(DomainError::InvalidArgument(
-                    "the cursor names another revision than the one being read".into(),
-                ));
-            }
-            Some(cursor) => Some(HitCursor(hex::decode(&cursor.token).map_err(|_| {
-                DomainError::InvalidArgument("the cursor was not issued by this provider".into())
-            })?)),
+            Some(token) => Some(HitCursor(hex::decode(token).map_err(|_| foreign_cursor())?)),
         };
         let limit = query.page.limit.clamp(1, PAGE_LIMIT);
         let page = self.symbols.definitions(
@@ -86,15 +125,148 @@ impl StoredGraph {
             revision,
             token: hex::encode(next.0),
         });
-        Ok(Answer {
+        let coverage = self.coverage_of(cx, snapshot, query.under.as_ref())?;
+        Ok(self.answer(revision, coverage, Page { items, next }))
+    }
+
+    /// One keyed read of the file's entry and facts, then a page of its definitions. The
+    /// cursor holds the file's content and the position to continue at, so it is refused for
+    /// any other bytes.
+    fn outline(
+        &self,
+        cx: &RequestContext,
+        snapshot: &dyn Snapshot,
+        path: WorkspacePath,
+        page: &PageRequest,
+    ) -> GraphResult<Page<Symbol>> {
+        let revision = snapshot.revision();
+        let after = token_of(page, revision)?;
+        let Some((entry, facts)) = self.symbols.file_facts(cx, revision, &path)? else {
+            return Err(DomainError::InvalidArgument(format!(
+                "`{}` is not a file of the workspace's revision {}",
+                path.as_str(),
+                revision.sequence
+            )));
+        };
+        let start = match after {
+            None => 0,
+            Some(token) => {
+                let content = hex::encode(entry.content.0);
+                token
+                    .strip_prefix(OUTLINE_TOKEN)
+                    .and_then(|rest| rest.strip_prefix(content.as_str()))
+                    .and_then(|rest| rest.strip_prefix('.'))
+                    .and_then(|index| index.parse::<usize>().ok())
+                    .ok_or_else(foreign_cursor)?
+            }
+        };
+        let (Some(profile), Some(facts)) = (&entry.extraction, &facts) else {
+            // Nothing to outline: say why, rather than answer an empty outline as complete.
+            let gap = match &entry.extraction {
+                None => CoverageGap {
+                    reason: GapReason::Other,
+                    path: Some(path),
+                    detail: "no structural rules index this file, so its declarations are not \
+                             known"
+                        .into(),
+                },
+                Some(_) => gap_of(GapFile {
+                    file: entry,
+                    kind: GapKind::NotIndexed,
+                }),
+            };
+            let empty = Page {
+                items: Vec::new(),
+                next: None,
+            };
+            return Ok(self.answer(revision, Coverage::Partial(vec![gap]), empty));
+        };
+        let limit = page.limit.clamp(1, PAGE_LIMIT) as usize;
+        let definitions = &facts.definitions;
+        let start = start.min(definitions.len());
+        let end = definitions.len().min(start.saturating_add(limit));
+        let items = definitions[start..end]
+            .iter()
+            .map(|definition| Symbol {
+                handle: SymbolHandle {
+                    revision,
+                    path: path.clone(),
+                    name_range: definition.name_range,
+                },
+                name: definition.name.clone(),
+                containers: containers_of(definitions, definition),
+                kind: definition.kind.clone(),
+                language: profile.language.clone(),
+                body: definition.body_range,
+                name_line: definition.name_line,
+                body_lines: definition.body_lines,
+            })
+            .collect();
+        let next = (end < definitions.len()).then(|| Cursor {
             revision,
-            provenance: Provenance {
-                provider: self.provider.clone(),
-                project: None,
+            token: format!("{OUTLINE_TOKEN}{}.{end}", hex::encode(entry.content.0)),
+        });
+        let coverage = if facts.error_ranges.is_empty() {
+            Coverage::Complete
+        } else {
+            Coverage::Partial(vec![gap_of(GapFile {
+                file: entry,
+                kind: GapKind::ParseErrors,
+            })])
+        };
+        Ok(self.answer(revision, coverage, Page { items, next }))
+    }
+
+    /// The store's totals and one page of its gaps beneath `under`. The cursor holds the
+    /// path of the page's last gap.
+    fn report(
+        &self,
+        cx: &RequestContext,
+        snapshot: &dyn Snapshot,
+        under: Option<&WorkspacePath>,
+        page: &PageRequest,
+    ) -> GraphResult<CoverageReport> {
+        let revision = snapshot.revision();
+        let after = match token_of(page, revision)? {
+            None => None,
+            Some(token) => Some(
+                token
+                    .strip_prefix(GAPS_TOKEN)
+                    .and_then(|path| hex::decode(path).ok())
+                    .and_then(|bytes| String::from_utf8(bytes).ok())
+                    .and_then(|path| WorkspacePath::new(&path).ok())
+                    .ok_or_else(foreign_cursor)?,
+            ),
+        };
+        // One gap more than the page is read, within the store's bound, to learn whether
+        // there is a next page.
+        let limit = page.limit.clamp(1, PAGE_LIMIT - 1);
+        let counts = self.symbols.counts(cx, revision)?;
+        let mut found = self
+            .symbols
+            .gaps(cx, revision, under, after.as_ref(), limit + 1)?;
+        let next = if found.len() > limit as usize {
+            found.truncate(limit as usize);
+            found.last().map(|last| Cursor {
+                revision,
+                token: format!(
+                    "{GAPS_TOKEN}{}",
+                    hex::encode(last.file.path.as_str().as_bytes())
+                ),
+            })
+        } else {
+            None
+        };
+        let report = CoverageReport {
+            files: counts.files,
+            files_indexed: counts.indexed,
+            files_with_parse_errors: counts.with_parse_errors,
+            gaps: Page {
+                items: found.into_iter().map(gap_of).collect(),
+                next,
             },
-            coverage: self.coverage_of(cx, snapshot, query.under.as_ref())?,
-            value: Page { items, next },
-        })
+        };
+        Ok(self.answer(revision, Coverage::Complete, report))
     }
 
     /// The files beneath `under` a lookup may have missed: one page of the store's gap list,
@@ -122,8 +294,8 @@ impl StoredGraph {
                 reason: GapReason::LimitReached,
                 path: None,
                 detail: format!(
-                    "more than {LISTED_GAPS} files may be missing symbols; workspace.status \
-                     counts them"
+                    "more than {LISTED_GAPS} files may be missing symbols; graph.index_coverage \
+                     lists them"
                 ),
             });
         }
@@ -168,12 +340,12 @@ impl GraphProvider for StoredGraph {
 
     fn file_outline<'a>(
         &'a self,
-        _cx: &'a RequestContext,
-        _snapshot: Arc<dyn Snapshot>,
-        _path: WorkspacePath,
-        _page: PageRequest,
+        cx: &'a RequestContext,
+        snapshot: Arc<dyn Snapshot>,
+        path: WorkspacePath,
+        page: PageRequest,
     ) -> BoxFuture<'a, GraphResult<Page<Symbol>>> {
-        Box::pin(async { unavailable(Operation::FileOutline) })
+        Box::pin(async move { self.outline(cx, &*snapshot, path, &page) })
     }
 
     fn neighbors<'a>(
@@ -196,11 +368,11 @@ impl GraphProvider for StoredGraph {
 
     fn coverage<'a>(
         &'a self,
-        _cx: &'a RequestContext,
-        _snapshot: Arc<dyn Snapshot>,
-        _under: Option<WorkspacePath>,
-        _gaps: PageRequest,
+        cx: &'a RequestContext,
+        snapshot: Arc<dyn Snapshot>,
+        under: Option<WorkspacePath>,
+        gaps: PageRequest,
     ) -> BoxFuture<'a, GraphResult<CoverageReport>> {
-        Box::pin(async { unavailable(Operation::IndexCoverage) })
+        Box::pin(async move { self.report(cx, &*snapshot, under.as_ref(), &gaps) })
     }
 }
