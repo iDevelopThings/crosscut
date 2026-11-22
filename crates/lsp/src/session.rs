@@ -43,10 +43,22 @@ pub(crate) struct SessionState {
     diagnostics: Mutex<HashMap<WorkspacePath, Published>>,
     /// Counts publications, so a waiter can wait for the next one.
     published: watch::Sender<u64>,
+    /// The worker's stop signal, which `crosscut/failed` sets.
+    stopped: Arc<watch::Sender<Option<String>>>,
 }
 
+/// The Crosscut notification that carries a request's coverage gaps (ADR 0005 §8).
+pub(crate) const COVERAGE: &str = "$/crosscut/coverage";
+/// The Crosscut notification that the server's load failed (ADR 0005 §8).
+const FAILED: &str = "crosscut/failed";
+
 impl SessionState {
-    pub(crate) fn new(server: Arc<dyn LspServer>, spec: ViewSpec, paths: PathMap) -> Arc<Self> {
+    pub(crate) fn new(
+        server: Arc<dyn LspServer>,
+        spec: ViewSpec,
+        paths: PathMap,
+        stopped: Arc<watch::Sender<Option<String>>>,
+    ) -> Arc<Self> {
         Arc::new(Self {
             server,
             block: ServerBlock::of(&spec.settings),
@@ -57,6 +69,7 @@ impl SessionState {
             registrations: Mutex::default(),
             diagnostics: Mutex::default(),
             published: watch::channel(0).0,
+            stopped,
         })
     }
 
@@ -265,7 +278,25 @@ impl Incoming for SessionState {
         }
     }
 
+    fn correlated(&self) -> Option<&str> {
+        self.server.extensions().coverage.then_some(COVERAGE)
+    }
+
     fn notification(&self, method: &str, params: Value) {
+        if method == FAILED && self.server.extensions().failure {
+            let reason = params
+                .get("reason")
+                .and_then(Value::as_str)
+                .unwrap_or("the language server reported a failure without a reason");
+            let reason = format!("the language server failed: {reason}");
+            self.set_readiness(Readiness::Failed {
+                reason: reason.clone(),
+            });
+            self.stopped.send_if_modified(|current| {
+                current.is_none().then(|| *current = Some(reason)).is_some()
+            });
+            return;
+        }
         let ready = self.server.ready_when();
         if let ReadyWhen::Notification(signal) = &ready
             && method == signal
@@ -457,10 +488,12 @@ impl Session {
     }
 
     /// Readiness with a count of its changes, so a caller can tell whether it changed
-    /// between two readings.
+    /// between two readings. A failure the server reported outlasts the connection it
+    /// closes afterwards.
     pub(crate) fn mark(&self) -> (Readiness, u64) {
         let (readiness, changes) = self.state.readiness.borrow().clone();
         match self.connection.closed_reason() {
+            Some(_) if matches!(readiness, Readiness::Failed { .. }) => (readiness, u64::MAX),
             Some(reason) => (Readiness::Failed { reason }, u64::MAX),
             None => (readiness, changes),
         }

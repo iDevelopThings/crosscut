@@ -29,6 +29,15 @@ impl Text {
         })
     }
 
+    /// The text as it was made, byte-order mark included: what the offsets count.
+    pub(crate) fn whole(&self) -> String {
+        if self.shift == 0 {
+            self.body.clone()
+        } else {
+            format!("{BOM}{}", self.body)
+        }
+    }
+
     /// The text sent to the server as a document.
     pub(crate) fn body(&self) -> &str {
         &self.body

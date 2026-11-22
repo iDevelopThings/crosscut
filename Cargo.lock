@@ -303,6 +303,7 @@ version = "0.1.0"
 dependencies = [
  "crosscut-contracts",
  "globset",
+ "percent-encoding",
  "regex",
  "serde_json",
  "tokio",

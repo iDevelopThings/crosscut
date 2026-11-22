@@ -44,9 +44,40 @@ pub(crate) enum CallError {
 pub(crate) trait Incoming: Send + Sync {
     fn request(&self, method: &str, params: Value) -> Result<Value, RpcError>;
     fn notification(&self, method: &str, params: Value);
+    /// A notification the server sends about a request of the client's, naming it by the
+    /// `id` in its params, before the response. Its params join that request's reply while
+    /// it is in flight; one for a request not in flight is ignored.
+    fn correlated(&self) -> Option<&str> {
+        None
+    }
 }
 
-type Pending = Arc<Mutex<HashMap<i64, oneshot::Sender<Result<Value, CallError>>>>>;
+/// A response with the correlated notifications that preceded it.
+pub(crate) struct Reply {
+    pub result: Value,
+    pub notes: Vec<Value>,
+}
+
+/// A request in flight.
+struct Waiter {
+    reply: oneshot::Sender<Result<Reply, CallError>>,
+    notes: Vec<Value>,
+}
+
+type Pending = Arc<Mutex<HashMap<i64, Waiter>>>;
+
+/// Takes a request out of the pending table however its caller stops waiting, so what
+/// arrives for it later, its correlated notifications included, is ignored.
+struct InFlight<'a> {
+    pending: &'a Pending,
+    id: i64,
+}
+
+impl Drop for InFlight<'_> {
+    fn drop(&mut self) {
+        self.pending.lock().unwrap().remove(&self.id);
+    }
+}
 
 pub(crate) struct Connection {
     outgoing: mpsc::Sender<Vec<u8>>,
@@ -87,7 +118,7 @@ impl Connection {
                 });
                 let waiting: Vec<_> = pending.lock().unwrap().drain().collect();
                 for (_, waiter) in waiting {
-                    let _ = waiter.send(Err(CallError::Closed(reason.clone())));
+                    let _ = waiter.reply.send(Err(CallError::Closed(reason.clone())));
                 }
             }
         };
@@ -131,14 +162,36 @@ impl Connection {
         method: &str,
         params: Value,
     ) -> Result<Value, CallError> {
+        self.request_noted(cx, method, params)
+            .await
+            .map(|reply| reply.result)
+    }
+
+    /// [`request`](Self::request), with the correlated notifications that preceded the
+    /// response. A request that fails, is interrupted or is abandoned keeps none.
+    pub(crate) async fn request_noted(
+        &self,
+        cx: &RequestContext,
+        method: &str,
+        params: Value,
+    ) -> Result<Reply, CallError> {
         if let Some(why) = cx.interruption() {
             return Err(CallError::Interrupted(why));
         }
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let (tx, rx) = oneshot::channel();
-        self.pending.lock().unwrap().insert(id, tx);
+        self.pending.lock().unwrap().insert(
+            id,
+            Waiter {
+                reply: tx,
+                notes: Vec::new(),
+            },
+        );
+        let _in_flight = InFlight {
+            pending: &self.pending,
+            id,
+        };
         if let Some(reason) = self.closed.borrow().clone() {
-            self.pending.lock().unwrap().remove(&id);
             return Err(CallError::Closed(reason));
         }
         self.send(&json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}));
@@ -207,6 +260,7 @@ fn dispatch(
                 return;
             };
             let result = match message.get("error") {
+                // A failed request's notes are dropped with it.
                 Some(error) => Err(CallError::Server(RpcError {
                     code: error.get("code").and_then(Value::as_i64).unwrap_or(0),
                     message: error
@@ -215,9 +269,12 @@ fn dispatch(
                         .unwrap_or_default()
                         .to_owned(),
                 })),
-                None => Ok(message.get("result").cloned().unwrap_or(Value::Null)),
+                None => Ok(Reply {
+                    result: message.get("result").cloned().unwrap_or(Value::Null),
+                    notes: waiter.notes,
+                }),
             };
-            let _ = waiter.send(result);
+            let _ = waiter.reply.send(result);
         }
         (Some(method), Some(id)) => {
             let params = message.get("params").cloned().unwrap_or(Value::Null);
@@ -233,6 +290,16 @@ fn dispatch(
         }
         (Some(method), None) => {
             let params = message.get("params").cloned().unwrap_or(Value::Null);
+            if incoming.correlated() == Some(method) {
+                // The reader handles messages in arrival order, so a note the server sent
+                // before its response is attached before the response is delivered.
+                if let Some(id) = params.get("id").and_then(Value::as_i64)
+                    && let Some(waiter) = pending.lock().unwrap().get_mut(&id)
+                {
+                    waiter.notes.push(params);
+                }
+                return;
+            }
             incoming.notification(method, params);
         }
         (None, None) => {}

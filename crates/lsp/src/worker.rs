@@ -5,7 +5,7 @@
 //! [`tokio::task::block_in_place`], so they do not stall other tasks on the worker thread; on
 //! a current-thread runtime they run inline.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::future::Future;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::Read;
@@ -42,7 +42,8 @@ use crate::jsonrpc::{CallError, Connection, interruption};
 use crate::session::{Published, Session, SessionState};
 use crate::settings::ServerBlock;
 use crate::text::Text;
-use crate::view::{DocAction, Lookup, Shared, Started, View, ViewState};
+use crate::uri::{GENERATED, GeneratedUri};
+use crate::view::{DocAction, Lookup, Shared, Started, View, ViewState, location_items};
 use crate::{ArgPart, DeletedFile, Diagnostics, Listen, LspServer, Program, Sessions};
 
 /// How a worker runs its processes. The daemon supplies these.
@@ -225,7 +226,7 @@ struct Computed<T> {
 /// One file's diagnostics, and what qualifies them.
 struct FileReport {
     items: Vec<Value>,
-    gap: Option<CoverageGap>,
+    gaps: Vec<CoverageGap>,
     /// The result depends on when it was asked rather than only on the state.
     volatile: bool,
 }
@@ -561,7 +562,12 @@ impl LspWorker {
         };
         let slot = self.reserve()?;
         let paths = PathMap::new(server_root.clone());
-        let state = SessionState::new(self.server.clone(), spec.clone(), paths);
+        let state = SessionState::new(
+            self.server.clone(),
+            spec.clone(),
+            paths,
+            self.stopped.clone(),
+        );
         let (started, abandon) = match self.server.sessions() {
             Sessions::ProcessPerView => {
                 let (proc, streams) = self
@@ -1068,7 +1074,7 @@ impl LspWorker {
                 let text = blocking(|| view.requested_text(cx, state, path))?;
                 let report = self.file_diagnostics(cx, view, state, path, &text).await?;
                 found.extend(view.diagnostics(path, &text, &report.items));
-                gaps.extend(report.gap);
+                gaps.extend(report.gaps);
                 volatile |= report.volatile;
             }
             DiagnosticScope::Project => {
@@ -1084,7 +1090,7 @@ impl LspWorker {
                     for (path, text) in open {
                         let report = self.file_diagnostics(cx, view, state, path, text).await?;
                         found.extend(view.diagnostics(path, text, &report.items));
-                        gaps.extend(report.gap);
+                        gaps.extend(report.gaps);
                         volatile |= report.volatile;
                     }
                 } else {
@@ -1157,12 +1163,13 @@ impl LspWorker {
                 identifiers.sort();
                 identifiers.dedup();
                 let mut items = Vec::new();
+                let mut coverage = Vec::new();
                 for identifier in identifiers {
                     let mut params = json!({"textDocument": {"uri": uri}});
                     if let Some(identifier) = identifier {
                         params["identifier"] = json!(identifier);
                     }
-                    let report = view
+                    let (report, gaps) = view
                         .call(
                             cx,
                             Operation::Diagnostics,
@@ -1170,6 +1177,7 @@ impl LspWorker {
                             params,
                         )
                         .await?;
+                    coverage.extend(gaps);
                     items.extend(
                         report
                             .get("items")
@@ -1180,7 +1188,7 @@ impl LspWorker {
                 }
                 Ok(FileReport {
                     items,
-                    gap: None,
+                    gaps: coverage,
                     volatile: false,
                 })
             }
@@ -1209,7 +1217,7 @@ impl LspWorker {
                     {
                         return Ok(FileReport {
                             items: published.items,
-                            gap: None,
+                            gaps: Vec::new(),
                             volatile: false,
                         });
                     }
@@ -1219,11 +1227,11 @@ impl LspWorker {
                         () = tokio::time::sleep_until(deadline.into()) => {
                             return Ok(FileReport {
                                 items: Vec::new(),
-                                gap: Some(gap(
+                                gaps: vec![gap(
                                     GapReason::Other,
                                     path,
                                     "the server published no diagnostics for this version in time",
-                                )),
+                                )],
                                 volatile: true,
                             });
                         }
@@ -1242,11 +1250,11 @@ impl LspWorker {
                         .published(path)
                         .map(|published| published.items)
                         .unwrap_or_default(),
-                    gap: Some(gap(
+                    gaps: vec![gap(
                         GapReason::Other,
                         path,
                         "the server publishes diagnostics without a version: these are the last it published",
-                    )),
+                    )],
                     volatile: true,
                 })
             }
@@ -1294,7 +1302,7 @@ async fn find_definition(
     let before = view.session.mark();
     let (text, position) = blocking(|| view.position(cx, state, at))?;
     let _open = view.hold(state, &at.path, &text, false)?;
-    let result = view
+    let (result, coverage) = view
         .call(
             cx,
             Operation::Definition,
@@ -1302,14 +1310,7 @@ async fn find_definition(
             json!({"textDocument": {"uri": view.session.uri(&at.path)}, "position": position}),
         )
         .await?;
-    let mut gaps = Vec::new();
-    let mut locations = blocking(|| view.locations(cx, state, &result, &mut gaps))?;
-    locations.sort_by(location_order);
-    locations.dedup();
-    // Gaps here come from reading the disk or from the checkout having moved, both of which
-    // depend on when the call was made, so a partial answer is not kept.
-    let volatile = !gaps.is_empty();
-    Ok(computed(view, &before, locations, gaps, volatile))
+    located(cx, view, state, &before, &result, coverage).await
 }
 
 async fn find_references(
@@ -1322,7 +1323,7 @@ async fn find_references(
     let before = view.session.mark();
     let (text, position) = blocking(|| view.position(cx, state, at))?;
     let _open = view.hold(state, &at.path, &text, false)?;
-    let result = view
+    let (result, coverage) = view
         .call(
             cx,
             Operation::References,
@@ -1334,14 +1335,7 @@ async fn find_references(
             }),
         )
         .await?;
-    let mut gaps = Vec::new();
-    let mut locations = blocking(|| view.locations(cx, state, &result, &mut gaps))?;
-    locations.sort_by(location_order);
-    locations.dedup();
-    // Gaps here come from reading the disk or from the checkout having moved, both of which
-    // depend on when the call was made, so a partial answer is not kept.
-    let volatile = !gaps.is_empty();
-    Ok(computed(view, &before, locations, gaps, volatile))
+    located(cx, view, state, &before, &result, coverage).await
 }
 
 async fn find_rename(
@@ -1354,7 +1348,7 @@ async fn find_rename(
     let before = view.session.mark();
     let (text, position) = blocking(|| view.position(cx, state, at))?;
     let _open = view.hold(state, &at.path, &text, false)?;
-    let edit = view
+    let (edit, coverage) = view
         .call(
             cx,
             Operation::PrepareRename,
@@ -1376,9 +1370,134 @@ async fn find_rename(
         view,
         &before,
         RenamePreview { operations },
-        Vec::new(),
+        coverage,
         true,
     ))
+}
+
+/// The locations of a definition or references result, with the gaps the server reported
+/// for it and those resolving them found.
+async fn located(
+    cx: &RequestContext,
+    view: &View,
+    state: &Arc<ViewState>,
+    before: &(Readiness, u64),
+    result: &Value,
+    coverage: Vec<CoverageGap>,
+) -> Result<Computed<Vec<ResolvedLocation>>, DomainError> {
+    let mut gaps = Vec::new();
+    let generated = generated_documents(cx, view, state, result, &mut gaps).await?;
+    let mut locations = blocking(|| view.locations(cx, state, result, &generated, &mut gaps))?;
+    locations.sort_by(location_order);
+    locations.dedup();
+    // Gaps found here come from reading the disk, from the checkout having moved, or from a
+    // generated document's text the server did not give, all of which depend on when the
+    // call was made, so a partial answer is not kept. The server's own gaps belong to the
+    // state, as its answer does.
+    let volatile = !gaps.is_empty();
+    gaps.extend(coverage);
+    Ok(computed(view, before, locations, gaps, volatile))
+}
+
+/// The generated documents a result names, by URI, each with its text, read once.
+/// A document whose URI does not decode, whose project is outside the view, or whose text
+/// the server does not give is left out with a gap.
+async fn generated_documents(
+    cx: &RequestContext,
+    view: &View,
+    state: &Arc<ViewState>,
+    result: &Value,
+    gaps: &mut Vec<CoverageGap>,
+) -> Result<HashMap<String, (GeneratedDocument, Arc<Text>)>, DomainError> {
+    let mut found = HashMap::new();
+    if !view.generated_documents() {
+        return Ok(found);
+    }
+    let mut seen = HashSet::new();
+    for (uri, _) in location_items(result) {
+        if !uri.starts_with(GENERATED) || !seen.insert(uri) {
+            continue;
+        }
+        let Some(parts) = GeneratedUri::decode(uri) else {
+            gaps.push(CoverageGap {
+                reason: GapReason::Other,
+                path: None,
+                detail: format!(
+                    "the server named a generated document with a malformed URI: {uri}"
+                ),
+            });
+            continue;
+        };
+        let ResolvedFile::Workspace(project) = view.session.paths().resolve(&parts.project) else {
+            gaps.push(CoverageGap {
+                reason: GapReason::Other,
+                path: None,
+                detail: format!(
+                    "a document generated in {}, outside the view",
+                    parts.project.display()
+                ),
+            });
+            continue;
+        };
+        let document = GeneratedDocument {
+            project,
+            generator: parts.generator,
+            hint_name: parts.hint_name,
+        };
+        match generated_text(cx, view, state, &document, uri).await {
+            Ok(text) => {
+                found.insert(uri.to_owned(), (document, text));
+            }
+            Err(error) if cx.interruption().is_some() => return Err(error),
+            Err(error) => gaps.push(gap(
+                GapReason::Other,
+                &document.project,
+                &format!(
+                    "the text of the generated document {} could not be read: {error}",
+                    document.hint_name
+                ),
+            )),
+        }
+    }
+    Ok(found)
+}
+
+/// A generated document's text as of `state`, from `crosscut/generatedText` at `uri`. One
+/// request per document per state: calls on the same state share it.
+async fn generated_text(
+    cx: &RequestContext,
+    view: &View,
+    state: &Arc<ViewState>,
+    document: &GeneratedDocument,
+    uri: &str,
+) -> Result<Arc<Text>, DomainError> {
+    let key = call_key(&("crosscut/generatedText", document));
+    let found = shared(view, state, key, async {
+        let (result, _) = view
+            .call(
+                cx,
+                Operation::Definition,
+                "crosscut/generatedText",
+                json!({"uri": uri}),
+            )
+            .await?;
+        let text = result
+            .get("text")
+            .and_then(Value::as_str)
+            .and_then(|text| Text::new(text.as_bytes()))
+            .ok_or_else(|| {
+                DomainError::Internal(
+                    "the server answered crosscut/generatedText without a text".into(),
+                )
+            })?;
+        Ok(Computed {
+            value: Arc::new(text),
+            gaps: Vec::new(),
+            keep: true,
+        })
+    })
+    .await?;
+    Ok(found.value.clone())
 }
 
 /// A computed result, with a gap unless the server was ready throughout: from `before`,
@@ -1856,33 +1975,43 @@ impl SemanticWorker for LspWorker {
         Box::pin(self.rename_of(cx, view, at, new_name))
     }
 
-    /// Checks the revision first, so a stale range is refused whatever the server offers.
-    /// Reading the text through `crosscut/generatedText` lands with the extensions; until
-    /// then every server answers `Unavailable`.
+    /// Checks the revision first, so a stale range is refused whatever the server offers,
+    /// and again after the server answers, so text from a newer revision is never returned.
     fn generated_text<'a>(
         &'a self,
-        _cx: &'a RequestContext,
+        cx: &'a RequestContext,
         view: ViewId,
-        _document: &'a GeneratedDocument,
+        document: &'a GeneratedDocument,
         revision: WorkspaceRevision,
     ) -> BoxFuture<'a, SemanticResult<String>> {
         Box::pin(async move {
             let view = self.view(view)?;
-            let current = view.current().snapshot.revision();
-            if revision != current {
-                return Err(DomainError::RevisionExpired {
-                    requested: revision,
-                    current,
+            let state = view.current();
+            let expired = |current: WorkspaceRevision| DomainError::RevisionExpired {
+                requested: revision,
+                current,
+            };
+            if revision != state.snapshot.revision() {
+                return Err(expired(state.snapshot.revision()));
+            }
+            if !view.generated_documents() {
+                return Err(DomainError::Unavailable {
+                    operation: Operation::Definition,
+                    reason: "the server produces no generated documents".into(),
                 });
             }
-            Err(DomainError::Unavailable {
-                operation: Operation::Definition,
-                reason: if self.server.extensions().generated_documents {
-                    "generated document text is not read yet".into()
-                } else {
-                    "the server produces no generated documents".into()
-                },
-            })
+            let _raised = view.proc.raise(cx);
+            let uri = GeneratedUri {
+                project: view.session.paths().server_path(&document.project),
+                generator: document.generator.clone(),
+                hint_name: document.hint_name.clone(),
+            }
+            .encode();
+            let text = generated_text(cx, &view, &state, document, &uri).await?;
+            if !view.is_current(&state) {
+                return Err(expired(view.current().snapshot.revision()));
+            }
+            Ok(self.answer(&view, &state, Vec::new(), text.whole()))
         })
     }
 

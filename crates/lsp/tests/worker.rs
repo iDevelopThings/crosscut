@@ -21,7 +21,7 @@ use crosscut_contracts::semantic::{
 use crosscut_contracts::settings::SettingValue;
 use crosscut_contracts::source::{ByteRange, SourcePosition};
 use crosscut_lsp::{
-    DeletedFile, Diagnostics, LspWorker, Program, ReadyWhen, WorkerConfig, file_uri,
+    DeletedFile, Diagnostics, Extensions, LspWorker, Program, ReadyWhen, WorkerConfig, file_uri,
 };
 use serde_json::{Value, json};
 use support::*;
@@ -2324,4 +2324,359 @@ async fn a_listening_server_starts_with_the_first_views_block_and_answers_each_v
         fake.session(1).ask("workspace/configuration", items)["result"],
         json!([{"level": 2}])
     );
+}
+
+fn every_extension() -> Extensions {
+    Extensions {
+        coverage: true,
+        generated_documents: true,
+        failure: true,
+    }
+}
+
+fn extended(toy: Toy, extensions: Extensions) -> Toy {
+    Toy { extensions, ..toy }
+}
+
+/// The ID of the client's first request for `method`.
+fn first_id(session: &FakeSession, method: &str) -> Value {
+    session
+        .received()
+        .iter()
+        .find(|m| m["method"] == method)
+        .map(|m| m["id"].clone())
+        .unwrap_or(Value::Null)
+}
+
+/// `$/crosscut/coverage` joins the answer to the request it names, its paths in the view.
+/// A note for a request that was cancelled, sent before the cancellation or after it while
+/// another request is in flight, reaches no other answer. A server without the extension
+/// has its notes ignored.
+#[tokio::test(flavor = "multi_thread")]
+async fn coverage_joins_its_own_answer_and_a_cancelled_requests_never_reaches_a_later_one() {
+    for extensions in [every_extension(), Extensions::default()] {
+        let root = TempDir::new("coverage");
+        files(&root, &[("a.toy", "abc\n")]);
+        let target = root.0.join("a.toy");
+        let stray = root.0.join("obj").join("Stray.toy");
+        let lib = root.0.join("lib").join("lib.toyproj");
+        let fake = Fake::new(move |session, method, params| {
+            let own = session.received().last().unwrap()["id"].clone();
+            match (method, params["position"]["character"].as_u64()) {
+                ("textDocument/definition", Some(0)) => {
+                    // Gaps for this request, which is then cancelled before its answer.
+                    session.notify(
+                        "$/crosscut/coverage",
+                        json!({"id": own, "gaps": [{"reason": "outside_project", "path": stray, "detail": "early, cancelled"}]}),
+                    );
+                    Reply::Never
+                }
+                ("textDocument/definition", Some(1)) => {
+                    let cancelled = first_id(session, "textDocument/definition");
+                    session.notify(
+                        "$/crosscut/coverage",
+                        json!({"id": cancelled, "gaps": [{"reason": "outside_project", "path": stray, "detail": "late, cancelled"}]}),
+                    );
+                    session.notify(
+                        "$/crosscut/coverage",
+                        json!({"id": own, "gaps": [
+                            {"reason": "not_searched", "path": lib, "detail": "references the assembly as a built file"},
+                            {"reason": "other", "path": null, "detail": "analyzers did not load"},
+                        ]}),
+                    );
+                    Reply::Result(json!({"uri": file_uri(&target), "range": range(0, 0, 0, 3)}))
+                }
+                _ => Reply::Error(-32601, "unscripted".into()),
+            }
+        });
+        let rig = rig(&fake, extended(Toy::per_view(), extensions));
+        let view = open_own(
+            &rig,
+            &root,
+            FakeSnapshot::new(1, &root.0, &[("a.toy", "abc\n")]),
+            Some("a.toy"),
+        )
+        .await;
+        let server = fake.session(0);
+
+        let trigger = Arc::new(Trigger::default());
+        let cancelled = RequestContext {
+            cancel: trigger.clone(),
+            ..RequestContext::interactive()
+        };
+        let firing = trigger.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            firing.fire();
+        });
+        let first = rig
+            .worker
+            .definition(&cancelled, view, at("a.toy", 0))
+            .await;
+        assert_eq!(first, Err(DomainError::Cancelled));
+        server.wait_method("$/cancelRequest");
+
+        let answer = rig
+            .worker
+            .definition(&cx(), view, at("a.toy", 1))
+            .await
+            .unwrap();
+        assert_eq!(answer.value.len(), 1);
+        if extensions.coverage {
+            let Coverage::Partial(gaps) = &answer.coverage else {
+                panic!("the server's gaps were lost")
+            };
+            let mut seen: Vec<(GapReason, Option<String>, String)> = gaps
+                .iter()
+                .map(|g| {
+                    (
+                        g.reason,
+                        g.path.as_ref().map(|p| p.as_str().to_owned()),
+                        g.detail.clone(),
+                    )
+                })
+                .collect();
+            seen.sort_by(|a, b| a.2.cmp(&b.2));
+            assert_eq!(
+                seen,
+                vec![
+                    (GapReason::Other, None, "analyzers did not load".into()),
+                    (
+                        GapReason::NotSearched,
+                        Some("lib/lib.toyproj".into()),
+                        "references the assembly as a built file".into()
+                    ),
+                ],
+                "only this request's gaps, paths in the view"
+            );
+        } else {
+            assert_eq!(answer.coverage, Coverage::Complete);
+        }
+    }
+}
+
+/// A `crosscut-generated:` location is a generated document, decoded from its URI, its range
+/// read in the text the server gives through `crosscut/generatedText`: one request per
+/// document per revision, at the URI the server spelled, which encoding the document again
+/// reproduces. A server without the extension has such a location dropped as a non-file one.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_generated_location_round_trips_its_uri_and_its_text_is_read_once_per_revision() {
+    let root = TempDir::new("generated");
+    files(&root, &[("a.toy", "use Ids\n")]);
+    let project = root.0.join("app").join("app.toyproj");
+    let path = file_uri(&project);
+    let path = path.strip_prefix("file://").unwrap();
+    // Spelled by hand from the wire contract: the path as a file URI's, the values keeping
+    // only unreserved characters.
+    let generated = format!(
+        "crosscut-generated:{path}?generator=Toy.Generators.Ids%2C%20Toy%20Generators&hint=My%20Ids.g.toy"
+    );
+    let gone = format!("crosscut-generated:{path}?generator=Toy.Generators.Ids&hint=Gone.g.toy");
+    let text = "class Ids\nlet one = 1\n";
+    let target = root.0.join("a.toy");
+    let (known, missing) = (generated.clone(), gone.clone());
+    let script = move |_: &FakeSession, method: &str, params: &Value| match method {
+        "textDocument/definition" => Reply::Result(json!([
+            {"uri": known, "range": range(1, 4, 1, 7)},
+            {"uri": known, "range": range(0, 0, 0, 5)},
+            {"uri": missing, "range": range(0, 0, 0, 1)},
+            {"uri": missing, "range": range(0, 1, 0, 2)},
+            {"uri": file_uri(&target), "range": range(0, 0, 0, 3)},
+        ])),
+        "crosscut/generatedText" if params["uri"] == known => Reply::Result(json!({"text": text})),
+        "crosscut/generatedText" => Reply::Error(-32602, "no such generated document".into()),
+        _ => Reply::Error(-32601, "unscripted".into()),
+    };
+    let asked = |fake: &Fake, uri: &str| {
+        fake.session(0)
+            .received()
+            .iter()
+            .filter(|m| m["method"] == "crosscut/generatedText" && m["params"]["uri"] == uri)
+            .count()
+    };
+    let document = GeneratedDocument {
+        project: wp("app/app.toyproj"),
+        generator: "Toy.Generators.Ids, Toy Generators".into(),
+        hint_name: "My Ids.g.toy".into(),
+    };
+
+    let fake = Fake::new(script.clone());
+    let rig = rig(&fake, extended(Toy::per_view(), every_extension()));
+    let view = open_own(
+        &rig,
+        &root,
+        FakeSnapshot::new(1, &root.0, &[("a.toy", "use Ids\n")]),
+        Some("a.toy"),
+    )
+    .await;
+    let answer = rig
+        .worker
+        .definition(&cx(), view, at("a.toy", 4))
+        .await
+        .unwrap();
+    let files_of: Vec<&ResolvedFile> = answer.value.iter().map(|l| &l.file).collect();
+    assert_eq!(
+        files_of,
+        vec![
+            &ResolvedFile::Workspace(wp("a.toy")),
+            &ResolvedFile::Generated(document.clone()),
+            &ResolvedFile::Generated(document.clone()),
+        ],
+        "{:?}",
+        answer.value
+    );
+    let mut ranges: Vec<ByteRange> = answer.value[1..].iter().map(|l| l.range).collect();
+    ranges.sort_by_key(|r| r.start);
+    let one = text.find("one").unwrap() as u32;
+    assert_eq!(
+        ranges,
+        vec![
+            ByteRange::new(0, 5).unwrap(),
+            ByteRange::new(one, one + 3).unwrap()
+        ]
+    );
+    let Coverage::Partial(gaps) = &answer.coverage else {
+        panic!("the unreadable document was not reported")
+    };
+    assert_eq!(gaps.len(), 1, "{gaps:?}");
+    assert_eq!(gaps[0].path, Some(wp("app/app.toyproj")));
+    assert!(gaps[0].detail.contains("Gone.g.toy"), "{gaps:?}");
+    assert_eq!(asked(&fake, &generated), 1, "one request per document");
+    assert_eq!(asked(&fake, &gone), 1, "one request per document");
+
+    // The text, at the answer's revision, shares the request the answer made.
+    let read = rig
+        .worker
+        .generated_text(&cx(), view, &document, first_revision())
+        .await
+        .unwrap();
+    assert_eq!(read.value, text);
+    assert_eq!(asked(&fake, &generated), 1);
+
+    // A new revision reads it again, at the URI encoded from the document.
+    let second = FakeSnapshot::new(2, &root.0, &[("a.toy", "use Ids \n")]);
+    let delta = RevisionDelta {
+        from: first_revision(),
+        to: second.revision(),
+        changes: vec![FileChange::Upsert(second_entry(&second, "a.toy"))],
+    };
+    let to = second.revision();
+    rig.worker
+        .sync_view(&cx(), view, delta, Arc::new(second))
+        .await
+        .unwrap();
+    let read = rig
+        .worker
+        .generated_text(&cx(), view, &document, to)
+        .await
+        .unwrap();
+    assert_eq!(read.value, text);
+    assert_eq!(
+        asked(&fake, &generated),
+        2,
+        "the document's URI round-trips"
+    );
+    assert!(matches!(
+        rig.worker
+            .generated_text(&cx(), view, &document, first_revision())
+            .await,
+        Err(DomainError::RevisionExpired { .. })
+    ));
+    assert_eq!(asked(&fake, &generated), 2);
+
+    // Without the extension the location is not a file, as for any other scheme.
+    let plain = Fake::new(script);
+    let rig = rig_with(&plain, Toy::per_view());
+    let view = open_own(
+        &rig,
+        &root,
+        FakeSnapshot::new(1, &root.0, &[("a.toy", "use Ids\n")]),
+        Some("a.toy"),
+    )
+    .await;
+    let answer = rig
+        .worker
+        .definition(&cx(), view, at("a.toy", 4))
+        .await
+        .unwrap();
+    assert_eq!(answer.value.len(), 1);
+    let Coverage::Partial(gaps) = &answer.coverage else {
+        panic!("complete")
+    };
+    assert!(
+        gaps.iter().all(|g| g.detail.contains("not a file")),
+        "{gaps:?}"
+    );
+    assert!(
+        !plain
+            .session(0)
+            .methods()
+            .iter()
+            .any(|m| m == "crosscut/generatedText")
+    );
+}
+
+/// `crosscut/failed` fails every view with its reason, which outlasts the connections the
+/// server then closes, and stops the worker with it, so the service restarts or gives up.
+/// A server without the extension has the notification ignored.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reported_failure_fails_every_view_with_its_reason_and_stops_the_worker() {
+    let root = TempDir::new("failed");
+    files(&root, &[("a.toy", "a")]);
+    let failure = json!({"reason": "the base solution did not load: boom"});
+
+    let fake = Fake::new(unscripted);
+    let rig = rig(&fake, extended(Toy::daemon(), every_extension()));
+    let first = open_plain(&rig, &root).await.unwrap();
+    let second = open_plain(&rig, &root).await.unwrap();
+    assert_eq!(rig.worker.readiness(first), Readiness::Ready);
+    for n in 0..2 {
+        fake.session(n).notify("crosscut/failed", failure.clone());
+    }
+    let reason = tokio::time::timeout(WAIT, rig.worker.stopped())
+        .await
+        .expect("stopped");
+    assert!(reason.contains("boom"), "{reason}");
+    // The server exits after reporting, closing its connections; a request that finds the
+    // connection closed shows the client has seen it.
+    fake.process(0).exit(1);
+    for view in [first, second] {
+        let refused = rig.worker.definition(&cx(), view, at("a.toy", 0)).await;
+        assert!(
+            matches!(refused, Err(DomainError::Unavailable { .. })),
+            "{refused:?}"
+        );
+        match rig.worker.readiness(view) {
+            Readiness::Failed { reason } => assert!(reason.contains("boom"), "{reason}"),
+            other => panic!("{other:?}"),
+        }
+    }
+    assert!(
+        open_plain(&rig, &root).await.is_err(),
+        "a stopped worker opens nothing"
+    );
+
+    let plain = Fake::new(unscripted);
+    let rig = rig_with(&plain, Toy::daemon());
+    let view = open_plain(&rig, &root).await.unwrap();
+    plain.session(0).notify("crosscut/failed", failure);
+    // A request answered after it shows the notification was handled.
+    let _ = rig.worker.definition(&cx(), view, at("a.toy", 0)).await;
+    assert_eq!(rig.worker.readiness(view), Readiness::Ready);
+    assert!(
+        tokio::time::timeout(Duration::from_millis(100), rig.worker.stopped())
+            .await
+            .is_err()
+    );
+}
+
+async fn open_plain(rig: &Rig, root: &TempDir) -> Result<ViewId, DomainError> {
+    rig.worker
+        .open_view(
+            &cx(),
+            spec(&root.0, None, false),
+            Arc::new(FakeSnapshot::new(1, &root.0, &[("a.toy", "a")])),
+            ViewSource::Own(quiet()),
+        )
+        .await
 }
