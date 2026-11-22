@@ -14,8 +14,9 @@
 //!   severity (the view staying on the shared base) and a `.csproj` property, a Go `go.mod`
 //!   version and a `crosscut.toml` build tag, a TypeScript `tsconfig.json` `strict` flip.
 //!
-//! Each test holds `edit_tests::serial`, so the file adds one server load to the suite's
-//! machine at a time.
+//! One test per language covers both, on one daemon and one repository: the configuration
+//! edits first, in B, then the positions in A. Each test holds `edit_tests::serial`, so the
+//! file adds one server load to the suite's machine at a time.
 //!
 //! The fixtures are `tests/fixtures/overload`, `go-module` and `typescript-project`, copied
 //! with a few files of each test's own and committed.
@@ -33,7 +34,7 @@ use serde_json::{Value, json};
 
 use crate::edit_tests::serial;
 use crate::indexing_tests::cx;
-use crate::indexing_tests::git_scratch::{Scratch, add_worktree, for_each_root, git};
+use crate::indexing_tests::git_scratch::{Scratch, add_worktree, git, on_one_root};
 use crate::shipped_servers_tests::{copy_tree, fixture, go_world, install, typescript_world};
 use crate::shipped_tests::{CONNECTION, World, overload_fixture, write};
 
@@ -267,22 +268,6 @@ fn go_case() -> Case {
     }
 }
 
-#[test]
-fn go_positions_after_non_ascii_text_are_characters_on_the_wire_and_splice_the_right_bytes() {
-    let _serial = serial();
-    for_each_root("unicode-go", |scratch| {
-        let world = go_world(scratch);
-        let case = go_case();
-        let (main, _) = repository(
-            scratch,
-            &fixture("go-module").join("baseline"),
-            &case.extra(),
-        );
-        let workspace = world.open(&main);
-        case.check(&world, workspace, &main);
-    });
-}
-
 fn typescript_case() -> Case {
     Case {
         declaring: (
@@ -301,24 +286,6 @@ fn typescript_case() -> Case {
         new_name: "größe",
         undefined: "2304",
     }
-}
-
-#[test]
-fn typescript_positions_after_non_ascii_text_are_characters_on_the_wire_and_splice_the_right_bytes()
-{
-    let _serial = serial();
-    for_each_root("unicode-typescript", |scratch| {
-        let world = typescript_world(scratch);
-        let case = typescript_case();
-        let (main, _) = repository(
-            scratch,
-            &fixture("typescript-project").join("baseline"),
-            &case.extra(),
-        );
-        install(&main);
-        let workspace = world.open(&main);
-        case.check(&world, workspace, &main);
-    });
 }
 
 fn csharp_case() -> Case {
@@ -341,18 +308,6 @@ fn csharp_case() -> Case {
         new_name: "Größe",
         undefined: "CS0103",
     }
-}
-
-#[test]
-fn csharp_positions_after_non_ascii_text_are_characters_on_the_wire_and_splice_the_right_bytes() {
-    let _serial = serial();
-    for_each_root("unicode-csharp", |scratch| {
-        let world = World::new(&scratch.path, true);
-        let case = csharp_case();
-        let (main, _) = repository(scratch, &overload_fixture().join("baseline"), &case.extra());
-        let workspace = world.open(&main);
-        case.check(&world, workspace, &main);
-    });
 }
 
 /// The errors and warnings of `file`, through the wire, as `code severity`, sorted.
@@ -404,17 +359,17 @@ const LINT: &str = "internal static class Lint\n{\n    public static void M()\n 
 /// C#: an `.editorconfig` severity raises a warning to an error and then hides it, in B
 /// alone, with B's view on the shared base under A's key throughout, as the plan's C# plugin
 /// entry says; deleting it restores the warning; then, B restored, a `.csproj` property makes
-/// the warning an error, from B's own checkout. A answers the warning every time.
+/// the warning an error, from B's own checkout. A answers the warning every time, and then
+/// [`csharp_case`]'s positions.
 #[test]
-fn csharp_configuration_only_edits_change_the_next_answer_in_that_worktree_only() {
+fn csharp_configuration_only_edits_change_that_worktree_alone_and_positions_are_characters() {
     let _serial = serial();
-    for_each_root("configuration-csharp", |scratch| {
+    on_one_root("configuration-csharp", |scratch| {
         let world = World::new(&scratch.path, true);
-        let (main, other) = repository(
-            scratch,
-            &overload_fixture().join("baseline"),
-            &[("Lint.cs", LINT)],
-        );
+        let case = csharp_case();
+        let mut extra = case.extra().to_vec();
+        extra.push(("Lint.cs", LINT));
+        let (main, other) = repository(scratch, &overload_fixture().join("baseline"), &extra);
         let a = world.open(&main);
         let b = world.open(&other);
         let warning = ["CS0168 warning"];
@@ -467,6 +422,8 @@ fn csharp_configuration_only_edits_change_the_next_answer_in_that_worktree_only(
         let own = placement(&world, b);
         assert!(!own.0 && own.1 != shared.1, "{own:?}");
         assert_eq!(diagnostics(&world, a, "Lint.cs"), warning);
+
+        case.check(&world, a, &main);
     });
 }
 
@@ -479,22 +436,21 @@ const USES_MODE: &str = "package main\n\nvar _ string = mode()\n";
 
 /// Go: lowering `go.mod`'s version makes a range over an integer an error in B alone, and a
 /// `crosscut.toml` server setting that adds a build tag makes the next call type-check the
-/// tagged file instead of the untagged one, in B alone.
+/// tagged file instead of the untagged one, in B alone. Then [`go_case`]'s positions in A.
 #[test]
-fn go_configuration_only_edits_change_the_next_answer_in_that_worktree_only() {
+fn go_configuration_only_edits_change_that_worktree_alone_and_positions_are_characters() {
     let _serial = serial();
-    for_each_root("configuration-go", |scratch| {
+    on_one_root("configuration-go", |scratch| {
         let world = go_world(scratch);
-        let (main, other) = repository(
-            scratch,
-            &fixture("go-module").join("baseline"),
-            &[
-                ("app/count.go", RANGE_OVER_INT),
-                ("app/mode_default.go", MODE_DEFAULT),
-                ("app/mode_extra.go", MODE_EXTRA),
-                ("app/uses_mode.go", USES_MODE),
-            ],
-        );
+        let case = go_case();
+        let mut extra = case.extra().to_vec();
+        extra.extend([
+            ("app/count.go", RANGE_OVER_INT),
+            ("app/mode_default.go", MODE_DEFAULT),
+            ("app/mode_extra.go", MODE_EXTRA),
+            ("app/uses_mode.go", USES_MODE),
+        ]);
+        let (main, other) = repository(scratch, &fixture("go-module").join("baseline"), &extra);
         let a = world.open(&main);
         let b = world.open(&other);
         let none = Vec::<String>::new();
@@ -524,22 +480,28 @@ fn go_configuration_only_edits_change_the_next_answer_in_that_worktree_only() {
             ["IncompatibleAssign error"]
         );
         assert_eq!(diagnostics(&world, a, "app/uses_mode.go"), none);
+
+        case.check(&world, a, &main);
     });
 }
 
 const LOOSE: &str = "export function identity(x) {\n  return x;\n}\n";
 
 /// TypeScript: turning `strict` off in B's `tsconfig.json` takes the implicit-any error away
-/// from B's next answer, and turning it back on brings it back; A keeps it throughout.
+/// from B's next answer, and turning it back on brings it back; A keeps it throughout. Then
+/// [`typescript_case`]'s positions in A.
 #[test]
-fn typescript_configuration_only_edits_change_the_next_answer_in_that_worktree_only() {
+fn typescript_configuration_only_edits_change_that_worktree_alone_and_positions_are_characters() {
     let _serial = serial();
-    for_each_root("configuration-typescript", |scratch| {
+    on_one_root("configuration-typescript", |scratch| {
         let world = typescript_world(scratch);
+        let case = typescript_case();
+        let mut extra = case.extra().to_vec();
+        extra.push(("src/loose.ts", LOOSE));
         let (main, other) = repository(
             scratch,
             &fixture("typescript-project").join("baseline"),
-            &[("src/loose.ts", LOOSE)],
+            &extra,
         );
         install(&main);
         install(&other);
@@ -559,5 +521,7 @@ fn typescript_configuration_only_edits_change_the_next_answer_in_that_worktree_o
         assert_eq!(diagnostics(&world, a, "src/loose.ts"), implicit_any);
         write(&other, "tsconfig.json", &config);
         assert_eq!(diagnostics(&world, b, "src/loose.ts"), implicit_any);
+
+        case.check(&world, a, &main);
     });
 }

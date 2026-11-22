@@ -15,7 +15,7 @@ use crosscut_contracts::scope::WorkspaceId;
 use crosscut_contracts::source::WorkspacePath;
 use crosscut_contracts::store::NameMatch;
 
-use crate::indexing_tests::git_scratch::{add_worktree, for_each_root, git};
+use crate::indexing_tests::git_scratch::{add_worktree, git, on_one_root};
 use crate::indexing_tests::{cx, path};
 use crate::search_tests::Harness;
 use crate::structural_tests::{position, root};
@@ -122,7 +122,7 @@ fn render(bytes: &[u8], symbols: &[Symbol]) -> Vec<String> {
 /// outline.
 #[test]
 fn an_outline_lists_each_files_declarations_and_a_file_that_does_not_parse_is_a_gap() {
-    for_each_root("outline-fixtures", |scratch| {
+    on_one_root("outline-fixtures", |scratch| {
         let harness = Harness::new(scratch);
         let (root, sources) = checkout(&scratch.join("a"));
         let a = harness.open(&root);
@@ -170,7 +170,7 @@ fn an_outline_lists_each_files_declarations_and_a_file_that_does_not_parse_is_a_
 /// every file of every language.
 #[test]
 fn an_outline_reflects_an_unstaged_edit_made_just_before_the_call() {
-    for_each_root("outline-edit", |scratch| {
+    on_one_root("outline-edit", |scratch| {
         let harness = Harness::new(scratch);
         let (root, sources) = checkout(&scratch.join("a"));
         let a = harness.open(&root);
@@ -246,7 +246,7 @@ fn an_outline_reflects_an_unstaged_edit_made_just_before_the_call() {
 /// workspace, another file and another operation, never answered with a restarted list.
 #[test]
 fn an_outline_pages_by_cursor_and_refuses_one_of_another_workspace_file_or_operation() {
-    for_each_root("outline-pages", |scratch| {
+    on_one_root("outline-pages", |scratch| {
         let harness = Harness::new(scratch);
         let (root, sources) = checkout(&scratch.join("a"));
         add_worktree(&root, &scratch.join("feature"), "feature");
@@ -321,7 +321,7 @@ fn an_outline_pages_by_cursor_and_refuses_one_of_another_workspace_file_or_opera
 /// by cursor, refuses another workspace's cursor and follows an edit made just before.
 #[test]
 fn index_coverage_reports_what_is_indexed_its_revision_and_its_gaps() {
-    for_each_root("coverage-report", |scratch| {
+    on_one_root("coverage-report", |scratch| {
         let harness = Harness::new(scratch);
         let (root, sources) = checkout(&scratch.join("a"));
         add_worktree(&root, &scratch.join("feature"), "feature");

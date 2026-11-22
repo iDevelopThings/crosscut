@@ -22,7 +22,7 @@ use crosscut_contracts::workspace::WorkspaceLifecycle;
 use crosscut_host::FileWriter;
 use crosscut_service::edit::STAGED_EXTENSION;
 
-use crate::indexing_tests::git_scratch::{add_worktree, for_each_root, git};
+use crate::indexing_tests::git_scratch::{add_worktree, git, on_one_root};
 use crate::indexing_tests::{cx, path};
 use crate::shipped_tests::{World, overload_fixture, pick};
 
@@ -212,11 +212,14 @@ fn greeter_ready(world: &World, workspace: WorkspaceId) {
 /// A rename prepared in two worktrees of the overload fixture follows each one's own bytes:
 /// in A, `Pick` is the `long` overload in `Overloads.cs`; in B, the untracked `int` one.
 /// Applying each writes only its own files, the call's revision already holds the new name
-/// (ADR 0006 §5), and a search right after answers from that revision.
+/// (ADR 0006 §5), and a search right after answers from that revision. A second repository
+/// holds the same relative paths and symbol: a plan presented with the other repository's
+/// workspace is refused as `wrong_scope` before either checkout is touched.
 #[test]
-fn a_rename_applies_in_each_worktree_from_its_own_bytes_and_the_next_search_sees_it() {
+fn a_rename_applies_in_each_worktree_from_its_own_bytes_and_never_with_another_repositorys_workspace()
+ {
     let _serial = serial();
-    for_each_root("edit-two-worktrees", |scratch| {
+    on_one_root("edit-two-worktrees", |scratch| {
         let world = World::new(&scratch.path, true);
         let main = scratch.join("a");
         overload_repository(&main);
@@ -227,10 +230,14 @@ fn a_rename_applies_in_each_worktree_from_its_own_bytes_and_the_next_search_sees
             changed.join("IntegerOverload.cs"),
         )
         .unwrap();
+        let elsewhere = scratch.join("two");
+        overload_repository(&elsewhere);
         let a = world.open(&main);
         let b = world.open(&changed);
+        let two = world.open(&elsewhere);
         pick(&world, a);
         pick(&world, b);
+        pick(&world, two);
 
         let plan_a = prepare(&world, a, "Caller.cs", (0, 37), "Choose");
         let plan_b = prepare(&world, b, "Caller.cs", (0, 37), "Choose");
@@ -256,6 +263,35 @@ fn a_rename_applies_in_each_worktree_from_its_own_bytes_and_the_next_search_sees
             .iter()
             .map(|file| read(&changed, file))
             .collect();
+
+        // Each plan presented with the other repository's workspace: refused, nothing written.
+        let plan_two = prepare(&world, two, "Caller.cs", (0, 37), "Elect");
+        assert_eq!(plan_two.revision.workspace_id, two);
+        assert_eq!(plan_two.value.files[0].edits[0].new_text, "Elect");
+        let originals = |root: &Path| -> Vec<Vec<u8>> {
+            ["Caller.cs", "Overloads.cs"]
+                .iter()
+                .map(|file| read(root, file))
+                .collect()
+        };
+        let (a_before, two_before) = (originals(&main), originals(&elsewhere));
+        assert_eq!(
+            apply(&world, two, plan_a.value.plan),
+            Err(DomainError::WrongScope {
+                expected: a,
+                actual: two
+            })
+        );
+        assert_eq!(
+            apply(&world, a, plan_two.value.plan),
+            Err(DomainError::WrongScope {
+                expected: two,
+                actual: a
+            })
+        );
+        assert_eq!(originals(&main), a_before);
+        assert_eq!(originals(&elsewhere), two_before);
+        assert!(staged(&main).is_empty() && staged(&elsewhere).is_empty());
 
         let applied = apply(&world, a, plan_a.value.plan).unwrap();
         assert_eq!(applied.applied, [path("Caller.cs"), path("Overloads.cs")]);
@@ -295,6 +331,14 @@ fn a_rename_applies_in_each_worktree_from_its_own_bytes_and_the_next_search_sees
         assert_eq!(files_of(&found), ["IntegerOverload.cs"]);
         assert_eq!(files_of(&search(&world, b, "Pick")), ["Overloads.cs"]);
         assert!(staged(&main).is_empty() && staged(&changed).is_empty());
+
+        // The refused plan still applies in its own repository.
+        apply(&world, two, plan_two.value.plan).unwrap();
+        assert!(
+            String::from_utf8(read(&elsewhere, "Caller.cs"))
+                .unwrap()
+                .contains("Elect")
+        );
     });
 }
 
@@ -304,7 +348,7 @@ fn a_rename_applies_in_each_worktree_from_its_own_bytes_and_the_next_search_sees
 #[test]
 fn a_stale_or_conflicting_plan_writes_nothing_and_a_fresh_one_keeps_every_other_byte() {
     let _serial = serial();
-    for_each_root("edit-greeter", |scratch| {
+    on_one_root("edit-greeter", |scratch| {
         let world = World::new(&scratch.path, true);
         let root = scratch.join("greeter");
         greeter_repository(&root);
@@ -393,68 +437,6 @@ fn a_stale_or_conflicting_plan_writes_nothing_and_a_fresh_one_keeps_every_other_
     });
 }
 
-/// Two repositories hold the same relative paths and symbol. Previews interleaved across
-/// them each name their own workspace and files, and a plan presented with the other
-/// repository's workspace is refused as `wrong_scope` before either checkout is touched.
-#[test]
-fn a_plan_presented_with_another_repositorys_workspace_is_refused_before_any_write() {
-    let _serial = serial();
-    for_each_root("edit-two-repositories", |scratch| {
-        let world = World::new(&scratch.path, true);
-        let (one, two) = (scratch.join("one"), scratch.join("two"));
-        overload_repository(&one);
-        overload_repository(&two);
-        let first = world.open(&one);
-        let second = world.open(&two);
-        pick(&world, first);
-        pick(&world, second);
-        let plan_one = prepare(&world, first, "Caller.cs", (0, 37), "Choose");
-        let plan_two = prepare(&world, second, "Caller.cs", (0, 37), "Elect");
-        assert_eq!(plan_one.revision.workspace_id, first);
-        assert_eq!(plan_two.revision.workspace_id, second);
-        assert_eq!(plan_two.value.files[0].edits[0].new_text, "Elect");
-        let before = |root: &Path| -> Vec<Vec<u8>> {
-            ["Caller.cs", "Overloads.cs"]
-                .iter()
-                .map(|file| read(root, file))
-                .collect()
-        };
-        let (one_before, two_before) = (before(&one), before(&two));
-
-        assert_eq!(
-            apply(&world, second, plan_one.value.plan),
-            Err(DomainError::WrongScope {
-                expected: first,
-                actual: second
-            })
-        );
-        assert_eq!(
-            apply(&world, first, plan_two.value.plan),
-            Err(DomainError::WrongScope {
-                expected: second,
-                actual: first
-            })
-        );
-        assert_eq!(before(&one), one_before);
-        assert_eq!(before(&two), two_before);
-        assert!(staged(&one).is_empty() && staged(&two).is_empty());
-
-        // Each still applies in its own workspace.
-        apply(&world, first, plan_one.value.plan).unwrap();
-        apply(&world, second, plan_two.value.plan).unwrap();
-        assert!(
-            String::from_utf8(read(&one, "Caller.cs"))
-                .unwrap()
-                .contains("Choose")
-        );
-        assert!(
-            String::from_utf8(read(&two, "Caller.cs"))
-                .unwrap()
-                .contains("Elect")
-        );
-    });
-}
-
 /// The real writer, failing replacement number `stop_at` (from 0) as a daemon that stopped
 /// there would leave things: earlier files in place, the rest staged, the record applying.
 struct StopsAt {
@@ -486,7 +468,7 @@ impl SourceWriter for StopsAt {
 #[test]
 fn recovery_after_a_stop_mid_apply_finishes_the_plan_and_preserves_an_external_edit() {
     let _serial = serial();
-    for_each_root("edit-recovery", |scratch| {
+    on_one_root("edit-recovery", |scratch| {
         let root = scratch.join("greeter");
         greeter_repository(&root);
         let plan = {

@@ -18,7 +18,7 @@ use crosscut_contracts::plugin::LanguagePlugin;
 use crosscut_contracts::semantic::CheckoutChoice;
 use serde_json::{Value, json};
 
-use crate::indexing_tests::git_scratch::{Scratch, add_worktree, for_each_root, git};
+use crate::indexing_tests::git_scratch::{Scratch, add_worktree, for_each_root, git, on_one_root};
 use crate::semantic_tests::{Mcp, serve};
 use crate::shipped_tests::{World, overload_fixture};
 
@@ -315,7 +315,7 @@ async fn go_agent(client: &mut Mcp, workspace: &str) {
 /// and edit plans are not built, so that half of the scenario stays open.
 #[test]
 fn two_repositories_sharing_a_symbol_and_its_files_answer_each_session_from_its_own_workspace() {
-    for_each_root("isolation-languages", |scratch| {
+    on_one_root("isolation-languages", |scratch| {
         let daemon = Daemon::start(scratch);
         let engine = csharp_repository(&scratch.join("engine"));
         let tracker = go_repository(&scratch.join("tracker"));
@@ -346,7 +346,7 @@ fn two_repositories_sharing_a_symbol_and_its_files_answer_each_session_from_its_
 /// workspace's, and each repository gets a worker of its own, never one shared by language.
 #[test]
 fn two_csharp_repositories_on_one_tree_each_get_their_own_worker_and_answers() {
-    for_each_root("isolation-csharp", |scratch| {
+    on_one_root("isolation-csharp", |scratch| {
         let daemon = Daemon::start(scratch);
         let first = csharp_repository(&scratch.join("engine"));
         let second = csharp_repository(&scratch.join("tracker"));
@@ -388,7 +388,7 @@ fn two_csharp_repositories_on_one_tree_each_get_their_own_worker_and_answers() {
 /// their answers, and the reviewer goes on being served.
 #[test]
 fn a_lead_disconnected_during_a_call_leaves_its_reviewer_and_the_other_repository_served() {
-    for_each_root("isolation-disconnect", |scratch| {
+    on_one_root("isolation-disconnect", |scratch| {
         let daemon = Daemon::start(scratch);
         let engine = csharp_repository(&scratch.join("engine"));
         let tracker = go_repository(&scratch.join("tracker"));

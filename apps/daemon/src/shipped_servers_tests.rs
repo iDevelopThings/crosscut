@@ -29,7 +29,7 @@ use crosscut_lang_go::GoPlugin;
 use crosscut_lang_typescript::TypeScriptPlugin;
 
 use crate::edit_tests::{apply, files_of, prepare, previewed, search, staged};
-use crate::indexing_tests::git_scratch::{Scratch, add_worktree, for_each_root, git};
+use crate::indexing_tests::git_scratch::{Scratch, add_worktree, git, on_one_root};
 use crate::indexing_tests::{cx, path};
 use crate::shipped_tests::{World, settled, write};
 
@@ -192,7 +192,7 @@ pub(crate) fn go_world(scratch: &Scratch) -> World {
 /// the other package, in that worktree alone.
 #[test]
 fn the_go_fixture_answers_each_worktree_from_its_own_bytes_in_one_gopls_daemon() {
-    for_each_root("shipped-go-module", |scratch| {
+    on_one_root("shipped-go-module", |scratch| {
         let world = go_world(scratch);
         let (main, changed) = repository_and_changed_worktree(scratch, "go-module");
         let a = world.open(&main);
@@ -286,7 +286,7 @@ fn the_go_fixture_answers_each_worktree_from_its_own_bytes_in_one_gopls_daemon()
 /// edits a Go source or a README stays on the shared base.
 #[test]
 fn an_edited_go_mod_or_embedded_file_moves_a_go_view_to_its_own_checkout_in_the_same_daemon() {
-    for_each_root("shipped-go-inputs", |scratch| {
+    on_one_root("shipped-go-inputs", |scratch| {
         let world = go_world(scratch);
         let (main, _) = repository_and_changed_worktree(scratch, "go-module");
         write(&main, "README.md", "readme\n");
@@ -400,7 +400,7 @@ fn gap_details(coverage: &Coverage) -> Vec<&CoverageGap> {
 /// the new error in the changed worktree alone.
 #[test]
 fn the_typescript_fixture_answers_each_worktree_from_its_own_process_and_checkout() {
-    for_each_root("shipped-typescript-project", |scratch| {
+    on_one_root("shipped-typescript-project", |scratch| {
         let world = typescript_world(scratch);
         let (main, changed) = repository_and_changed_worktree(scratch, "typescript-project");
         install(&main);
@@ -501,7 +501,7 @@ fn the_typescript_fixture_answers_each_worktree_from_its_own_process_and_checkou
 /// its answers.
 #[test]
 fn a_typescript_view_reads_its_own_json_and_reports_packages_its_checkout_lacks() {
-    for_each_root("shipped-typescript-inputs", |scratch| {
+    on_one_root("shipped-typescript-inputs", |scratch| {
         let world = typescript_world(scratch);
         let (main, _) = repository_and_changed_worktree(scratch, "typescript-project");
         install(&main);
@@ -610,7 +610,7 @@ fn copies_of(root: &Path, name: &str, outside: &[&Path]) -> Vec<PathBuf> {
 /// hold the new name. A name gopls refuses is `invalid_argument`.
 #[test]
 fn a_go_rename_across_packages_applies_in_each_worktree_and_never_touches_the_base() {
-    for_each_root("rename-go-module", |scratch| {
+    on_one_root("rename-go-module", |scratch| {
         let world = go_world(scratch);
         let (main, changed) = repository_and_changed_worktree(scratch, "go-module");
         let a = world.open(&main);
@@ -737,7 +737,7 @@ fn a_go_rename_across_packages_applies_in_each_worktree_and_never_touches_the_ba
 /// import path, which tsserver makes by moving the module's file, is unavailable.
 #[test]
 fn a_typescript_rename_across_files_applies_in_each_worktree_from_its_own_bytes() {
-    for_each_root("rename-typescript-project", |scratch| {
+    on_one_root("rename-typescript-project", |scratch| {
         let world = typescript_world(scratch);
         let (main, changed) = repository_and_changed_worktree(scratch, "typescript-project");
         install(&main);

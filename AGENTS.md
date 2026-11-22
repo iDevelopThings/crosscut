@@ -61,6 +61,15 @@ Find open work by searching for `- [ ]` lines. Update entries in place. When shi
 
 Leave out anything an ADR already states; link the section instead. Leave out history too: earlier versions, review findings and how they were fixed, and negative-control runs. That evidence belongs in the commit message and the review report. Design decisions belong in the owning ADR, not the plan.
 
+## Write tests as scenarios
+
+- Prove behaviour through the daemon with a scenario file: the JSON-RPC calls a client makes, through `crosscut_protocol::dispatch` on the daemon's real parts, each with its expected result, plus the file edits, Git commands and server kills between them. One runner plays every scenario of a language on one daemon. A new end-to-end behaviour is a new scenario file or step, not a new Rust test. A scenario that starts failing after a change points at that change; the crates' unit tests narrow down the layer.
+- Write a Rust test only for what a scenario cannot express: concurrency (held or overlapping calls), fault injection (a writer that stops, a fresh daemon over its state), how a checkout is walked, watched or identified on each filesystem, and a crate's own logic.
+- Check each behaviour once, at the strongest boundary. A second test of the same contract at another layer needs a failure mode the first cannot reach. The scripted Claude and Codex harness covers the CLIs and the shared connection, not each operation.
+- A test whose outcome cannot depend on the filesystem runs on one scratch root (`on_one_root`), not on each.
+- A slow test that proved a feature when it was built is an acceptance gate: it is ignored in the ordinary run and listed in `scripts/check.ps1 -Acceptance`. Run that when its area changes.
+- An ADR's acceptance list says what must be proven, not how many tests prove it. Merge or move its checks freely, and update the file it names.
+
 ## Validate and hand off
 
 For changes to the Claude or Codex integration, extend the [scripted harness](tests/fake-model/README.md) and run `.\scripts\check.ps1 -Harness`. Assert the tool result returned to the client. Use the real Crosscut bridge for product acceptance and identify any test double in the evidence.

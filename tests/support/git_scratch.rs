@@ -5,8 +5,10 @@
 //! each includer, so none carries dead code. Includer-specific helpers go in an `impl Scratch`
 //! block in the includer.
 //!
-//! Every scenario runs once per scratch root. `CROSSCUT_TEST_ROOTS` lists the roots as
-//! semicolon-separated absolute directories; the default is the system temp directory.
+//! A scenario whose outcome can depend on the filesystem runs once per scratch root
+//! (`for_each_root`); one that cannot runs under the first (`on_one_root`).
+//! `CROSSCUT_TEST_ROOTS` lists the roots as semicolon-separated absolute directories; the
+//! default is the system temp directory.
 
 use std::env;
 use std::fs;
@@ -81,6 +83,16 @@ pub fn for_each_root(scenario: &str, run: impl Fn(&Scratch)) {
         let scratch = Scratch::new(&root, scenario);
         run(&scratch);
     }
+}
+
+/// Runs `run` once, under the first scratch root, for a scenario whose outcome does not depend
+/// on the filesystem: what a graph or language server answers, not how a checkout is walked,
+/// watched or identified.
+#[allow(dead_code)] // Only the daemon's graph and language-server tests run on one root.
+pub fn on_one_root(scenario: &str, run: impl FnOnce(&Scratch)) {
+    let root = scratch_roots().swap_remove(0);
+    eprintln!("{scenario}: scratch root {}", root.display());
+    run(&Scratch::new(&root, scenario));
 }
 
 /// Runs the real `git` with a fixed identity and configuration, independent of the caller's

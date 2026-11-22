@@ -55,7 +55,7 @@ use crosscut_service::registry::{Registry, RegistryOptions};
 use crosscut_service::semantic::{Semantic, SemanticOptions, SemanticParts};
 use crosscut_sqlite::SqliteStore;
 
-use crate::indexing_tests::git_scratch::{Scratch, add_worktree, for_each_root, git};
+use crate::indexing_tests::git_scratch::{Scratch, add_worktree, git, on_one_root};
 use crate::indexing_tests::{cx, path, patient_watcher};
 use crate::spawned::Spawned;
 
@@ -441,7 +441,7 @@ fn input_repository(root: &Path) -> PathBuf {
 #[test]
 fn an_overlay_editing_a_load_input_reads_its_own_checkout_and_one_editing_editorconfig_shares_the_base()
  {
-    for_each_root("shipped-csharp-inputs", |scratch| {
+    on_one_root("shipped-csharp-inputs", |scratch| {
         let world = World::new(&scratch.path, false);
         let main = input_repository(&scratch.join("main"));
         let primary = world.open(&main);
@@ -542,7 +542,7 @@ fn an_overlay_editing_a_load_input_reads_its_own_checkout_and_one_editing_editor
 /// refused with the setting named.
 #[test]
 fn a_checkouts_solution_selects_what_its_view_loads_and_a_changed_table_a_new_fingerprint() {
-    for_each_root("shipped-csharp-settings", |scratch| {
+    on_one_root("shipped-csharp-settings", |scratch| {
         let world = World::new(&scratch.path, false);
         let main = input_repository(&scratch.join("main"));
         let primary = world.open(&main);
@@ -634,7 +634,7 @@ pub(crate) fn pick(world: &World, workspace: WorkspaceId) -> Answer<Vec<Answered
 /// worker on one prepared base.
 #[test]
 fn the_overload_fixture_answers_each_worktree_from_its_own_fork_of_one_worker() {
-    for_each_root("shipped-csharp-overload", |scratch| {
+    on_one_root("shipped-csharp-overload", |scratch| {
         let world = World::new(&scratch.path, true);
         let main = scratch.join("a");
         std::fs::create_dir_all(&main).unwrap();

@@ -450,6 +450,7 @@ fn incremental_parses_yield_what_fresh_parses_do_across_every_dialect() {
 /// trees fit it and at least two are kept, the newest survive, and the oldest, evicted, means
 /// a fresh parse with the same facts.
 #[test]
+#[ignore = "an acceptance gate: run by `scripts/check.ps1 -Acceptance`"]
 fn the_tree_cache_keeps_within_its_budget_and_an_evicted_tree_means_a_fresh_parse() {
     let _serial = serial();
     let plugins = crate::plugins::all();

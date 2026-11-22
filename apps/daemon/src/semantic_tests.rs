@@ -53,7 +53,7 @@ use crosscut_service::semantic::{Semantic, SemanticOptions, SemanticParts};
 use crosscut_sqlite::SqliteStore;
 use serde_json::{Value, json};
 
-use crate::indexing_tests::git_scratch::{Scratch, add_worktree, for_each_root, git};
+use crate::indexing_tests::git_scratch::{Scratch, add_worktree, git, on_one_root};
 use crate::indexing_tests::{cx, path, patient_watcher};
 use fake::{Fake, FakeSession, Reply, Toy};
 
@@ -761,7 +761,7 @@ fn assert_alpha(
 /// once; one worker started; and the worktrees of each repository read one base checkout.
 #[test]
 fn sixteen_views_over_eight_worktrees_and_two_repositories_share_a_worker_that_holds_eight() {
-    for_each_root("semantic-sixteen", |scratch| {
+    on_one_root("semantic-sixteen", |scratch| {
         let world = World::new(
             scratch,
             shared(8, 4, None),
@@ -838,7 +838,7 @@ fn sixteen_views_over_eight_worktrees_and_two_repositories_share_a_worker_that_h
 #[test]
 fn an_overlay_that_edits_a_semantic_input_reads_its_own_checkout_and_one_that_does_not_shares_the_base()
  {
-    for_each_root("semantic-placement", |scratch| {
+    on_one_root("semantic-placement", |scratch| {
         let world = World::new(
             scratch,
             shared(8, 4, None),
@@ -936,7 +936,7 @@ fn server_root(world: &World, session: usize) -> PathBuf {
 /// at the worktree, and the answer is complete.
 #[test]
 fn a_view_whose_inputs_change_is_closed_and_reopened_on_its_own_checkout() {
-    for_each_root("semantic-reopen", |scratch| {
+    on_one_root("semantic-reopen", |scratch| {
         let world = World::new(
             scratch,
             shared(8, 4, None),
@@ -969,7 +969,7 @@ fn a_view_whose_inputs_change_is_closed_and_reopened_on_its_own_checkout() {
 /// answers from the edit at the newer revision.
 #[test]
 fn a_shared_base_view_syncs_to_a_newer_revision_in_the_same_session() {
-    for_each_root("semantic-sync", |scratch| {
+    on_one_root("semantic-sync", |scratch| {
         let world = World::new(
             scratch,
             shared(8, 4, None),
@@ -1022,7 +1022,7 @@ fn a_shared_base_view_syncs_to_a_newer_revision_in_the_same_session() {
 /// calls queued, a call from another repository is the next one served, not the last.
 #[test]
 fn one_repositorys_burst_does_not_hold_up_another_repositorys_call_on_a_shared_worker() {
-    for_each_root("semantic-fair", |scratch| {
+    on_one_root("semantic-fair", |scratch| {
         let world = World::new(
             scratch,
             shared(8, 1, None),
@@ -1076,7 +1076,7 @@ fn one_repositorys_burst_does_not_hold_up_another_repositorys_call_on_a_shared_w
 /// nothing.
 #[test]
 fn a_server_that_crashes_on_every_start_is_given_up_after_a_bounded_number_of_restarts() {
-    for_each_root("semantic-crash", |scratch| {
+    on_one_root("semantic-crash", |scratch| {
         let options = SemanticOptions {
             restarts: 2,
             restart_backoff: Duration::from_millis(20),
@@ -1132,7 +1132,7 @@ fn a_server_that_crashes_on_every_start_is_given_up_after_a_bounded_number_of_re
 /// given up again, with the wait doubled.
 #[test]
 fn a_given_up_server_is_tried_again_after_a_wait_and_serves_once_installed() {
-    for_each_root("semantic-retry", |scratch| {
+    on_one_root("semantic-retry", |scratch| {
         let options = SemanticOptions {
             restarts: 1,
             restart_backoff: Duration::from_millis(10),
@@ -1235,7 +1235,7 @@ fn a_given_up_server_is_tried_again_after_a_wait_and_serves_once_installed() {
 /// call; the next call is answered by the restarted server.
 #[test]
 fn a_server_that_stops_is_restarted_and_its_views_reopened() {
-    for_each_root("semantic-restart", |scratch| {
+    on_one_root("semantic-restart", |scratch| {
         let options = SemanticOptions {
             restart_backoff: Duration::from_millis(20),
             ..SemanticOptions::default()
@@ -1264,7 +1264,7 @@ fn a_server_that_stops_is_restarted_and_its_views_reopened() {
 /// worker started, so the next call's worker finds it and the store prepares nothing new.
 #[test]
 fn a_worker_restarted_after_its_idle_stop_finds_its_base_checkout_prepared() {
-    for_each_root("semantic-idle", |scratch| {
+    on_one_root("semantic-idle", |scratch| {
         let options = SemanticOptions {
             idle_check: Duration::from_millis(20),
             ..SemanticOptions::default()
@@ -1422,7 +1422,7 @@ impl Mcp {
 #[test]
 fn an_edit_made_while_a_definition_runs_makes_it_partial_and_the_next_one_complete_once_the_view_syncs()
  {
-    for_each_root("semantic-mcp", |scratch| {
+    on_one_root("semantic-mcp", |scratch| {
         let world = World::new(
             scratch,
             shared(8, 4, None),
@@ -1619,7 +1619,7 @@ fn first_lines(locations: &[AnsweredLocation]) -> Vec<u32> {
 /// revision the workspace has moved past is expired.
 #[test]
 fn references_and_diagnostics_answer_each_worktree_from_its_own_bytes_as_they_stand() {
-    for_each_root("semantic-references", |scratch| {
+    on_one_root("semantic-references", |scratch| {
         let world = answering_world(scratch);
         let main = toy_repository(&scratch.join("repo"));
         let worktree = scratch.join("wt");
@@ -1756,7 +1756,7 @@ fn references_and_diagnostics_answer_each_worktree_from_its_own_bytes_as_they_st
 /// refused.
 #[test]
 fn a_generated_locations_text_is_readable_at_its_revision_and_expires_after_a_sync() {
-    for_each_root("semantic-generated", |scratch| {
+    on_one_root("semantic-generated", |scratch| {
         let world = answering_world(scratch);
         let main = toy_repository(&scratch.join("repo"));
         let worktree = scratch.join("wt");

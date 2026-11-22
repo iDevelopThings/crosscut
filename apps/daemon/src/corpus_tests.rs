@@ -16,7 +16,7 @@ use crosscut_contracts::graph::{
 use crosscut_contracts::scope::WorkspaceId;
 use crosscut_contracts::store::NameMatch;
 
-use crate::indexing_tests::git_scratch::{for_each_root, git};
+use crate::indexing_tests::git_scratch::{git, on_one_root};
 use crate::indexing_tests::{cx, path};
 use crate::search_tests::Harness;
 use crate::structural_tests::position;
@@ -487,7 +487,7 @@ fn compare(field: &str, actual: &[String], expected: &[String], miss: Option<&Mi
 fn every_corpus_case_gives_its_recorded_answer_or_its_recorded_miss() {
     let cases = cases();
     assert!(cases.len() >= 20, "{} cases", cases.len());
-    for_each_root("corpus", |scratch| {
+    on_one_root("corpus", |scratch| {
         let harness = Harness::new(scratch);
         let mut failures = Vec::new();
         // Per language: cases, fields passed, fields missed.

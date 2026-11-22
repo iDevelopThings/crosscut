@@ -18,7 +18,7 @@ use crosscut_contracts::scope::WorkspaceId;
 use crosscut_contracts::semantic::{AnsweredLocation, ResolvedFile};
 use serde_json::{Value, json};
 
-use crate::indexing_tests::git_scratch::{Scratch, add_worktree, for_each_root, git};
+use crate::indexing_tests::git_scratch::{Scratch, add_worktree, git, on_one_root};
 use crate::indexing_tests::path;
 use crate::semantic_tests::{Mcp, serve};
 use crate::shipped_servers_tests::{
@@ -73,7 +73,7 @@ fn replace_in(root: &Path, file: &str, from: &str, to: &str) {
 /// and the other checkouts' own answers.
 #[test]
 fn a_killed_gopls_daemon_restarts_and_answers_each_view_at_its_current_revision() {
-    for_each_root("restart-go", |scratch| {
+    on_one_root("restart-go", |scratch| {
         let world = go_world(scratch);
         let (main, changed) = repository_and_changed_worktree(scratch, "go-module");
         let other = other_repository(scratch, "go-module");
@@ -156,7 +156,7 @@ fn lines(locations: &[AnsweredLocation]) -> Vec<String> {
 /// current revision; the other two processes are the same ones, never restarted.
 #[test]
 fn a_killed_typescript_server_restarts_its_view_alone_at_the_current_revision() {
-    for_each_root("restart-typescript", |scratch| {
+    on_one_root("restart-typescript", |scratch| {
         let world = typescript_world(scratch);
         let (main, changed) = repository_and_changed_worktree(scratch, "typescript-project");
         let other = other_repository(scratch, "typescript-project");
@@ -310,7 +310,7 @@ fn pick_file(answer: &Answer<Vec<AnsweredLocation>>) -> Vec<ResolvedFile> {
 /// checkout's own answer. The second repository's worker is the same process throughout.
 #[test]
 fn a_killed_csharp_worker_restarts_and_answers_its_views_at_the_current_revision() {
-    for_each_root("restart-csharp", |scratch| {
+    on_one_root("restart-csharp", |scratch| {
         let world = World::new(&scratch.path, true);
         let (main, changed, other) = overload_checkouts(scratch);
         let (a, b, c) = (world.open(&main), world.open(&changed), world.open(&other));
@@ -443,7 +443,7 @@ fn definition_call(client: &mut Mcp, arguments: Value) -> (i64, Value) {
 /// the output flows the second and third calls are answered, and so is a later one.
 #[test]
 fn a_cancelled_call_cancels_its_server_request_and_frees_its_slot_while_its_sharer_is_answered() {
-    for_each_root("cancel-typescript", |scratch| {
+    on_one_root("cancel-typescript", |scratch| {
         let world = typescript_world(scratch);
         let (main, _) = repository_and_changed_worktree(scratch, "typescript-project");
         install(&main);

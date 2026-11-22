@@ -406,6 +406,7 @@ fn not_found(answer: &Answer<Page<Symbol>>) {
 /// names (recorded in the step's evidence). The cursor held throughout keeps the workspace at
 /// its latest revision and the cursor's (ADR 0006 §1, Paging).
 #[test]
+#[ignore = "an acceptance gate: run by `scripts/check.ps1 -Acceptance`"]
 fn every_search_finds_the_name_written_just_before_it_although_the_watch_delivers_late() {
     for_each_root("fresh-delayed", |scratch| {
         let harness = Harness::new(scratch);

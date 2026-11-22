@@ -1,5 +1,5 @@
 # Run from any directory. All commands operate on this checkout.
-param([switch]$Harness)
+param([switch]$Harness, [switch]$Acceptance)
 $ErrorActionPreference = 'Stop'
 Push-Location -LiteralPath (Split-Path -Parent $PSScriptRoot)
 try {
@@ -124,7 +124,6 @@ try {
     $required.Add('plugins::tests::the_shipped_plugins_skip_dependency_and_build_trees', 0)
     $required.Add('structural_tests::every_shipped_dialect_compiles_and_every_fixture_yields_its_recorded_facts', 0)
     $required.Add('structural_tests::incremental_parses_yield_what_fresh_parses_do_across_every_dialect', 0)
-    $required.Add('structural_tests::the_tree_cache_keeps_within_its_budget_and_an_evicted_tree_means_a_fresh_parse', 0)
     $required.Add('structural_tests::a_cancelled_extraction_stops_and_the_extractor_serves_the_next_one', 0)
     $required.Add('structural_tests::rules_the_extractor_cannot_interpret_are_unavailable_with_the_reason', 0)
     $required.Add('edits::tests::edits_turn_the_old_text_into_the_new_one_with_exact_positions', 0)
@@ -204,7 +203,6 @@ try {
     $required.Add('a_nested_checkout_is_classified_under_its_own_ignore_rules', 0)
     $required.Add('a_walk_of_paths_lists_what_the_whole_walk_lists_beneath_each_path', 0)
     $required.Add('a_walk_records_the_repository_state_files_it_depends_on', 0)
-    $required.Add('freshness_tests::every_search_finds_the_name_written_just_before_it_although_the_watch_delivers_late', 0)
     $required.Add('freshness_tests::touching_a_file_runs_one_pass_that_publishes_nothing_and_the_next_query_runs_none', 0)
     $required.Add('freshness_tests::a_burst_of_fifty_edits_costs_one_or_two_passes_and_the_query_sees_every_edit', 0)
     $required.Add('freshness_tests::renames_unignores_and_walk_pattern_edits_are_seen_by_the_next_query', 0)
@@ -310,19 +308,15 @@ try {
     # Milestone 2's cross-repository isolation cases through the pipe (apps/daemon/src/isolation_tests.rs).
     # The edit service (ADR 0007): rename preview and apply through the daemon's real parts,
     # its journal, and the splice that keeps encoding and line endings.
-    $required.Add('edit_tests::a_rename_applies_in_each_worktree_from_its_own_bytes_and_the_next_search_sees_it', 0)
+    $required.Add('edit_tests::a_rename_applies_in_each_worktree_from_its_own_bytes_and_never_with_another_repositorys_workspace', 0)
     $required.Add('edit_tests::a_stale_or_conflicting_plan_writes_nothing_and_a_fresh_one_keeps_every_other_byte', 0)
-    $required.Add('edit_tests::a_plan_presented_with_another_repositorys_workspace_is_refused_before_any_write', 0)
     $required.Add('edit_tests::recovery_after_a_stop_mid_apply_finishes_the_plan_and_preserves_an_external_edit', 0)
     $required.Add('a_daemon_killed_mid_apply_is_recovered_by_the_next_one_on_its_state_directory', 0)
     # Milestone 4's Unicode positions and configuration-only edits with the real servers
     # (apps/daemon/src/positions_and_configuration_tests.rs).
-    $required.Add('positions_and_configuration_tests::go_positions_after_non_ascii_text_are_characters_on_the_wire_and_splice_the_right_bytes', 0)
-    $required.Add('positions_and_configuration_tests::typescript_positions_after_non_ascii_text_are_characters_on_the_wire_and_splice_the_right_bytes', 0)
-    $required.Add('positions_and_configuration_tests::csharp_positions_after_non_ascii_text_are_characters_on_the_wire_and_splice_the_right_bytes', 0)
-    $required.Add('positions_and_configuration_tests::csharp_configuration_only_edits_change_the_next_answer_in_that_worktree_only', 0)
-    $required.Add('positions_and_configuration_tests::go_configuration_only_edits_change_the_next_answer_in_that_worktree_only', 0)
-    $required.Add('positions_and_configuration_tests::typescript_configuration_only_edits_change_the_next_answer_in_that_worktree_only', 0)
+    $required.Add('positions_and_configuration_tests::csharp_configuration_only_edits_change_that_worktree_alone_and_positions_are_characters', 0)
+    $required.Add('positions_and_configuration_tests::go_configuration_only_edits_change_that_worktree_alone_and_positions_are_characters', 0)
+    $required.Add('positions_and_configuration_tests::typescript_configuration_only_edits_change_that_worktree_alone_and_positions_are_characters', 0)
     $required.Add('source::tests::character_columns_skip_a_byte_order_mark_and_count_scalar_values', 0)
     $required.Add('text::tests::a_server_that_counts_the_mark_is_sent_it_and_counts_it_on_the_first_line_only', 0)
     $required.Add('journal::tests::records_read_back_by_state_and_workspace_and_are_removed_whole', 0)
@@ -575,6 +569,23 @@ try {
         }
     }
 
+    # Acceptance gates: slow tests that proved a feature when it was built, run on request.
+    # Each is ignored in the ordinary run and required by name here.
+    if ($Acceptance) {
+        $gates = @(
+            'freshness_tests::every_search_finds_the_name_written_just_before_it_although_the_watch_delivers_late',
+            'structural_tests::the_tree_cache_keeps_within_its_budget_and_an_evicted_tree_means_a_fresh_parse')
+        $ran = @{}
+        cargo test -p crosscutd --bin crosscutd --locked -- --ignored --exact @gates --format pretty --color never | ForEach-Object {
+            Write-Output $_
+            if ($_ -cmatch '^test (\S+) \.\.\. ok$') { $ran[$Matches[1]] = $true }
+        }
+        if ($LASTEXITCODE -ne 0) { throw 'Acceptance gates failed.' }
+        foreach ($gate in $gates) {
+            if (-not $ran.ContainsKey($gate)) { throw "Acceptance gate '$gate' did not pass." }
+        }
+    }
+
     # --- The C# worker (plugins/csharp/worker, ADR 0005): needs the .NET SDK. ---
     # Built as it ships (Release), then its tests over the real LSP wire against the worker
     # process, each required to pass exactly once.
@@ -632,10 +643,7 @@ try {
                         "$cli CLI receives a symbol's candidate and resolved edges and a traced path from the real Crosscut bridge",
                         "$cli CLI registers, searches and asks a definition in two divergent worktrees at once on one connection, and a reviewer of B shares its worker",
                         "$cli CLI registers, searches and asks a definition in a C# and a Go repository on one connection, each answered from its own workspace",
-                        "$cli CLI asks a definition in the Go and the TypeScript fixture on one connection, each answered by its own language server",
-                        "$cli CLI asks a Go definition, the language server is killed and an edit made, and the next call is answered by a restarted server",
-                        "$cli CLI previews and applies a C# and a Go rename through the real Crosscut bridge, and its next search sees each new name",
-                        "$cli CLI asks a Go definition and rename after non-ASCII text and a byte-order mark, answered in characters")) {
+                        "$cli CLI previews and applies a C# and a Go rename through the real Crosscut bridge, and its next search sees each new name")) {
                     if (@($passed -ceq $case).Count -ne 1) { throw "Missing passing harness case: $case" }
                 }
             }

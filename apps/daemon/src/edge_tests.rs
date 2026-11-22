@@ -20,7 +20,7 @@ use crosscut_contracts::store::NameMatch;
 use crosscut_contracts::workspace::WorkspaceLifecycle;
 
 use crate::indexing_tests::cx;
-use crate::indexing_tests::git_scratch::{for_each_root, git};
+use crate::indexing_tests::git_scratch::{git, on_one_root};
 use crate::search_tests::Harness;
 
 fn structural() -> PathBuf {
@@ -194,7 +194,7 @@ fn site_text(root: &Path, edge: &Edge) -> String {
 /// operations available for each language with rules.
 #[test]
 fn neighbors_give_callers_and_callees_with_their_sites_in_each_language() {
-    for_each_root("edges-languages", |scratch| {
+    on_one_root("edges-languages", |scratch| {
         let harness = Harness::new(scratch);
         let root = checkout(&scratch.join("a"));
         let a = harness.open(&root);
@@ -300,7 +300,7 @@ fn neighbors_give_callers_and_callees_with_their_sites_in_each_language() {
 /// edge, and a handle the search gave before the edit still names its symbol.
 #[test]
 fn an_edit_made_just_before_the_call_is_in_the_edges() {
-    for_each_root("edges-fresh", |scratch| {
+    on_one_root("edges-fresh", |scratch| {
         let harness = Harness::new(scratch);
         let root = checkout(&scratch.join("a"));
         let a = harness.open(&root);
@@ -332,7 +332,7 @@ fn an_edit_made_just_before_the_call_is_in_the_edges() {
 /// same.
 #[test]
 fn two_same_named_definitions_in_different_files_give_ambiguous_candidates() {
-    for_each_root("edges-ambiguous", |scratch| {
+    on_one_root("edges-ambiguous", |scratch| {
         let harness = Harness::new(scratch);
         let root = checkout(&scratch.join("a"));
         write(&root, "duplicate");
@@ -368,7 +368,7 @@ fn two_same_named_definitions_in_different_files_give_ambiguous_candidates() {
 /// with no path. The chain is `a` calling `b` and `c`, `b` calling `c`, `c` calling `d`.
 #[test]
 fn a_trace_gives_the_paths_within_its_depth_and_says_when_a_bound_cut_it() {
-    for_each_root("edges-trace", |scratch| {
+    on_one_root("edges-trace", |scratch| {
         let harness = Harness::new(scratch);
         let root = checkout(&scratch.join("a"));
         write(&root, "chain");
@@ -434,7 +434,7 @@ fn a_trace_gives_the_paths_within_its_depth_and_says_when_a_bound_cut_it() {
 /// them and every path that could have gone on gives one gap between them.
 #[test]
 fn a_trace_lists_one_gap_per_bound_with_how_much_it_cut() {
-    for_each_root("edges-trace-gaps", |scratch| {
+    on_one_root("edges-trace-gaps", |scratch| {
         let harness = Harness::new(scratch);
         let root = checkout(&scratch.join("a"));
         write(&root, "crowded");
@@ -470,7 +470,7 @@ fn a_trace_lists_one_gap_per_bound_with_how_much_it_cut() {
 /// names nothing.
 #[test]
 fn a_deleted_declarations_edges_are_gone_at_the_next_revision() {
-    for_each_root("edges-deleted", |scratch| {
+    on_one_root("edges-deleted", |scratch| {
         let harness = Harness::new(scratch);
         let root = checkout(&scratch.join("a"));
         let a = harness.open(&root);
@@ -522,7 +522,7 @@ fn a_deleted_declarations_edges_are_gone_at_the_next_revision() {
 /// refused as the wrong scope; a cursor of another call is refused as foreign.
 #[test]
 fn another_workspaces_handle_or_cursor_is_refused() {
-    for_each_root("edges-scope", |scratch| {
+    on_one_root("edges-scope", |scratch| {
         let harness = Harness::new(scratch);
         let a = harness.open(&checkout(&scratch.join("a")));
         let b = harness.open(&checkout(&scratch.join("b")));
