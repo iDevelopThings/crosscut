@@ -245,9 +245,9 @@ async fn requests_correlate_out_of_order_and_an_interrupted_request_is_cancelled
     assert!(fake.process(0).exit_code().is_some());
 }
 
-/// Two workers of one server in one daemon, as two C# workers for two repositories are, and a
-/// worker started again after a stop: each process gets a log directory no other process of
-/// the daemon has, so none fails to start on a log file another holds open.
+/// Two workers of one server in one daemon, as two repositories' workers of one language
+/// are, and a worker started again after a stop: each process gets a log directory no other
+/// process of the daemon has, so none fails to start on a log file another holds open.
 #[tokio::test(flavor = "multi_thread")]
 async fn every_process_of_a_daemon_gets_a_log_directory_of_its_own() {
     let fake = Fake::new(unscripted);
