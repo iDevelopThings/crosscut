@@ -993,8 +993,10 @@ impl WorkspaceLifecycle for Registry {
                     ] {
                         capabilities.set(operation, indexed.clone());
                     }
+                    // The analyses read the index, so its absence is the reason first.
                     let analysed = match &self.analysis {
                         Some(_) => indexed.clone(),
+                        None if indexed != Availability::Available => indexed.clone(),
                         None => Availability::Unavailable {
                             reason: "this daemon was composed without graph analysis".into(),
                         },
