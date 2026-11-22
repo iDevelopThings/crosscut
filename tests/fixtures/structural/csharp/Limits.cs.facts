@@ -1,0 +1,16 @@
+def Namespace Demo at 1:11 lines 1-12 in -
+def Method Provide at 9:14 lines 9-11 in Demo
+def Function Assign at 14:14 lines 14-19 in -
+def Function After at 21:13 lines 21-21 in -
+ref References TSink at 9:33 in Provide
+ref References ISink at 9:59 in Provide
+ref References struct at 9:77 in Provide
+ref Calls Take at 11:18 in Provide
+ref References World at 14:21 in Assign
+ref References Entry at 14:34 in Assign
+ref Calls Slot at 17:19 in Assign
+ref Calls Count at 21:24 in After
+error at 7:1
+error at 16:1
+error at 18:1
+error at 22:1
