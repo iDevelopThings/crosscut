@@ -6,11 +6,14 @@
 //! what it held before, the new bytes are parsed incrementally from the old tree, edited by
 //! the exact byte differences. The facts are the same either way; only the parse is cheaper.
 //! Code with syntax errors is the exception Tree-sitter leaves open: its error recovery can
-//! depend on the nodes it reused, so a tree with errors is always parsed afresh.
+//! depend on the nodes it reused, so a tree with errors is always parsed afresh. A tree with
+//! errors is also parsed again with the broken lines blanked ([`recover`]), so a half-typed
+//! declaration does not take the declarations after it.
 
 mod edits;
 mod facts;
 mod heap;
+mod recover;
 mod rules;
 
 use std::collections::{BTreeMap, HashMap};
@@ -29,9 +32,10 @@ use tree_sitter::{ParseOptions, ParseState, Parser, Point, Tree};
 
 use crate::rules::Compiled;
 
-/// Version of how this crate interprets a tags query's captures. Part of every
-/// [`ExtractionProfile`], so a change here never serves facts the old interpretation made.
-pub const EXTRACTOR_VERSION: u32 = 2;
+/// Version of how this crate interprets a tags query's captures and recovers from errors.
+/// Part of every [`ExtractionProfile`], so a change here never serves facts the old
+/// interpretation made.
+pub const EXTRACTOR_VERSION: u32 = 3;
 
 /// What the extractor has done and holds, for status and tests.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -42,6 +46,8 @@ pub struct ExtractorStats {
     pub incremental_parses: u64,
     /// Incremental parses whose tree had errors, so the file was parsed afresh as well.
     pub recovered_parses: u64,
+    /// Parses of a broken file with lines blanked, to keep what follows a broken declaration.
+    pub recovery_parses: u64,
     /// Time spent parsing, and turning trees into facts, across every extraction.
     pub parse_time: Duration,
     pub query_time: Duration,
@@ -67,6 +73,7 @@ pub struct TreeSitterExtractor {
     fresh_parses: AtomicU64,
     incremental_parses: AtomicU64,
     recovered_parses: AtomicU64,
+    recovery_parses: AtomicU64,
     parse_nanos: AtomicU64,
     query_nanos: AtomicU64,
 }
@@ -116,6 +123,7 @@ impl TreeSitterExtractor {
             fresh_parses: AtomicU64::new(0),
             incremental_parses: AtomicU64::new(0),
             recovered_parses: AtomicU64::new(0),
+            recovery_parses: AtomicU64::new(0),
             parse_nanos: AtomicU64::new(0),
             query_nanos: AtomicU64::new(0),
         }
@@ -127,6 +135,7 @@ impl TreeSitterExtractor {
             fresh_parses: self.fresh_parses.load(Ordering::Relaxed),
             incremental_parses: self.incremental_parses.load(Ordering::Relaxed),
             recovered_parses: self.recovered_parses.load(Ordering::Relaxed),
+            recovery_parses: self.recovery_parses.load(Ordering::Relaxed),
             parse_time: Duration::from_nanos(self.parse_nanos.load(Ordering::Relaxed)),
             query_time: Duration::from_nanos(self.query_nanos.load(Ordering::Relaxed)),
             cached_trees: cache.entries.len(),
@@ -232,10 +241,32 @@ impl FactExtractor for TreeSitterExtractor {
             self.fresh_parses.fetch_add(1, Ordering::Relaxed);
         }
         drop(old);
+        // Only a broken file is parsed again, and that only after the parse that found it
+        // broken, so the facts still depend on the bytes alone.
+        let recovered = if tree.root_node().has_error() {
+            let recovered = recover::recover(input.bytes, &tree, |text| {
+                self.parse(cx, dialect, text, None)
+            })?;
+            self.recovery_parses
+                .fetch_add(recovered.parses, Ordering::Relaxed);
+            Some(recovered).filter(|recovered| !recovered.blanked.is_empty())
+        } else {
+            None
+        };
         let parsed = Instant::now();
         add_nanos(&self.parse_nanos, parsed - started);
 
-        let facts = facts::extract(cx, &dialect.compiled, &tree, input.bytes)?;
+        let facts = match &recovered {
+            None => facts::extract(cx, &dialect.compiled, &tree, input.bytes)?,
+            Some(recovered) => facts::extract_recovered(
+                cx,
+                &dialect.compiled,
+                &tree,
+                &recovered.tree,
+                &recovered.blanked,
+                input.bytes,
+            )?,
+        };
         add_nanos(&self.query_nanos, parsed.elapsed());
         // A tree with errors is never the start of a parse, so it would only take the budget.
         if !tree.root_node().has_error() {
