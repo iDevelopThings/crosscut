@@ -30,7 +30,7 @@ use crosscut_contracts::walk::{TreeWalker, WalkEvent, WalkSummary};
 use crosscut_contracts::workspace::WorkspaceLifecycle;
 use crosscut_graph_tree_sitter::TreeSitterExtractor;
 use crosscut_host::{CheckoutWalker, GitCheckoutProbe, GitSourceReader, RandomIds, SystemClock};
-use crosscut_service::graph::StoredGraph;
+use crosscut_service::graph::{ReadLimits, StoredGraph};
 use crosscut_service::indexer::{Indexer, IndexerOptions, IndexerParts};
 use crosscut_service::registry::{Registry, RegistryOptions};
 use crosscut_sqlite::SqliteStore;
@@ -138,6 +138,20 @@ impl Harness {
     }
 
     fn with(scratch: &Scratch, extractor: Arc<dyn FactExtractor>) -> Self {
+        Self::bounded(scratch, extractor, ReadLimits::default())
+    }
+
+    /// The shipped extractor, with `limits` on what one page of a graph read reads.
+    pub(crate) fn with_read_limits(scratch: &Scratch, limits: ReadLimits) -> Self {
+        let plugins = crate::plugins::all();
+        Self::bounded(
+            scratch,
+            Arc::new(TreeSitterExtractor::new(&plugins, 64 << 20)),
+            limits,
+        )
+    }
+
+    fn bounded(scratch: &Scratch, extractor: Arc<dyn FactExtractor>, limits: ReadLimits) -> Self {
         let store = Arc::new(SqliteStore::open(&scratch.join("crosscut.db")).unwrap());
         let plugins = crate::plugins::all();
         let walker = Arc::new(Gated::default());
@@ -166,7 +180,8 @@ impl Harness {
                 version: "test".into(),
             },
             &plugins,
-        );
+        )
+        .with_read_limits(limits);
         let registry = Registry::new(
             Arc::new(GitCheckoutProbe::new()),
             store.clone(),

@@ -123,4 +123,14 @@ pub trait Snapshot: Send + Sync {
     /// Reads the bytes of this revision. A file that changed since returns `Superseded`,
     /// so a provider never answers for one revision from another revision's bytes.
     fn read(&self, cx: &RequestContext, path: &WorkspacePath) -> Result<Arc<[u8]>, SnapshotError>;
+
+    /// [`Snapshot::read`] of a file whose entry the caller already holds from this snapshot,
+    /// such as one of a page of [`Snapshot::entries`], without looking the entry up again.
+    fn read_entry(
+        &self,
+        cx: &RequestContext,
+        entry: &FileEntry,
+    ) -> Result<Arc<[u8]>, SnapshotError> {
+        self.read(cx, &entry.path)
+    }
 }

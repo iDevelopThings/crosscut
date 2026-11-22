@@ -226,6 +226,8 @@ pub(crate) fn statements() -> Vec<(&'static str, String)> {
         ("refs_base_stream", REF_EXACT[0].clone()),
         ("refs_overlay_stream", REF_EXACT[1].clone()),
         ("enclosing_definition", ENCLOSING.clone()),
+        ("base_names", BASE_NAMES.to_owned()),
+        ("overlay_names", OVERLAY_NAMES.to_owned()),
     ]
 }
 
@@ -508,6 +510,51 @@ fn hit_limit(limit: u32) -> usize {
 
 const ALL: usize = PAGE_LIMIT as usize;
 
+/// A base's distinct definition names after `(?2, ?3)`, in key order: one range of the
+/// `base_names` primary key.
+const BASE_NAMES: &str = "SELECT fold, name FROM base_names \
+     WHERE map = ?1 AND (fold, name) > (?2, ?3) ORDER BY fold, name LIMIT ?4";
+/// An overlay's: one range of the `defs` primary key, whose order makes `DISTINCT` a
+/// comparison with the row before. An overlay holds at most a batch of current files.
+const OVERLAY_NAMES: &str = "SELECT DISTINCT fold, name FROM defs \
+     WHERE map = ?1 AND (fold, name) > (?2, ?3) ORDER BY fold, name LIMIT ?4";
+
+/// [`SymbolIndex::definition_names`]: each map's next names, merged by key without
+/// duplicates.
+fn definition_names(
+    conn: &Connection,
+    revision: WorkspaceRevision,
+    after: Option<&str>,
+    limit: u32,
+) -> StoreResult<Vec<String>> {
+    let view = view(conn, revision)?;
+    let limit = page_limit(limit).max(1);
+    let (fold_after, name_after) = match after {
+        Some(name) => (fold(name), name.to_owned()),
+        None => (String::new(), String::new()),
+    };
+    let mut keys: Vec<(String, String)> = Vec::new();
+    let maps = [
+        view.base.map(|base| (base, BASE_NAMES)),
+        (view.overlay_len > 0).then_some((view.overlay, OVERLAY_NAMES)),
+    ];
+    for (map, names) in maps.into_iter().flatten() {
+        let mut statement = conn.prepare_cached(names).store()?;
+        let rows = statement
+            .query_map((map, &fold_after, &name_after, limit), |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })
+            .store()?;
+        for row in rows {
+            keys.push(row.store()?);
+        }
+    }
+    keys.sort_unstable();
+    keys.dedup();
+    keys.truncate(usize::try_from(limit).unwrap_or(usize::MAX));
+    Ok(keys.into_iter().map(|(_, name)| name).collect())
+}
+
 impl SqliteStore {
     /// [`SymbolIndex::definitions`], and how many candidates it examined. Public so the
     /// daemon's tests can show that a lookup examines only its own view's candidates.
@@ -674,6 +721,17 @@ impl SymbolIndex for SqliteStore {
     ) -> StoreResult<Vec<Vec<DefinitionHit>>> {
         let found = self.find_definitions_named(cx, revision, names, limit_each)?;
         Ok(found.into_iter().map(|(hits, _)| hits).collect())
+    }
+
+    fn definition_names(
+        &self,
+        cx: &RequestContext,
+        revision: WorkspaceRevision,
+        after: Option<&str>,
+        limit: u32,
+    ) -> StoreResult<Vec<String>> {
+        self.db
+            .read(cx, |conn| definition_names(conn, revision, after, limit))
     }
 
     fn references_to(

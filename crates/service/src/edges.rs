@@ -124,6 +124,18 @@ pub(crate) fn neighbors(
     answer(graph, cx, snapshot, gaps, Page { items, next })
 }
 
+/// The definition `handle` names at `revision`, found again as [`SymbolHandle`] says, with
+/// its file's facts.
+pub(crate) fn locate(
+    graph: &StoredGraph,
+    cx: &RequestContext,
+    revision: WorkspaceRevision,
+    handle: &SymbolHandle,
+) -> Result<(Symbol, Arc<FileFacts>), DomainError> {
+    let at = View::new(graph, cx, revision).locate(handle)?;
+    Ok((at.symbol, at.file.facts.clone()))
+}
+
 /// An answer at the snapshot's revision: the store's gaps for the whole view, since an edge
 /// may come from any file, then the operation's own.
 pub(crate) fn answer<T>(

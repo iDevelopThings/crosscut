@@ -29,7 +29,10 @@ import {
   type CallHierarchyRequest,
   type NeighborsRequest,
   type ReferencesRequest,
+  type RankSymbolsRequest,
   type SearchSymbolsRequest,
+  type SearchTextRequest,
+  type SymbolSourceRequest,
   type FileOutlineRequest,
   type IndexCoverageRequest,
   type TracePathsRequest,
@@ -706,6 +709,9 @@ describe("stand-in daemons", () => {
       ["graph.architecture", "graph_architecture.response"],
       ["graph.fan", "graph_fan.response"],
       ["graph.unreferenced", "graph_unreferenced.response"],
+      ["graph.symbol_source", "graph_symbol_source.response"],
+      ["graph.search_text", "graph_search_text.response"],
+      ["graph.rank_symbols", "graph_rank_symbols.response"],
       ["semantic.definition", "semantic_definition.response"],
       ["semantic.references", "semantic_references.response"],
       ["semantic.diagnostics", "semantic_diagnostics.response"],
@@ -779,6 +785,21 @@ describe("stand-in daemons", () => {
       expect(await client.fan(ranking)).toEqual(responses.get("graph.fan") as never);
       const unused = (await fixture("graph_unreferenced.request")) as UnreferencedRequest;
       expect(await client.unreferenced(unused)).toEqual(responses.get("graph.unreferenced") as never);
+      const source = (await fixture("graph_symbol_source.request")) as SymbolSourceRequest;
+      const sourced = await client.symbolSource(source);
+      expect(sourced).toEqual(responses.get("graph.symbol_source") as never);
+      expect(sourced.text).toBe("type Widget {\n  size: u32\n}");
+      const text = (await fixture("graph_search_text.request")) as SearchTextRequest;
+      const found = await client.searchText(text);
+      expect(found).toEqual(responses.get("graph.search_text") as never);
+      expect(found.matches.map((match) => match.symbol?.name ?? null)).toEqual([null, "Widget"]);
+      const rank = (await fixture("graph_rank_symbols.request")) as RankSymbolsRequest;
+      const ranked = await client.rankSymbols(rank);
+      expect(ranked).toEqual(responses.get("graph.rank_symbols") as never);
+      expect(ranked.symbols.map((symbol) => [symbol.basis, symbol.edits ?? null])).toEqual([
+        ["prefix", null],
+        ["misspelling", 2],
+      ]);
       // A generated location and an unsearched project come through the pipe as the fixture holds them.
       const definition = (await fixture("semantic_definition.request")) as DefinitionRequest;
       const defined = await client.definition(definition);
@@ -838,6 +859,9 @@ describe("stand-in daemons", () => {
         { method: "graph.architecture", params: overview },
         { method: "graph.fan", params: ranking },
         { method: "graph.unreferenced", params: unused },
+        { method: "graph.symbol_source", params: source },
+        { method: "graph.search_text", params: text },
+        { method: "graph.rank_symbols", params: rank },
         { method: "semantic.definition", params: definition },
         { method: "semantic.references", params: references },
         { method: "semantic.diagnostics", params: diagnostics },

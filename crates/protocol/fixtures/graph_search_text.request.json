@@ -1,0 +1,9 @@
+{
+  "case_sensitive": false,
+  "cursor": "ws_00000000000000000000000000002222.1763600000000.text.0123456789abcdef.7372632f7769646765742e746f79.42",
+  "limit": 2,
+  "pattern": "Widget\\.\\w+",
+  "regex": true,
+  "under": "src",
+  "workspace_id": "ws_00000000000000000000000000002222"
+}

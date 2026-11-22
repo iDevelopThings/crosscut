@@ -721,6 +721,18 @@ fn every_statement_of_every_store_is_served_by_an_index_with_and_without_statist
                 &["INDEX defs_by_file (file=? AND idx=?)"],
             ),
             (
+                "base_names",
+                &["USING PRIMARY KEY (map=? AND (fold,name)>(?,?))"],
+            ),
+            (
+                "overlay_names",
+                &["USING PRIMARY KEY (map=? AND (fold,name)>(?,?))"],
+            ),
+            (
+                "names_chunk_through",
+                &["USING PRIMARY KEY (map=? AND (fold,name)<(?,?))"],
+            ),
+            (
                 "view",
                 &[
                     "sqlite_autoindex_maps_2 (workspace=?)",
@@ -752,9 +764,9 @@ fn every_statement_of_every_store_is_served_by_an_index_with_and_without_statist
     assert_eq!(hashes::statements().len(), 5);
     assert_eq!(entries::statements().len(), 6);
     assert_eq!(views::statements().len(), 15);
-    assert_eq!(postings::statements().len(), 8);
-    assert_eq!(collect::statements().len(), 20);
-    assert_eq!(lookup::statements().len(), 7);
+    assert_eq!(postings::statements().len(), 9);
+    assert_eq!(collect::statements().len(), 23);
+    assert_eq!(lookup::statements().len(), 9);
     // Every statement fits the per-connection cache with a quarter of it to spare.
     let total = all_statements().len();
     assert!(

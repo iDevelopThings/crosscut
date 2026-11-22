@@ -12,6 +12,9 @@ pub enum Operation {
     Architecture,
     Fan,
     Unreferenced,
+    SymbolSource,
+    SearchText,
+    RankSymbols,
     Definition,
     References,
     Diagnostics,
@@ -22,7 +25,7 @@ pub enum Operation {
 }
 
 impl Operation {
-    pub const ALL: [Operation; 16] = [
+    pub const ALL: [Operation; 19] = [
         Operation::SearchSymbols,
         Operation::FileOutline,
         Operation::GraphNeighbors,
@@ -32,6 +35,9 @@ impl Operation {
         Operation::Architecture,
         Operation::Fan,
         Operation::Unreferenced,
+        Operation::SymbolSource,
+        Operation::SearchText,
+        Operation::RankSymbols,
         Operation::Definition,
         Operation::References,
         Operation::Diagnostics,

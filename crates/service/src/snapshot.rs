@@ -242,6 +242,15 @@ impl Snapshot for StoreSnapshot {
         let Some(entry) = self.entry(cx, path)? else {
             return Err(SnapshotError::NotInRevision(path.clone()));
         };
+        self.read_entry(cx, &entry)
+    }
+
+    fn read_entry(
+        &self,
+        cx: &RequestContext,
+        entry: &FileEntry,
+    ) -> Result<Arc<[u8]>, SnapshotError> {
+        let path = &entry.path;
         let on_disk = path
             .as_str()
             .split('/')

@@ -11,6 +11,7 @@ mod impact;
 pub mod indexer;
 pub mod inputs;
 pub mod maintenance;
+pub(crate) mod reads;
 pub mod registry;
 pub mod semantic;
 mod slots;

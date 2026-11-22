@@ -81,7 +81,7 @@ impl DatabaseOptions {
 /// statements at once without evicting a hot one. The query-plan test lists them all and
 /// asserts they fill at most three quarters of it, so a new statement that would crowd it
 /// fails that test rather than going stale here.
-pub(crate) const STATEMENT_CACHE: usize = 128;
+pub(crate) const STATEMENT_CACHE: usize = 160;
 
 /// Refuses a write of more than [`BATCH_LIMIT`] items before anything is written.
 pub(crate) fn check_batch(items: usize) -> StoreResult<()> {

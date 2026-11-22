@@ -1932,6 +1932,9 @@ fn an_unknown_toy_language_appears_in_status_with_its_capabilities() {
         Operation::Architecture,
         Operation::Fan,
         Operation::Unreferenced,
+        Operation::SymbolSource,
+        Operation::SearchText,
+        Operation::RankSymbols,
     ] {
         expected.set(
             operation,

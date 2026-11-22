@@ -266,6 +266,50 @@ fn two_streams(world: &mut World) -> [ViewModel; 2] {
 }
 
 #[test]
+fn definition_names_list_each_name_of_the_view_once_in_fold_order_in_pages_of_any_limit() {
+    let mut world = World::new("lookup-names");
+    let views = two_streams(&mut world);
+    let index = world.index();
+    let fold = |name: &str| {
+        name.chars()
+            .flat_map(char::to_lowercase)
+            .collect::<String>()
+    };
+    // Every name either stream holds: the base's, though the overlay replaced some of its
+    // files, and each overlay version's.
+    let posted = ["Helper", "Other", "Target", "target"];
+    for (n, view) in views.iter().enumerate() {
+        let revision = rev(1, n as u64 + 1);
+        let named = std::cell::RefCell::new(BTreeSet::new());
+        world
+            .facts
+            .definitions(view, |d| named.borrow_mut().insert(d.name.clone()));
+        for limit in [0, 1, 2, PAGE_LIMIT] {
+            let mut listed: Vec<String> = Vec::new();
+            loop {
+                let page = index
+                    .definition_names(&cx(), revision, listed.last().map(String::as_str), limit)
+                    .unwrap();
+                assert!(page.len() <= limit.max(1) as usize);
+                let done = page.len() < limit.max(1) as usize;
+                listed.extend(page);
+                if done {
+                    break;
+                }
+            }
+            let mut ordered = listed.clone();
+            ordered.sort_by_key(|name| (fold(name), name.clone()));
+            ordered.dedup();
+            assert_eq!(listed, ordered, "in fold order, each once (limit {limit})");
+            for name in named.borrow().iter() {
+                assert!(listed.contains(name), "{name} is missing (limit {limit})");
+            }
+            assert!(listed.iter().all(|name| posted.contains(&name.as_str())));
+        }
+    }
+}
+
+#[test]
 fn paging_through_a_name_in_both_streams_with_any_limit_yields_exactly_the_models_hits() {
     let mut world = World::new("lookup-paging");
     let views = two_streams(&mut world);

@@ -61,6 +61,13 @@
 //!
 //! [`FileFacts::containers`]: crosscut_contracts::graph::FileFacts::containers
 //!
+//! `base_names` holds each base map's distinct definition names, keyed by `(map, fold,
+//! name)`, written with its `defs` rows (`INSERT OR IGNORE`) and deleted with them when the
+//! base is collected. It is what ranked search reads instead of every `defs` row: a base is
+//! written once and shared, so its names are one row each however many files define them. An
+//! overlay has none; its names are read from its `defs`, which hold at most a batch of files'
+//! current versions and the superseded ones not yet collected.
+//!
 //! Postings are derived from the entry's facts, so deleting an entry's postings needs no
 //! index by file: decode the facts and delete each row by its primary key. `defs_by_file`
 //! exists for one read, the definition a reference occurs in.
@@ -205,6 +212,13 @@ CREATE TABLE defs (
     PRIMARY KEY (map, fold, name, file, idx)
 ) STRICT, WITHOUT ROWID;
 CREATE INDEX defs_by_file ON defs (file, idx);
+
+CREATE TABLE base_names (
+    map INTEGER NOT NULL,
+    fold TEXT NOT NULL,
+    name TEXT NOT NULL,
+    PRIMARY KEY (map, fold, name)
+) STRICT, WITHOUT ROWID;
 
 CREATE TABLE refs (
     map INTEGER NOT NULL,

@@ -9,7 +9,7 @@ use crate::plugin::LanguageId;
 use crate::resource::{Interruption, RequestContext};
 use crate::revision::Snapshot;
 use crate::scope::{WorkspaceId, WorkspaceRevision};
-use crate::source::{ByteRange, ContentId, LineSpan, SourceLocation, WorkspacePath};
+use crate::source::{ByteRange, CharSpan, ContentId, LineSpan, SourceLocation, WorkspacePath};
 use crate::store::NameMatch;
 
 /// Entry point of a compiled grammar, kept opaque so this crate needs no parser dependency.
@@ -431,6 +431,87 @@ pub struct TraceQuery {
     pub max_paths: u32,
 }
 
+/// A symbol's declaration as its file holds it at the answer's revision: the bytes of its
+/// body range, which are the whole definition the rules captured.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SymbolSource {
+    /// The symbol, found again at the answer's revision as [`SymbolHandle`] says.
+    pub symbol: Symbol,
+    /// The text of `symbol.body`, with any bytes that are not UTF-8 replaced by U+FFFD.
+    /// `None` when the file's bytes on disk are no longer the revision's, which the
+    /// answer's coverage then names.
+    pub text: Option<String>,
+}
+
+/// Text or a regular expression to find in the files of a workspace's view.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct TextQuery {
+    /// Not empty. Literal text unless `regex`.
+    pub pattern: String,
+    /// Whether `pattern` is a regular expression, in the syntax of Rust's `regex` crate, with
+    /// `^` and `$` matching at line ends.
+    pub regex: bool,
+    pub case_sensitive: bool,
+    pub under: Option<WorkspacePath>,
+    /// `limit` counts matches.
+    pub page: PageRequest,
+}
+
+/// One match of a [`TextQuery`].
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct TextMatch {
+    pub path: WorkspacePath,
+    pub range: ByteRange,
+    /// Where `range` starts and ends, as language servers count characters.
+    pub span: CharSpan,
+    /// Part of the line the match starts on, without its line ending: the whole line, or a
+    /// bounded window of a long one.
+    pub preview: String,
+    /// The zero-based character column on that line where `preview` starts.
+    pub preview_column: u32,
+    /// The innermost definition the match starts inside, when the file's facts are known;
+    /// `None` at file level or in a file no rules index.
+    pub symbol: Option<Symbol>,
+}
+
+/// Definitions whose names are closest to a name that need not be exact or a prefix of
+/// theirs, closest first, optionally only of some kinds and beneath a directory.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct RankQuery {
+    /// Not empty.
+    pub name: String,
+    /// Empty means every kind.
+    pub kinds: Vec<SymbolKind>,
+    pub under: Option<WorkspacePath>,
+    pub page: PageRequest,
+}
+
+/// Why a name ranked where it did. The variants are in rank order: every name of an
+/// earlier basis ranks before every name of a later one. Case is ignored throughout.
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub enum RankBasis {
+    /// The name, ignoring case. One spelt with the same case first.
+    Exact,
+    /// A name that starts with it; shorter names first.
+    Prefix,
+    /// A name that holds it; earlier, then shorter, first.
+    Substring,
+    /// A name holding its characters in order, such as the starts of camel-case words
+    /// (`gsn` in `GetSymbolName`); the matcher's score, which favours word starts and
+    /// adjacent characters, highest first.
+    Subsequence,
+    /// A name within a few edits of it (an insertion, deletion, substitution or swap of
+    /// adjacent characters, each one edit); fewest edits first.
+    Misspelling { edits: u32 },
+}
+
+/// One answer of a [`RankQuery`].
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct RankedSymbol {
+    pub symbol: Symbol,
+    pub basis: RankBasis,
+}
+
 /// Totals for the whole view, plus one page of the gaps behind them. The totals are kept by
 /// the store, so they are never narrowed to a directory; `under` narrows only the gaps.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -485,6 +566,30 @@ pub trait GraphProvider: Send + Sync {
         under: Option<WorkspacePath>,
         gaps: PageRequest,
     ) -> BoxFuture<'a, GraphResult<CoverageReport>>;
+
+    /// The declaration text of the symbol `handle` names at the snapshot's revision.
+    fn symbol_source<'a>(
+        &'a self,
+        cx: &'a RequestContext,
+        snapshot: Arc<dyn Snapshot>,
+        handle: SymbolHandle,
+    ) -> BoxFuture<'a, GraphResult<SymbolSource>>;
+
+    /// One page of matches in the snapshot's files, in path and then byte order.
+    fn search_text<'a>(
+        &'a self,
+        cx: &'a RequestContext,
+        snapshot: Arc<dyn Snapshot>,
+        query: TextQuery,
+    ) -> BoxFuture<'a, GraphResult<Page<TextMatch>>>;
+
+    /// One page of the definitions whose names are closest to the query's.
+    fn rank_symbols<'a>(
+        &'a self,
+        cx: &'a RequestContext,
+        snapshot: Arc<dyn Snapshot>,
+        query: RankQuery,
+    ) -> BoxFuture<'a, GraphResult<Page<RankedSymbol>>>;
 }
 
 /// The structural operations as transports see them. The service answers them over the
@@ -546,4 +651,36 @@ pub trait StructuralQueries: Send + Sync {
         workspace: WorkspaceId,
         query: TraceQuery,
     ) -> GraphResult<Vec<Vec<Edge>>>;
+
+    /// The declaration text of the symbol a handle names, at the workspace's latest
+    /// revision, the handle found again there as [`StructuralQueries::neighbors`] does.
+    fn symbol_source(
+        &self,
+        cx: &RequestContext,
+        workspace: WorkspaceId,
+        handle: SymbolHandle,
+    ) -> GraphResult<SymbolSource>;
+
+    /// One page of the matches of a text or a regular expression in the files of the
+    /// workspace's view: its own files as they stand after every edit made before the call,
+    /// ignored files left out as the index leaves them out. Every file is searched whether
+    /// or not rules index it, but for files holding a NUL byte, which are not text. A page
+    /// reads a bounded number of files and bytes, so it can hold fewer matches than its
+    /// limit, even none, and still continue. A pattern that is not a valid expression is
+    /// [`DomainError::InvalidArgument`].
+    fn search_text(
+        &self,
+        cx: &RequestContext,
+        workspace: WorkspaceId,
+        query: TextQuery,
+    ) -> GraphResult<Page<TextMatch>>;
+
+    /// One page of definitions ranked by how close their names are to the query's, as
+    /// [`RankBasis`] orders them; names matching none of its bases are left out.
+    fn rank_symbols(
+        &self,
+        cx: &RequestContext,
+        workspace: WorkspaceId,
+        query: RankQuery,
+    ) -> GraphResult<Page<RankedSymbol>>;
 }

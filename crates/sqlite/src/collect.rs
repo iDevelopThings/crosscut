@@ -89,6 +89,13 @@ const REFS: Chunk = Chunk {
     all: "DELETE FROM refs WHERE map = ?1",
 };
 
+const NAMES: Chunk = Chunk {
+    nth: "SELECT fold, name FROM base_names WHERE map = ?1 \
+          ORDER BY fold, name LIMIT 1 OFFSET ?2",
+    through: "DELETE FROM base_names WHERE map = ?1 AND (fold, name) <= (?2, ?3)",
+    all: "DELETE FROM base_names WHERE map = ?1",
+};
+
 /// The primary key of a posting row within its map, as [`Chunk::nth`] reads it.
 trait ChunkKey: Shape {
     /// Deletes map `map`'s rows through this key with [`Chunk::through`].
@@ -153,6 +160,30 @@ impl ChunkKey for RefKey {
     }
 }
 
+/// A `base_names` key within its map.
+struct NameKey {
+    fold: String,
+    name: String,
+}
+
+impl Shape for NameKey {
+    const TABLE: &'static str = "base_names";
+    const COLUMNS: &'static [&'static str] = &["fold", "name"];
+
+    fn decode(c: &mut Columns<'_, '_>) -> rusqlite::Result<Self> {
+        Ok(Self {
+            fold: c.next()?,
+            name: c.next()?,
+        })
+    }
+}
+
+impl ChunkKey for NameKey {
+    fn delete_through(&self, tx: &Transaction<'_>, through: &str, map: i64) -> StoreResult<usize> {
+        execute(tx, through, (map, &self.fold, &self.name))
+    }
+}
+
 /// Deletes up to `budget` of map `map`'s rows of one postings table. Returns how many.
 fn delete_chunk<K: ChunkKey>(
     tx: &Transaction<'_>,
@@ -197,6 +228,9 @@ pub(crate) fn statements() -> Vec<(&'static str, String)> {
         ("refs_chunk_nth", REFS.nth.to_owned()),
         ("refs_chunk_through", REFS.through.to_owned()),
         ("refs_chunk_all", REFS.all.to_owned()),
+        ("names_chunk_nth", NAMES.nth.to_owned()),
+        ("names_chunk_through", NAMES.through.to_owned()),
+        ("names_chunk_all", NAMES.all.to_owned()),
         ("entries_chunk", ENTRIES_CHUNK.to_owned()),
     ]
 }
@@ -474,12 +508,14 @@ pub(crate) fn bases(
         return Ok(true);
     };
     execute(tx, MARK_DELETING, [base])?;
-    // A chunk shorter than its budget emptied its table; the refs chunk runs only on what
-    // the defs left of the budget.
+    // A chunk shorter than its budget emptied its table; each later table's chunk runs only
+    // on what the ones before left of the budget.
     let defs = delete_chunk::<DefKey>(tx, &DEFS, base, POSTING_ROW_BATCH)?;
     let rest = POSTING_ROW_BATCH - defs;
     let refs = delete_chunk::<RefKey>(tx, &REFS, base, rest)?;
-    if defs < POSTING_ROW_BATCH && refs < rest {
+    let last = rest - refs;
+    let names = delete_chunk::<NameKey>(tx, &NAMES, base, last)?;
+    if defs < POSTING_ROW_BATCH && refs < rest && names < last {
         execute(tx, ENTRIES_CHUNK, (base, bind(batch(limit))))?;
         if !exists(tx, ANY_ENTRY, [base])? {
             execute(tx, DELETE_MAP, [base])?;

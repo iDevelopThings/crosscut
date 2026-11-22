@@ -78,6 +78,21 @@
         },
         {
           "available": false,
+          "operation": "symbol_source",
+          "reason": "toy backend not installed"
+        },
+        {
+          "available": false,
+          "operation": "search_text",
+          "reason": "toy backend not installed"
+        },
+        {
+          "available": false,
+          "operation": "rank_symbols",
+          "reason": "toy backend not installed"
+        },
+        {
+          "available": false,
           "operation": "definition",
           "reason": "toy backend not installed"
         },
