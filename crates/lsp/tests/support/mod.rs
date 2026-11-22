@@ -21,6 +21,7 @@ use std::time::{Duration, Instant};
 
 use crosscut_contracts::BoxFuture;
 use crosscut_contracts::error::DomainError;
+use crosscut_contracts::evidence::{CoverageGap, GapReason};
 use crosscut_contracts::host::BaseCheckout;
 use crosscut_contracts::plugin::LanguageId;
 use crosscut_contracts::project::{InputFingerprint, ProjectCandidate};
@@ -38,7 +39,7 @@ use crosscut_contracts::source::{ContentId, PositionEncoding, WorkspacePath};
 use crosscut_contracts::store::BaseMapKey;
 use crosscut_lsp::{
     Arg, ArgPart, DeletedFile, Diagnostics, Extensions, Launch, Listen, LspServer, Notification,
-    Program, ReadyWhen, Sessions, ViewContext, file_uri, frame, read_message,
+    Program, ReadyWhen, Request, Sessions, ViewContext, file_uri, frame, read_message,
 };
 use serde_json::{Value, json};
 
@@ -509,6 +510,8 @@ pub struct Toy {
     pub encoding: PositionEncoding,
     pub program: Program,
     pub extensions: Extensions,
+    /// A checkout without a `toy_modules` directory is missing its packages.
+    pub needs_modules: bool,
 }
 
 impl Toy {
@@ -522,6 +525,7 @@ impl Toy {
             encoding: PositionEncoding::Utf16,
             program: Program::OnPath("toy-server".into()),
             extensions: Extensions::default(),
+            needs_modules: false,
         }
     }
 
@@ -589,6 +593,27 @@ impl LspServer for Toy {
     }
     fn diagnostics(&self) -> Diagnostics {
         self.diagnostics.clone()
+    }
+    /// `toy/diagnose` for the file's server path.
+    fn diagnostics_requests(&self, view: &ViewContext<'_>, file: &WorkspacePath) -> Vec<Request> {
+        vec![Request {
+            method: "toy/diagnose".into(),
+            params: json!({"file": view.paths.server_path(file)}),
+        }]
+    }
+    /// The answer's `items`.
+    fn diagnostics_in_answer(&self, answer: &Value) -> Vec<Value> {
+        answer["items"].as_array().cloned().unwrap_or_default()
+    }
+    fn missing_from_checkout(&self, view: &ViewContext<'_>) -> Vec<CoverageGap> {
+        if !self.needs_modules || view.paths.server_root().join("toy_modules").is_dir() {
+            return Vec::new();
+        }
+        vec![CoverageGap {
+            reason: GapReason::Other,
+            path: None,
+            detail: "toy_modules is not installed".into(),
+        }]
     }
     fn deleted_file(&self) -> DeletedFile {
         self.deleted.clone()

@@ -1,16 +1,25 @@
-//! TypeScript and TSX extraction rules, project discovery and workspace SDK selection.
+//! TypeScript and TSX extraction rules, project discovery and the typescript-language-server
+//! backend (ADR 0003 §2).
 //!
-//! Use the selected checkout's TypeScript SDK and project configuration.
+//! Every view is a process of its own on its own checkout ([`server`]), which uses the
+//! checkout's TypeScript, project configuration and `node_modules`.
 
+mod backend;
+mod discovery;
 pub mod server;
 
-use crosscut_contracts::capability::CapabilitySet;
+use std::path::PathBuf;
+
+use crosscut_contracts::capability::{Availability, CapabilitySet, Operation};
 use crosscut_contracts::graph::{GrammarEntry, StructuralRules};
 use crosscut_contracts::plugin::{LanguageId, LanguagePlugin, WalkExclusion};
 use crosscut_contracts::project::ProjectDiscovery;
 use crosscut_contracts::semantic::SemanticBackend;
 use crosscut_contracts::settings::{SettingValue, SettingsProblem};
 use crosscut_contracts::source::WorkspacePath;
+
+use backend::Backend;
+use discovery::Discovery;
 
 /// The grammar crate the rules parse with, and its version as locked.
 #[cfg(test)]
@@ -23,8 +32,28 @@ const RULES_VERSION: u32 = 2;
 const EXTENSIONS: &[&str] = &[".ts", ".tsx", ".mts", ".cts"];
 const TREES: &[&str] = &["node_modules", "dist"];
 
-/// Registered by the daemon. Every operation is unavailable until its backend lands.
-pub struct TypeScriptPlugin;
+/// What [`TypeScriptPlugin`] answers through typescript-language-server.
+const SEMANTIC_OPERATIONS: [Operation; 3] = [
+    Operation::Definition,
+    Operation::References,
+    Operation::Diagnostics,
+];
+
+/// Registered by the daemon.
+pub struct TypeScriptPlugin {
+    discovery: Discovery,
+    backend: Backend,
+}
+
+impl TypeScriptPlugin {
+    /// Each server process gets a log directory beneath `logs`.
+    pub fn new(logs: PathBuf) -> Self {
+        Self {
+            discovery: Discovery::default(),
+            backend: Backend::new(logs),
+        }
+    }
+}
 
 impl LanguagePlugin for TypeScriptPlugin {
     fn id(&self) -> LanguageId {
@@ -41,7 +70,14 @@ impl LanguagePlugin for TypeScriptPlugin {
     }
 
     fn capabilities(&self) -> CapabilitySet {
-        CapabilitySet::all_unavailable("the TypeScript backend is not implemented yet")
+        let mut set = CapabilitySet::all_unavailable(
+            "the service routes only definition, references and diagnostics to \
+             typescript-language-server",
+        );
+        for operation in SEMANTIC_OPERATIONS {
+            set.set(operation, Availability::Available);
+        }
+        set
     }
 
     fn structural_rules(&self) -> Vec<StructuralRules> {
@@ -78,24 +114,23 @@ impl LanguagePlugin for TypeScriptPlugin {
             .collect()
     }
 
-    /// Only the shared `server` block, until the plugin's semantic backend lands.
+    /// Only the shared `server` block (ADR 0004 §2).
     fn check_settings(&self, table: &SettingValue) -> Vec<SettingsProblem> {
         crosscut_lsp::settings::check_table(table, &[], &|_, _| None)
     }
 
     fn projects(&self) -> Option<&dyn ProjectDiscovery> {
-        None
+        Some(&self.discovery)
     }
 
     fn semantic(&self) -> Option<&dyn SemanticBackend> {
-        None
+        Some(&self.backend)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crosscut_contracts::capability::{Availability, Operation};
 
     /// The grammar version the rules report is the one Cargo built, so upgrading the grammar
     /// cannot keep serving facts the old one produced.
@@ -112,16 +147,22 @@ mod tests {
     }
 
     #[test]
-    fn stub_recognizes_its_files_and_reports_every_operation_unavailable_with_a_reason() {
-        let plugin = TypeScriptPlugin;
+    fn it_recognizes_typescript_files_and_offers_definition_references_and_diagnostics() {
+        let plugin = TypeScriptPlugin::new(PathBuf::new());
         let own = WorkspacePath::new(&format!("src/File{}", EXTENSIONS[0].to_uppercase())).unwrap();
         assert!(plugin.recognizes(&own));
         assert!(!plugin.recognizes(&WorkspacePath::new("notes.txt").unwrap()));
+        assert!(plugin.projects().is_some() && plugin.semantic().is_some());
         for operation in Operation::ALL {
-            assert!(matches!(
-                plugin.capabilities().get(operation),
-                Availability::Unavailable { reason } if !reason.is_empty()
-            ));
+            let availability = plugin.capabilities().get(operation);
+            if SEMANTIC_OPERATIONS.contains(&operation) {
+                assert_eq!(availability, Availability::Available);
+            } else {
+                assert!(matches!(
+                    availability,
+                    Availability::Unavailable { reason } if !reason.is_empty()
+                ));
+            }
         }
     }
 }

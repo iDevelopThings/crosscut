@@ -42,6 +42,7 @@ pub use jsonrpc::{frame, read_message};
 pub use uri::{file_uri, uri_path};
 pub use worker::{LspWorker, WorkerConfig};
 
+use crosscut_contracts::evidence::CoverageGap;
 use crosscut_contracts::plugin::LanguageId;
 use crosscut_contracts::semantic::{PathMap, ViewSpec, WorkerPolicy};
 use crosscut_contracts::source::{PositionEncoding, WorkspacePath};
@@ -156,11 +157,19 @@ pub enum Diagnostics {
     /// sends after every change, empty lists included. Current once the server has published
     /// for the opened version.
     PushAfterChange,
-    /// `textDocument/publishDiagnostics` carrying the document version, which the server
-    /// sends only after `didSave`. The worker sends `didSave` for the requested documents when
-    /// diagnostics are asked for, so nothing is analysed until then, and waits for the
-    /// publication at that version.
-    PushAfterSave,
+    /// `textDocument/publishDiagnostics`, which the server sends while it answers the plugin's
+    /// [`diagnostics_requests`](LspServer::diagnostics_requests), and only for files whose
+    /// diagnostics changed. The worker sends the requests when diagnostics are asked for, so
+    /// nothing is analysed until then, and once they have answered takes the server's last
+    /// publication for the file as current, or no diagnostics when it has published none.
+    /// For a server that diagnoses on a command without being told the document is saved,
+    /// since a save would tell it the text is on disk.
+    PublishedBeforeAnswer,
+    /// The answers of the plugin's [`diagnostics_requests`](LspServer::diagnostics_requests)
+    /// are the diagnostics, decoded by
+    /// [`diagnostics_in_answer`](LspServer::diagnostics_in_answer), and describe the last
+    /// change the server was sent. Publications are ignored.
+    InAnswer,
     /// `textDocument/publishDiagnostics` without a version, which the server sends only when a
     /// file's diagnostics change. Nothing ties a publication to a document version: one that
     /// arrives after a change can still carry diagnostics computed before it, and silence
@@ -186,6 +195,13 @@ pub enum DeletedFile {
 /// A message the worker sends after `initialized`, for a server that must be told what to load.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Notification {
+    pub method: String,
+    pub params: Value,
+}
+
+/// A request the worker sends for a plugin, such as a command that asks for diagnostics.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Request {
     pub method: String,
     pub params: Value,
 }
@@ -226,6 +242,27 @@ pub trait LspServer: Send + Sync {
     fn ready_when(&self) -> ReadyWhen;
 
     fn diagnostics(&self) -> Diagnostics;
+
+    /// The requests that ask for one file's diagnostics, sent in order, for
+    /// [`Diagnostics::PublishedBeforeAnswer`] and [`Diagnostics::InAnswer`]. The file is open
+    /// as a document at the view's text when they are sent. `ViewContext::paths` gives its
+    /// path on the server.
+    fn diagnostics_requests(&self, _view: &ViewContext<'_>, _file: &WorkspacePath) -> Vec<Request> {
+        Vec::new()
+    }
+
+    /// The diagnostics in one answer to a [`diagnostics_requests`](Self::diagnostics_requests)
+    /// request, as `textDocument/publishDiagnostics` items, for [`Diagnostics::InAnswer`].
+    fn diagnostics_in_answer(&self, _answer: &Value) -> Vec<Value> {
+        Vec::new()
+    }
+
+    /// What the server needs from the view's checkout that it lacks, such as packages a
+    /// project declares but the checkout has not installed. Asked as each answer is made, since
+    /// such trees are outside the revision; each gap joins the answer's coverage.
+    fn missing_from_checkout(&self, _view: &ViewContext<'_>) -> Vec<CoverageGap> {
+        Vec::new()
+    }
 
     fn deleted_file(&self) -> DeletedFile;
 

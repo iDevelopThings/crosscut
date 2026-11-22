@@ -164,15 +164,16 @@ for (const provider of ["claude", "codex"] as const satisfies readonly Provider[
             expect(found).toEqual(cases.widgets.a);
 
             // The definition tool is listed and reaches the daemon for the opened workspace (an
-            // unknown one would be refused as such), which answers unavailable as typed data
-            // for a language with no compiler-backed provider.
+            // unknown one would be refused as such), which routes the TypeScript file to
+            // typescript-language-server and answers at that workspace's revision. The cursor
+            // is on a keyword and the server may still be loading, so only where the answer
+            // came from is asserted here; the fixture case below asserts locations.
             expect(defined.name).toBe("mcp__crosscut__semantic_definition");
             expect(defined.input).toEqual({workspace_id: workspace, path: cases.widgets.a[1], line: 1});
-            if (provider === "claude") expect(defined.error).toBe(true);
-            const unavailable = objects(defined.content)[0] ?? {};
-            expect(unavailable.code).toBe("unavailable");
-            expect(unavailable.operation).toBe("definition");
-            expect(String(unavailable.reason)).toContain("has no compiler-backed provider in this daemon");
+            if (provider === "claude") expect(defined.error).toBe(false);
+            const located = answerOf<Record<string, any>>(defined, "definitions");
+            expect(located.revision?.workspace_id).toBe(workspace);
+            expect(located.provenance?.provider).toBe("typescript-language-server");
 
             // The typed error, as structured data the model can branch on.
             expect(refused.input).toEqual({root: "relative/path"});
@@ -230,6 +231,25 @@ function status(workspace_id: string): Step {
         call: {name: "mcp__crosscut__workspace_status", input: {workspace_id}},
         codex: {namespace: "mcp__crosscut", name: "workspace_status", input: {workspace_id}},
     };
+}
+
+/** Waits for `workspace`'s first complete definition at `at`, while its backend loads. */
+async function settle(connection: Awaited<ReturnType<CrosscutClient["connect"]>>, workspace_id: string,
+    at: {path: string; line: number; column: number}, root: string) {
+    for (let tries = 0; ; tries++) {
+        const answer = await connection.definition({workspace_id, ...at});
+        if (answer.coverage.complete) return;
+        if (tries > 240) throw new Error(`no complete definition in ${root}: ${JSON.stringify(answer)}`);
+        await Bun.sleep(250);
+    }
+}
+
+/** `needle`'s line and column in `file`, numbered from 1, as the tools take them. */
+async function positionOf(file: string, needle: string, offset = 0): Promise<{line: number; column: number}> {
+    const lines = (await readFile(file, "utf8")).split("\n");
+    const line = lines.findIndex(text => text.includes(needle));
+    if (line < 0) throw new Error(`${needle} is not in ${file}`);
+    return {line: line + 1, column: lines[line].indexOf(needle) + offset + 1};
 }
 
 /** Steps whose tool calls the model makes in one turn, so its client may run them at once. */
@@ -465,15 +485,10 @@ for (const provider of ["claude", "codex"] as const satisfies readonly Provider[
         try {
             const ids = [(await connection.open(cs)).workspace_id, (await connection.open(go)).workspace_id];
             expect(ids[0]).not.toBe(ids[1]);
-            for (let tries = 0; ; tries++) {
-                const answer = await connection.definition({workspace_id: ids[0], ...PICK});
-                if (answer.coverage.complete) break;
-                if (tries > 240) throw new Error(`no complete definition in ${cs}: ${JSON.stringify(answer)}`);
-                await Bun.sleep(250);
-            }
-
             // `Pick` in `func main() { println(Pick(42)) }`, numbered from 1.
             const GO_PICK = {path: "Caller.go", line: 3, column: 24};
+            await settle(connection, ids[0], PICK, cs);
+            await settle(connection, ids[1], GO_PICK, go);
             const log = join(scratch, "lead-mcp.jsonl");
             model = startFakeModel({repositories: [
                 open(cs), open(go),
@@ -523,8 +538,8 @@ for (const provider of ["claude", "codex"] as const satisfies readonly Provider[
                 expect((answer.symbols as {path: string}[]).map(symbol => symbol.path).sort()).toEqual(pickFiles[n]);
             });
 
-            // The definition: the C# repository's overload at the revision its search read; the
-            // Go repository's own typed refusal, never the C# answer.
+            // The definition: each repository's own `Pick` at the revision its search read,
+            // from its own backend, never the other's answer.
             expect(definedCs.input).toEqual({workspace_id: ids[0], ...PICK});
             if (provider === "claude") expect(definedCs.error).toBe(false);
             const answer = answerOf<Definition>(definedCs, "definitions");
@@ -532,9 +547,11 @@ for (const provider of ["claude", "codex"] as const satisfies readonly Provider[
             expect(answer.coverage).toEqual({complete: true, gaps: []});
             expect(answer.definitions.map(location => [location.kind, location.path])).toEqual([["workspace", "Overloads.cs"]]);
             expect(definedGo.input).toEqual({workspace_id: ids[1], ...GO_PICK});
-            if (provider === "claude") expect(definedGo.error).toBe(true);
-            expect(objects(definedGo.content)[0]).toEqual({code: "unavailable", operation: "definition",
-                reason: "Go has no compiler-backed provider in this daemon"});
+            if (provider === "claude") expect(definedGo.error).toBe(false);
+            const answerGo = answerOf<Definition>(definedGo, "definitions");
+            expect(answerGo.revision).toEqual({workspace_id: ids[1], sequence: searchedAt[1]});
+            expect(answerGo.coverage).toEqual({complete: true, gaps: []});
+            expect(answerGo.definitions.map(location => [location.kind, location.path])).toEqual([["workspace", "Overloads.go"]]);
 
             // Every tool call went over the one connection the recorder sat on.
             const recorded: Recorded[] = (await readFile(log, "utf8")).trim().split("\n").map(line => JSON.parse(line));
@@ -545,6 +562,75 @@ for (const provider of ["claude", "codex"] as const satisfies readonly Provider[
                 `semantic_definition ${ids[0]}`, `semantic_definition ${ids[1]}`,
                 `workspace_open ${cs}`, `workspace_open ${go}`].sort());
             expect(final).toBe("Two repositories answered.");
+        } finally {
+            await model?.stop();
+            await connection.close();
+            Bun.spawnSync([bridge, "daemon", "stop"], {env: {...process.env, ...env}});
+            await rm(scratch, {recursive: true, force: true, maxRetries: 6, retryDelay: 150});
+        }
+    }, 300_000);
+}
+
+// The Go and TypeScript fixtures: a module with two packages, and a project importing a JSON
+// module and a package from its own `node_modules`.
+const goFixture = resolve(import.meta.dir, "../fixtures/go-module");
+const typescriptProject = resolve(import.meta.dir, "../fixtures/typescript-project");
+
+for (const provider of ["claude", "codex"] as const satisfies readonly Provider[]) {
+    test(`${provider} CLI asks a definition in the Go and the TypeScript fixture on one connection, each answered by its own language server`, async () => {
+        expect(existsSync(bridge)).toBe(true);
+        const scratch = await realpath(await mkdtemp(join(tmpdir(), `crosscut-go-ts-${provider}-`)));
+        const go = join(scratch, "go");
+        const ts = join(scratch, "ts");
+        const home = join(scratch, "home");
+        const env = {CROSSCUT_HOME: home, CROSSCUT_IDLE_EXIT_SECS: "60"};
+        for (const [fixture, root] of [[goFixture, go], [typescriptProject, ts]]) {
+            await cp(join(fixture, "baseline"), root, {recursive: true});
+            git(root, "init", "-q");
+            git(root, "config", "core.autocrlf", "false");
+            git(root, "add", "-A");
+            git(root, "commit", "-q", "-m", "baseline");
+        }
+        // What an install puts in the checkout; its `.gitignore` keeps it out of the tree.
+        await cp(join(typescriptProject, "node_modules"), join(ts, "node_modules"), {recursive: true});
+        // `shapes.Unit()` in `app/main.go` and `add(data.count, 1)` in `src/main.ts`.
+        const unit = {path: "app/main.go", ...await positionOf(join(go, "app/main.go"), "shapes.Unit()", 7)};
+        const add = {path: "src/main.ts", ...await positionOf(join(ts, "src/main.ts"), "add(data")};
+        const direct = new CrosscutClient({name: "harness", stateDir: home, crosscut: bridge});
+        const connection = await direct.connect();
+        let model: ReturnType<typeof startFakeModel> | undefined;
+        try {
+            const ids = [(await connection.open(go)).workspace_id, (await connection.open(ts)).workspace_id];
+            await settle(connection, ids[0], unit, go);
+            await settle(connection, ids[1], add, ts);
+            model = startFakeModel({"go-ts": [
+                together(definition(ids[0], unit.path, unit.line, unit.column),
+                    definition(ids[1], add.path, add.line, add.column)),
+                {text: "Go and TypeScript answered."},
+            ]});
+            const final = await runSession({provider, model, script: "go-ts", serverName: "crosscut",
+                tools: ["semantic_definition"], server: {command: bridge, args: ["mcp"], env}});
+            expect(model.errors).toEqual([]);
+            const calls = model.calls.filter(call => call.provider === provider && call.script === "go-ts");
+            expect(calls.map(call => call.turn)).toEqual([0, 1]);
+            const [definedGo, definedTs] = results(calls[1]);
+            const expected = [
+                {result: definedGo, workspace: ids[0], at: unit, provider: "gopls", file: "shapes/shapes.go", line: 4},
+                {result: definedTs, workspace: ids[1], at: add, provider: "typescript-language-server", file: "src/math.ts", line: 1},
+            ];
+            for (const {result, workspace, at, provider: backend, file, line} of expected) {
+                expect(result.name).toBe("mcp__crosscut__semantic_definition");
+                expect(result.input).toEqual({workspace_id: workspace, ...at});
+                if (provider === "claude") expect(result.error).toBe(false);
+                const answer = answerOf<Definition & {provenance: {provider: string};
+                    definitions: {lines?: {first: number}}[]}>(result, "definitions");
+                expect(answer.revision.workspace_id).toBe(workspace);
+                expect(answer.provenance.provider).toBe(backend);
+                expect(answer.coverage).toEqual({complete: true, gaps: []});
+                expect(answer.definitions.map(location => [location.kind, location.path, location.lines?.first]))
+                    .toEqual([["workspace", file, line]]);
+            }
+            expect(final).toBe("Go and TypeScript answered.");
         } finally {
             await model?.stop();
             await connection.close();

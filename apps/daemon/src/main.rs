@@ -28,6 +28,8 @@ mod search_tests;
 mod semantic_tests;
 mod server;
 #[cfg(test)]
+mod shipped_servers_tests;
+#[cfg(test)]
 mod shipped_tests;
 #[cfg(test)]
 mod structural_tests;
