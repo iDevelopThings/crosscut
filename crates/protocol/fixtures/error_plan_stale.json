@@ -1,0 +1,11 @@
+{
+  "code": -32000,
+  "data": {
+    "code": "plan_stale",
+    "detail": "src/widget.toy changed since the plan was prepared",
+    "paths": [
+      "src/widget.toy"
+    ]
+  },
+  "message": "The edit plan is stale and nothing was written: src/widget.toy changed since the plan was prepared"
+}

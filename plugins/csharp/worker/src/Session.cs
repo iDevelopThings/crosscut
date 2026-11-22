@@ -160,6 +160,22 @@ sealed class Session : IDisposable
                         cancel);
                 },
                 (_, _) => new ReferenceRegistrationOptions { DocumentSelector = all })
+            .OnRename((request, cancel) =>
+                {
+                    var path = PathOf(request.TextDocument.Uri);
+                    return Answer<WorkspaceEdit?>(
+                        async (fork, gaps, token) =>
+                            await Answers.Rename(fork, path, request.Position, request.NewName, gaps, token) is { } edits
+                                ? new WorkspaceEdit
+                                {
+                                    Changes = edits.ToDictionary(
+                                        pair => Serializer.Uri(pair.Key),
+                                        pair => (IEnumerable<TextEdit>)pair.Value),
+                                }
+                                : null,
+                        cancel);
+                },
+                (_, _) => new RenameRegistrationOptions { DocumentSelector = all, PrepareProvider = false })
             .OnDocumentDiagnostic((request, cancel) =>
                 {
                     var path = PathOf(request.TextDocument.Uri);

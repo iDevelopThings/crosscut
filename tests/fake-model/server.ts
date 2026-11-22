@@ -3,10 +3,11 @@ type ToolCall = {name: string; namespace?: string; input: Record<string, unknown
 /**
  * `calls` is a Claude batch and `codexCalls` its Codex counterpart: tool calls of one turn.
  * `before` runs when the model is asked for the step, before it answers, as a change the
- * user makes while the model thinks; a retried request runs it again.
+ * user makes while the model thinks; a retried request runs it again. It receives the request,
+ * so a step can fill its call's arguments from an earlier result, as a model would.
  */
 export type Step = {text?: string; call?: ToolCall; codex?: ToolCall; calls?: ToolCall[]; codexCalls?: ToolCall[];
-    before?: () => void | Promise<void>};
+    before?: (call: ModelCall) => void | Promise<void>};
 export type Provider = "claude" | "codex";
 type Item = {role?: string; type?: string; content?: unknown; [key: string]: unknown};
 export type ModelCall = {provider: Provider; script?: string; turn: number; history: Item[]};
@@ -59,7 +60,7 @@ export function startFakeModel(scripts: Readonly<Record<string, readonly Step[]>
                     const selected = steps?.[call.turn];
                     if (!selected) throw new Error(`No scripted turn ${call.turn} for ${call.script}`);
                     step = selected;
-                    await step.before?.();
+                    await step.before?.(call);
                 }
                 return provider === "claude" ? claudeReply(step, body.model) : codexReply(step, body.model);
             } catch (error) {

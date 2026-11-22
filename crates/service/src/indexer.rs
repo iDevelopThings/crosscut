@@ -450,6 +450,29 @@ impl Indexer {
         }
     }
 
+    /// Brings the index up to files Crosscut just wrote (ADR 0006 §5): counts `paths` on the
+    /// checkout's watch, then waits, under `cx` alone, for an interactive pass that read them,
+    /// a path pass unless something else made a full one due. A checkout no client watches
+    /// gets a full pass. Returns the latest revision after it.
+    pub fn wrote(
+        self: &Arc<Self>,
+        cx: &RequestContext,
+        record: &WorkspaceRecord,
+        paths: Vec<WorkspacePath>,
+    ) -> Result<Option<WorkspaceRevision>, DomainError> {
+        match self.watches.get(record.id) {
+            Some(checkout) => {
+                checkout.written(paths);
+                let target = checkout.sequence();
+                self.catch_up(cx, record, &checkout, target)?;
+            }
+            None => {
+                self.index(cx, record.clone())?;
+            }
+        }
+        Ok(self.parts.views.latest(cx, record.id)?.map(|r| r.revision))
+    }
+
     /// Waits for a pass whose capture began at or after `target`: the running one if it
     /// has, else the next, which this asks for under the interactive class.
     fn catch_up(

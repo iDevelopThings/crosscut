@@ -27,7 +27,7 @@ use crosscut_contracts::source::{ContentId, SourcePosition, WorkspacePath};
 use serde_json::{Value, json};
 use tokio::sync::OnceCell;
 
-use crate::jsonrpc::CallError;
+use crate::jsonrpc::{CallError, INVALID_PARAMS};
 use crate::session::Session;
 use crate::text::Text;
 use crate::uri::{GENERATED, uri_path};
@@ -434,6 +434,12 @@ impl View {
             .await
             .map_err(|error| match error {
                 CallError::Interrupted(why) => why.into(),
+                // A rename the server refuses, such as a new name that is not an identifier.
+                CallError::Server(refused)
+                    if operation == Operation::PrepareRename && refused.code == INVALID_PARAMS =>
+                {
+                    DomainError::InvalidArgument(refused.message)
+                }
                 other => DomainError::Unavailable {
                     operation,
                     reason: self.proc.describe(&describe(&other)),

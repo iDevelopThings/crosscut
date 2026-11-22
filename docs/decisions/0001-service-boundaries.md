@@ -13,7 +13,7 @@
 | `crates/mcp/` | Translation between MCP tools and protocol operations for both MCP hosts. |
 | `crates/service/` | Application operations. Keep workspace/attachment lifecycle, revision publication, query routing, resource scheduling and edit application under this owner. Create internal modules as their first operations land. |
 | `crates/sqlite/` | SQLite schema, transactions, indexes and migration of service metadata. Regenerable extraction data can be rebuilt by version. Preserve workspace identity and edit-recovery records across a rebuild. |
-| `crates/host/` | Windows and Git adapter: checkout discovery, root identity, walking, watching and process supervision. Added by [ADR 0002](0002-identity-transport-and-backends.md). |
+| `crates/host/` | Windows and Git adapter: checkout discovery, root identity, walking, watching, process supervision, and the file writer the edit service stages and replaces source through ([ADR 0007](0007-edit-service.md)). Added by [ADR 0002](0002-identity-transport-and-backends.md). |
 | `crates/lsp/` | Language-server client shared by the plugins. Added by [ADR 0002](0002-identity-transport-and-backends.md#3-owners-added-to-adr-0001). |
 | `crates/graph-tree-sitter/` | Structural query implementation, extraction pipeline and coverage. Parse and publish through domain contracts. Language plugins supply their grammar-specific rules. |
 | `plugins/csharp/`, `plugins/typescript/`, `plugins/go/` | One compiled-in crate per language. Own syntax rules, project selection, backend configuration and language-specific fixtures. |
@@ -28,7 +28,7 @@ The composition root injects the store and providers into the application. Depen
 - Separate the durable workspace ID from a client attachment. Acquire a distinct lease on open and release that lease on close. Repeated release is safe. Disconnect releases only leases actually owned by that pipe connection, never an MCP session. Two subagents on the same connection may hold overlapping leases.
 - Publish immutable revisions atomically. Keep a reader's revision alive through the request. Bind returned cursors, symbols and edit plans to the scope that produced them. For a removed/replaced checkout or expired revision, return a typed failure before doing work in another scope.
 - Store source ranges as half-open byte offsets in the UTF-8 parser input. Keep enough source mapping to convert negotiated LSP positions and preserve the original on-disk encoding and line endings during edits. Include non-ASCII input in conformance tests.
-- The daemon owns SQLite writes, subscriptions and process-tree accounting. Query providers return evidence with revision and coverage. A cheap structural answer and a compiler-resolved answer have different guarantees. The edit service alone writes workspace source.
+- The daemon owns SQLite writes, subscriptions and process-tree accounting. Query providers return evidence with revision and coverage. A cheap structural answer and a compiler-resolved answer have different guarantees. The edit service alone decides what workspace source is written; it writes through the host's file writer ([ADR 0007](0007-edit-service.md)).
 
 Scaffold packages declare dependencies when a real operation uses them. The allowlist already covers the full design and rejects forbidden edges even in the first implementation ticket.
 

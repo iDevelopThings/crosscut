@@ -4,6 +4,7 @@ use std::borrow::Cow;
 use std::fmt;
 use std::str::FromStr;
 
+use crosscut_contracts::edit::EditPlanId;
 use crosscut_contracts::scope::{
     AttachmentId, ProjectContextId, RepositoryId, WorkspaceId, WorkspaceRevision,
 };
@@ -17,6 +18,7 @@ pub enum IdKind {
     Workspace,
     Attachment,
     Context,
+    Plan,
 }
 
 impl IdKind {
@@ -26,6 +28,7 @@ impl IdKind {
             IdKind::Workspace => "ws_",
             IdKind::Attachment => "att_",
             IdKind::Context => "ctx_",
+            IdKind::Plan => "plan_",
         }
     }
 
@@ -35,6 +38,7 @@ impl IdKind {
             IdKind::Workspace => "workspace",
             IdKind::Attachment => "attachment",
             IdKind::Context => "context",
+            IdKind::Plan => "edit plan",
         }
     }
 }
@@ -170,6 +174,14 @@ wire_id!(
     ProjectContextId,
     IdKind::Context,
     "^ctx_[0-9a-f]{32}$"
+);
+
+// `semantic.prepare_rename` returns the plan `edit.apply` takes.
+wire_id!(
+    EditPlanIdStr,
+    EditPlanId,
+    IdKind::Plan,
+    "^plan_[0-9a-f]{32}$"
 );
 
 /// A 64-bit revision sequence, a decimal string on the wire so no client loses precision.

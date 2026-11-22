@@ -1,0 +1,12 @@
+{
+  "applied": [
+    "src/main.toy"
+  ],
+  "conflicts": [
+    "src/widget.toy"
+  ],
+  "revision": {
+    "sequence": "43",
+    "workspace_id": "ws_00000000000000000000000000002222"
+  }
+}

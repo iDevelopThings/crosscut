@@ -263,6 +263,10 @@ pub struct StatusResponse {
     /// Absent when this daemon does not index.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub index: Option<WireIndexStatus>,
+    /// Edit applications the daemon found unfinished when it started and recovery
+    /// finished, until this workspace's next `edit.apply`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub recovered_edits: Vec<crate::edit::WireRecoveredEdit>,
 }
 
 /// How far a workspace's index is.
@@ -458,6 +462,11 @@ impl From<&WorkspaceStatus> for StatusResponse {
             attachments: status.attachments,
             languages: status.languages.iter().map(WireLanguage::from).collect(),
             index: status.index.as_ref().map(WireIndexStatus::from),
+            recovered_edits: status
+                .recovered_edits
+                .iter()
+                .filter_map(crate::edit::recovered_edit)
+                .collect(),
         }
     }
 }

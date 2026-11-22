@@ -752,3 +752,117 @@ for (const provider of ["claude", "codex"] as const satisfies readonly Provider[
         }
     }, 90_000);
 }
+
+function prepareRename(workspace_id: string, path: string, line: number, column: number, new_name: string): Step {
+    const input = {workspace_id, path, line, column, new_name};
+    return {
+        call: {name: "mcp__crosscut__semantic_prepare_rename", input},
+        codex: {namespace: "mcp__crosscut", name: "semantic_prepare_rename", input},
+    };
+}
+
+/** `edit_apply` of the plan the model's previous `semantic_prepare_rename` returned. */
+function applyPrepared(workspace_id: string): Step {
+    const step: Step = {
+        call: {name: "mcp__crosscut__edit_apply", input: {workspace_id}},
+        codex: {namespace: "mcp__crosscut", name: "edit_apply", input: {workspace_id}},
+    };
+    step.before = call => {
+        const prepared = results(call).find(result => result.name === "mcp__crosscut__semantic_prepare_rename");
+        const plan_id = prepared && answerOf<{plan_id?: string}>(prepared, "plan_id").plan_id;
+        if (!plan_id) throw new Error("no plan_id in the prepare result");
+        step.call!.input = {workspace_id, plan_id};
+        step.codex!.input = {workspace_id, plan_id};
+    };
+    return step;
+}
+
+type Preview = {revision: {workspace_id: string; sequence: string}; coverage: {complete: boolean; gaps: unknown[]};
+    plan_id: string; files: {path: string; edits: {lines: {first: number}; old_text: string; new_text: string}[]}[]};
+
+for (const provider of ["claude", "codex"] as const satisfies readonly Provider[]) {
+    test(`${provider} CLI previews and applies a C# rename through the real Crosscut bridge, and its next search sees the new name`, async () => {
+        expect(existsSync(bridge)).toBe(true);
+        expect(existsSync(resolve(bridge, "../csharp-worker", WORKER))).toBe(true);
+        const scratch = await realpath(await mkdtemp(join(tmpdir(), `crosscut-rename-${provider}-`)));
+        const repo = join(scratch, "repo");
+        const home = join(scratch, "home");
+        const env = {CROSSCUT_HOME: home, CROSSCUT_IDLE_EXIT_SECS: "60"};
+        await cp(join(overload, "baseline"), repo, {recursive: true,
+            filter: source => !/[\/](bin|obj)$/.test(source)});
+        git(repo, "init", "-q");
+        git(repo, "config", "core.autocrlf", "false");
+        git(repo, "add", "-A");
+        git(repo, "commit", "-q", "-m", "baseline");
+        const before = {caller: await readFile(join(repo, "Caller.cs"), "utf8"),
+            overloads: await readFile(join(repo, "Overloads.cs"), "utf8")};
+        // The direct client registers the repository and waits for the worker's first complete
+        // answer, so the CLI session is not spent loading the solution.
+        const direct = new CrosscutClient({name: "harness", stateDir: home, crosscut: bridge});
+        const connection = await direct.connect();
+        let model: ReturnType<typeof startFakeModel> | undefined;
+        try {
+            const workspace = (await connection.open(repo)).workspace_id;
+            for (let tries = 0; ; tries++) {
+                const answer = await connection.definition({workspace_id: workspace, ...PICK});
+                if (answer.coverage.complete) break;
+                if (tries > 240) throw new Error(`no complete definition in ${repo}: ${JSON.stringify(answer)}`);
+                await Bun.sleep(250);
+            }
+            model = startFakeModel({rename: [
+                prepareRename(workspace, PICK.path, PICK.line, PICK.column, "Choose"),
+                applyPrepared(workspace),
+                search(workspace, "Choose"),
+                {text: "Renamed."},
+            ]});
+            const final = await runSession({provider, model, script: "rename", serverName: "crosscut",
+                tools: ["semantic_prepare_rename", "edit_apply", "graph_search_symbols"],
+                server: {command: bridge, args: ["mcp"], env}});
+            expect(model.errors).toEqual([]);
+            const calls = model.calls.filter(call => call.provider === provider && call.script === "rename");
+            expect(calls.map(call => call.turn)).toEqual([0, 1, 2, 3]);
+            const [prepared, applied, searched] = results(calls[3]);
+
+            // The preview: both files, `Pick` replaced at the call and the `long` overload, and
+            // a plan bound to this workspace. Nothing written yet.
+            expect(prepared.name).toBe("mcp__crosscut__semantic_prepare_rename");
+            if (provider === "claude") expect(prepared.error).toBe(false);
+            const preview = answerOf<Preview>(prepared, "plan_id");
+            expect(preview.plan_id).toMatch(/^plan_[0-9a-f]{32}$/);
+            expect(preview.revision.workspace_id).toBe(workspace);
+            expect(preview.coverage).toEqual({complete: true, gaps: []});
+            expect(preview.files.map(file => [file.path, file.edits.map(edit => [edit.old_text, edit.new_text])]))
+                .toEqual([["Caller.cs", [["Pick", "Choose"]]], ["Overloads.cs", [["Pick", "Choose"]]]]);
+            expect(preview.files[0]!.edits[0]!.lines.first).toBe(1);
+
+            // The application: the plan the model was given, both files written, and the
+            // revision indexed from them.
+            expect(applied.name).toBe("mcp__crosscut__edit_apply");
+            expect(applied.input).toEqual({workspace_id: workspace, plan_id: preview.plan_id});
+            if (provider === "claude") expect(applied.error).toBe(false);
+            const outcome = answerOf<{applied: string[]; conflicts: string[]; revision?: {workspace_id: string; sequence: string}}>(
+                applied, "applied");
+            expect(outcome.applied).toEqual(["Caller.cs", "Overloads.cs"]);
+            expect(outcome.conflicts ?? []).toEqual([]);
+            expect(outcome.revision?.workspace_id).toBe(workspace);
+            expect(BigInt(outcome.revision!.sequence)).toBeGreaterThan(BigInt(preview.revision.sequence));
+            expect(await readFile(join(repo, "Caller.cs"), "utf8")).toBe(before.caller.replace("Pick", "Choose"));
+            expect(await readFile(join(repo, "Overloads.cs"), "utf8")).toBe(before.overloads.replaceAll("Pick", "Choose"));
+
+            // The search right after answers from the application's revision and finds the
+            // renamed overload.
+            expect(searched.name).toBe("mcp__crosscut__graph_search_symbols");
+            if (provider === "claude") expect(searched.error).toBe(false);
+            const found = answerOf<{revision: unknown; coverage: unknown; symbols: {path: string}[]}>(searched, "symbols");
+            expect(found.revision).toEqual(outcome.revision);
+            expect(found.coverage).toEqual({complete: true, gaps: []});
+            expect(found.symbols.map(symbol => symbol.path)).toEqual(["Overloads.cs"]);
+            expect(final).toBe("Renamed.");
+        } finally {
+            await model?.stop();
+            await connection.close();
+            Bun.spawnSync([bridge, "daemon", "stop"], {env: {...process.env, ...env}});
+            await rm(scratch, {recursive: true, force: true, maxRetries: 6, retryDelay: 150});
+        }
+    }, 300_000);
+}

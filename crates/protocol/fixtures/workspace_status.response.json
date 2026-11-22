@@ -79,6 +79,19 @@
       "relative_root": "vendor/lib"
     }
   ],
+  "recovered_edits": [
+    {
+      "conflicts": [
+        "src/widget.toy"
+      ],
+      "files": [
+        "src/main.toy",
+        "src/widget.toy"
+      ],
+      "plan_id": "plan_00000000000000000000000000005555",
+      "state": "conflicted"
+    }
+  ],
   "repository_id": "repo_00000000000000000000000000001111",
   "repository_kind": "git",
   "root": "F:\\work\\toy-feature",

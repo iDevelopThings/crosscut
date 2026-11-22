@@ -367,6 +367,12 @@ impl Checkout {
         Arc::new(Activity(self.clone()))
     }
 
+    /// Counts paths Crosscut itself wrote as changes, as the watch would (ADR 0006 §5), so
+    /// the next pass reads them without waiting for the watch's own events.
+    pub fn written(&self, paths: Vec<WorkspacePath>) {
+        self.counted(paths);
+    }
+
     fn counted(&self, paths: Vec<WorkspacePath>) {
         let mut state = lock(&self.state);
         state.sequence += 1;

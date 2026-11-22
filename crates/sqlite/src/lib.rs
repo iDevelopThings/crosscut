@@ -19,6 +19,7 @@ mod fact_body;
 mod facts;
 mod hashes;
 mod hit_cursor;
+mod journal;
 mod lookup;
 mod migrate;
 mod postings;
@@ -46,8 +47,14 @@ use crosscut_contracts::store::StoreResult;
 pub use db::DatabaseOptions;
 
 /// Schema version 1: the registry tables followed by the store tables, applied as one step.
-static VERSION_1: LazyLock<String> =
-    LazyLock::new(|| format!("{}{}", registry::REGISTRY_TABLES, schema::STORE_TABLES));
+static VERSION_1: LazyLock<String> = LazyLock::new(|| {
+    format!(
+        "{}{}{}",
+        registry::REGISTRY_TABLES,
+        schema::STORE_TABLES,
+        journal::JOURNAL_TABLES
+    )
+});
 
 /// Migration steps in order; step `n` produces schema version `n`.
 fn schema() -> [&'static str; 1] {

@@ -164,7 +164,9 @@ async fn tools_are_the_protocol_operations_with_their_request_schemas() {
             "semantic_definition",
             "semantic_references",
             "semantic_diagnostics",
-            "semantic_generated_text"
+            "semantic_generated_text",
+            "semantic_prepare_rename",
+            "edit_apply"
         ]
     );
     let open = &tools[0];
@@ -178,7 +180,8 @@ async fn tools_are_the_protocol_operations_with_their_request_schemas() {
     );
     assert!(open.get("outputSchema").is_none(), "{open}");
     // Reads are marked read-only, so a client may run them side by side on this connection;
-    // a call that registers, attaches, releases or indexes is not.
+    // a call that registers, attaches, releases, indexes or applies an edit is not. Preparing
+    // a rename writes nothing, so it is a read.
     let read_only: Vec<&str> = tools
         .iter()
         .filter(|t| t["annotations"]["readOnlyHint"] == json!(true))
@@ -196,7 +199,8 @@ async fn tools_are_the_protocol_operations_with_their_request_schemas() {
             "semantic_definition",
             "semantic_references",
             "semantic_diagnostics",
-            "semantic_generated_text"
+            "semantic_generated_text",
+            "semantic_prepare_rename"
         ]
     );
     assert!(open.get("annotations").is_none(), "{open}");

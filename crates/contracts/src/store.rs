@@ -934,11 +934,17 @@ pub trait HashCacheStore: Send + Sync {
 // Edit journal
 // ---------------------------------------------------------------------------------------
 
+/// The edit journal (ADR 0007 §4). A record holds its plan's files with the content IDs
+/// recovery tells its own writes by; the staged bytes themselves are files beside their
+/// targets. Live applications remove their record when they end; records recovery finished
+/// are kept for `workspace.status` until the workspace's next application removes them.
 pub trait EditJournalStore: Send + Sync {
-    /// Records a staged plan with its operations, once.
+    /// Records a plan in [`JournalState::Staged`] with its operations, once. More than
+    /// [`BATCH_LIMIT`] operations are refused with [`StoreError::BatchTooLarge`].
     fn begin(&self, cx: &RequestContext, record: JournalRecord) -> StoreResult<()>;
 
-    /// Records progress. Only the state is written, however large the plan is.
+    /// Records progress. Only the state is written, however large the plan is, but for the
+    /// paths a [`JournalState::Conflicted`] names.
     fn advance(
         &self,
         cx: &RequestContext,
@@ -946,8 +952,8 @@ pub trait EditJournalStore: Send + Sync {
         state: JournalState,
     ) -> StoreResult<()>;
 
-    /// One page, ordered by plan ID, of records that are neither committed nor rolled back,
-    /// for recovery at startup.
+    /// One page, ordered by plan ID, of records still [`JournalState::Staged`] or
+    /// [`JournalState::Applying`], for recovery at startup.
     fn unfinished(
         &self,
         cx: &RequestContext,
@@ -955,6 +961,16 @@ pub trait EditJournalStore: Send + Sync {
         limit: u32,
     ) -> StoreResult<Vec<JournalRecord>>;
 
+    /// Up to `limit` of the workspace's records in a final state (committed, rolled back or
+    /// conflicted), ordered by plan ID: what recovery left to report.
+    fn finished(
+        &self,
+        cx: &RequestContext,
+        workspace: WorkspaceId,
+        limit: u32,
+    ) -> StoreResult<Vec<JournalRecord>>;
+
+    /// Deletes a record and its operations. Deleting one that is gone is not an error.
     fn remove(&self, cx: &RequestContext, plan: EditPlanId) -> StoreResult<()>;
 }
 

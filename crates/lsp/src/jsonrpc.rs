@@ -24,6 +24,9 @@ const MAX_MESSAGE: usize = 256 << 20;
 /// JSON-RPC's code for a method the receiver does not implement.
 pub(crate) const METHOD_NOT_FOUND: i64 = -32601;
 
+/// JSON-RPC's code for a request whose parameters the receiver refuses.
+pub(crate) const INVALID_PARAMS: i64 = -32602;
+
 /// An error the server or the client returns for a request.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct RpcError {

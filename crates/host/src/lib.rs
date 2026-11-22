@@ -19,6 +19,7 @@ mod spawn;
 mod usage;
 mod walk;
 mod watch;
+mod write;
 
 pub use base::{
     BaseCheckoutOptions, BaseCheckoutStore, BaseCheckoutUsage, DEFAULT_DISK_BUDGET_BYTES,
@@ -33,3 +34,4 @@ pub use spawn::JobProcessHost;
 pub use usage::ProcessTreeMeter;
 pub use walk::CheckoutWalker;
 pub use watch::{COOKIE_PREFIX, DirectoryWatcher, WatchOptions, is_remote};
+pub use write::FileWriter;

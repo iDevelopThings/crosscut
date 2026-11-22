@@ -1,5 +1,55 @@
 {
   "$defs": {
+    "ApplyEditRequest": {
+      "description": "`edit.apply`: a plan from `semantic.prepare_rename`, in the workspace it was prepared for.",
+      "properties": {
+        "plan_id": {
+          "$ref": "#/$defs/EditPlanIdStr"
+        },
+        "workspace_id": {
+          "$ref": "#/$defs/WorkspaceIdStr"
+        }
+      },
+      "required": [
+        "workspace_id",
+        "plan_id"
+      ],
+      "type": "object"
+    },
+    "ApplyEditResponse": {
+      "properties": {
+        "applied": {
+          "description": "Files written, forward-slash paths relative to the workspace root.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "conflicts": {
+          "description": "Files an editor changed while the plan was applied, left as found.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "revision": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/WireWorkspaceRevision"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The revision indexed from the written files, which every later read starts from.\nAbsent when that pass did not complete; the next read catches up."
+        }
+      },
+      "required": [
+        "applied",
+        "conflicts"
+      ],
+      "type": "object"
+    },
     "AttachmentIdStr": {
       "pattern": "^att_[0-9a-f]{32}$",
       "type": "string"
@@ -335,6 +385,10 @@
       ],
       "type": "object"
     },
+    "EditPlanIdStr": {
+      "pattern": "^plan_[0-9a-f]{32}$",
+      "type": "string"
+    },
     "ErrorData": {
       "description": "The typed Crosscut error: a stable snake_case `code` and that failure's fields beside it.",
       "oneOf": [
@@ -445,6 +499,50 @@
             "code",
             "expected",
             "actual"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "No edit plan has this ID: it was applied, evicted, or prepared before the daemon\nrestarted. Prepare it again.",
+          "properties": {
+            "code": {
+              "const": "unknown_plan",
+              "type": "string"
+            },
+            "plan_id": {
+              "$ref": "#/$defs/EditPlanIdStr"
+            }
+          },
+          "required": [
+            "code",
+            "plan_id"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "The plan no longer matches its workspace; nothing was written. Prepare it again.",
+          "properties": {
+            "code": {
+              "const": "plan_stale",
+              "type": "string"
+            },
+            "detail": {
+              "type": "string"
+            },
+            "paths": {
+              "description": "Files whose bytes changed since the plan was prepared; empty when something else\nmoved, such as another file of the workspace or the project's configuration.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "code",
+            "paths",
+            "detail"
           ],
           "type": "object"
         },
@@ -1454,6 +1552,99 @@
       ],
       "type": "object"
     },
+    "PrepareRenameRequest": {
+      "description": "`semantic.prepare_rename`: the position as `semantic.definition` names it, and the new\nname.",
+      "properties": {
+        "column": {
+          "description": "The character within `line`, numbered from 1; 1 when absent.",
+          "format": "uint32",
+          "minimum": 1,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "line": {
+          "description": "The line, numbered from 1.",
+          "format": "uint32",
+          "minimum": 1,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "new_name": {
+          "description": "The symbol's new name.",
+          "type": "string"
+        },
+        "offset": {
+          "description": "A byte offset in the file, instead of `line`.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "path": {
+          "description": "Forward-slash path relative to the workspace root.",
+          "type": "string"
+        },
+        "workspace_id": {
+          "$ref": "#/$defs/WorkspaceIdStr"
+        }
+      },
+      "required": [
+        "workspace_id",
+        "path",
+        "new_name"
+      ],
+      "type": "object"
+    },
+    "PrepareRenameResponse": {
+      "properties": {
+        "coverage": {
+          "$ref": "#/$defs/WireCoverage",
+          "description": "Whether the rename found every use. A plan from an answer still loading is refused\nby `edit.apply`; a `not_searched` project is not renamed."
+        },
+        "files": {
+          "items": {
+            "$ref": "#/$defs/WirePreviewFile"
+          },
+          "type": "array"
+        },
+        "plan_id": {
+          "$ref": "#/$defs/EditPlanIdStr",
+          "description": "Pass it to `edit.apply` with the same workspace."
+        },
+        "project_id": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ContextIdStr"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The project the file was interpreted in, when the provider names one."
+        },
+        "provenance": {
+          "$ref": "#/$defs/WireProvenance"
+        },
+        "revision": {
+          "$ref": "#/$defs/WireWorkspaceRevision",
+          "description": "The revision the plan was computed at. `edit.apply` refuses it once the workspace\nhas moved on."
+        }
+      },
+      "required": [
+        "revision",
+        "provenance",
+        "coverage",
+        "plan_id",
+        "files"
+      ],
+      "type": "object"
+    },
     "ProcessUsage": {
       "additionalProperties": false,
       "description": "One live process of the daemon's tree.",
@@ -1793,6 +1984,13 @@
         "nested": {
           "items": {
             "$ref": "#/$defs/WireNested"
+          },
+          "type": "array"
+        },
+        "recovered_edits": {
+          "description": "Edit applications the daemon found unfinished when it started and recovery\nfinished, until this workspace's next `edit.apply`.",
+          "items": {
+            "$ref": "#/$defs/WireRecoveredEdit"
           },
           "type": "array"
         },
@@ -2571,6 +2769,52 @@
       ],
       "type": "object"
     },
+    "WirePreviewEdit": {
+      "description": "One edit a plan would make.",
+      "properties": {
+        "lines": {
+          "$ref": "#/$defs/WireLines",
+          "description": "The lines the range spans, numbered from 1."
+        },
+        "new_text": {
+          "type": "string"
+        },
+        "old_text": {
+          "type": "string"
+        },
+        "range": {
+          "$ref": "#/$defs/WireRange",
+          "description": "The bytes it replaces, in the file as the plan's revision holds it."
+        }
+      },
+      "required": [
+        "range",
+        "lines",
+        "old_text",
+        "new_text"
+      ],
+      "type": "object"
+    },
+    "WirePreviewFile": {
+      "description": "The edits a plan would make to one file.",
+      "properties": {
+        "edits": {
+          "items": {
+            "$ref": "#/$defs/WirePreviewEdit"
+          },
+          "type": "array"
+        },
+        "path": {
+          "description": "Forward-slash path relative to the workspace root.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "path",
+        "edits"
+      ],
+      "type": "object"
+    },
     "WireProvenance": {
       "description": "What produced an answer.",
       "properties": {
@@ -2606,6 +2850,57 @@
         "end"
       ],
       "type": "object"
+    },
+    "WireRecoveredEdit": {
+      "description": "An edit application recovery finished after a stop.",
+      "properties": {
+        "conflicts": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "files": {
+          "description": "Every file of the plan.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "plan_id": {
+          "$ref": "#/$defs/EditPlanIdStr"
+        },
+        "state": {
+          "$ref": "#/$defs/WireRecoveredState"
+        }
+      },
+      "required": [
+        "plan_id",
+        "state",
+        "files",
+        "conflicts"
+      ],
+      "type": "object"
+    },
+    "WireRecoveredState": {
+      "description": "How recovery left an application the daemon found unfinished when it started.",
+      "oneOf": [
+        {
+          "const": "committed",
+          "description": "Every file is written.",
+          "type": "string"
+        },
+        {
+          "const": "rolled_back",
+          "description": "It stopped before any file was written; nothing was.",
+          "type": "string"
+        },
+        {
+          "const": "conflicted",
+          "description": "The files in `conflicts` were changed by someone else and left as found; the rest\nare written.",
+          "type": "string"
+        }
+      ]
     },
     "WireRepositoryKind": {
       "enum": [
@@ -2896,6 +3191,26 @@
         "$ref": "#/$defs/GeneratedTextResponse"
       },
       "summary": "Read the text of a generated location's document, which exists on no disk: name the file the locating answer was asked about, the location's project, generator and hint_name, and the answer's revision. Its range is a byte range in this text. Once the workspace has moved past that revision the call answers revision_expired; ask the locating query again."
+    },
+    {
+      "method": "semantic.prepare_rename",
+      "request": {
+        "$ref": "#/$defs/PrepareRenameRequest"
+      },
+      "response": {
+        "$ref": "#/$defs/PrepareRenameResponse"
+      },
+      "summary": "Preview renaming the symbol at a position, as the language's compiler-backed provider for this workspace resolves it: name the position as semantic.definition does, and the new name. Writes nothing. Returns every edit per file, with its lines, the text it replaces and the new text, and a plan_id bound to this workspace, its revision and the bytes of each file. Apply it with edit.apply. The answer says whether the rename found every use; an incomplete one says why."
+    },
+    {
+      "method": "edit.apply",
+      "request": {
+        "$ref": "#/$defs/ApplyEditRequest"
+      },
+      "response": {
+        "$ref": "#/$defs/ApplyEditResponse"
+      },
+      "summary": "Apply a plan from semantic.prepare_rename in the workspace it was prepared for. Checks before writing anything that every file still holds the bytes the plan was computed from and that the workspace has not moved past the plan's revision; otherwise answers plan_stale, naming the files that changed, and writes nothing: prepare it again. Keeps each file's encoding and line endings. Returns the files written, any an editor changed meanwhile (left as found), and the revision indexed from the written files, so the next search already sees the new name."
     }
   ],
   "protocol": 1,

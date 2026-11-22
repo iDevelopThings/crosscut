@@ -9,6 +9,8 @@ mod admission;
 mod corpus_tests;
 #[cfg(test)]
 mod edge_tests;
+#[cfg(test)]
+mod edit_tests;
 mod extractor;
 #[cfg(test)]
 mod freshness_tests;
@@ -41,11 +43,13 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crosscut_contracts::evidence::ProviderInfo;
+use crosscut_contracts::resource::RequestContext;
 use crosscut_host::{
-    BaseCheckoutOptions, BaseCheckoutStore, CheckoutWalker, GitCheckoutProbe, GitSourceReader,
-    JobProcessHost, RandomIds, SystemClock,
+    BaseCheckoutOptions, BaseCheckoutStore, CheckoutWalker, FileWriter, GitCheckoutProbe,
+    GitSourceReader, JobProcessHost, RandomIds, SystemClock,
 };
 use crosscut_protocol::endpoint;
+use crosscut_service::edit::{EditParts, Edits};
 use crosscut_service::graph::StoredGraph;
 use crosscut_service::indexer::{Indexer, IndexerOptions, IndexerParts};
 use crosscut_service::maintenance::{Maintenance, MaintenanceOptions};
@@ -226,6 +230,14 @@ fn main() -> ExitCode {
             },
             SemanticOptions::default(),
         );
+        let edits = Edits::new(EditParts {
+            indexer: indexer.clone(),
+            semantic: semantic.clone(),
+            reader: Arc::new(GitSourceReader::new()),
+            writer: Arc::new(FileWriter),
+            journal: store.clone(),
+            ids: Arc::new(RandomIds),
+        });
         let registry = Arc::new(
             Registry::new(
                 Arc::new(probe()),
@@ -237,8 +249,18 @@ fn main() -> ExitCode {
             )
             .with_indexer(indexer.clone())
             .with_graph(graph)
-            .with_semantic(semantic),
+            .with_semantic(semantic.clone())
+            .with_edits(edits),
         );
+        // Edit applications a stop interrupted are finished before any call is served
+        // (ADR 0007 §4).
+        let (recovered, failures) = registry.recover_edits(&RequestContext::background());
+        if recovered > 0 {
+            eprintln!("crosscutd: recovered {recovered} interrupted edit applications");
+        }
+        for failure in failures {
+            eprintln!("crosscutd: an interrupted edit application was not recovered: {failure}");
+        }
         // Store upkeep runs beside the requests, never in them.
         let maintenance = match Maintenance::start(
             registry.clone(),

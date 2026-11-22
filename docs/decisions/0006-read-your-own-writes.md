@@ -117,7 +117,7 @@ The edit service applies an edit through the indexer:
 2. It runs a path pass of them under the edit call.
 3. It returns the revision that pass published.
 
-The watch's events for those writes may arrive after the pass captured the files. The next call then runs one more path pass, which finds the same bytes and publishes nothing. An applied edit costs that small pass and never a full one.
+The watch's events for those writes may arrive after the pass captured the files. The next call then runs one more path pass, which finds the same bytes and publishes nothing. An applied edit costs that small pass and never a full one. The edit service adds the written paths to the watch's pending paths, so the catch-up path pass of the call covers them ([ADR 0007 §5](0007-edit-service.md)).
 
 ## Contracts
 
