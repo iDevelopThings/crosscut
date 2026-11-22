@@ -33,7 +33,6 @@ const RULES_VERSION: u32 = 2;
 const EXTENSIONS: &[&str] = &[".cs"];
 const TREES: &[&str] = &["bin", "obj"];
 
-/// Registered by the daemon.
 /// What [`CSharpPlugin`] answers through its worker.
 const SEMANTIC_OPERATIONS: [Operation; 3] = [
     Operation::Definition,
@@ -41,6 +40,7 @@ const SEMANTIC_OPERATIONS: [Operation; 3] = [
     Operation::Diagnostics,
 ];
 
+/// Registered by the daemon.
 pub struct CSharpPlugin {
     discovery: Discovery,
     backend: Backend,
