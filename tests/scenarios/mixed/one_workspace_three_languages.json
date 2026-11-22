@@ -1,11 +1,15 @@
 {
-  "about": "Milestone 6, mixed-language checkouts: one checkout holds a C# project (cs/), a Go module (go/) and a TypeScript package (ts/), and a second worktree of it carries an unstaged change in each language. Each language's definition is asked in both worktrees at once and answered from that worktree's own bytes by that language's server, each project with a view and server of its own; the graph spans the languages and architecture lists each language's package.",
+  "about": "Milestone 6, mixed-language checkouts: one checkout holds a C# project (cs/), a Go module (go/) and a TypeScript package (ts/), and a second worktree of it carries an unstaged change in each language. Each language's definition is asked in both worktrees at once and answered from that worktree's own bytes by that language's server, each project with a view and server of its own; the graph spans the languages and architecture lists each language's package. A second C# project, cs2/, unchanged in both worktrees, is a view and worker of its own: in B, where cs/ binds the int overload, cs2/ still binds the long one.",
   "checkouts": {
     "a": {
       "repository": [
         [
           "overload/baseline",
           "cs"
+        ],
+        [
+          "overload/baseline",
+          "cs2"
         ],
         [
           "go-module/baseline",
@@ -204,11 +208,57 @@
               }
             ]
           }
+        },
+        {
+          "call": "semantic.definition",
+          "params": {
+            "workspace_id": "$a",
+            "path": "cs2/Caller.cs",
+            "line": 1,
+            "column": 38
+          },
+          "expect": {
+            "revision": {
+              "workspace_id": "$a"
+            },
+            "coverage": {
+              "complete": true
+            },
+            "definitions": [
+              {
+                "kind": "workspace",
+                "path": "cs2/Overloads.cs"
+              }
+            ]
+          }
+        },
+        {
+          "call": "semantic.definition",
+          "params": {
+            "workspace_id": "$b",
+            "path": "cs2/Caller.cs",
+            "line": 1,
+            "column": 38
+          },
+          "expect": {
+            "revision": {
+              "workspace_id": "$b"
+            },
+            "coverage": {
+              "complete": true
+            },
+            "definitions": [
+              {
+                "kind": "workspace",
+                "path": "cs2/Overloads.cs"
+              }
+            ]
+          }
         }
       ]
     },
     {
-      "about": "A worker and a view of its own per project, each at the project's own anchor: C# and Go on a shared base, TypeScript on its own checkout.",
+      "about": "A worker and a view of its own per project, each at the project's own anchor: two C# projects, two workers; Go on a shared base; TypeScript on its own checkout.",
       "call": "semantic.workers",
       "params": {
         "workspace_id": "$b"
@@ -226,6 +276,20 @@
                   "checkout": "shared_base",
                   "project": {
                     "anchor": "cs/Probe.csproj"
+                  }
+                }
+              ]
+            },
+            {
+              "language": "csharp",
+              "state": "running",
+              "views": [
+                {
+                  "workspace_id": "$b",
+                  "language": "csharp",
+                  "checkout": "shared_base",
+                  "project": {
+                    "anchor": "cs2/Probe.csproj"
                   }
                 }
               ]
@@ -260,22 +324,6 @@
             }
           ]
         }
-      }
-    },
-    {
-      "placement": {
-        "of": "a",
-        "shared": true,
-        "anchor": "cs/Probe.csproj",
-        "started": 1
-      }
-    },
-    {
-      "placement": {
-        "of": "b",
-        "shared": true,
-        "key_as": "a",
-        "anchor": "cs/Probe.csproj"
       }
     },
     {
@@ -525,6 +573,41 @@
             },
             "next_cursor": null
           }
+        },
+        {
+          "call": "semantic.references",
+          "params": {
+            "workspace_id": "$b",
+            "path": "cs2/Caller.cs",
+            "line": 1,
+            "column": 38,
+            "include_declaration": true,
+            "limit": 1024
+          },
+          "expect": {
+            "coverage": {
+              "complete": true
+            },
+            "references": {
+              "$unordered": [
+                {
+                  "kind": "workspace",
+                  "path": "cs2/Caller.cs",
+                  "lines": {
+                    "first": 1
+                  }
+                },
+                {
+                  "kind": "workspace",
+                  "path": "cs2/Overloads.cs",
+                  "lines": {
+                    "first": 3
+                  }
+                }
+              ]
+            },
+            "next_cursor": null
+          }
         }
       ]
     },
@@ -600,6 +683,17 @@
               "symbol": {
                 "language": "typescript",
                 "qualified_name": "add"
+              }
+            },
+            {
+              "path": "cs2/Caller.cs",
+              "symbol": null
+            },
+            {
+              "path": "cs2/Overloads.cs",
+              "symbol": {
+                "language": "csharp",
+                "qualified_name": "Overloads.Pick"
               }
             }
           ]
@@ -723,30 +817,38 @@
         "workspace_id": "$b"
       },
       "expect": {
-        "packages": [
-          {
-            "language": "csharp",
-            "root": "cs",
-            "manifest": "cs/Probe.csproj",
-            "files": 3
-          },
-          {
-            "language": "typescript",
-            "root": "ts/src",
-            "files": 3
-          },
-          {
-            "language": "go",
-            "root": "go/app",
-            "files": 2
-          },
-          {
-            "language": "go",
-            "root": "go/shapes",
-            "files": 2
-          }
-        ],
-        "packages_total": 4
+        "packages": {
+          "$unordered": [
+            {
+              "language": "csharp",
+              "root": "cs",
+              "manifest": "cs/Probe.csproj",
+              "files": 3
+            },
+            {
+              "language": "typescript",
+              "root": "ts/src",
+              "files": 3
+            },
+            {
+              "language": "go",
+              "root": "go/app",
+              "files": 2
+            },
+            {
+              "language": "go",
+              "root": "go/shapes",
+              "files": 2
+            },
+            {
+              "language": "csharp",
+              "root": "cs2",
+              "manifest": "cs2/Probe.csproj",
+              "files": 2
+            }
+          ]
+        },
+        "packages_total": 5
       }
     },
     {
@@ -755,30 +857,38 @@
         "workspace_id": "$a"
       },
       "expect": {
-        "packages": [
-          {
-            "language": "csharp",
-            "root": "cs",
-            "manifest": "cs/Probe.csproj",
-            "files": 2
-          },
-          {
-            "language": "typescript",
-            "root": "ts/src",
-            "files": 2
-          },
-          {
-            "language": "go",
-            "root": "go/app",
-            "files": 1
-          },
-          {
-            "language": "go",
-            "root": "go/shapes",
-            "files": 1
-          }
-        ],
-        "packages_total": 4
+        "packages": {
+          "$unordered": [
+            {
+              "language": "csharp",
+              "root": "cs",
+              "manifest": "cs/Probe.csproj",
+              "files": 2
+            },
+            {
+              "language": "typescript",
+              "root": "ts/src",
+              "files": 2
+            },
+            {
+              "language": "go",
+              "root": "go/app",
+              "files": 1
+            },
+            {
+              "language": "go",
+              "root": "go/shapes",
+              "files": 1
+            },
+            {
+              "language": "csharp",
+              "root": "cs2",
+              "manifest": "cs2/Probe.csproj",
+              "files": 2
+            }
+          ]
+        },
+        "packages_total": 5
       }
     },
     {
@@ -854,6 +964,32 @@
           "params": {
             "workspace_id": "$b",
             "path": "ts/src/main.ts"
+          },
+          "expect": {
+            "diagnostics": [],
+            "coverage": {
+              "complete": true
+            }
+          }
+        },
+        {
+          "call": "semantic.diagnostics",
+          "params": {
+            "workspace_id": "$a",
+            "path": "cs2/Caller.cs"
+          },
+          "expect": {
+            "diagnostics": [],
+            "coverage": {
+              "complete": true
+            }
+          }
+        },
+        {
+          "call": "semantic.diagnostics",
+          "params": {
+            "workspace_id": "$b",
+            "path": "cs2/Caller.cs"
           },
           "expect": {
             "diagnostics": [],
@@ -997,6 +1133,19 @@
               "complete": true
             }
           }
+        },
+        {
+          "call": "semantic.diagnostics",
+          "params": {
+            "workspace_id": "$a",
+            "path": "cs2/Caller.cs"
+          },
+          "expect": {
+            "diagnostics": [],
+            "coverage": {
+              "complete": true
+            }
+          }
         }
       ]
     },
@@ -1048,7 +1197,7 @@
       }
     },
     {
-      "about": "Still one server per project: C# and Go each started once on their shared bases, TypeScript on its own checkout.",
+      "about": "Still one server per project: two C# workers, one Go, and TypeScript on its own checkout, none restarted.",
       "call": "semantic.workers",
       "params": {
         "workspace_id": "$b"
@@ -1056,6 +1205,10 @@
       "expect": {
         "workers": {
           "$unordered": [
+            {
+              "language": "csharp",
+              "failures": 0
+            },
             {
               "language": "csharp",
               "failures": 0
@@ -1070,12 +1223,6 @@
             }
           ]
         }
-      }
-    },
-    {
-      "placement": {
-        "of": "a",
-        "started": 1
       }
     }
   ]
