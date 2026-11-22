@@ -19,8 +19,17 @@ import {
   TRANSPORT_METHODS,
   type ApplyEditResponse,
   type AttachmentIdStr,
+  type DaemonConfig,
+  type DaemonConnections,
+  type DaemonLog,
   type DaemonStatus,
   type DaemonUsage,
+  type MaintenanceResponse,
+  type RestartWorkerResponse,
+  type WarmResponse,
+  type WireChange,
+  type WorkersResponse,
+  type WorkspaceListResponse,
   type DefinitionRequest,
   type FileOutlineRequest,
   type FileOutlineResponse,
@@ -71,6 +80,13 @@ export interface ClientOptions {
    * preamble (10 s) are bounded separately.
    */
   timeoutMs?: number;
+  /**
+   * When the daemon listening speaks another protocol version, ask it to stop and connect to
+   * a daemon of this client's version instead: started with `crosscut` when set, else
+   * whichever starts next. Without it such a daemon refuses with {@link CrosscutRefusedError}.
+   * The other daemon's connections close; its state directory is this client's too.
+   */
+  replaceOtherVersion?: boolean;
 }
 
 export interface CallOptions {
@@ -240,6 +256,8 @@ interface Target {
   timeoutMs: number;
   /** Set when a missing daemon may be started. */
   crosscut: string | undefined;
+  /** Ask a daemon of another protocol version to stop. */
+  replace: boolean;
 }
 
 /** What {@link CrosscutClient} reaches a connection through; not part of either's API. */
@@ -257,6 +275,7 @@ export class CrosscutClient {
   readonly pipe: string;
   readonly crosscut: string | undefined;
   readonly timeoutMs: number;
+  readonly replaceOtherVersion: boolean;
 
   constructor(options: ClientOptions) {
     this.name = options.name;
@@ -264,6 +283,7 @@ export class CrosscutClient {
     this.pipe = pipeName(this.stateDir);
     this.crosscut = options.crosscut;
     this.timeoutMs = options.timeoutMs ?? 20_000;
+    this.replaceOtherVersion = options.replaceOtherVersion ?? false;
   }
 
   /**
@@ -291,6 +311,96 @@ export class CrosscutClient {
    */
   usage(): Promise<DaemonUsage | undefined> {
     return this.#ask(TRANSPORT_METHODS.daemonUsage) as Promise<DaemonUsage | undefined>;
+  }
+
+  /**
+   * The daemon's open connections, each with its client's name, mode, age and calls running;
+   * the one asking is marked `this`. `undefined` when no daemon runs.
+   */
+  connections(): Promise<DaemonConnections | undefined> {
+    return this.#ask(TRANSPORT_METHODS.daemonConnections) as Promise<DaemonConnections | undefined>;
+  }
+
+  /**
+   * Where the daemon's log is and its last `lines` lines (default 100, at most 1000), oldest
+   * first; `truncated` when more came before. `undefined` when no daemon runs.
+   */
+  log(lines?: number): Promise<DaemonLog | undefined> {
+    return this.#ask(TRANSPORT_METHODS.daemonLog, lines === undefined ? {} : { lines }) as Promise<
+      DaemonLog | undefined
+    >;
+  }
+
+  /**
+   * The settings the daemon runs with, and what its environment held for each one it reads.
+   * `undefined` when no daemon runs.
+   */
+  config(): Promise<DaemonConfig | undefined> {
+    return this.#ask(TRANSPORT_METHODS.daemonConfig) as Promise<DaemonConfig | undefined>;
+  }
+
+  /**
+   * Every live workspace (`workspace.list`): its identity and revision, when it was last
+   * opened, its attachments by connection and client name, and its index's progress. Release
+   * one for the user with {@link releaseAttachment}. `undefined` when no daemon runs.
+   */
+  workspaces(): Promise<WorkspaceListResponse | undefined> {
+    return this.#ask("workspace.list", {}) as Promise<WorkspaceListResponse | undefined>;
+  }
+
+  /**
+   * Releases an attachment, of any connection (`workspace.release`): what a user does for a
+   * session that left one behind. `false` when it was already gone.
+   */
+  async releaseAttachment(workspaceId: WorkspaceIdStr, attachmentId: AttachmentIdStr): Promise<boolean> {
+    const answer = (await this.#act("workspace.release", {
+      workspace_id: workspaceId,
+      attachment_id: attachmentId,
+    })) as ReleaseResponse;
+    return answer.released;
+  }
+
+  /**
+   * The maintenance scheduler (`maintenance.status`): whether it runs, its last cycle's
+   * report, and the retired workspaces awaiting draining with when each drains. `undefined`
+   * when no daemon runs.
+   */
+  maintenance(): Promise<MaintenanceResponse | undefined> {
+    return this.#ask("maintenance.status", {}) as Promise<MaintenanceResponse | undefined>;
+  }
+
+  /** Runs a maintenance cycle now and resolves with the status after it (`maintenance.run`). */
+  runMaintenance(): Promise<MaintenanceResponse> {
+    return this.#act("maintenance.run", {}) as Promise<MaintenanceResponse>;
+  }
+
+  /**
+   * The language-server workers (`semantic.workers`), of one workspace's views or all: each
+   * worker's state, failures, load and limits, and each view's project, revision, readiness
+   * and checkout. `undefined` when no daemon runs.
+   */
+  workers(workspaceId?: WorkspaceIdStr): Promise<WorkersResponse | undefined> {
+    return this.#ask(
+      "semantic.workers",
+      workspaceId === undefined ? {} : { workspace_id: workspaceId },
+    ) as Promise<WorkersResponse | undefined>;
+  }
+
+  /**
+   * Restarts worker `worker` (`semantic.restart_worker`), clearing its failures and reopening
+   * its views; a worker that gave up starts again. Resolves with its state once it runs; it
+   * keeps its number.
+   */
+  restartWorker(worker: number): Promise<RestartWorkerResponse> {
+    return this.#act("semantic.restart_worker", { worker }) as Promise<RestartWorkerResponse>;
+  }
+
+  /**
+   * Opens the workspace's semantic views before its first query (`semantic.warm`), and
+   * resolves once each is open or has failed, at the revision named.
+   */
+  warm(workspaceId: WorkspaceIdStr): Promise<WarmResponse> {
+    return this.#act("semantic.warm", { workspace_id: workspaceId }) as Promise<WarmResponse>;
   }
 
   /** Starts the daemon unless one runs, and resolves with its status. Needs `crosscut`. */
@@ -339,6 +449,7 @@ export class CrosscutClient {
       pipe: this.pipe,
       timeoutMs: this.timeoutMs,
       crosscut: start ? this.crosscut : undefined,
+      replace: this.replaceOtherVersion,
     };
   }
 
@@ -352,15 +463,21 @@ export class CrosscutClient {
     }
   }
 
-  /** One of the daemon's own methods on a short connection, or `undefined` when none runs. */
-  async #ask(method: string): Promise<unknown> {
+  /** A method on a short connection, or `undefined` when no daemon runs. */
+  async #ask(method: string, params?: unknown): Promise<unknown> {
     const connection = await this.#open();
     if (!connection) return undefined;
     try {
-      return await connection[manage](method);
+      return await connection[manage](method, params);
     } finally {
       await connection.close();
     }
+  }
+
+  /** A method that acts on a running daemon, on a short connection; never starts one. */
+  async #act(method: string, params: unknown): Promise<unknown> {
+    await using connection = await CrosscutConnection[manage](this.#target(false));
+    return await connection[manage](method, params);
   }
 }
 
@@ -373,6 +490,7 @@ export class CrosscutConnection implements AsyncDisposable {
   #pending = new Map<number, Pending>();
   #nextId = 1;
   #closeError: Error | undefined;
+  #listeners = new Set<(change: WireChange) => void>();
 
   private constructor(line: Line) {
     this.#line = line;
@@ -407,6 +525,7 @@ export class CrosscutConnection implements AsyncDisposable {
         throw new DaemonUnavailableError(`The Crosscut daemon for ${dir} started but is not listening.`);
       }
       const preamble: Preamble = { crosscut: PROTOCOL_VERSION, mode: "direct", client: target.name };
+      if (target.replace) preamble.replace = true;
       const replied = firstLine(line, REPLY_WAIT_MS);
       line.send(preamble);
       const text = await replied;
@@ -431,6 +550,21 @@ export class CrosscutConnection implements AsyncDisposable {
         throw new DaemonUnavailableError(
           `Whatever answers at ${pipe} is not a Crosscut daemon (it answered ${JSON.stringify(text.slice(0, 200))}); stop it with \`crosscut daemon stop\`.`,
         );
+      }
+      if (reply.refused && reply.stopping && reply.pid != null) {
+        // A daemon of another version is stopping for this client: wait for its process to
+        // end, so its pipe and binaries are free, then reach or start one of this version.
+        line.end();
+        while (isAlive(reply.pid)) {
+          if (Date.now() > deadline) {
+            throw new DaemonUnavailableError(
+              `The Crosscut daemon of protocol ${reply.crosscut} (process ${reply.pid}) did not exit when asked to.`,
+            );
+          }
+          await Bun.sleep(20);
+        }
+        started = false;
+        continue;
       }
       if (reply.refused) {
         line.end();
@@ -592,9 +726,27 @@ export class CrosscutConnection implements AsyncDisposable {
     return this.call("edit.apply", { workspace_id: workspaceId, plan_id: planId }, options);
   }
 
-  /** Calls one of the daemon's own methods, for {@link CrosscutClient}. */
-  [manage](method: string): Promise<unknown> {
-    return this.#call(method, undefined, {});
+  /**
+   * Asks the daemon to tell this connection what changes (`daemon.subscribe`): connections,
+   * workspaces, index passes, workers and maintenance cycles. `onChange` is called with each
+   * `crosscut/changed` notification until the connection closes or the returned function is
+   * called; a `lagged` change means some were missed, so ask again for everything. A change
+   * is sent after it is visible to the method that reads it.
+   */
+  async subscribe(onChange: (change: WireChange) => void, options: CallOptions = {}): Promise<() => void> {
+    this.#listeners.add(onChange);
+    try {
+      await this.#call(TRANSPORT_METHODS.daemonSubscribe, undefined, options);
+    } catch (error) {
+      this.#listeners.delete(onChange);
+      throw error;
+    }
+    return () => this.#listeners.delete(onChange);
+  }
+
+  /** Calls a method by name, for {@link CrosscutClient}. */
+  [manage](method: string, params?: unknown): Promise<unknown> {
+    return this.#call(method, params, {});
   }
 
   /** Closes the connection; the daemon releases its attachments and cancels its calls. */
@@ -636,11 +788,18 @@ export class CrosscutConnection implements AsyncDisposable {
   }
 
   #answer(text: string): void {
-    let message: { id?: unknown; result?: unknown; error?: WireError };
+    let message: { id?: unknown; method?: unknown; params?: unknown; result?: unknown; error?: WireError };
     try {
       message = JSON.parse(text);
     } catch {
       this.#fail(new DaemonUnavailableError(`The daemon sent a line that is not JSON: ${text}`));
+      return;
+    }
+    if (message.id === undefined && typeof message.method === "string") {
+      // A notification. Only `crosscut/changed` is sent, and only after a subscription.
+      if (message.method === TRANSPORT_METHODS.changed) {
+        for (const listener of this.#listeners) listener(message.params as WireChange);
+      }
       return;
     }
     if (typeof message.id !== "number") {

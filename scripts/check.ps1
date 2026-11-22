@@ -350,6 +350,15 @@ try {
     $required.Add('server::tests::the_roslyn_description_is_consistent_and_opens_the_views_anchor_under_the_server_root', 0)
     $required.Add('source::tests::positions_after_non_ascii_text_differ_by_encoding_and_round_trip', 0)
     $required.Add('source::tests::a_span_is_the_lines_of_its_first_and_last_bytes', 0)
+    # Management (milestone 5): the memory budget and its labelled grants, the log's tail,
+    # index progress mid-pass, and every management method through dispatch. Worker state,
+    # warm and restart with gopls are in tests/scenarios/go/worker_management.json; the rest
+    # through the real daemon is in the TypeScript client's tests.
+    $required.Add('budget::tests::a_claim_waits_for_room_in_turn_and_a_dropped_grant_makes_it', 0)
+    $required.Add('a_helper_claims_its_memory_before_it_starts_and_is_labelled_by_its_process', 0)
+    $required.Add('log::tests::the_tail_is_the_last_lines_oldest_first_and_says_when_more_came_before', 0)
+    $required.Add('indexing_tests::a_running_pass_reports_its_phase_and_what_it_has_walked_and_read', 0)
+    $required.Add('dispatch_runs_each_management_method', 0)
     # Wire (crates/protocol): JSON-RPC error objects with typed data, schemas, dispatch surface.
     $required.Add('every_error_code_has_a_fixture', 0)
     $required.Add('id::tests::revision_sequence_round_trips_u64_max_as_a_string', 0)
@@ -674,7 +683,13 @@ try {
                     "a crosscut executable that cannot run is a plain unavailable error",
                     "without a daemon and without crosscut, connecting fails at once",
                     "a refused preamble rejects with the daemon's sentence",
-                    "a daemon that closes without answering is tried again")) {
+                    "a daemon that closes without answering is tried again",
+                    "a user sees each workspace's attachments by connection and client and releases another session's",
+                    "a subscriber is told of connections, workspaces and index passes once each is visible",
+                    "the daemon reports the configuration its environment set, its memory budget and its log's tail",
+                    "maintenance runs on demand and reports a retired workspace awaiting draining",
+                    "a daemon asked by a client of another version to replace itself refuses with its process and exits",
+                    "a client asked to replace a daemon of another version waits for it to exit and starts its own")) {
                 if (@($passed -ceq $case).Count -ne 1) { throw "Missing passing client case: $case" }
             }
         }
