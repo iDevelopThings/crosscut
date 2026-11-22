@@ -561,3 +561,47 @@ fn a_sweep_limit_is_clamped_to_between_one_and_the_batch_limit() {
     // An empty store, or a cursor past the end, ends at once.
     assert_eq!(sweep(store, after, None, 10), Sweep::default());
 }
+
+/// A read of many files' facts gets every one, though together they pass the row limit and
+/// one bounded answer stops early: `get_all` asks again for the keys left out, past a page
+/// of keys too.
+#[test]
+fn get_all_returns_every_files_facts_when_together_they_pass_the_row_limit() {
+    let scratch = Scratch::new("facts-get-all");
+    let store = scratch.facts();
+    let half = FACT_ROW_LIMIT / 2;
+    for n in 1..=3 {
+        put(store, vec![(key(n, "x"), facts(&format!("h{n}"), half, 0))]).unwrap();
+    }
+    let mut keys = vec![key(1, "x"), key(9, "x"), key(2, "x"), key(3, "x")];
+    assert_eq!(
+        store.get_many(&cx(), &keys).unwrap().len(),
+        3,
+        "one answer stops early"
+    );
+    // Past a page of keys, so the read also splits the list it asks with.
+    keys.extend((0..PAGE_LIMIT).map(|_| key(9, "x")));
+    keys.push(key(1, "x"));
+    let got = store.get_all(&cx(), &keys).unwrap();
+    assert_eq!(got.len(), keys.len());
+    let names: Vec<Option<String>> = got
+        .iter()
+        .map(|facts| facts.as_ref().map(|f| f.definitions[0].name.clone()))
+        .collect();
+    assert_eq!(
+        names[..4],
+        [
+            Some("h1_def0".into()),
+            None,
+            Some("h2_def0".into()),
+            Some("h3_def0".into())
+        ]
+    );
+    assert!(names[4..keys.len() - 1].iter().all(Option::is_none));
+    assert_eq!(names[keys.len() - 1], Some("h1_def0".into()));
+    assert!(
+        got.iter()
+            .flatten()
+            .all(|facts| facts.definitions.len() == half)
+    );
+}

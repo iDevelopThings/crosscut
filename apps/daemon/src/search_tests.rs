@@ -121,15 +121,15 @@ impl TreeWalker for Gated {
     }
 }
 
-struct Harness {
+pub(crate) struct Harness {
     store: Arc<SqliteStore>,
-    registry: Registry,
+    pub(crate) registry: Registry,
     walker: Arc<Gated>,
     indexer: Arc<Indexer>,
 }
 
 impl Harness {
-    fn new(scratch: &Scratch) -> Self {
+    pub(crate) fn new(scratch: &Scratch) -> Self {
         let plugins = crate::plugins::all();
         Self::with(
             scratch,
@@ -185,7 +185,7 @@ impl Harness {
     }
 
     /// Opens the checkout, which starts a pass without waiting for it.
-    fn open(&self, root: &Path) -> WorkspaceId {
+    pub(crate) fn open(&self, root: &Path) -> WorkspaceId {
         self.registry
             .open(&cx(), CONNECTION, root)
             .unwrap()
@@ -197,7 +197,7 @@ impl Harness {
         self.registry.search_symbols(&cx(), workspace, query)
     }
 
-    fn latest(&self, workspace: WorkspaceId) -> u64 {
+    pub(crate) fn latest(&self, workspace: WorkspaceId) -> u64 {
         self.store
             .latest(&cx(), workspace)
             .unwrap()

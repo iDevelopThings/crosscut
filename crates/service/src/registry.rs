@@ -25,21 +25,23 @@ use crate::indexer::{Drain, Indexer};
 use crate::semantic::Semantic;
 use crosscut_contracts::capability::{Availability, Operation};
 use crosscut_contracts::error::DomainError;
-use crosscut_contracts::evidence::{Coverage, CoverageGap, GapReason, Page};
+use crosscut_contracts::evidence::{Coverage, CoverageGap, GapReason, Page, PageRequest};
 use crosscut_contracts::graph::{
-    GraphProvider, GraphResult, StructuralQueries, Symbol, SymbolKind, SymbolQuery,
+    CoverageReport, GraphProvider, GraphResult, StructuralQueries, Symbol, SymbolKind, SymbolQuery,
 };
 use crosscut_contracts::host::{CheckoutProbe, ProbeError, ProbedCheckout};
 use crosscut_contracts::plugin::LanguagePlugin;
 use crosscut_contracts::resource::{RequestContext, Share};
+use crosscut_contracts::revision::Snapshot;
 use crosscut_contracts::scope::{
     AttachmentId, CheckoutKind, Clock, ConnectionId, IdSource, NestedCheckout, NestedKind,
-    RepositoryId, RepositoryKind, RootIdentity, Timestamp, WorkspaceId,
+    RepositoryId, RepositoryKind, RootIdentity, Timestamp, WorkspaceId, WorkspaceRevision,
 };
 use crosscut_contracts::semantic::{
     AnsweredDiagnostics, AnsweredLocation, DefinitionQuery, DiagnosticsQuery, GeneratedTextQuery,
     ReferencesQuery, SemanticQueries, SemanticResult,
 };
+use crosscut_contracts::source::WorkspacePath;
 use crosscut_contracts::store::{
     BATCH_LIMIT, OpenedCursor, PAGE_LIMIT, RegistryRead, RegistryStore, RegistryTransaction,
     RepositoryRecord, StoreError, StoreResult, WorkspaceRecord, root_key,
@@ -868,7 +870,8 @@ impl WorkspaceLifecycle for Registry {
             Some(indexer) => Some(indexer.status(cx, workspace)?),
             None => None,
         };
-        // Symbol search is answered from the index, whatever the plugin's own backend can do.
+        // The structural operations are answered from the index, whatever the plugin's own
+        // backend can do.
         let rules = self.structure().map(|(indexer, _)| indexer.rules());
         Ok(WorkspaceStatus {
             description,
@@ -880,24 +883,28 @@ impl WorkspaceLifecycle for Registry {
                 .map(|plugin| {
                     let id = plugin.id();
                     let mut capabilities = plugin.capabilities();
-                    capabilities.set(
-                        Operation::SearchSymbols,
-                        match rules {
-                            Some(rules) => rules
-                                .languages
-                                .iter()
-                                .find(|(language, _)| *language == id)
-                                .map_or_else(
-                                    || Availability::Unavailable {
-                                        reason: "the plugin has no structural rules".into(),
-                                    },
-                                    |(_, availability)| availability.clone(),
-                                ),
-                            None => Availability::Unavailable {
-                                reason: "this daemon was composed without an index".into(),
-                            },
+                    let indexed = match rules {
+                        Some(rules) => rules
+                            .languages
+                            .iter()
+                            .find(|(language, _)| *language == id)
+                            .map_or_else(
+                                || Availability::Unavailable {
+                                    reason: "the plugin has no structural rules".into(),
+                                },
+                                |(_, availability)| availability.clone(),
+                            ),
+                        None => Availability::Unavailable {
+                            reason: "this daemon was composed without an index".into(),
                         },
-                    );
+                    };
+                    for operation in [
+                        Operation::SearchSymbols,
+                        Operation::FileOutline,
+                        Operation::IndexCoverage,
+                    ] {
+                        capabilities.set(operation, indexed.clone());
+                    }
                     // A worker given up for this workspace's views makes the operation
                     // unavailable here, with the reason.
                     if let Some(reason) = self
@@ -1229,33 +1236,42 @@ struct Drained {
     failed: Option<DomainError>,
 }
 
-impl StructuralQueries for Registry {
-    /// [`WorkspaceLifecycle::resolve`], one store snapshot for the record, a held revision,
-    /// then the provider. A cursor is checked against the workspace before the revision it
-    /// names is held.
-    fn search_symbols(
+/// Which workspace-wide gaps a structural answer carries beside the provider's own.
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum Reach {
+    /// The whole workspace, or a directory of it: also the languages no rules index.
+    Workspace,
+    /// One file, whose own gap the provider reports.
+    File,
+}
+
+impl Registry {
+    /// What every structural query does around its provider call:
+    /// [`WorkspaceLifecycle::resolve`], `check`, the cursor's workspace, one store snapshot
+    /// for the record, a held revision, `call`, then the gaps the provider cannot see. A
+    /// cursor is checked against the workspace before the revision it names is held. `next`
+    /// is the answer's continuation, whose revision stays held for later pages.
+    #[allow(clippy::too_many_arguments)]
+    fn structural<T>(
         &self,
         cx: &RequestContext,
         workspace: WorkspaceId,
-        query: SymbolQuery,
-    ) -> GraphResult<Page<Symbol>> {
+        operation: Operation,
+        page: &PageRequest,
+        reach: Reach,
+        check: impl FnOnce() -> Result<(), DomainError>,
+        call: impl FnOnce(&RequestContext, &dyn GraphProvider, Arc<dyn Snapshot>) -> GraphResult<T>,
+        next: impl FnOnce(&T) -> Option<WorkspaceRevision>,
+    ) -> GraphResult<T> {
         let Some((indexer, graph)) = self.structure() else {
             return Err(DomainError::Unavailable {
-                operation: Operation::SearchSymbols,
+                operation,
                 reason: "this daemon was composed without an index".into(),
             });
         };
         let cx = &cx.for_repository(self.resolve(cx, workspace)?.repository);
-        if let Some(unknown) = query.kinds.iter().find(|kind| !self.defines_kind(kind)) {
-            return Err(DomainError::InvalidArgument(format!(
-                "no language defines symbols of kind `{}`; the common kinds are {}",
-                unknown.word(),
-                SymbolKind::BUILT_IN
-                    .map(|kind| kind.word().to_owned())
-                    .join(", ")
-            )));
-        }
-        let at = query.page.after.as_ref().map(|cursor| cursor.revision);
+        check()?;
+        let at = page.after.as_ref().map(|cursor| cursor.revision);
         if let Some(at) = at
             && at.workspace_id != workspace
         {
@@ -1274,34 +1290,113 @@ impl StructuralQueries for Registry {
             }
             Some(at) => (indexer.snapshot(cx, record, Some(at))?, Vec::new()),
         };
-        let snapshot = Arc::new(snapshot);
-        // The provider answers from the store without waiting on anything else, so its future
-        // is driven on this thread, which the transport already runs off its runtime.
+        let snapshot: Arc<dyn Snapshot> = Arc::new(snapshot);
         let held = snapshot.clone();
-        let mut answer = futures_executor::block_on(graph.search_symbols(cx, snapshot, query))?;
+        let mut answer = call(cx, &**graph, snapshot)?;
         // Kept while the snapshot still holds the revision, so no pass collects it between.
-        if let Some(next) = &answer.value.next {
-            indexer.keep_cursor(next.revision);
+        if let Some(next) = next(&answer.value) {
+            indexer.keep_cursor(next);
         }
         drop(held);
         // Files no rules index have no facts, so the provider cannot see them.
-        let mut uncovered = indexer.uncovered(workspace).unwrap_or_else(|| {
-            vec![CoverageGap {
-                reason: GapReason::BackendLoading,
-                path: None,
-                detail: "which files no structural rules index is known once this daemon's \
-                         first pass of the workspace ends"
-                    .into(),
-            }]
-        });
-        uncovered.append(&mut fresh);
-        if !uncovered.is_empty() {
+        let mut gaps = match reach {
+            Reach::File => Vec::new(),
+            Reach::Workspace => indexer.uncovered(workspace).unwrap_or_else(|| {
+                vec![CoverageGap {
+                    reason: GapReason::BackendLoading,
+                    path: None,
+                    detail: "which files no structural rules index is known once this \
+                             daemon's first pass of the workspace ends"
+                        .into(),
+                }]
+            }),
+        };
+        gaps.append(&mut fresh);
+        if !gaps.is_empty() {
             match &mut answer.coverage {
-                Coverage::Complete => answer.coverage = Coverage::Partial(uncovered),
-                Coverage::Partial(gaps) => gaps.extend(uncovered),
+                Coverage::Complete => answer.coverage = Coverage::Partial(gaps),
+                Coverage::Partial(found) => found.extend(gaps),
             }
         }
         Ok(answer)
+    }
+}
+
+// The provider answers from the store without waiting on anything else, so its future is
+// driven on the calling thread, which the transport already runs off its runtime.
+impl StructuralQueries for Registry {
+    fn search_symbols(
+        &self,
+        cx: &RequestContext,
+        workspace: WorkspaceId,
+        query: SymbolQuery,
+    ) -> GraphResult<Page<Symbol>> {
+        let page = query.page.clone();
+        let kinds = query.kinds.clone();
+        let check = move || match kinds.iter().find(|kind| !self.defines_kind(kind)) {
+            None => Ok(()),
+            Some(unknown) => Err(DomainError::InvalidArgument(format!(
+                "no language defines symbols of kind `{}`; the common kinds are {}",
+                unknown.word(),
+                SymbolKind::BUILT_IN
+                    .map(|kind| kind.word().to_owned())
+                    .join(", ")
+            ))),
+        };
+        self.structural(
+            cx,
+            workspace,
+            Operation::SearchSymbols,
+            &page,
+            Reach::Workspace,
+            check,
+            |cx, graph, snapshot| {
+                futures_executor::block_on(graph.search_symbols(cx, snapshot, query))
+            },
+            |page| page.next.as_ref().map(|next| next.revision),
+        )
+    }
+
+    fn file_outline(
+        &self,
+        cx: &RequestContext,
+        workspace: WorkspaceId,
+        path: WorkspacePath,
+        page: PageRequest,
+    ) -> GraphResult<Page<Symbol>> {
+        self.structural(
+            cx,
+            workspace,
+            Operation::FileOutline,
+            &page.clone(),
+            Reach::File,
+            || Ok(()),
+            |cx, graph, snapshot| {
+                futures_executor::block_on(graph.file_outline(cx, snapshot, path, page))
+            },
+            |page| page.next.as_ref().map(|next| next.revision),
+        )
+    }
+
+    fn coverage(
+        &self,
+        cx: &RequestContext,
+        workspace: WorkspaceId,
+        under: Option<WorkspacePath>,
+        gaps: PageRequest,
+    ) -> GraphResult<CoverageReport> {
+        self.structural(
+            cx,
+            workspace,
+            Operation::IndexCoverage,
+            &gaps.clone(),
+            Reach::Workspace,
+            || Ok(()),
+            |cx, graph, snapshot| {
+                futures_executor::block_on(graph.coverage(cx, snapshot, under, gaps))
+            },
+            |report| report.gaps.next.as_ref().map(|next| next.revision),
+        )
     }
 }
 

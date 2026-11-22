@@ -1,0 +1,35 @@
+{
+  "coverage": {
+    "complete": false,
+    "gaps": [
+      {
+        "detail": "3 toy files ending in .toyx: no structural rules",
+        "reason": "other"
+      }
+    ]
+  },
+  "files": 120,
+  "files_indexed": 98,
+  "files_with_parse_errors": 1,
+  "gaps": [
+    {
+      "detail": "the parser could not read part of the file",
+      "path": "src/broken.toy",
+      "reason": "parse_error"
+    },
+    {
+      "detail": "the file is not indexed yet",
+      "path": "src/new.toy",
+      "reason": "backend_loading"
+    }
+  ],
+  "next_cursor": "ws_00000000000000000000000000002222.1763600000000.gaps.0a0b",
+  "provenance": {
+    "provider": "tree-sitter",
+    "version": "0.1.0"
+  },
+  "revision": {
+    "sequence": "1763600000000",
+    "workspace_id": "ws_00000000000000000000000000002222"
+  }
+}

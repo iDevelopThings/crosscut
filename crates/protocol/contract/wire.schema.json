@@ -909,6 +909,75 @@
         }
       ]
     },
+    "FileOutlineRequest": {
+      "description": "`graph.file_outline`",
+      "properties": {
+        "cursor": {
+          "description": "`next_cursor` of the previous page of the same outline.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "limit": {
+          "description": "Most symbols in the page, 1 to 1024; 100 when absent.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "path": {
+          "description": "The file, a forward-slash path relative to the workspace root.",
+          "type": "string"
+        },
+        "workspace_id": {
+          "$ref": "#/$defs/WorkspaceIdStr"
+        }
+      },
+      "required": [
+        "workspace_id",
+        "path"
+      ],
+      "type": "object"
+    },
+    "FileOutlineResponse": {
+      "properties": {
+        "coverage": {
+          "$ref": "#/$defs/WireCoverage",
+          "description": "Incomplete when the file did not parse throughout or has no facts, so an empty\noutline is never a file without declarations by mistake."
+        },
+        "next_cursor": {
+          "description": "Present when the outline has more symbols: pass it as `cursor` to continue.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "provenance": {
+          "$ref": "#/$defs/WireProvenance"
+        },
+        "revision": {
+          "$ref": "#/$defs/WireWorkspaceRevision",
+          "description": "The revision every symbol belongs to."
+        },
+        "symbols": {
+          "description": "The file's definitions, in the order its facts record them.",
+          "items": {
+            "$ref": "#/$defs/WireSymbol"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "revision",
+        "provenance",
+        "coverage",
+        "symbols"
+      ],
+      "type": "object"
+    },
     "GeneratedTextRequest": {
       "description": "`semantic.generated_text`: a `generated` location's document, at the revision of the\nanswer that located it.",
       "properties": {
@@ -965,6 +1034,98 @@
         "provenance",
         "coverage",
         "text"
+      ],
+      "type": "object"
+    },
+    "IndexCoverageRequest": {
+      "description": "`graph.index_coverage`",
+      "properties": {
+        "cursor": {
+          "description": "`next_cursor` of the previous page of the same report.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "limit": {
+          "description": "Most gaps in the page, 1 to 1024; 100 when absent. A page holds at most 1023.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "under": {
+          "description": "Only gaps in files beneath this directory, a forward-slash path relative to the\nworkspace root. The totals are always the whole workspace's.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "workspace_id": {
+          "$ref": "#/$defs/WorkspaceIdStr"
+        }
+      },
+      "required": [
+        "workspace_id"
+      ],
+      "type": "object"
+    },
+    "IndexCoverageResponse": {
+      "properties": {
+        "coverage": {
+          "$ref": "#/$defs/WireCoverage",
+          "description": "Gaps of the whole workspace rather than of one file: languages whose files no rules\nindex, or a change to the checkout not yet caught up."
+        },
+        "files": {
+          "description": "Every file in the revision, whether or not structural rules apply to it.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "files_indexed": {
+          "description": "Files whose definitions are findable.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "files_with_parse_errors": {
+          "description": "Indexed files the parser could not read throughout.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "gaps": {
+          "description": "Files beneath `under` that rules apply to but a lookup may miss, in path order.",
+          "items": {
+            "$ref": "#/$defs/WireGap"
+          },
+          "type": "array"
+        },
+        "next_cursor": {
+          "description": "Present when there are more gaps: pass it as `cursor` to continue.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "provenance": {
+          "$ref": "#/$defs/WireProvenance"
+        },
+        "revision": {
+          "$ref": "#/$defs/WireWorkspaceRevision",
+          "description": "The revision the report describes."
+        }
+      },
+      "required": [
+        "revision",
+        "provenance",
+        "coverage",
+        "files",
+        "files_indexed",
+        "files_with_parse_errors",
+        "gaps"
       ],
       "type": "object"
     },
@@ -2371,6 +2532,26 @@
         "$ref": "#/$defs/SearchSymbolsResponse"
       },
       "summary": "Find definitions by name in a workspace's latest indexed revision: the exact name, or a case-insensitive prefix, optionally only some kinds or beneath one directory. Every answer names its revision, the provider and whether it is complete; an incomplete one lists the files it may have missed. Waits for the first index pass of a workspace that has none. Page with next_cursor."
+    },
+    {
+      "method": "graph.file_outline",
+      "request": {
+        "$ref": "#/$defs/FileOutlineRequest"
+      },
+      "response": {
+        "$ref": "#/$defs/FileOutlineResponse"
+      },
+      "summary": "List the declarations of one file in a workspace's latest indexed revision, with their kinds, qualified names, lines and byte ranges, reflecting every edit made before the call. A file that did not parse throughout, or has no facts, answers incomplete with the reason, so an empty outline is never mistaken for a file without declarations. Page with next_cursor."
+    },
+    {
+      "method": "graph.index_coverage",
+      "request": {
+        "$ref": "#/$defs/IndexCoverageRequest"
+      },
+      "response": {
+        "$ref": "#/$defs/IndexCoverageResponse"
+      },
+      "summary": "Report what a workspace's latest indexed revision covers: how many files it holds, how many are indexed and how many did not parse throughout, the files beneath an optional directory that a structural answer may miss and why, and workspace-wide gaps such as a language no rules index. Page the gaps with next_cursor."
     },
     {
       "method": "semantic.definition",

@@ -301,8 +301,13 @@ pub struct TraceQuery {
 /// the store, so they are never narrowed to a directory; `under` narrows only the gaps.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct CoverageReport {
+    /// Every file in the view, whether or not structural rules apply to it.
+    pub files: u64,
+    /// Files whose definitions are findable.
     pub files_indexed: u64,
-    pub files_skipped: u64,
+    /// Indexed files whose facts record a range the parser could not read.
+    pub files_with_parse_errors: u64,
+    /// The files beneath `under` that rules apply to but a lookup may miss, in path order.
     pub gaps: Page<CoverageGap>,
 }
 
@@ -364,4 +369,28 @@ pub trait StructuralQueries: Send + Sync {
         workspace: WorkspaceId,
         query: SymbolQuery,
     ) -> GraphResult<Page<Symbol>>;
+
+    /// The definitions of one file, in the order its facts record them, with their kinds
+    /// and ranges, under the same freshness and cursor rules as [`Self::search_symbols`]. A
+    /// file whose facts record unreadable ranges, or that has none, answers with a coverage
+    /// gap that names it; a path the revision does not hold is
+    /// [`DomainError::InvalidArgument`].
+    fn file_outline(
+        &self,
+        cx: &RequestContext,
+        workspace: WorkspaceId,
+        path: WorkspacePath,
+        page: PageRequest,
+    ) -> GraphResult<Page<Symbol>>;
+
+    /// What the workspace's latest revision indexes: its totals and one page of the files
+    /// beneath `under` a lookup may miss. The answer's own coverage holds the workspace-wide
+    /// gaps, such as a language whose rules cannot be used or a change not yet caught up.
+    fn coverage(
+        &self,
+        cx: &RequestContext,
+        workspace: WorkspaceId,
+        under: Option<WorkspacePath>,
+        gaps: PageRequest,
+    ) -> GraphResult<CoverageReport>;
 }

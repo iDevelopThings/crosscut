@@ -342,6 +342,31 @@ pub trait FactStore: Send + Sync {
         keys: &[FactKey],
     ) -> StoreResult<Vec<Option<Arc<FileFacts>>>>;
 
+    /// One result per key, in order, for every key: [`FactStore::get_many`] asked again for
+    /// the keys each bounded answer left out, at most [`PAGE_LIMIT`] keys a call. Each answer
+    /// covers its first key, so this ends after at most one call per key.
+    fn get_all(
+        &self,
+        cx: &RequestContext,
+        keys: &[FactKey],
+    ) -> StoreResult<Vec<Option<Arc<FileFacts>>>> {
+        let mut all = Vec::with_capacity(keys.len());
+        while all.len() < keys.len() {
+            let rest = &keys[all.len()..];
+            let asked = &rest[..rest.len().min(PAGE_LIMIT as usize)];
+            let got = self.get_many(cx, asked)?;
+            if got.is_empty() || got.len() > asked.len() {
+                return Err(StoreError::Corrupt(format!(
+                    "a fact read of {} keys answered {}",
+                    asked.len(),
+                    got.len()
+                )));
+            }
+            all.extend(got);
+        }
+        Ok(all)
+    }
+
     /// Stores every record in one transaction. A key that already has a record is left as it
     /// is, since equal keys mean equal facts. Bounded by [`BATCH_LIMIT`] records and by
     /// [`FACT_ROW_LIMIT`] definitions, references and unreadable ranges in total; a single

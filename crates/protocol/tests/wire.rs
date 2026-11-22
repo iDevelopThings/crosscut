@@ -12,7 +12,7 @@ use crosscut_contracts::evidence::{
     Answer, Coverage, CoverageGap, Cursor, GapReason, Page, PageRequest, Provenance, ProviderInfo,
 };
 use crosscut_contracts::graph::{
-    GraphResult, StructuralQueries, Symbol, SymbolHandle, SymbolKind, SymbolQuery,
+    CoverageReport, GraphResult, StructuralQueries, Symbol, SymbolHandle, SymbolKind, SymbolQuery,
 };
 use crosscut_contracts::host::ProbeError;
 use crosscut_contracts::plugin::LanguageId;
@@ -188,6 +188,69 @@ fn answer() -> Answer<Page<Symbol>> {
                 revision: revision(),
                 token: "0a0b".into(),
             }),
+        },
+    }
+}
+
+/// The first page of a file's outline: the file did not parse throughout, so the outline is
+/// partial and names it.
+fn outline_answer() -> Answer<Page<Symbol>> {
+    let mut outline = answer();
+    outline.coverage = Coverage::Partial(vec![CoverageGap {
+        reason: GapReason::ParseError,
+        path: Some(WorkspacePath::new("src/widget.toy").unwrap()),
+        detail: "the parser could not read part of the file".into(),
+    }]);
+    outline.value.next = Some(Cursor {
+        revision: revision(),
+        token: "outline.0a0b.2".into(),
+    });
+    outline
+}
+
+/// A workspace's totals and a page of two of its gaps, with a language no rules index.
+fn coverage_answer() -> Answer<CoverageReport> {
+    let gap = |reason, path: &str, detail: &str| CoverageGap {
+        reason,
+        path: Some(WorkspacePath::new(path).unwrap()),
+        detail: detail.into(),
+    };
+    Answer {
+        revision: revision(),
+        provenance: Provenance {
+            provider: ProviderInfo {
+                name: "tree-sitter".into(),
+                version: "0.1.0".into(),
+            },
+            project: None,
+        },
+        coverage: Coverage::Partial(vec![CoverageGap {
+            reason: GapReason::Other,
+            path: None,
+            detail: "3 toy files ending in .toyx: no structural rules".into(),
+        }]),
+        value: CoverageReport {
+            files: 120,
+            files_indexed: 98,
+            files_with_parse_errors: 1,
+            gaps: Page {
+                items: vec![
+                    gap(
+                        GapReason::ParseError,
+                        "src/broken.toy",
+                        "the parser could not read part of the file",
+                    ),
+                    gap(
+                        GapReason::BackendLoading,
+                        "src/new.toy",
+                        "the file is not indexed yet",
+                    ),
+                ],
+                next: Some(Cursor {
+                    revision: revision(),
+                    token: "gaps.0a0b".into(),
+                }),
+            },
         },
     }
 }
@@ -430,6 +493,24 @@ fn lifecycle_request_fixtures() {
         },
     );
     check(
+        "graph_file_outline.request",
+        &FileOutlineRequest {
+            workspace_id: WorkspaceId(WS).into(),
+            path: "src/widget.toy".into(),
+            limit: Some(2),
+            cursor: Some(outline_cursor_text()),
+        },
+    );
+    check(
+        "graph_index_coverage.request",
+        &IndexCoverageRequest {
+            workspace_id: WorkspaceId(WS).into(),
+            under: Some("src".into()),
+            limit: Some(2),
+            cursor: Some(gaps_cursor_text()),
+        },
+    );
+    check(
         "semantic_definition.request",
         &DefinitionRequest {
             workspace_id: WorkspaceId(WS).into(),
@@ -490,6 +571,14 @@ fn lifecycle_response_fixtures_map_from_domain_values() {
     check(
         "graph_search_symbols.response",
         &SearchSymbolsResponse::from(&answer()),
+    );
+    check(
+        "graph_file_outline.response",
+        &FileOutlineResponse::from(&outline_answer()),
+    );
+    check(
+        "graph_index_coverage.response",
+        &IndexCoverageResponse::from(&coverage_answer()),
     );
     check(
         "semantic_definition.response",
@@ -1140,6 +1229,8 @@ fn the_checked_in_wire_schema_is_current_and_lists_every_operation() {
             METHOD_RELEASE,
             METHOD_INDEX,
             METHOD_SEARCH_SYMBOLS,
+            METHOD_FILE_OUTLINE,
+            METHOD_INDEX_COVERAGE,
             METHOD_DEFINITION,
             METHOD_REFERENCES,
             METHOD_DIAGNOSTICS,
@@ -1533,6 +1624,22 @@ fn every_fixture_validates_against_its_generated_schema() {
             serde_json::to_value(schema_for!(SearchSymbolsResponse)).unwrap(),
         ),
         (
+            "graph_file_outline.request",
+            serde_json::to_value(schema_for!(FileOutlineRequest)).unwrap(),
+        ),
+        (
+            "graph_file_outline.response",
+            serde_json::to_value(schema_for!(FileOutlineResponse)).unwrap(),
+        ),
+        (
+            "graph_index_coverage.request",
+            serde_json::to_value(schema_for!(IndexCoverageRequest)).unwrap(),
+        ),
+        (
+            "graph_index_coverage.response",
+            serde_json::to_value(schema_for!(IndexCoverageResponse)).unwrap(),
+        ),
+        (
             "semantic_definition.request",
             serde_json::to_value(schema_for!(DefinitionRequest)).unwrap(),
         ),
@@ -1689,6 +1796,10 @@ struct Fake {
     transport_calls: Mutex<Vec<&'static str>>,
     /// Workspace and query of each `search_symbols`.
     searches: Mutex<Vec<(WorkspaceId, SymbolQuery)>>,
+    /// Workspace, path and page of each `file_outline`.
+    outlines: Mutex<Vec<(WorkspaceId, WorkspacePath, PageRequest)>>,
+    /// Workspace, directory and page of each `coverage`.
+    coverages: Mutex<Vec<(WorkspaceId, Option<WorkspacePath>, PageRequest)>>,
     /// Workspace and query of each `definition`.
     definitions: Mutex<Vec<(WorkspaceId, DefinitionQuery)>>,
     references: Mutex<Vec<(WorkspaceId, ReferencesQuery)>>,
@@ -1747,6 +1858,31 @@ impl StructuralQueries for Fake {
     ) -> GraphResult<Page<Symbol>> {
         self.searches.lock().unwrap().push((workspace, query));
         self.describe(workspace).map(|_| answer())
+    }
+
+    fn file_outline(
+        &self,
+        _: &RequestContext,
+        workspace: WorkspaceId,
+        path: WorkspacePath,
+        page: PageRequest,
+    ) -> GraphResult<Page<Symbol>> {
+        self.outlines.lock().unwrap().push((workspace, path, page));
+        self.describe(workspace).map(|_| outline_answer())
+    }
+
+    fn coverage(
+        &self,
+        _: &RequestContext,
+        workspace: WorkspaceId,
+        under: Option<WorkspacePath>,
+        gaps: PageRequest,
+    ) -> GraphResult<CoverageReport> {
+        self.coverages
+            .lock()
+            .unwrap()
+            .push((workspace, under, gaps));
+        self.describe(workspace).map(|_| coverage_answer())
     }
 }
 
@@ -1996,6 +2132,176 @@ fn dispatch_runs_a_symbol_search_with_every_parameter() {
             },
         }
     );
+}
+
+fn outline_cursor_text() -> String {
+    format!(
+        "{}.1763600000000.outline.0a0b.2",
+        WorkspaceIdStr(WorkspaceId(WS))
+    )
+}
+
+fn gaps_cursor_text() -> String {
+    format!(
+        "{}.1763600000000.gaps.0a0b",
+        WorkspaceIdStr(WorkspaceId(WS))
+    )
+}
+
+/// Every parameter of an outline and of a coverage report reaches the operation, and the
+/// answers come back with revision, provenance, coverage and a cursor naming the revision
+/// again. Absent parameters take their defaults.
+#[test]
+fn dispatch_runs_a_file_outline_and_an_index_coverage_with_every_parameter() {
+    let operations = Fake::default();
+    let cx = RequestContext::interactive();
+    let workspace = WorkspaceIdStr(WorkspaceId(WS));
+    let call = |method, params| dispatch(&operations, &cx, ConnectionId(1), method, params);
+
+    let params = serde_json::to_value(FileOutlineRequest {
+        workspace_id: workspace,
+        path: "src/widget.toy".into(),
+        limit: Some(2),
+        cursor: Some(outline_cursor_text()),
+    })
+    .unwrap();
+    let response = call(METHOD_FILE_OUTLINE, params).unwrap();
+    assert_eq!(
+        response,
+        serde_json::to_value(FileOutlineResponse::from(&outline_answer())).unwrap()
+    );
+    assert_eq!(response["next_cursor"], json!(outline_cursor_text()));
+    assert_eq!(response["coverage"]["complete"], json!(false));
+    call(
+        METHOD_FILE_OUTLINE,
+        json!({"workspace_id": workspace, "path": "src/widget.toy"}),
+    )
+    .unwrap();
+    let path = WorkspacePath::new("src/widget.toy").unwrap();
+    assert_eq!(
+        *operations.outlines.lock().unwrap(),
+        vec![
+            (
+                WorkspaceId(WS),
+                path.clone(),
+                PageRequest {
+                    limit: 2,
+                    after: Some(Cursor {
+                        revision: revision(),
+                        token: "outline.0a0b.2".into(),
+                    }),
+                },
+            ),
+            (
+                WorkspaceId(WS),
+                path,
+                PageRequest {
+                    limit: DEFAULT_SYMBOL_LIMIT,
+                    after: None,
+                },
+            ),
+        ]
+    );
+
+    let params = serde_json::to_value(IndexCoverageRequest {
+        workspace_id: workspace,
+        under: Some("src".into()),
+        limit: Some(2),
+        cursor: Some(gaps_cursor_text()),
+    })
+    .unwrap();
+    let response = call(METHOD_INDEX_COVERAGE, params).unwrap();
+    assert_eq!(
+        response,
+        serde_json::to_value(IndexCoverageResponse::from(&coverage_answer())).unwrap()
+    );
+    assert_eq!(response["next_cursor"], json!(gaps_cursor_text()));
+    assert_eq!(response["files_indexed"], json!(98));
+    call(METHOD_INDEX_COVERAGE, json!({"workspace_id": workspace})).unwrap();
+    assert_eq!(
+        *operations.coverages.lock().unwrap(),
+        vec![
+            (
+                WorkspaceId(WS),
+                Some(WorkspacePath::new("src").unwrap()),
+                PageRequest {
+                    limit: 2,
+                    after: Some(Cursor {
+                        revision: revision(),
+                        token: "gaps.0a0b".into(),
+                    }),
+                },
+            ),
+            (
+                WorkspaceId(WS),
+                None,
+                PageRequest {
+                    limit: DEFAULT_GAP_LIMIT,
+                    after: None,
+                },
+            ),
+        ]
+    );
+}
+
+#[test]
+fn a_malformed_outline_or_coverage_is_refused_before_it_reaches_the_operation() {
+    let operations = Fake::default();
+    let workspace = WorkspaceIdStr(WorkspaceId(WS));
+    for (label, method, params) in [
+        (
+            "no path",
+            METHOD_FILE_OUTLINE,
+            json!({"workspace_id": workspace}),
+        ),
+        (
+            "absolute path",
+            METHOD_FILE_OUTLINE,
+            json!({"workspace_id": workspace, "path": "/src/a.toy"}),
+        ),
+        (
+            "path past the root",
+            METHOD_FILE_OUTLINE,
+            json!({"workspace_id": workspace, "path": "../a.toy"}),
+        ),
+        (
+            "zero limit",
+            METHOD_FILE_OUTLINE,
+            json!({"workspace_id": workspace, "path": "a.toy", "limit": 0}),
+        ),
+        (
+            "outline cursor without a revision",
+            METHOD_FILE_OUTLINE,
+            json!({"workspace_id": workspace, "path": "a.toy", "cursor": "outline.0a.1"}),
+        ),
+        (
+            "absolute under",
+            METHOD_INDEX_COVERAGE,
+            json!({"workspace_id": workspace, "under": "/src"}),
+        ),
+        (
+            "limit past a page",
+            METHOD_INDEX_COVERAGE,
+            json!({"workspace_id": workspace, "limit": 1025}),
+        ),
+        (
+            "coverage cursor without a revision",
+            METHOD_INDEX_COVERAGE,
+            json!({"workspace_id": workspace, "cursor": "gaps.0a"}),
+        ),
+    ] {
+        let error = dispatch(
+            &operations,
+            &RequestContext::interactive(),
+            ConnectionId(1),
+            method,
+            params,
+        )
+        .unwrap_err();
+        assert_eq!(error.code(), RPC_INVALID_PARAMS, "{label}: {error:?}");
+    }
+    assert!(operations.outlines.lock().unwrap().is_empty());
+    assert!(operations.coverages.lock().unwrap().is_empty());
 }
 
 /// A line and column numbered from 1 reach the operation numbered from 0, an offset as it
@@ -2364,6 +2670,8 @@ fn the_operation_list_and_dispatch_name_the_same_methods() {
             METHOD_RELEASE,
             METHOD_INDEX,
             METHOD_SEARCH_SYMBOLS,
+            METHOD_FILE_OUTLINE,
+            METHOD_INDEX_COVERAGE,
             METHOD_DEFINITION,
             METHOD_REFERENCES,
             METHOD_DIAGNOSTICS,
@@ -2425,6 +2733,16 @@ fn every_listed_operation_names_its_scope_and_malformed_params_name_none() {
         (
             METHOD_SEARCH_SYMBOLS,
             json!({"workspace_id": workspace, "name": "Widget"}),
+            CallScope::Workspace(WorkspaceId(0xa1)),
+        ),
+        (
+            METHOD_FILE_OUTLINE,
+            json!({"workspace_id": workspace, "path": "a.toy"}),
+            CallScope::Workspace(WorkspaceId(0xa1)),
+        ),
+        (
+            METHOD_INDEX_COVERAGE,
+            json!({"workspace_id": workspace}),
             CallScope::Workspace(WorkspaceId(0xa1)),
         ),
         (

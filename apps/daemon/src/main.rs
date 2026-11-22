@@ -14,6 +14,8 @@ mod indexing_tests;
 mod isolation_tests;
 #[cfg(test)]
 mod maintenance_tests;
+#[cfg(test)]
+mod outline_tests;
 mod pipe;
 mod plugins;
 #[cfg(test)]
