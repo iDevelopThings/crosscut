@@ -189,7 +189,9 @@ for (const provider of ["claude", "codex"] as const satisfies readonly Provider[
         const b = join(scratch, "b");
         const home = join(scratch, "home");
         const env = {CROSSCUT_HOME: home, CROSSCUT_IDLE_EXIT_SECS: "60"};
-        await cp(join(overload, "baseline"), a, {recursive: true});
+        // The fixture's files only, not the ignored `bin` and `obj` of a run by hand.
+        await cp(join(overload, "baseline"), a, {recursive: true,
+            filter: source => !/[\\/](bin|obj)$/.test(source)});
         git(a, "init", "-q");
         git(a, "config", "core.autocrlf", "false");
         git(a, "add", "-A");

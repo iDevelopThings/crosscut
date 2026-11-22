@@ -520,9 +520,13 @@ fn the_overload_fixture_answers_each_worktree_from_its_own_fork_of_one_worker() 
         let world = World::new(scratch, true);
         let main = scratch.join("a");
         std::fs::create_dir_all(&main).unwrap();
+        // The fixture's files only: a checkout that ran the fixture by hand holds its
+        // ignored `bin` and `obj` beside them.
         for entry in std::fs::read_dir(overload_fixture().join("baseline")).unwrap() {
             let entry = entry.unwrap();
-            std::fs::copy(entry.path(), main.join(entry.file_name())).unwrap();
+            if entry.file_type().unwrap().is_file() {
+                std::fs::copy(entry.path(), main.join(entry.file_name())).unwrap();
+            }
         }
         git(&main, &["init", "-q"]);
         git(&main, &["config", "core.autocrlf", "false"]);
