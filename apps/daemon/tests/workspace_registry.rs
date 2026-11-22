@@ -272,8 +272,8 @@ impl Daemon {
             Vec::new(),
             RegistryOptions::default(),
         );
-        registry.connect(A);
-        registry.connect(B);
+        registry.connect(A, "test");
+        registry.connect(B, "test");
         Self { store, registry }
     }
 
@@ -927,7 +927,7 @@ fn real_a_moved_worktree_retired_as_gone_is_revived_with_its_original_id_at_its_
             Err(DomainError::WorkspaceGone(before.workspace))
         );
 
-        daemon.registry.connect(A);
+        daemon.registry.connect(A, "test");
         let after = daemon.open(A, &to.join("src")).description;
         assert_eq!(after.workspace, before.workspace);
         assert_eq!(after.repository, before.repository);
@@ -956,7 +956,7 @@ fn real_concurrent_opens_of_one_new_checkout_from_many_connections_register_it_o
         let barrier = Barrier::new(THREADS as usize);
         let connections: Vec<ConnectionId> = (0..THREADS).map(|i| ConnectionId(100 + i)).collect();
         for connection in &connections {
-            daemon.registry.connect(*connection);
+            daemon.registry.connect(*connection, "test");
         }
 
         let opened: Vec<OpenedWorkspace> = thread::scope(|scope| {
@@ -1013,7 +1013,7 @@ fn real_disconnect_during_an_open_held_inside_git_leaves_no_attachment() {
         assert_eq!(daemon.registry.disconnect(A), 0);
 
         // Reconnected, the same connection opens it through the same wrapper.
-        daemon.registry.connect(A);
+        daemon.registry.connect(A, "test");
         let reopened = daemon.open(A, &repo).description;
         assert_eq!(reopened.workspace, workspace);
         assert_eq!(daemon.attachments(workspace), 1);
@@ -1052,7 +1052,7 @@ fn real_an_open_cancelled_while_git_runs_registers_nothing_and_leaves_no_git_pro
 
         // Control: the same wrapper with its gate open lets an open through.
         gated.open_gate();
-        daemon.registry.connect(A);
+        daemon.registry.connect(A, "test");
         let opened = daemon.open(A, &repo).description;
         assert_eq!(opened.root, repo);
         assert_eq!(daemon.attachments(opened.workspace), 1);
@@ -1122,7 +1122,7 @@ fn real_wire_open_on_a_connection_that_never_connected_is_cancelled_before_git_r
         assert_eq!(daemon.counts(), (0, 0));
 
         // Control: once connected, the same call succeeds through the same wrapper.
-        daemon.registry.connect(C);
+        daemon.registry.connect(C, "test");
         let opened = dispatch(&daemon.registry, &cx(), C, METHOD_OPEN, params)
             .unwrap_or_else(|error| panic!("open failed: {error:?}"));
         assert!(gated.started().exists());

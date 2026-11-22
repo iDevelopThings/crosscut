@@ -390,7 +390,7 @@ impl JsonSchema for WireError {
     }
 }
 
-fn candidate(c: &ProjectCandidate) -> WireCandidate {
+pub(crate) fn candidate(c: &ProjectCandidate) -> WireCandidate {
     WireCandidate {
         key: c.key.clone(),
         kind_label: c.kind_label.clone(),

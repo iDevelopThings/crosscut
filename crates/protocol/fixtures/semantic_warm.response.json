@@ -1,0 +1,34 @@
+{
+  "complete": true,
+  "revision": "7",
+  "views": [
+    {
+      "language": "toy",
+      "outcome": "opened",
+      "project": {
+        "anchor": "toy.proj",
+        "display_name": "Toy",
+        "key": "toy.proj",
+        "kind_label": "toy project"
+      }
+    },
+    {
+      "error": {
+        "code": -32000,
+        "data": {
+          "code": "busy"
+        },
+        "message": "The service is busy; retry later."
+      },
+      "language": "toy",
+      "outcome": "failed",
+      "project": {
+        "anchor": "other.proj",
+        "display_name": "Toy",
+        "key": "other.proj",
+        "kind_label": "toy project"
+      }
+    }
+  ],
+  "workspace_id": "ws_00000000000000000000000000002222"
+}

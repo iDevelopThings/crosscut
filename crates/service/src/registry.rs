@@ -18,11 +18,12 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::Duration;
 
 use crate::edit::Edits;
 use crate::indexer::{Drain, Indexer};
+use crate::maintenance::Maintenance;
 use crate::semantic::Semantic;
 use crosscut_contracts::capability::{Availability, Operation};
 use crosscut_contracts::edit::{
@@ -35,6 +36,10 @@ use crosscut_contracts::graph::{
     SymbolKind, SymbolQuery, TraceQuery,
 };
 use crosscut_contracts::host::{CheckoutProbe, ProbeError, ProbedCheckout};
+use crosscut_contracts::manage::{
+    AttachmentInfo, Change, ChangeSink, MaintenanceStatus, Management, Notifier, RetiredWorkspace,
+    WarmReport, WorkerNumber, WorkerState, WorkspaceEntry,
+};
 use crosscut_contracts::plugin::LanguagePlugin;
 use crosscut_contracts::resource::{RequestContext, Share};
 use crosscut_contracts::revision::Snapshot;
@@ -125,6 +130,11 @@ pub struct Registry {
     /// under, so a transport admits a call naming it without waiting. A record never
     /// changes repository, so an entry never goes stale; bounded by the workspaces opened.
     shares: Mutex<HashMap<WorkspaceId, Share>>,
+    /// The scheduler that maintains this registry, once the daemon has started it. Weak, as
+    /// the scheduler holds the registry.
+    scheduler: Mutex<Option<Weak<Maintenance>>>,
+    /// Where attachment changes go.
+    changes: Notifier,
 }
 
 /// Connected connections and their attachments, indexed so connect, release, disconnect and
@@ -142,6 +152,8 @@ struct Connections {
 
 struct Connection {
     epoch: u64,
+    /// The name its client gave.
+    client: String,
     owned: HashSet<AttachmentId>,
 }
 
@@ -152,7 +164,7 @@ struct Attachment {
 }
 
 impl Connections {
-    fn connect(&mut self, connection: ConnectionId) {
+    fn connect(&mut self, connection: ConnectionId, client: &str) {
         if self.live.contains_key(&connection) {
             return;
         }
@@ -161,9 +173,33 @@ impl Connections {
             connection,
             Connection {
                 epoch: self.next_epoch,
+                client: client.to_owned(),
                 owned: HashSet::new(),
             },
         );
+    }
+
+    /// The live attachments of `workspace`, oldest connection first. A scan of the live
+    /// attachments, which number what the clients hold.
+    fn of_workspace(&self, workspace: WorkspaceId) -> Vec<AttachmentInfo> {
+        let mut found: Vec<(u64, AttachmentInfo)> = self
+            .attachments
+            .iter()
+            .filter(|(_, attachment)| attachment.workspace == workspace)
+            .filter_map(|(id, attachment)| {
+                let live = self.live.get(&attachment.connection)?;
+                Some((
+                    live.epoch,
+                    AttachmentInfo {
+                        attachment: *id,
+                        connection: attachment.connection,
+                        client: live.client.clone(),
+                    },
+                ))
+            })
+            .collect();
+        found.sort_by_key(|(epoch, info)| (*epoch, info.attachment.0));
+        found.into_iter().map(|(_, info)| info).collect()
     }
 
     fn epoch(&self, connection: ConnectionId) -> Option<u64> {
@@ -547,6 +583,8 @@ impl Registry {
             semantic: None,
             edits: None,
             shares: Mutex::new(HashMap::new()),
+            scheduler: Mutex::default(),
+            changes: Notifier::default(),
         }
     }
 
@@ -569,6 +607,22 @@ impl Registry {
     }
 
     /// Prepares and applies edit plans through `edits` (ADR 0007).
+    /// Sends the changes of this registry, its indexer and its semantic service to `sink`.
+    pub fn notify_to(&self, sink: Arc<dyn ChangeSink>) {
+        if let Some(indexer) = &self.indexer {
+            indexer.notify_to(sink.clone());
+        }
+        if let Some(semantic) = &self.semantic {
+            semantic.notify_to(sink.clone());
+        }
+        self.changes.set(sink);
+    }
+
+    /// Names the scheduler that maintains this registry, which management reports and runs.
+    pub fn scheduled_by(&self, maintenance: &Arc<Maintenance>) {
+        *lock(&self.scheduler) = Some(Arc::downgrade(maintenance));
+    }
+
     pub fn with_edits(mut self, edits: Arc<Edits>) -> Self {
         self.edits = Some(edits);
         self
@@ -633,6 +687,9 @@ impl Registry {
     /// Releases each released attachment's share of its workspace's watch, and closes the
     /// semantic views of a workspace no client is attached to any longer.
     fn unwatch(&self, released: Vec<WorkspaceId>) {
+        for workspace in &released {
+            self.changes.send(Change::Workspace(*workspace));
+        }
         if let Some(semantic) = &self.semantic {
             let detached: Vec<WorkspaceId> = {
                 let connections = lock(&self.connections);
@@ -836,8 +893,8 @@ impl Registry {
 
 impl WorkspaceLifecycle for Registry {
     /// Map operations only; never waits. Connecting again while connected changes nothing.
-    fn connect(&self, connection: ConnectionId) {
-        lock(&self.connections).connect(connection);
+    fn connect(&self, connection: ConnectionId, client: &str) {
+        lock(&self.connections).connect(connection, client);
     }
 
     /// Cost: the Git probes of the path and its superproject chain (one or more processes);
@@ -899,6 +956,7 @@ impl WorkspaceLifecycle for Registry {
         if let Some(indexer) = &self.indexer {
             indexer.request(workspace.clone());
         }
+        self.changes.send(Change::Workspace(workspace.id));
         Ok(OpenedWorkspace {
             description: describe(&workspace, repository_kind),
             attachment,
@@ -1203,6 +1261,9 @@ impl WorkspaceLifecycle for Registry {
             for workspace in &pruned {
                 indexer.forget(*workspace);
             }
+        }
+        for workspace in &pruned {
+            self.changes.send(Change::Workspace(*workspace));
         }
 
         *lock(&self.maintenance_cursor) = if more_live {
@@ -1613,5 +1674,156 @@ impl Registry {
             operation,
             reason: "this daemon was composed without the edit service".into(),
         })
+    }
+}
+
+impl Registry {
+    fn scheduler(&self) -> Option<Arc<Maintenance>> {
+        lock(&self.scheduler).as_ref().and_then(Weak::upgrade)
+    }
+
+    /// The scheduler's state with the retired records, from one store snapshot.
+    fn maintenance_status(
+        &self,
+        cx: &RequestContext,
+        state: crate::maintenance::SchedulerState,
+        interval: Duration,
+    ) -> Result<MaintenanceStatus, DomainError> {
+        let retention = self.options.retention;
+        let retired = self.store.view(cx, move |registry| {
+            let ids = registry
+                .retired_workspaces_before(Timestamp(i64::MAX.unsigned_abs()), PAGE_LIMIT)?;
+            let mut retired = Vec::with_capacity(ids.len());
+            for id in ids {
+                let Some(record) = registry.workspace(id)? else {
+                    continue;
+                };
+                let Some(retired_at) = record.retired_at else {
+                    continue;
+                };
+                let after = u64::try_from(retention.as_millis()).unwrap_or(u64::MAX);
+                retired.push(RetiredWorkspace {
+                    workspace: record.id,
+                    repository: record.repository,
+                    root: record.root,
+                    retired_at,
+                    drain_after: Timestamp(retired_at.0.saturating_add(after)),
+                });
+            }
+            Ok(retired)
+        })?;
+        Ok(MaintenanceStatus {
+            scheduled: state.running,
+            cycle_running: state.in_cycle,
+            cycles: state.cycles,
+            last: state.last,
+            last_ended_at: state.last_ended_at,
+            interval,
+            retired,
+        })
+    }
+
+    fn semantic_service(&self) -> Result<&Arc<Semantic>, DomainError> {
+        match (&self.indexer, &self.semantic) {
+            (Some(_), Some(semantic)) => Ok(semantic),
+            _ => Err(DomainError::Unavailable {
+                operation: Operation::Definition,
+                reason: "this daemon was composed without compiler-backed providers".into(),
+            }),
+        }
+    }
+}
+
+impl Management for Registry {
+    /// One store snapshot for the records, then per workspace a map lookup for its
+    /// attachments and its index status.
+    fn workspaces(&self, cx: &RequestContext) -> Result<Vec<WorkspaceEntry>, DomainError> {
+        let records = self.store.view(cx, |registry| {
+            let mut found = Vec::new();
+            let mut after_repository = None;
+            loop {
+                let repositories = registry.repositories(after_repository, PAGE_LIMIT)?;
+                for repository in &repositories {
+                    let mut after = None;
+                    loop {
+                        let page = registry.live_workspaces_in(repository.id, after, PAGE_LIMIT)?;
+                        after = page.last().map(|record| record.id);
+                        let full = page.len() >= PAGE_LIMIT as usize;
+                        found.extend(page.into_iter().map(|record| (record, repository.kind)));
+                        if !full {
+                            break;
+                        }
+                    }
+                }
+                if repositories.len() < PAGE_LIMIT as usize {
+                    break;
+                }
+                after_repository = repositories.last().map(|repository| repository.id);
+            }
+            Ok(found)
+        })?;
+        let mut entries = Vec::with_capacity(records.len());
+        for (record, kind) in records {
+            cx.check()?;
+            let attachments = lock(&self.connections).of_workspace(record.id);
+            let index = match &self.indexer {
+                Some(indexer) => {
+                    Some(indexer.status(&cx.for_repository(record.repository), record.id)?)
+                }
+                None => None,
+            };
+            entries.push(WorkspaceEntry {
+                description: describe(&record, kind),
+                last_opened_at: record.last_opened_at,
+                attachments,
+                index,
+            });
+        }
+        Ok(entries)
+    }
+
+    fn maintenance(&self, cx: &RequestContext) -> Result<MaintenanceStatus, DomainError> {
+        let (state, interval) = match self.scheduler() {
+            Some(scheduler) => (scheduler.state(), scheduler.interval()),
+            None => Default::default(),
+        };
+        self.maintenance_status(cx, state, interval)
+    }
+
+    fn run_maintenance(&self, cx: &RequestContext) -> Result<MaintenanceStatus, DomainError> {
+        let scheduler = self.scheduler().ok_or_else(|| {
+            DomainError::Internal("this daemon runs no maintenance scheduler".into())
+        })?;
+        let state = scheduler.run_now(cx)?;
+        self.maintenance_status(cx, state, scheduler.interval())
+    }
+
+    fn workers(
+        &self,
+        cx: &RequestContext,
+        workspace: Option<WorkspaceId>,
+    ) -> Result<Vec<WorkerState>, DomainError> {
+        if let Some(workspace) = workspace {
+            self.resolve(cx, workspace)?;
+        }
+        match &self.semantic {
+            Some(semantic) => Ok(semantic.workers(workspace)),
+            None => Ok(Vec::new()),
+        }
+    }
+
+    fn restart_worker(
+        &self,
+        cx: &RequestContext,
+        worker: WorkerNumber,
+    ) -> Result<WorkerState, DomainError> {
+        self.semantic_service()?.restart_worker(cx, worker)
+    }
+
+    fn warm(&self, cx: &RequestContext, workspace: WorkspaceId) -> Result<WarmReport, DomainError> {
+        let semantic = self.semantic_service()?;
+        let cx = &cx.for_repository(self.resolve(cx, workspace)?.repository);
+        let record = self.record(cx, workspace)?;
+        semantic.warm(cx, record)
     }
 }

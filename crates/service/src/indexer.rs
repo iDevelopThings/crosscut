@@ -48,9 +48,9 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::slots::Slots;
 use crosscut_contracts::BoxFuture;
@@ -61,6 +61,7 @@ use crosscut_contracts::graph::{
     ExtractError, ExtractInput, ExtractionProfile, FactExtractor, FactKey, FileFacts, ProfileChoice,
 };
 use crosscut_contracts::host::{BarrierError, ChangeWatcher, ProbeError, Unwatched, WatchRules};
+use crosscut_contracts::manage::{Change, ChangeSink, Notifier};
 use crosscut_contracts::plugin::{LanguageId, LanguagePlugin};
 use crosscut_contracts::resource::{CancelSignal, RequestContext};
 use crosscut_contracts::revision::{FileChange, FileEntry};
@@ -78,7 +79,7 @@ use crosscut_contracts::walk::{
     FileStat, Selection, SourceReader, StateFile, TreeEvent, TreeWalker, WalkEvent, WalkSummary,
     WalkedFile,
 };
-use crosscut_contracts::workspace::{IndexReport, IndexStatus};
+use crosscut_contracts::workspace::{IndexReport, IndexStatus, PassPhase, PassProgress};
 
 use crate::snapshot::{Revisions, StoreSnapshot};
 use crate::watches::{Checkout, Taken, Watches};
@@ -202,6 +203,8 @@ pub struct Indexer {
     revisions: Arc<Revisions>,
     /// The watch of every open checkout.
     watches: Watches,
+    /// Where pass starts and ends go.
+    changes: Notifier,
 }
 
 /// A snapshot for the first page of a checkout-scoped read, with what keeps it from the
@@ -242,6 +245,90 @@ struct Slot {
     /// The record the next pass indexes: the latest a request named.
     record: Option<WorkspaceRecord>,
     last: Option<Result<IndexReport, DomainError>>,
+    /// The running pass's progress, from when it began.
+    progress: Option<Arc<Progress>>,
+    /// When the pass that runs next was first asked for.
+    asked: Option<Instant>,
+}
+
+/// A running pass's progress, written by the pass's own thread and read by status.
+struct Progress {
+    started: Instant,
+    phase: AtomicU8,
+    full: AtomicBool,
+    walked: AtomicU64,
+    read: AtomicU64,
+    extracted: AtomicU64,
+}
+
+impl Progress {
+    fn new() -> Self {
+        Self {
+            started: Instant::now(),
+            phase: AtomicU8::new(PassPhase::Walking as u8),
+            full: AtomicBool::new(false),
+            walked: AtomicU64::new(0),
+            read: AtomicU64::new(0),
+            extracted: AtomicU64::new(0),
+        }
+    }
+
+    fn report(&self) -> PassProgress {
+        const PHASES: [PassPhase; 6] = [
+            PassPhase::Waiting,
+            PassPhase::Walking,
+            PassPhase::Reading,
+            PassPhase::Publishing,
+            PassPhase::Extracting,
+            PassPhase::Posting,
+        ];
+        PassProgress {
+            phase: PHASES
+                .get(usize::from(self.phase.load(Ordering::Relaxed)))
+                .copied()
+                .unwrap_or(PassPhase::Walking),
+            full: self.full.load(Ordering::Relaxed),
+            elapsed: self.started.elapsed(),
+            walked: self.walked.load(Ordering::Relaxed),
+            read: self.read.load(Ordering::Relaxed),
+            extracted: self.extracted.load(Ordering::Relaxed),
+        }
+    }
+}
+
+thread_local! {
+    /// The running pass's progress, on the pass's own thread.
+    static PASS_PROGRESS: std::cell::RefCell<Option<Arc<Progress>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Records progress of the pass running on this thread, if one is.
+fn progress(record: impl FnOnce(&Progress)) {
+    PASS_PROGRESS.with(|progress| {
+        if let Some(progress) = progress.borrow().as_ref() {
+            record(progress);
+        }
+    });
+}
+
+fn phase(phase: PassPhase) {
+    progress(|p| p.phase.store(phase as u8, Ordering::Relaxed));
+}
+
+/// Sets the progress the pass on this thread records into.
+struct ProgressGuard;
+
+impl ProgressGuard {
+    fn set(progress: Arc<Progress>) -> Self {
+        PASS_PROGRESS.with(|current| *current.borrow_mut() = Some(progress));
+        Self
+    }
+}
+
+impl Drop for ProgressGuard {
+    fn drop(&mut self) {
+        PASS_PROGRESS.with(|current| *current.borrow_mut() = None);
+    }
 }
 
 #[derive(Default)]
@@ -280,6 +367,7 @@ impl Indexer {
                 rules: OnceLock::new(),
                 revisions: Arc::default(),
                 watches,
+                changes: Notifier::default(),
             }
         })
     }
@@ -662,9 +750,23 @@ impl Indexer {
         cx: &RequestContext,
         workspace: WorkspaceId,
     ) -> Result<IndexStatus, DomainError> {
-        let (running, last) = lock(&self.passes)
+        let (running, last, progress) = lock(&self.passes)
             .get(&workspace)
-            .map(|slot| (slot.running, slot.last.clone()))
+            .map(|slot| {
+                let progress = match (&slot.progress, slot.asked) {
+                    (Some(progress), _) => Some(progress.report()),
+                    (None, Some(asked)) if slot.running => Some(PassProgress {
+                        phase: PassPhase::Waiting,
+                        full: false,
+                        elapsed: asked.elapsed(),
+                        walked: 0,
+                        read: 0,
+                        extracted: 0,
+                    }),
+                    _ => None,
+                };
+                (slot.running, slot.last.clone(), progress)
+            })
             .unwrap_or_default();
         let mut revision = self.parts.views.latest(cx, workspace)?.map(|r| r.revision);
         let counts = loop {
@@ -686,7 +788,13 @@ impl Indexer {
             revision,
             counts,
             unwatched: self.unwatched(workspace).map(|why| why.to_string()),
+            progress,
         })
+    }
+
+    /// Sends each pass's start and end to `sink`.
+    pub fn notify_to(&self, sink: Arc<dyn ChangeSink>) {
+        self.changes.set(sink);
     }
 
     /// Stops every pass at its next check. Later requests fail as cancelled.
@@ -779,6 +887,7 @@ impl Indexer {
         let mut passes = lock(&self.passes);
         let slot = passes.entry(id).or_default();
         slot.record = Some(workspace);
+        slot.asked.get_or_insert_with(Instant::now);
         let waiters = slot.next.get_or_insert_with(Arc::default).clone();
         if full {
             waiters.full.store(true, Ordering::Relaxed);
@@ -788,6 +897,11 @@ impl Indexer {
         }
         if !slot.running {
             slot.running = true;
+            self.changes.send(Change::Index {
+                workspace: id,
+                running: true,
+                revision: None,
+            });
             let indexer = self.clone();
             let spawned = std::thread::Builder::new()
                 .name("crosscut-index".into())
@@ -814,6 +928,8 @@ impl Indexer {
                 match (slot.next.take(), slot.record.clone()) {
                     (Some(waiters), Some(record)) => {
                         slot.current = Some(waiters.clone());
+                        slot.progress = Some(Arc::new(Progress::new()));
+                        slot.asked = None;
                         (waiters, record)
                     }
                     _ => {
@@ -838,6 +954,12 @@ impl Indexer {
                 slot.last = Some(result.clone());
                 slot.current = None;
                 slot.capture = None;
+                slot.progress = None;
+                self.changes.send(Change::Index {
+                    workspace: id,
+                    running: slot.next.is_some(),
+                    revision: result.as_ref().ok().and_then(|report| report.revision),
+                });
             }
             *lock(&waiters.result) = Some(result);
             waiters.done.notify_all();
@@ -867,12 +989,17 @@ impl Indexer {
             taken
         });
         let class = ClassGuard::set(waiters.interactive.clone());
+        let tracked = lock(&self.passes)
+            .get(&record.id)
+            .and_then(|slot| slot.progress.clone())
+            .map(ProgressGuard::set);
         let result = self.run_pass(
             &cx,
             record,
             waiters.full.load(Ordering::Relaxed),
             taken.as_ref(),
         );
+        drop(tracked);
         drop(class);
         if let (Some(checkout), Some(taken)) = (checkout, taken) {
             match &result {
@@ -926,6 +1053,7 @@ impl Indexer {
 
         // 1. Settings, then the walk. A wrong file fails the pass, so the previous revision
         // keeps serving and status reports why.
+        progress(|p| p.full.store(true, Ordering::Relaxed));
         let settings = p.settings.read(&cx, &record.root)?;
         self.check_settings(&settings)?;
         let mut walked = Vec::new();
@@ -942,6 +1070,8 @@ impl Indexer {
             },
         )?;
         walked.sort_by(|a, b| a.path.cmp(&b.path));
+        progress(|p| p.walked.store(walked.len() as u64, Ordering::Relaxed));
+        phase(PassPhase::Reading);
         self.record_nested(&cx, record, &summary)?;
 
         self.tally_uncovered(record.id, &walked);
@@ -1085,6 +1215,9 @@ impl Indexer {
                     size,
                     extraction,
                 });
+                progress(|p| {
+                    p.read.fetch_add(1, Ordering::Relaxed);
+                });
             }
         }
         Ok(entries)
@@ -1121,6 +1254,8 @@ impl Indexer {
         )?;
         walked.sort_by(|a, b| a.path.cmp(&b.path));
         walked.dedup_by(|a, b| a.path == b.path);
+        progress(|p| p.walked.store(walked.len() as u64, Ordering::Relaxed));
+        phase(PassPhase::Reading);
         if walked.len() > BATCH_LIMIT {
             return Ok(false);
         }
@@ -1454,6 +1589,7 @@ impl Indexer {
         rechoose: bool,
         report: &mut IndexReport,
     ) -> Result<PublishedRevision, DomainError> {
+        phase(PassPhase::Publishing);
         let views = &self.parts.views;
         let sequence = previous
             .map_or(0, |r| r.revision.sequence + 1)
@@ -1867,6 +2003,7 @@ impl Indexer {
                 previous: before,
             });
         }
+        phase(PassPhase::Extracting);
         let results = self.extract_all(cx, jobs)?;
         let mut batch: Vec<(FactKey, FileFacts)> = Vec::new();
         let mut rows = 0;
@@ -1874,6 +2011,9 @@ impl Indexer {
             match outcome {
                 Some(facts) if fact_rows(&facts) <= FACT_ROW_LIMIT => {
                     report.extracted += 1;
+                    progress(|p| {
+                        p.extracted.fetch_add(1, Ordering::Relaxed);
+                    });
                     let these = fact_rows(&facts);
                     if batch.len() == BATCH_LIMIT || rows + these > FACT_ROW_LIMIT {
                         self.parts.facts.put_many(cx, std::mem::take(&mut batch))?;
@@ -2002,6 +2142,7 @@ impl Indexer {
 
     /// Runs a posting pass of `target` to its end.
     fn post(&self, cx: &RequestContext, target: IndexTarget) -> StoreResult<()> {
+        phase(PassPhase::Posting);
         let mut after = None;
         loop {
             after = self.parts.views.index_names(cx, target, after)?.next;

@@ -6,9 +6,14 @@
 //! reference to the [`ManagedProcess`] ends the tree. A job's priority class holds for every
 //! process in it, those started later included, which is how a CPU class moves the whole tree.
 //!
-//! Not yet: the memory claim of [`ProcessSpec::expected_bytes`] (no memory budget exists) and
-//! the efficiency mode of [`CpuClass::Background`].
+//! An accounted host ([`JobProcessHost::accounted`]) claims [`ProcessSpec::expected_bytes`]
+//! from the memory budget before it starts the process, waiting for room, and holds the grant
+//! until the process ends; it also records each process's label for the usage report.
+//!
+//! Not yet: correcting a claim from the tree's measured commit, and the efficiency mode of
+//! [`CpuClass::Background`].
 
+use std::collections::HashMap;
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -23,6 +28,7 @@ use windows_sys::Win32::System::Threading::{
     BELOW_NORMAL_PRIORITY_CLASS, CREATE_NO_WINDOW, CREATE_SUSPENDED, NORMAL_PRIORITY_CLASS,
 };
 
+use crate::budget::{Grant, MachineBudget};
 use crate::process::{Job, resume_main_thread, set_limits, terminate};
 use crate::usage::ProcessTreeMeter;
 
@@ -30,6 +36,35 @@ use crate::usage::ProcessTreeMeter;
 /// directory the daemon runs from.
 pub struct JobProcessHost {
     bundle: Option<PathBuf>,
+    accounting: Option<Arc<Accounting>>,
+}
+
+/// What every accounted host of one daemon shares: the memory budget its processes claim
+/// from, and the label each live process was started as.
+pub struct Accounting {
+    budget: Arc<MachineBudget>,
+    labels: Mutex<HashMap<u32, String>>,
+}
+
+impl Accounting {
+    pub fn new(budget: Arc<MachineBudget>) -> Arc<Self> {
+        Arc::new(Self {
+            budget,
+            labels: Mutex::default(),
+        })
+    }
+
+    pub fn budget(&self) -> &Arc<MachineBudget> {
+        &self.budget
+    }
+
+    /// The label of each live process an accounted host started, by process ID.
+    pub fn labels(&self) -> HashMap<u32, String> {
+        self.labels
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
 }
 
 impl JobProcessHost {
@@ -38,7 +73,16 @@ impl JobProcessHost {
         let bundle = std::env::current_exe()
             .ok()
             .and_then(|exe| exe.parent().map(Path::to_path_buf));
-        Self { bundle }
+        Self {
+            bundle,
+            accounting: None,
+        }
+    }
+
+    /// Claims each process's expected bytes from `accounting`'s budget and records its label.
+    pub fn accounted(mut self, accounting: Arc<Accounting>) -> Self {
+        self.accounting = Some(accounting);
+        self
     }
 
     /// Resolves bundled programs beneath `bundle`, for a process that is not the daemon, such
@@ -46,6 +90,7 @@ impl JobProcessHost {
     pub fn bundled_from(bundle: PathBuf) -> Self {
         Self {
             bundle: Some(bundle),
+            accounting: None,
         }
     }
 }
@@ -71,13 +116,36 @@ impl ProcessHost for JobProcessHost {
     ) -> BoxFuture<'a, Result<Arc<dyn ManagedProcess>, DomainError>> {
         Box::pin(async move {
             cx.check()?;
-            let started = start(&spec).map_err(|e| {
+            let grant = match &self.accounting {
+                Some(accounting) if spec.expected_bytes > 0 => Some(
+                    accounting
+                        .budget
+                        .claim_grant(cx, &spec.label, spec.expected_bytes)
+                        .await?,
+                ),
+                _ => None,
+            };
+            let mut started = start(&spec).map_err(|e| {
                 DomainError::Io(format!(
                     "cannot start {} ({}): {e}",
                     spec.label,
                     spec.program.display()
                 ))
             })?;
+            if let Some(grant) = &grant {
+                grant.held_by(started.pid);
+            }
+            if let Some(accounting) = &self.accounting {
+                accounting
+                    .labels
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .insert(started.pid, spec.label.clone());
+            }
+            started.accounted = self
+                .accounting
+                .clone()
+                .map(|accounting| (accounting, grant));
             Ok(Arc::new(started) as Arc<dyn ManagedProcess>)
         })
     }
@@ -144,6 +212,7 @@ fn start(spec: &ProcessSpec) -> std::io::Result<JobProcess> {
         meter: ProcessTreeMeter::of_job(child.id(), job.into_handle()),
         child: Mutex::new(child),
         streams: Mutex::new(streams),
+        accounted: None,
     })
 }
 
@@ -153,6 +222,8 @@ struct JobProcess {
     meter: ProcessTreeMeter,
     child: Mutex<Child>,
     streams: Mutex<Option<ProcessStreams>>,
+    /// Where its label is recorded, and its share of the budget, returned as it ends.
+    accounted: Option<(Arc<Accounting>, Option<Arc<Grant>>)>,
 }
 
 impl ManagedProcess for JobProcess {
@@ -198,5 +269,12 @@ impl Drop for JobProcess {
         terminate(self.meter.job());
         let child = self.child.get_mut().unwrap_or_else(PoisonError::into_inner);
         let _ = child.wait();
+        if let Some((accounting, _grant)) = self.accounted.take() {
+            accounting
+                .labels
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .remove(&self.pid);
+        }
     }
 }

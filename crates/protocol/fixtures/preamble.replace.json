@@ -1,0 +1,6 @@
+{
+  "client": "coordinator",
+  "crosscut": 2,
+  "mode": "direct",
+  "replace": true
+}

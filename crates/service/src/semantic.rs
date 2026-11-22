@@ -34,7 +34,7 @@
 //! guard maps only and are never held across a worker, store or checkout call.
 
 use std::collections::HashMap;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::{Duration, Instant};
 
@@ -43,6 +43,10 @@ use crosscut_contracts::edit::{FileOperation, RenameQuery};
 use crosscut_contracts::error::DomainError;
 use crosscut_contracts::evidence::{Answer, Coverage, CoverageGap, Page, PageRequest};
 use crosscut_contracts::host::{BaseCheckoutRequest, BaseCheckouts};
+use crosscut_contracts::manage::{
+    Change, ChangeSink, MAX_WARMED, Notifier, ViewCheckout, ViewState, WarmOutcome, WarmReport,
+    WarmedView, WorkerNumber, WorkerRun, WorkerState,
+};
 use crosscut_contracts::plugin::{LanguageId, LanguagePlugin};
 use crosscut_contracts::project::{InputFingerprint, ProjectCandidate, SemanticInputs};
 use crosscut_contracts::resource::{ProcessHost, RequestContext, WorkClass};
@@ -131,11 +135,17 @@ pub struct Semantic {
     parts: SemanticParts,
     options: SemanticOptions,
     workers: Mutex<HashMap<WorkerKey, Arc<Entry>>>,
+    /// The number the next worker key gets.
+    next_number: AtomicU64,
+    /// Where worker and view changes go.
+    changes: Notifier,
     this: Weak<Semantic>,
 }
 
 /// One worker key's worker, its views and its failures.
 struct Entry {
+    /// Its number in this daemon, which management names it by.
+    number: WorkerNumber,
     key: WorkerKey,
     plugin: Arc<dyn LanguagePlugin>,
     state: Mutex<EntryState>,
@@ -229,6 +239,8 @@ impl Semantic {
             parts,
             options,
             workers: Mutex::default(),
+            next_number: AtomicU64::new(1),
+            changes: Notifier::default(),
             this: this.clone(),
         })
     }
@@ -554,6 +566,305 @@ impl Semantic {
         reports
     }
 
+    /// Sends each worker's changes to `sink`.
+    pub fn notify_to(&self, sink: Arc<dyn ChangeSink>) {
+        self.changes.set(sink);
+    }
+
+    fn changed(&self, entry: &Entry) {
+        self.changes.send(Change::Worker(entry.number));
+    }
+
+    /// Every worker with its views, by number: those of `workspace` alone when it is named,
+    /// and then only the workers holding or having given up one of them.
+    pub fn workers(&self, workspace: Option<WorkspaceId>) -> Vec<WorkerState> {
+        let mut entries: Vec<Arc<Entry>> = lock(&self.workers).values().cloned().collect();
+        entries.sort_by_key(|entry| entry.number);
+        entries
+            .iter()
+            .filter_map(|entry| {
+                let worker = self.worker_state(entry, workspace);
+                (workspace.is_none() || !worker.views.is_empty()).then_some(worker)
+            })
+            .collect()
+    }
+
+    fn worker_state(&self, entry: &Entry, workspace: Option<WorkspaceId>) -> WorkerState {
+        let wanted = |key: &ViewKey| workspace.is_none_or(|w| key.workspace == w);
+        let state = lock(&entry.state);
+        let run = match (&state.failed, state.starting, &state.running) {
+            (Some(reason), _, _) => WorkerRun::GivenUp {
+                reason: reason.clone(),
+                retry_in: state
+                    .retry_at
+                    .map(|at| at.saturating_duration_since(Instant::now())),
+            },
+            (None, true, _) => WorkerRun::Starting,
+            (None, false, Some(_)) => WorkerRun::Running,
+            (None, false, None) => WorkerRun::Stopped,
+        };
+        let running = state.running.clone();
+        let mut views: Vec<(ViewState, Option<ViewId>)> = state
+            .views
+            .iter()
+            .filter(|(key, _)| wanted(key))
+            .map(|(key, view)| {
+                let current = running
+                    .as_ref()
+                    .is_some_and(|running| running.generation == view.generation);
+                (
+                    ViewState {
+                        workspace: key.workspace,
+                        language: entry.key.language.clone(),
+                        project: view.spec.project.clone(),
+                        revision: Some(view.snapshot.revision()),
+                        readiness: Readiness::Loading,
+                        checkout: Some(match view.identity.checkout {
+                            CheckoutChoice::Own => ViewCheckout::Own,
+                            CheckoutChoice::SharedBase(_) => ViewCheckout::SharedBase,
+                        }),
+                        busy: u32::try_from(view.busy).unwrap_or(u32::MAX),
+                    },
+                    current.then_some(view.id),
+                )
+            })
+            .collect();
+        if let Some(reason) = &state.failed {
+            for failed in state.failed_views.iter().filter(|view| wanted(&view.key)) {
+                views.push((
+                    ViewState {
+                        workspace: failed.key.workspace,
+                        language: entry.key.language.clone(),
+                        project: failed.project.clone(),
+                        revision: None,
+                        readiness: Readiness::Failed {
+                            reason: reason.clone(),
+                        },
+                        checkout: None,
+                        busy: 0,
+                    },
+                    None,
+                ));
+            }
+        }
+        let policy = running.as_ref().map(|running| running.policy);
+        let worker = WorkerState {
+            number: entry.number,
+            language: entry.key.language.clone(),
+            sharing_key: entry.key.sharing.0.clone(),
+            run,
+            failures: state.failures,
+            in_flight: u32::try_from(state.in_flight).unwrap_or(u32::MAX),
+            max_views: policy.map(|policy| policy.max_views),
+            max_concurrent_requests: policy.map(|policy| policy.max_concurrent_requests),
+            idle_stop: policy.and_then(|policy| policy.idle_stop),
+            views: Vec::new(),
+        };
+        drop(state);
+        views.sort_by(|a, b| {
+            (a.0.workspace.0, &a.0.project.key).cmp(&(b.0.workspace.0, &b.0.project.key))
+        });
+        // Readiness is the worker's to say, asked with nothing held.
+        WorkerState {
+            views: views
+                .into_iter()
+                .map(|(mut view, id)| {
+                    if let (Some(id), Some(running)) = (id, &running) {
+                        view.readiness = running.worker.readiness(id);
+                    }
+                    view
+                })
+                .collect(),
+            ..worker
+        }
+    }
+
+    /// Stops the numbered worker and starts it again with its views reopened, clearing its
+    /// failures and any give-up. A worker not running is started. Waits first for a start
+    /// already under way.
+    pub fn restart_worker(
+        &self,
+        cx: &RequestContext,
+        number: WorkerNumber,
+    ) -> Result<WorkerState, DomainError> {
+        let entry = lock(&self.workers)
+            .values()
+            .find(|entry| entry.number == number)
+            .cloned()
+            .ok_or_else(|| {
+                DomainError::InvalidArgument(format!(
+                    "no worker {} in this daemon; list the workers again",
+                    number.0
+                ))
+            })?;
+        let (old, views) = {
+            let mut state = lock(&entry.state);
+            while state.starting {
+                cx.check()?;
+                state = wait(&entry.changed, state);
+            }
+            let old = state.running.take();
+            // Work begun on the old worker installs nothing, and its supervisor leaves the
+            // restart to this call.
+            state.generation += 1;
+            state.starting = true;
+            state.failed = None;
+            state.retry_at = None;
+            state.failures = 0;
+            state.give_ups = 0;
+            state.failed_views.clear();
+            entry.changed.notify_all();
+            let views: Vec<(ViewKey, OpenView)> = state.views.drain().collect();
+            (old, views)
+        };
+        if let Some(old) = old {
+            self.parts.runtime.block_on(old.worker.shutdown());
+        }
+        let started = self.parts.runtime.block_on(async {
+            let (worker, policy) = self.start(cx, &entry).await?;
+            let (reopened, _) = reopen(cx, &worker, views).await;
+            Ok::<_, DomainError>((worker, policy, reopened))
+        });
+        let running = {
+            let mut state = lock(&entry.state);
+            state.starting = false;
+            entry.changed.notify_all();
+            match started {
+                Ok((worker, policy, reopened)) => {
+                    let running = state.install((worker, policy));
+                    for (key, mut view) in reopened {
+                        view.generation = running.generation;
+                        state.views.insert(key, view);
+                    }
+                    running
+                }
+                Err(error) => {
+                    if counts(&error) {
+                        state.failures += 1;
+                    }
+                    return Err(error);
+                }
+            }
+        };
+        self.changed(&entry);
+        self.supervise(entry.clone(), running);
+        Ok(self.worker_state(&entry, None))
+    }
+
+    /// Opens the views of the workspace's projects at its current revision, as each
+    /// semantic plugin's discovery lists them, up to [`MAX_WARMED`] in all.
+    pub fn warm(
+        &self,
+        cx: &RequestContext,
+        record: WorkspaceRecord,
+    ) -> Result<WarmReport, DomainError> {
+        let current = self.parts.indexer.current(cx, record.clone())?;
+        let snapshot: Arc<dyn Snapshot> = Arc::new(current.snapshot);
+        let revision = snapshot.revision();
+        let mut views = Vec::new();
+        let mut complete = true;
+        let mut left = MAX_WARMED;
+        for plugin in &self.parts.plugins {
+            let (Some(discovery), Some(_)) = (plugin.projects(), plugin.semantic()) else {
+                continue;
+            };
+            let settings = self.settings_of(cx, plugin, &record)?;
+            let mut after: Option<String> = None;
+            loop {
+                if left == 0 {
+                    complete = false;
+                    break;
+                }
+                let asked = left.min(PAGE_LIMIT);
+                let page = discovery.discover(
+                    cx,
+                    snapshot.as_ref(),
+                    &settings,
+                    after.as_deref(),
+                    asked,
+                )?;
+                let full = page.len() >= asked as usize;
+                after = page.last().map(|project| project.key.clone());
+                for project in page {
+                    left -= 1;
+                    let outcome = self.warm_one(
+                        cx,
+                        plugin,
+                        record.clone(),
+                        &snapshot,
+                        settings.clone(),
+                        project.clone(),
+                    );
+                    if let WarmOutcome::Failed(error @ DomainError::Cancelled) = outcome {
+                        return Err(error);
+                    }
+                    views.push(WarmedView {
+                        language: plugin.id(),
+                        project,
+                        outcome,
+                    });
+                }
+                if !full {
+                    break;
+                }
+            }
+        }
+        Ok(WarmReport {
+            workspace: record.id,
+            revision,
+            views,
+            complete,
+        })
+    }
+
+    fn warm_one(
+        &self,
+        cx: &RequestContext,
+        plugin: &Arc<dyn LanguagePlugin>,
+        record: WorkspaceRecord,
+        snapshot: &Arc<dyn Snapshot>,
+        settings: SettingValue,
+        project: ProjectCandidate,
+    ) -> WarmOutcome {
+        let warmed = (|| {
+            let plan = self.plan_project(
+                cx,
+                plugin,
+                Operation::Definition,
+                record,
+                snapshot,
+                settings,
+                project,
+            )?;
+            let entry = self.entry(
+                WorkerKey {
+                    language: plugin.id(),
+                    sharing: plan.placement.sharing_key.clone(),
+                },
+                plugin,
+            );
+            let open = {
+                let state = lock(&entry.state);
+                state.views.get(&plan.key).is_some_and(|view| {
+                    view.identity == plan.identity
+                        && view.snapshot.revision().sequence >= snapshot.revision().sequence
+                        && state
+                            .running
+                            .as_ref()
+                            .is_some_and(|running| running.generation == view.generation)
+                })
+            };
+            let (_running, lease) = self.hold(cx, &entry, &plan, snapshot)?;
+            drop(lease);
+            Ok::<_, DomainError>(open)
+        })();
+        match warmed {
+            Ok(true) => WarmOutcome::AlreadyOpen,
+            Ok(false) => WarmOutcome::Opened,
+            Err(error) => WarmOutcome::Failed(error),
+        }
+    }
+
     /// Closes every view of a workspace no client has attached any longer (ADR 0003 §3).
     pub fn release(&self, workspace: WorkspaceId) {
         let entries: Vec<Arc<Entry>> = lock(&self.workers).values().cloned().collect();
@@ -576,6 +887,9 @@ impl Semantic {
                 entry.changed.notify_all();
                 (state.running.clone(), closed)
             };
+            if !closed.is_empty() {
+                self.changed(&entry);
+            }
             if let Some(running) = running {
                 for view in closed {
                     let worker = running.worker.clone();
@@ -629,15 +943,7 @@ impl Semantic {
         path: &WorkspacePath,
     ) -> Result<Plan, DomainError> {
         let discovery = plugin.projects().expect("checked by plugin_for");
-        let backend = plugin.semantic().expect("checked by plugin_for");
-        let language = plugin.id();
-        let settings = self
-            .parts
-            .settings
-            .read(cx, &record.root)?
-            .languages
-            .remove(&language)
-            .unwrap_or_else(SettingValue::empty_table);
+        let settings = self.settings_of(cx, plugin, &record)?;
         let project = discovery
             .contexts_for(cx, snapshot.as_ref(), &settings, path)?
             .into_iter()
@@ -650,6 +956,40 @@ impl Semantic {
                     path.as_str()
                 ),
             })?;
+        self.plan_project(cx, plugin, operation, record, snapshot, settings, project)
+    }
+
+    /// The plugin's table of the workspace's `crosscut.toml`.
+    fn settings_of(
+        &self,
+        cx: &RequestContext,
+        plugin: &Arc<dyn LanguagePlugin>,
+        record: &WorkspaceRecord,
+    ) -> Result<SettingValue, DomainError> {
+        Ok(self
+            .parts
+            .settings
+            .read(cx, &record.root)?
+            .languages
+            .remove(&plugin.id())
+            .unwrap_or_else(SettingValue::empty_table))
+    }
+
+    /// The view of `project` in `snapshot`, placed by its backend.
+    #[allow(clippy::too_many_arguments)]
+    fn plan_project(
+        &self,
+        cx: &RequestContext,
+        plugin: &Arc<dyn LanguagePlugin>,
+        operation: Operation,
+        record: WorkspaceRecord,
+        snapshot: &Arc<dyn Snapshot>,
+        settings: SettingValue,
+        project: ProjectCandidate,
+    ) -> Result<Plan, DomainError> {
+        let discovery = plugin.projects().expect("checked by the caller");
+        let backend = plugin.semantic().expect("checked by the caller");
+        let language = plugin.id();
         let semantic_inputs = discovery.inputs(cx, snapshot.as_ref(), &settings, &project)?;
         let mut contents = Vec::with_capacity(semantic_inputs.files.len());
         for file in &semantic_inputs.files {
@@ -721,6 +1061,7 @@ impl Semantic {
             .entry(key.clone())
             .or_insert_with(|| {
                 Arc::new(Entry {
+                    number: WorkerNumber(self.next_number.fetch_add(1, Ordering::Relaxed)),
                     key,
                     plugin: plugin.clone(),
                     state: Mutex::default(),
@@ -751,17 +1092,7 @@ impl Semantic {
             plugin,
         );
         loop {
-            let running = self.running(cx, &entry, plan)?;
-            let lease = match self.lease(cx, &entry, &running, plan, snapshot) {
-                Ok(Some(lease)) => lease,
-                // The worker was replaced meanwhile: start over on its successor.
-                Ok(None) => continue,
-                Err(Failure::Plain(error)) => return Err(error),
-                Err(Failure::Open(error)) => {
-                    self.failed_open(cx, &entry, plan, &error)?;
-                    continue;
-                }
-            };
+            let (running, lease) = self.hold(cx, &entry, plan, snapshot)?;
             let interactive = Arc::new(AtomicBool::new(cx.class == WorkClass::Interactive));
             let Some(slot) = running.requests.acquire(cx, interactive) else {
                 return Err(cx.interruption().map_or(DomainError::Cancelled, Into::into));
@@ -787,6 +1118,27 @@ impl Semantic {
                 // call goes again on its successor.
                 Err(_) if lock(&entry.state).generation != running.generation => continue,
                 Err(error) => return Err(error),
+            }
+        }
+    }
+
+    /// The plan's view held open on the entry's running worker, starting the worker and
+    /// opening the view as needed.
+    fn hold<'e>(
+        &self,
+        cx: &RequestContext,
+        entry: &'e Arc<Entry>,
+        plan: &Plan,
+        snapshot: &Arc<dyn Snapshot>,
+    ) -> Result<(Arc<Running>, Lease<'e>), DomainError> {
+        loop {
+            let running = self.running(cx, entry, plan)?;
+            match self.lease(cx, entry, &running, plan, snapshot) {
+                Ok(Some(lease)) => return Ok((running, lease)),
+                // The worker was replaced meanwhile: start over on its successor.
+                Ok(None) => {}
+                Err(Failure::Plain(error)) => return Err(error),
+                Err(Failure::Open(error)) => self.failed_open(cx, entry, plan, &error)?,
             }
         }
     }
@@ -826,6 +1178,7 @@ impl Semantic {
             Ok(running) => {
                 let running = state.install(running);
                 drop(state);
+                self.changed(entry);
                 self.supervise(entry.clone(), running.clone());
                 Ok(running)
             }
@@ -835,6 +1188,8 @@ impl Semantic {
                     if state.failures > self.options.restarts {
                         state.give_up(error.to_string(), self.options.retry_given_up);
                         state.remember(plan.key, &plan.spec.project);
+                        drop(state);
+                        self.changed(entry);
                         return Err(given_up(&entry.plugin, plan.operation, &error.to_string()));
                     }
                 }
@@ -884,6 +1239,8 @@ impl Semantic {
                 state.give_up(reason.clone(), self.options.retry_given_up);
                 state.remember(plan.key, &plan.spec.project);
                 entry.changed.notify_all();
+                drop(state);
+                self.changed(entry);
                 return Err(given_up(&entry.plugin, plan.operation, &reason));
             }
             state.failures
@@ -1048,6 +1405,7 @@ impl Semantic {
                                     last_used: Instant::now(),
                                 },
                             );
+                            self.changed(entry);
                         }
                         Err(error) => return Err(Failure::Open(error)),
                     }
@@ -1173,6 +1531,7 @@ impl Semantic {
             state.views.clear();
             entry.changed.notify_all();
         }
+        self.changed(entry);
         running.worker.shutdown().await;
         true
     }
@@ -1202,6 +1561,8 @@ impl Semantic {
                     }
                     state.starting = false;
                     entry.changed.notify_all();
+                    drop(state);
+                    self.changed(entry);
                     return;
                 }
                 state.failures
@@ -1215,37 +1576,7 @@ impl Semantic {
                     continue;
                 }
             };
-            let generation = lock(&entry.state).generation;
-            let mut reopened = Vec::with_capacity(views.len());
-            let mut failed = None;
-            for (key, view) in views.drain(..) {
-                let cx = cx.for_repository(view.spec.repository);
-                match worker
-                    .open_view(
-                        &cx,
-                        view.spec.clone(),
-                        view.snapshot.clone(),
-                        view.source.clone(),
-                    )
-                    .await
-                {
-                    Ok(id) => reopened.push((
-                        key,
-                        OpenView {
-                            id,
-                            generation,
-                            busy: 0,
-                            syncing: false,
-                            ..view
-                        },
-                    )),
-                    Err(error) => {
-                        failed.get_or_insert(error.to_string());
-                        // Opened again by the next call that needs it.
-                        let _ = view;
-                    }
-                }
-            }
+            let (reopened, failed) = reopen(&cx, &worker, std::mem::take(&mut views)).await;
             if let Some(why) = failed
                 && reopened.is_empty()
             {
@@ -1265,10 +1596,49 @@ impl Semantic {
                 entry.changed.notify_all();
                 running
             };
+            self.changed(entry);
             self.supervise(entry.clone(), running);
             return;
         }
     }
+}
+
+/// Opens `views` again on a new worker. Returns those that opened, and the first failure;
+/// a view that failed is opened again by the next call that needs it.
+async fn reopen(
+    cx: &RequestContext,
+    worker: &Arc<dyn SemanticWorker>,
+    views: Vec<(ViewKey, OpenView)>,
+) -> (Vec<(ViewKey, OpenView)>, Option<String>) {
+    let mut reopened = Vec::with_capacity(views.len());
+    let mut failed = None;
+    for (key, view) in views {
+        let cx = cx.for_repository(view.spec.repository);
+        match worker
+            .open_view(
+                &cx,
+                view.spec.clone(),
+                view.snapshot.clone(),
+                view.source.clone(),
+            )
+            .await
+        {
+            // The generation is set as the worker is installed.
+            Ok(id) => reopened.push((
+                key,
+                OpenView {
+                    id,
+                    busy: 0,
+                    syncing: false,
+                    ..view
+                },
+            )),
+            Err(error) => {
+                failed.get_or_insert(error.to_string());
+            }
+        }
+    }
+    (reopened, failed)
 }
 
 /// A call's answer from its worker, with the snapshot whose bytes its locations are read

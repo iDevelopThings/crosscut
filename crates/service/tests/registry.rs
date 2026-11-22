@@ -87,8 +87,8 @@ impl Fixture {
             plugins,
             options,
         );
-        registry.connect(A);
-        registry.connect(B);
+        registry.connect(A, "test");
+        registry.connect(B, "test");
         registry
     }
 
@@ -816,7 +816,7 @@ fn concurrent_opens_of_one_new_root_create_one_workspace() {
     let connections: Vec<ConnectionId> =
         (0..THREADS as u64).map(|n| ConnectionId(100 + n)).collect();
     for connection in &connections {
-        registry.connect(*connection);
+        registry.connect(*connection, "test");
     }
 
     let opened: Vec<OpenedWorkspace> = std::thread::scope(|scope| {
@@ -891,7 +891,7 @@ fn a_failed_write_leaves_no_repository_and_no_workspace_and_a_retry_succeeds() {
     assert!(f.store.repositories().is_empty());
     assert!(f.store.workspaces().is_empty());
     assert_eq!(registry.disconnect(A), 0, "no attachment was minted");
-    registry.connect(A);
+    registry.connect(A, "test");
 
     let opened = open(&registry, A, "/repo");
     assert_eq!(
@@ -983,7 +983,7 @@ fn release_and_disconnect_touch_neither_the_store_nor_the_probe() {
     );
     assert_eq!(registry.disconnect(B), 1);
     assert_eq!(registry.disconnect(B), 0);
-    registry.connect(B);
+    registry.connect(B, "test");
 
     assert_eq!(f.store.calls(), store_calls);
     assert_eq!(f.probe.calls(), probe_calls);
@@ -1046,7 +1046,7 @@ fn disconnect_during_an_open_held_in_the_probe_leaves_no_attachment() {
     let pending = std::thread::spawn(move || opener.open(&cx(), A, Path::new("/repo")));
     gate.wait_reached();
     assert_eq!(registry.disconnect(A), 0);
-    registry.connect(A);
+    registry.connect(A, "test");
     gate.open();
 
     assert_eq!(pending.join().unwrap(), Err(DomainError::Cancelled));
@@ -1054,7 +1054,7 @@ fn disconnect_during_an_open_held_in_the_probe_leaves_no_attachment() {
     assert_eq!(attachments(&registry, workspace), 0);
     assert_eq!(registry.disconnect(A), 0);
 
-    registry.connect(A);
+    registry.connect(A, "test");
     let reopened = open(&registry, A, "/repo");
     assert_eq!(reopened.description.workspace, workspace);
     assert_eq!(attachments(&registry, workspace), 1);
@@ -1078,7 +1078,7 @@ fn disconnect_during_an_open_held_in_its_store_transaction_leaves_no_attachment(
     let workspace = f.store.workspaces()[0].id;
     assert_eq!(attachments(&registry, workspace), 0);
 
-    registry.connect(A);
+    registry.connect(A, "test");
     assert_eq!(open(&registry, A, "/repo").description.workspace, workspace);
     assert_eq!(attachments(&registry, workspace), 1);
 }

@@ -9,13 +9,20 @@ use schemars::generate::SchemaSettings;
 use schemars::{JsonSchema, Schema, SchemaGenerator};
 use serde_json::{Map, Value, json};
 
-use crate::dispatch::{OperationVisitor, visit_operations};
+use crate::dispatch::{OperationVisitor, visit_management, visit_operations};
 use crate::error::{
     ErrorData, RPC_INVALID_PARAMS, RPC_INVALID_REQUEST, RPC_METHOD_NOT_FOUND, RPC_OPERATION_FAILED,
     RPC_PARSE_ERROR, WireError,
 };
-use crate::message::{DaemonStatus, DaemonUsage, Preamble, PreambleReply};
-use crate::rpc::{METHOD_CANCEL, METHOD_DAEMON_STATUS, METHOD_DAEMON_STOP, METHOD_DAEMON_USAGE};
+use crate::message::{
+    DaemonConfig, DaemonConnections, DaemonLog, DaemonLogRequest, DaemonStatus, DaemonUsage,
+    Preamble, PreambleReply, WireChange,
+};
+use crate::rpc::{
+    METHOD_CANCEL, METHOD_DAEMON_CONFIG, METHOD_DAEMON_CONNECTIONS, METHOD_DAEMON_LOG,
+    METHOD_DAEMON_STATUS, METHOD_DAEMON_STOP, METHOD_DAEMON_SUBSCRIBE, METHOD_DAEMON_USAGE,
+    NOTIFICATION_CHANGED,
+};
 
 /// The wire contract of [`crate::PROTOCOL_VERSION`].
 pub fn wire_schema() -> Value {
@@ -45,6 +52,9 @@ pub fn wire_schema() -> Value {
         operations: Vec::new(),
     };
     visit_operations(&mut collect);
+    let operations = std::mem::take(&mut collect.operations);
+    visit_management(&mut collect);
+    let management = std::mem::take(&mut collect.operations);
     let generator = &mut collect.generator;
     let messages: Map<String, Value> = [
         ("preamble", schema(generator.subschema_for::<Preamble>())),
@@ -62,6 +72,20 @@ pub fn wire_schema() -> Value {
             "daemon_usage",
             schema(generator.subschema_for::<DaemonUsage>()),
         ),
+        (
+            "daemon_connections",
+            schema(generator.subschema_for::<DaemonConnections>()),
+        ),
+        (
+            "daemon_log_request",
+            schema(generator.subschema_for::<DaemonLogRequest>()),
+        ),
+        ("daemon_log", schema(generator.subschema_for::<DaemonLog>())),
+        (
+            "daemon_config",
+            schema(generator.subschema_for::<DaemonConfig>()),
+        ),
+        ("change", schema(generator.subschema_for::<WireChange>())),
     ]
     .into_iter()
     .map(|(name, value)| (name.to_owned(), value))
@@ -71,17 +95,28 @@ pub fn wire_schema() -> Value {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "title": "Crosscut wire contract",
         "protocol": crate::PROTOCOL_VERSION,
-        "operations": collect.operations,
+        "operations": operations,
+        // The direct client's management methods, served by dispatch like the operations
+        // but never MCP tools.
+        "management": management,
         "messages": messages,
         // Direct mode's own methods: `$/cancelRequest` is a notification whose params are
         // `{"id": <the request's id>}`; `daemon.status` answers `daemon_status`,
-        // `daemon.usage` answers `daemon_usage` and `daemon.stop` answers `{}`, and none
-        // takes params.
+        // `daemon.usage` answers `daemon_usage`, `daemon.connections` answers
+        // `daemon_connections`, `daemon.config` answers `daemon_config`, `daemon.stop` and
+        // `daemon.subscribe` answer `{}`, and none of these takes params; `daemon.log` takes
+        // `daemon_log_request` and answers `daemon_log`. A subscribed connection receives
+        // `crosscut/changed` notifications whose params are a `change`.
         "transport_methods": {
             "cancel": METHOD_CANCEL,
             "daemon_status": METHOD_DAEMON_STATUS,
             "daemon_usage": METHOD_DAEMON_USAGE,
             "daemon_stop": METHOD_DAEMON_STOP,
+            "daemon_connections": METHOD_DAEMON_CONNECTIONS,
+            "daemon_log": METHOD_DAEMON_LOG,
+            "daemon_config": METHOD_DAEMON_CONFIG,
+            "daemon_subscribe": METHOD_DAEMON_SUBSCRIBE,
+            "changed": NOTIFICATION_CHANGED,
         },
         "rpc_codes": {
             "parse_error": RPC_PARSE_ERROR,

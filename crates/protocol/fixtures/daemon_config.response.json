@@ -1,0 +1,17 @@
+{
+  "base_checkout_disk_budget_bytes": 34359738368,
+  "environment": [
+    {
+      "meaning": "seconds without connections or calls before the daemon exits",
+      "name": "CROSSCUT_IDLE_EXIT_SECS",
+      "value": "900"
+    },
+    {
+      "meaning": "the Git executable the daemon runs",
+      "name": "CROSSCUT_GIT"
+    }
+  ],
+  "idle_exit_secs": 900,
+  "memory_budget_bytes": 17179869184,
+  "state_dir": "C:\\Users\\Toy\\AppData\\Local\\crosscut"
+}

@@ -72,6 +72,36 @@ pub struct DaemonUsage {
     /// The Crosscut-owned base checkouts semantic workers read, and the disk budget they
     /// count against.
     pub base_checkouts: BaseCheckoutsUsage,
+    /// The machine-wide memory budget helper processes claim from, and its grants.
+    pub memory: MemoryBudgetUsage,
+}
+
+/// The memory budget and what holds a share of it.
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MemoryBudgetUsage {
+    pub total_bytes: u64,
+    /// The sum of the grants.
+    pub claimed_bytes: u64,
+    /// Claims waiting for room.
+    pub waiting: u32,
+    /// Each grant, largest first.
+    pub grants: Vec<WireGrant>,
+}
+
+/// One share of the memory budget.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct WireGrant {
+    /// What holds it, as its process's `label` reads.
+    pub label: String,
+    pub bytes: u64,
+    /// The repository it was claimed for; absent for machine-wide work.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repository_id: Option<RepositoryIdStr>,
+    /// The process holding it, once started.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pid: Option<u32>,
 }
 
 /// What base checkouts occupy on disk. A checkout's bytes are measured once it is prepared and
@@ -125,6 +155,11 @@ pub struct ProcessUsage {
     pub parent_pid: Option<u32>,
     /// The executable's file name.
     pub name: String,
+    /// What the daemon started it as (its `ProcessSpec` label, such as "go language server"),
+    /// for the root of a helper's tree; absent for the daemon and for processes a helper
+    /// started itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
     /// CPU time since the process started, across its threads, in milliseconds.
     pub cpu_time_ms: u64,
     /// Memory in physical RAM now (the working set), in bytes.
@@ -137,6 +172,113 @@ pub struct ProcessUsage {
     pub io_written_bytes: u64,
 }
 
+/// `daemon.connections`: every open connection, oldest first.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DaemonConnections {
+    pub connections: Vec<WireConnection>,
+}
+
+/// One open connection.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct WireConnection {
+    /// As `workspace.list` names an attachment's connection.
+    pub connection_id: u64,
+    /// The name its client gave in its preamble.
+    pub client: String,
+    pub mode: Mode,
+    /// Whole seconds since its preamble was accepted.
+    pub connected_secs: u64,
+    /// Its calls admitted and not yet finished, waiting or running.
+    pub calls: u32,
+    /// Whether it is the connection that asked.
+    pub this: bool,
+}
+
+/// Most lines `daemon.log` returns.
+pub const LOG_LINES_LIMIT: u32 = 1000;
+
+/// `daemon.log`
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DaemonLogRequest {
+    /// How many of the last lines, at most 1000; default 100.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lines: Option<u32>,
+}
+
+/// Where the daemon's log is and its last lines.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DaemonLog {
+    /// The log file, in the state directory. `crosscut daemon start` sends the daemon's
+    /// output there; a daemon started otherwise may have written none.
+    pub path: String,
+    pub exists: bool,
+    pub size_bytes: u64,
+    /// The last lines, oldest first.
+    pub lines: Vec<String>,
+    /// Whether the file holds lines before the first one returned.
+    pub truncated: bool,
+}
+
+/// `daemon.config`: what the daemon read from its environment when it started.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DaemonConfig {
+    pub state_dir: String,
+    /// `CROSSCUT_IDLE_EXIT_SECS`.
+    pub idle_exit_secs: u64,
+    /// `CROSSCUT_GIT`: the Git the daemon runs; absent for `git` on the `PATH`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub git_executable: Option<String>,
+    /// `CROSSCUT_BASE_CHECKOUT_DISK_GIB`, in bytes.
+    pub base_checkout_disk_budget_bytes: u64,
+    /// `CROSSCUT_MEMORY_BUDGET_GIB`, in bytes: what helper processes may claim together.
+    pub memory_budget_bytes: u64,
+    /// Each setting the daemon reads, with the value it found, if any.
+    pub environment: Vec<WireSetting>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct WireSetting {
+    pub name: String,
+    /// What the environment held; absent when it was not set, and the default applies.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub value: Option<String>,
+    /// What it sets.
+    pub meaning: String,
+}
+
+/// The params of a `crosscut/changed` notification: what changed, so a client asks again for
+/// that alone. A change is reported after it is visible to the method that reads it.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum WireChange {
+    /// A connection opened or closed: `daemon.connections`.
+    Connections,
+    /// A workspace was opened, gained or lost an attachment, or was retired or pruned:
+    /// `workspace.list`.
+    Workspace { workspace_id: WorkspaceIdStr },
+    /// A workspace's pass started or ended: its `index` in `workspace.list` or
+    /// `workspace.status`. `revision` is its latest after a pass that ended.
+    Index {
+        workspace_id: WorkspaceIdStr,
+        running: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        revision: Option<WireRevision>,
+    },
+    /// A worker started, stopped, was given up or restarted, or opened or closed a view:
+    /// `semantic.workers`.
+    Worker { worker: u64 },
+    /// A maintenance cycle ended: `maintenance.status`.
+    Maintenance,
+    /// The connection fell behind and changes were dropped: read everything again.
+    Lagged,
+}
+
 /// The first newline-delimited JSON line a client sends on the pipe.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct Preamble {
@@ -145,6 +287,11 @@ pub struct Preamble {
     pub mode: Mode,
     /// Free-form client name for diagnostics.
     pub client: String,
+    /// When the daemon speaks another protocol version: refuse, and stop, so this client can
+    /// start a daemon of its own version. Read before anything else of the preamble but its
+    /// version, so a daemon of any version honours it. A daemon of the same version ignores it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub replace: bool,
 }
 
 /// The daemon's one-line answer to a [`Preamble`]. After an accepted preamble the stream
@@ -157,6 +304,13 @@ pub struct PreambleReply {
     /// Why the connection was refused, as a sentence to show the user. Absent when accepted.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub refused: Option<String>,
+    /// The daemon's process ID, on a refusal, so a client that asked it to `replace` itself
+    /// can wait for it to exit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pid: Option<u32>,
+    /// On a refusal: the daemon is stopping because the preamble asked it to `replace` itself.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub stopping: bool,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -291,6 +445,9 @@ pub struct WireIndexStatus {
     /// is watched.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unwatched: Option<String>,
+    /// How far the running pass has got, while `running`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub progress: Option<crate::manage::WirePassProgress>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -517,6 +674,7 @@ impl From<&IndexStatus> for WireIndexStatus {
             revision: status.revision.map(|r| WireRevision(r.sequence)),
             counts: status.counts.map(WireIndexCounts::from),
             unwatched: status.unwatched.clone(),
+            progress: status.progress.as_ref().map(Into::into),
         }
     }
 }

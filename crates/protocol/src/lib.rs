@@ -8,6 +8,7 @@ pub mod edit;
 pub mod endpoint;
 pub mod error;
 pub mod id;
+pub mod manage;
 pub mod message;
 pub mod rpc;
 pub mod schema;
@@ -23,6 +24,10 @@ pub use dispatch::{
 pub use dispatch::{
     METHOD_APPLY_EDIT, METHOD_FILE_OUTLINE, METHOD_INDEX_COVERAGE, METHOD_PREPARE_RENAME,
 };
+pub use dispatch::{
+    METHOD_MAINTENANCE_RUN, METHOD_MAINTENANCE_STATUS, METHOD_RESTART_WORKER, METHOD_WARM,
+    METHOD_WORKERS, METHOD_WORKSPACE_LIST, visit_management,
+};
 pub use edit::*;
 pub use error::{
     AmbiguousData, DetailData, ErrorData, InvalidRootData, PlanData, PlanStaleData,
@@ -34,6 +39,7 @@ pub use id::{
     AttachmentIdStr, ContextIdStr, EditPlanIdStr, IdKind, IdParseError, IdProblem, RepositoryIdStr,
     WireRevision, WireWorkspaceRevision, WorkspaceIdStr,
 };
+pub use manage::*;
 pub use message::*;
 pub use schema::wire_schema;
 pub use semantic::*;

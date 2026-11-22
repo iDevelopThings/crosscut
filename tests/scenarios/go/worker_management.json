@@ -1,0 +1,171 @@
+{
+  "about": "Milestone 5, Management: a workspace's entry names its attachment by connection and client; warming opens its Go view before any query, and warming again finds it open; the worker of that view is listed with its state and views, and restarting it starts a second gopls whose reopened view answers at once. An unknown worker number is refused.",
+  "own_daemon": true,
+  "checkouts": {
+    "a": {
+      "repository": [
+        "go-module/baseline"
+      ]
+    }
+  },
+  "steps": [
+    {
+      "open": "a"
+    },
+    {
+      "call": "workspace.list",
+      "params": {},
+      "expect": {
+        "workspaces": [
+          {
+            "workspace_id": "$a",
+            "attachments": [
+              {
+                "client": "test"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "about": "No query has run, so no worker runs.",
+      "call": "semantic.workers",
+      "params": {
+        "workspace_id": "$a"
+      },
+      "expect": {
+        "workers": []
+      }
+    },
+    {
+      "call": "semantic.warm",
+      "params": {
+        "workspace_id": "$a"
+      },
+      "expect": {
+        "workspace_id": "$a",
+        "revision": {
+          "$above": 0
+        },
+        "complete": true,
+        "views": [
+          {
+            "language": "go",
+            "outcome": "opened",
+            "error": null
+          }
+        ]
+      }
+    },
+    {
+      "call": "semantic.warm",
+      "params": {
+        "workspace_id": "$a"
+      },
+      "expect": {
+        "complete": true,
+        "views": [
+          {
+            "language": "go",
+            "outcome": "already_open"
+          }
+        ]
+      }
+    },
+    {
+      "call": "semantic.workers",
+      "params": {
+        "workspace_id": "$a"
+      },
+      "expect": {
+        "workers": [
+          {
+            "language": "go",
+            "state": "running",
+            "failures": 0,
+            "views": [
+              {
+                "workspace_id": "$a",
+                "language": "go",
+                "revision": {
+                  "$above": 0
+                },
+                "readiness": {
+                  "$in": [
+                    "loading",
+                    "ready"
+                  ]
+                },
+                "checkout": "shared_base"
+              }
+            ]
+          }
+        ]
+      },
+      "capture": {
+        "worker": "/workers/0/worker"
+      }
+    },
+    {
+      "placement": {
+        "of": "a",
+        "started": 1
+      }
+    },
+    {
+      "call": "semantic.restart_worker",
+      "params": {
+        "worker": "$worker"
+      },
+      "expect": {
+        "worker": {
+          "worker": "$worker",
+          "state": "running",
+          "failures": 0,
+          "views": [
+            {
+              "workspace_id": "$a"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "placement": {
+        "of": "a",
+        "started": 2
+      }
+    },
+    {
+      "about": "The reopened view answers.",
+      "call": "semantic.definition",
+      "params": {
+        "workspace_id": "$a",
+        "path": "app/main.go",
+        "line": 14,
+        "column": 44
+      },
+      "expect": {
+        "coverage": {
+          "complete": true
+        },
+        "definitions": [
+          {
+            "kind": "workspace",
+            "path": "shapes/shapes.go"
+          }
+        ]
+      }
+    },
+    {
+      "call": "semantic.restart_worker",
+      "params": {
+        "worker": 999999
+      },
+      "error": {
+        "code": "invalid_argument"
+      }
+    }
+  ]
+}

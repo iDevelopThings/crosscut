@@ -1,0 +1,20 @@
+{
+  "connections": [
+    {
+      "calls": 2,
+      "client": "claude-code",
+      "connected_secs": 340,
+      "connection_id": 1,
+      "mode": "mcp",
+      "this": false
+    },
+    {
+      "calls": 0,
+      "client": "coordinator",
+      "connected_secs": 0,
+      "connection_id": 4,
+      "mode": "direct",
+      "this": true
+    }
+  ]
+}

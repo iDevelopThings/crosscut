@@ -19,6 +19,14 @@
       "revision": "1763600000000",
       "unextracted": 1
     },
+    "progress": {
+      "elapsed_ms": 1250,
+      "extracted": 40,
+      "full": true,
+      "phase": "extracting",
+      "read": 120,
+      "walked": 120
+    },
     "revision": "1763600000000",
     "running": true
   },

@@ -150,7 +150,7 @@ impl Parts {
     }
 
     fn open(&self, root: &std::path::Path) -> WorkspaceId {
-        self.registry.connect(CONNECTION);
+        self.registry.connect(CONNECTION, "test");
         self.registry
             .open(&cx(), CONNECTION, root)
             .unwrap()

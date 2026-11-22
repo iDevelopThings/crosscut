@@ -636,7 +636,7 @@ impl World {
             .with_indexer(indexer.clone())
             .with_semantic(semantic.clone()),
         );
-        registry.connect(CONNECTION);
+        registry.connect(CONNECTION, "test");
         Self {
             runtime,
             registry,
@@ -1322,11 +1322,7 @@ pub(crate) fn serve(
         first,
         security,
         operations,
-        crate::server::About {
-            state_dir: home.display().to_string(),
-            idle: Duration::from_secs(600),
-            started: Instant::now(),
-        },
+        crate::server::About::for_test(home, Duration::from_secs(600)),
         Err("not measured in this test".into()),
         bases,
     ))

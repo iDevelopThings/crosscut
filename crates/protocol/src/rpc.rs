@@ -1,8 +1,10 @@
 //! The JSON-RPC 2.0 envelope of direct mode, one object per line.
 //!
 //! MCP mode has its own envelope, which `rmcp` owns. Direct mode carries the same operations
-//! as plain methods, plus four the daemon answers itself: [`METHOD_CANCEL`],
-//! [`METHOD_DAEMON_STATUS`], [`METHOD_DAEMON_USAGE`] and [`METHOD_DAEMON_STOP`].
+//! as plain methods, plus those the daemon answers itself: [`METHOD_CANCEL`],
+//! [`METHOD_DAEMON_STATUS`], [`METHOD_DAEMON_USAGE`], [`METHOD_DAEMON_STOP`],
+//! [`METHOD_DAEMON_CONNECTIONS`], [`METHOD_DAEMON_LOG`], [`METHOD_DAEMON_CONFIG`] and
+//! [`METHOD_DAEMON_SUBSCRIBE`], whose notifications are [`NOTIFICATION_CHANGED`].
 
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -28,6 +30,26 @@ pub const METHOD_DAEMON_USAGE: &str = "daemon.usage";
 
 /// Ends the daemon after answering. Only direct mode serves it; `crosscut daemon stop` calls it.
 pub const METHOD_DAEMON_STOP: &str = "daemon.stop";
+
+/// Answers [`crate::DaemonConnections`]: every open connection with its client's name. Taken
+/// on no thread, like `daemon.status`. Only direct mode serves it.
+pub const METHOD_DAEMON_CONNECTIONS: &str = "daemon.connections";
+
+/// Answers [`crate::DaemonLog`]: where the daemon's log is and its last lines, at most
+/// [`crate::LOG_LINES_LIMIT`], params [`crate::DaemonLogRequest`]. Only direct mode serves it.
+pub const METHOD_DAEMON_LOG: &str = "daemon.log";
+
+/// Answers [`crate::DaemonConfig`]: the settings the daemon read from its environment when it
+/// started. Only direct mode serves it.
+pub const METHOD_DAEMON_CONFIG: &str = "daemon.config";
+
+/// Answers `{}`, after which the connection receives a [`NOTIFICATION_CHANGED`] notification
+/// for each change of state ([`crate::WireChange`]), until it closes. Only direct mode serves
+/// it; subscribing twice changes nothing.
+pub const METHOD_DAEMON_SUBSCRIBE: &str = "daemon.subscribe";
+
+/// The notification a subscribed connection receives, params [`crate::WireChange`].
+pub const NOTIFICATION_CHANGED: &str = "crosscut/changed";
 
 /// One parsed line.
 #[derive(Clone, Debug, PartialEq)]
@@ -108,6 +130,11 @@ pub fn parse_request(line: &[u8]) -> Result<RpcRequest, Box<Rejected>> {
         method: envelope.method,
         params: envelope.params.unwrap_or(Value::Null),
     })
+}
+
+/// The notification object of `method` with `params`.
+pub fn notification(method: &str, params: Value) -> Value {
+    json!({"jsonrpc": JSONRPC, "method": method, "params": params})
 }
 
 /// The response object for `id`.

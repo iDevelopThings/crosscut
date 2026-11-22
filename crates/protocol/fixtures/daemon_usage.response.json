@@ -13,6 +13,19 @@
     "io_written_bytes": 5242880,
     "processes_started": 41
   },
+  "memory": {
+    "claimed_bytes": 1073741824,
+    "grants": [
+      {
+        "bytes": 1073741824,
+        "label": "go language server",
+        "pid": 5151,
+        "repository_id": "repo_00000000000000000000000000001111"
+      }
+    ],
+    "total_bytes": 17179869184,
+    "waiting": 0
+  },
   "processes": [
     {
       "committed_bytes": 62914560,
@@ -29,7 +42,8 @@
       "cpu_time_ms": 20,
       "io_read_bytes": 4096,
       "io_written_bytes": 512,
-      "name": "git.exe",
+      "label": "go language server",
+      "name": "gopls.exe",
       "parent_pid": 4242,
       "pid": 5151,
       "resident_bytes": 8388608

@@ -1,0 +1,31 @@
+{
+  "cycle_running": false,
+  "cycles": 3,
+  "interval_secs": 3600,
+  "last_cycle": {
+    "bases_swept": true,
+    "facts_deleted": 12,
+    "failure": {
+      "code": -32000,
+      "data": {
+        "code": "cancelled"
+      },
+      "message": "The request was cancelled."
+    },
+    "pruned": [
+      "ws_00000000000000000000000000004444"
+    ],
+    "retired": 1
+  },
+  "last_ended_at_ms": 1763000060000,
+  "retired": [
+    {
+      "drain_after_ms": 1764592000000,
+      "repository_id": "repo_00000000000000000000000000001111",
+      "retired_at_ms": 1762000000000,
+      "root": "F:\\work\\toy-old",
+      "workspace_id": "ws_00000000000000000000000000006666"
+    }
+  ],
+  "scheduled": true
+}
