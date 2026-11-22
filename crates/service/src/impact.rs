@@ -3,13 +3,17 @@
 //!
 //! A file's two versions are diffed by line (`imara-diff`). A changed line belongs to the
 //! innermost definition whose lines hold it, on the side it is on, so a removed line belongs to
-//! what held it before. A definition is matched across the two versions by its qualified name: one only after is added, one only before is removed,
-//! one on both sides with a changed line of its own is modified. Callers are the incoming
+//! what held it before. A definition is matched across the two versions first through the
+//! diff: one whose name line the diff left unchanged is the definition of the same qualified
+//! name on that line after. The rest are matched by qualified name in order, so an overload
+//! added beside another, or a second `init`, is added rather than taken for the first. One
+//! only after is added, one only before is removed, one on both sides with a changed line of
+//! its own is modified. Callers are the incoming
 //! edges of each touched symbol at the answer's revision, as [`crate::edges`] finds them, then
 //! of each caller, breadth first, each site once and each calling symbol followed once; a
 //! removed symbol's callers are the sites that still name it.
 
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 
 use crosscut_contracts::analysis::{
     ChangeImpact, ChangeKind, ChangeSet, ChangedFile, ChangedFileSummary, ChangedSymbol,
@@ -32,10 +36,11 @@ use crate::graph::StoredGraph;
 pub const MAX_CHANGED_SYMBOLS: usize = 512;
 
 /// The lines, numbered from 0, that each side of a file changed: removed or replaced
-/// before, inserted or replacing after.
+/// before, inserted or replacing after; and where each unchanged line before is after.
 struct Lines {
     before: Vec<u32>,
     after: Vec<u32>,
+    kept: Vec<Option<u32>>,
 }
 
 fn changed_lines(before: &[u8], after: &[u8]) -> Lines {
@@ -44,10 +49,24 @@ fn changed_lines(before: &[u8], after: &[u8]) -> Lines {
     let mut lines = Lines {
         before: Vec::new(),
         after: Vec::new(),
+        kept: vec![None; input.before.len()],
     };
+    let (mut b, mut a) = (0u32, 0u32);
     for hunk in diff.hunks() {
+        while b < hunk.before.start {
+            lines.kept[b as usize] = Some(a);
+            b += 1;
+            a += 1;
+        }
         lines.before.extend(hunk.before.clone());
         lines.after.extend(hunk.after.clone());
+        b = hunk.before.end;
+        a = hunk.after.end;
+    }
+    while (b as usize) < lines.kept.len() {
+        lines.kept[b as usize] = Some(a);
+        b += 1;
+        a += 1;
     }
     lines
 }
@@ -60,6 +79,15 @@ struct Side<'f> {
 }
 
 impl<'f> Side<'f> {
+    fn of(version: &'f Option<FileVersion>) -> Self {
+        static EMPTY: FileFacts = FileFacts {
+            definitions: Vec::new(),
+            references: Vec::new(),
+            error_ranges: Vec::new(),
+        };
+        Self::new(facts_of(version).map_or(&EMPTY, |(facts, _)| facts))
+    }
+
     fn new(facts: &'f FileFacts) -> Self {
         let containers = facts.containers();
         let qualified = facts
@@ -78,6 +106,12 @@ impl<'f> Side<'f> {
     /// The innermost definition holding each line: definitions widest first, each writing its
     /// lines over its container's, so the cost is the lines of every definition, not their
     /// product with the changed lines.
+    /// Its position among the definitions of the same qualified name, in file order.
+    fn ordinal(&self, at: usize) -> usize {
+        let name = &self.qualified[at];
+        self.qualified[..at].iter().filter(|n| *n == name).count()
+    }
+
     fn owners(&self) -> Vec<Option<u32>> {
         let end = self
             .facts
@@ -107,13 +141,49 @@ fn facts_of(version: &Option<FileVersion>) -> Option<(&FileFacts, &LanguageId)> 
     Some((version.facts.as_deref()?, version.language.as_ref()?))
 }
 
+/// Each definition before matched to its definition after, if it has one: through the diff
+/// where its name line is unchanged, then by qualified name in order among the rest.
+fn matched(before: &Side<'_>, after: &Side<'_>, lines: &Lines) -> Vec<Option<usize>> {
+    let mut to: Vec<Option<usize>> = vec![None; before.qualified.len()];
+    let mut taken = vec![false; after.qualified.len()];
+    let mut on_line: HashMap<u32, Vec<usize>> = HashMap::new();
+    for (at, definition) in after.facts.definitions.iter().enumerate() {
+        on_line.entry(definition.name_line).or_default().push(at);
+    }
+    for (at, definition) in before.facts.definitions.iter().enumerate() {
+        let Some(Some(line)) = lines.kept.get(definition.name_line as usize) else {
+            continue;
+        };
+        if let Some(found) = on_line.get(line).and_then(|candidates| {
+            candidates
+                .iter()
+                .copied()
+                .find(|c| !taken[*c] && after.qualified[*c] == before.qualified[at])
+        }) {
+            to[at] = Some(found);
+            taken[found] = true;
+        }
+    }
+    let mut rest: HashMap<&str, VecDeque<usize>> = HashMap::new();
+    for (at, name) in after.qualified.iter().enumerate() {
+        if !taken[at] {
+            rest.entry(name.as_str()).or_default().push_back(at);
+        }
+    }
+    for (at, name) in before.qualified.iter().enumerate() {
+        if to[at].is_none() {
+            to[at] = rest.get_mut(name.as_str()).and_then(VecDeque::pop_front);
+        }
+    }
+    to
+}
+
 /// What one file's change touches, in definition order on each side.
-fn touched(file: &ChangedFile) -> (Vec<(ChangeKind, bool, usize)>, bool) {
-    let empty = FileFacts::default();
-    let before = facts_of(&file.before);
-    let after = facts_of(&file.after);
-    let before_side = Side::new(before.map_or(&empty, |(f, _)| f));
-    let after_side = Side::new(after.map_or(&empty, |(f, _)| f));
+fn touched(
+    file: &ChangedFile,
+    before_side: &Side<'_>,
+    after_side: &Side<'_>,
+) -> (Vec<(ChangeKind, bool, usize)>, bool) {
     let lines = changed_lines(
         file.before.as_ref().map_or(&[][..], |v| &v.bytes),
         file.after.as_ref().map_or(&[][..], |v| &v.bytes),
@@ -122,8 +192,8 @@ fn touched(file: &ChangedFile) -> (Vec<(ChangeKind, bool, usize)>, bool) {
     // (after side?, index) of each owning definition.
     let mut owners: Vec<(bool, usize)> = Vec::new();
     for (on_after, side, changed) in [
-        (true, &after_side, &lines.after),
-        (false, &before_side, &lines.before),
+        (true, after_side, &lines.after),
+        (false, before_side, &lines.before),
     ] {
         let held = side.owners();
         for line in changed {
@@ -133,32 +203,31 @@ fn touched(file: &ChangedFile) -> (Vec<(ChangeKind, bool, usize)>, bool) {
             }
         }
     }
-    let after_names: HashSet<&str> = after_side.qualified.iter().map(String::as_str).collect();
-    let before_names: HashSet<&str> = before_side.qualified.iter().map(String::as_str).collect();
+    let to = matched(before_side, after_side, &lines);
+    let mut kept = vec![false; after_side.qualified.len()];
+    for after in to.iter().flatten() {
+        kept[*after] = true;
+    }
     let mut seen: HashSet<(bool, usize)> = HashSet::new();
     let mut found = Vec::new();
     // Every definition of only one side is added or removed, whether or not a line of its own
     // changed: its lines may all belong to definitions inside it.
-    for (at, name) in after_side.qualified.iter().enumerate() {
-        if !before_names.contains(name.as_str()) && seen.insert((true, at)) {
+    for (at, kept) in kept.iter().enumerate() {
+        if !kept && seen.insert((true, at)) {
             found.push((ChangeKind::Added, true, at));
         }
     }
-    for (at, name) in before_side.qualified.iter().enumerate() {
-        if !after_names.contains(name.as_str()) && seen.insert((false, at)) {
+    for (at, after) in to.iter().enumerate() {
+        if after.is_none() && seen.insert((false, at)) {
             found.push((ChangeKind::Removed, false, at));
         }
     }
     for (on_after, at) in owners {
         // A modified definition is named on the after side.
-        let (on_after, at) = if on_after {
-            (true, at)
-        } else {
-            let name = &before_side.qualified[at];
-            match after_side.qualified.iter().position(|n| n == name) {
-                Some(after_at) => (true, after_at),
-                None => (false, at),
-            }
+        let (on_after, at) = match (on_after, to.get(at).copied().flatten()) {
+            (true, _) => (true, at),
+            (false, Some(after_at)) => (true, after_at),
+            (false, None) => (false, at),
         };
         if seen.insert((on_after, at)) {
             found.push((ChangeKind::Modified, on_after, at));
@@ -195,7 +264,9 @@ impl StoredGraph {
                 .as_ref()
                 .and_then(|v| v.language.clone())
                 .or_else(|| file.before.as_ref().and_then(|v| v.language.clone()));
-            let (found, outside) = touched(file);
+            let before_side = Side::of(&file.before);
+            let after_side = Side::of(&file.after);
+            let (found, outside) = touched(file, &before_side, &after_side);
             files.push(ChangedFileSummary {
                 path: file.path.clone(),
                 change,
@@ -207,11 +278,14 @@ impl StoredGraph {
                     cut += 1;
                     continue;
                 }
-                let version = if on_after { &file.after } else { &file.before };
+                let (version, side) = if on_after {
+                    (&file.after, &after_side)
+                } else {
+                    (&file.before, &before_side)
+                };
                 let Some((facts, language)) = facts_of(version) else {
                     continue;
                 };
-                let side = Side::new(facts);
                 let definition = &facts.definitions[at];
                 symbols.push(ChangedSymbol {
                     change: kind,
@@ -223,7 +297,12 @@ impl StoredGraph {
                     lines: definition.body_lines,
                     symbol: match kind {
                         ChangeKind::Removed => None,
-                        _ => self.at_revision(&view, &file.path, &side.qualified[at])?,
+                        _ => self.at_revision(
+                            &view,
+                            &file.path,
+                            &side.qualified[at],
+                            side.ordinal(at),
+                        )?,
                     },
                 });
             }
@@ -251,12 +330,15 @@ impl StoredGraph {
         )
     }
 
-    /// The definition of `qualified` in `path` at the view's revision, if it has one.
+    /// The `ordinal`th definition of `qualified` in `path` at the view's revision, if it has
+    /// one: the same definition when the changed version is the revision's, as it is for
+    /// every base but the index.
     fn at_revision(
         &self,
         view: &View<'_>,
         path: &WorkspacePath,
         qualified: &str,
+        ordinal: usize,
     ) -> Result<Option<crosscut_contracts::graph::Symbol>, DomainError> {
         let Some(file) = view.file(path)? else {
             return Ok(None);
@@ -266,7 +348,8 @@ impl StoredGraph {
             .definitions
             .iter()
             .enumerate()
-            .find(|(at, d)| SymbolHandle::qualify(&file.containers[*at], &d.name) == qualified)
+            .filter(|(at, d)| SymbolHandle::qualify(&file.containers[*at], &d.name) == qualified)
+            .nth(ordinal)
             .map(|(at, _)| view.symbol(path, &file, at as u32)))
     }
 
@@ -313,7 +396,25 @@ impl StoredGraph {
                         queue.push_back((at, of as u32, 1));
                     }
                 }
-                None if changed.change == ChangeKind::Removed => {
+                None => {
+                    // A symbol the index changed that the working files no longer define has
+                    // no handle at the revision: its callers are the sites still naming it.
+                    if changed.change != ChangeKind::Removed {
+                        gaps.push(
+                            GapReason::Other,
+                            format!(
+                                "`{}` in `{}` is {} against the base but not defined in the \
+                                 workspace's latest revision, so its callers are the sites \
+                                 naming it there",
+                                SymbolHandle::qualify(&changed.containers, &changed.name),
+                                changed.path.as_str(),
+                                match changed.change {
+                                    ChangeKind::Added => "added",
+                                    _ => "modified",
+                                },
+                            ),
+                        );
+                    }
                     for edge in self.naming(view, changed, gaps)? {
                         if callers.len() >= max {
                             cut = true;
@@ -327,7 +428,6 @@ impl StoredGraph {
                         push(caller, &mut callers, &mut queue, &mut visited)?;
                     }
                 }
-                None => {}
             }
         }
         while let Some((at, of, depth)) = queue.pop_front() {

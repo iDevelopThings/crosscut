@@ -83,18 +83,31 @@ pub(crate) fn changes(
         } else {
             gix::status::UntrackedFiles::None
         });
-    // The tree the index is compared with: the base's, or for unstaged changes `HEAD`'s,
-    // whose differences are then not asked about.
-    if let Some(tree) = tree {
-        status = status.head_tree(tree);
-    }
+    // The tree the index is compared with: the base's; unstaged changes compare none.
+    let items: Box<dyn Iterator<Item = Result<gix::status::Item, ChangesError>>> = match tree {
+        Some(tree) => {
+            status = status.head_tree(tree);
+            Box::new(
+                status
+                    .into_iter(Vec::<BString>::new())
+                    .map_err(probe)?
+                    .map(|item| item.map_err(probe)),
+            )
+        }
+        None => Box::new(
+            status
+                .into_index_worktree_iter(Vec::<BString>::new())
+                .map_err(probe)?
+                .map(|item| item.map(gix::status::Item::IndexWorktree).map_err(probe)),
+        ),
+    };
     let mut seen: BTreeMap<BString, Seen> = BTreeMap::new();
     let mut index_ids: BTreeMap<BString, gix::ObjectId> = BTreeMap::new();
-    for item in status.into_iter(Vec::<BString>::new()).map_err(probe)? {
+    for item in items {
         if let Some(error) = interrupted(cx) {
             return Err(error);
         }
-        let item = item.map_err(probe)?;
+        let item = item?;
         match item {
             gix::status::Item::TreeIndex(change) if tree.is_some() => {
                 use gix::diff::index::ChangeRef;

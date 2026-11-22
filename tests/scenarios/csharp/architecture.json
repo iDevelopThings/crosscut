@@ -1,5 +1,5 @@
 {
-  "about": "Architecture and unreferenced symbols over C# projects: each project file makes a package of the files beneath it, nested directories included, a file under no project is counted as unpackaged, a reference to another project's names is a dependency, a nested Main is an entry point and the class holding it is not unreferenced.",
+  "about": "Architecture and unreferenced symbols over C# projects: each project file makes a package of the files beneath it, nested directories included, a file under no project is counted as unpackaged, a reference to another project's names is a dependency, a nested Main is an entry point and the class holding it is not unreferenced. An overload added beside a method is added, with its own handle.",
   "servers": false,
   "checkouts": {
     "a": {
@@ -31,6 +31,13 @@
      }},
     {"call": "graph.unreferenced", "params": {"workspace_id": "$a"},
      "expect": {"symbols": [{"qualified_name": "Script", "path": "tools/Script.cs"}, {"qualified_name": "Script.Go"}],
-                "coverage": {"gaps": {"$select": {"detail": {"$starts": "left out, as run"}}, "$are": [{"detail": {"$contains": "1 entry points"}}]}}}}
+                "coverage": {"gaps": {"$select": {"detail": {"$starts": "left out, as run"}}, "$are": [{"detail": {"$contains": "1 entry points"}}]}}}},
+    {"about": "An overload added beside Run is added, and its handle is the new one, not the first Run.",
+     "replace": [{"path": "a/src/Lib/Helper.cs", "replace": "        public static void Run() { More.Step(); }\n", "with": "        public static void Run() { More.Step(); }\n        public static void Run(int n) { }\n"}],
+     "call": "graph.change_impact", "params": {"workspace_id": "$a"},
+     "expect": {
+       "files": [{"path": "src/Lib/Helper.cs", "change": "modified", "outside_definitions": false}],
+       "symbols": [{"change": "added", "qualified_name": "Lib.Helper.Run", "lines": {"first": 6, "last": 6}, "symbol": {"line": 6}}]
+     }}
   ]
 }

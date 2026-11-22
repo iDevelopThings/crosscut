@@ -1,5 +1,5 @@
 {
-  "about": "Architecture over TypeScript directories that are packages: dependencies by name between them, a cycle between two that goes away when one stops naming the other, the package bound leaving dependencies among the listed ones, and unreferenced symbols paged by cursor.",
+  "about": "Architecture over TypeScript directories that are packages, in two worktrees of one base: dependencies by name between them, a cycle between two that one worktree's edit removes while the other keeps it, the package bound leaving dependencies among the listed ones, a deleted file's package and dependency gone and its callers' fan-out dropped, a file written back restoring them, and unreferenced symbols paged by cursor.",
   "servers": false,
   "checkouts": {
     "a": {
@@ -9,11 +9,27 @@
         "pkgs/right/right.ts": ["import { left } from \"../left/left\";\n", "\n", "export function right(n: number): number { return left(n); }\n"],
         "pkgs/leaf/leaf.ts": ["import { left } from \"../left/left\";\n", "\n", "export function leaf(): number { return left(2); }\n", "export function spare(): number { return 0; }\n"]
       }
-    }
+    },
+    "b": {"worktree_of": "a"}
   },
   "steps": [
     {"open": "a"},
-    {"call": "graph.architecture", "params": {"workspace_id": "$a"},
+    {"open": "b"},
+    {"about": "The first analysis of the base is built from a's edited revision; a no longer has the cycle.",
+     "replace": [
+       {"path": "a/pkgs/right/right.ts", "replace": "import { left } from \"../left/left\";\n", "with": ""},
+       {"path": "a/pkgs/right/right.ts", "replace": "return left(n);", "with": "return n;"}
+     ],
+     "call": "graph.architecture", "params": {"workspace_id": "$a"},
+     "expect": {
+       "dependencies": {"$unordered": [
+         {"from": 1, "to": 2, "references": 2},
+         {"from": 2, "to": 3, "references": 2}
+       ]},
+       "cycles": []
+     }},
+    {"about": "b, on the same base, still has the cycle and the dependency a's edit removed.",
+     "call": "graph.architecture", "params": {"workspace_id": "$b"},
      "expect": {
        "packages": [
          {"language": "typescript", "root": "src", "files": 2},
@@ -32,7 +48,7 @@
        "entry_points_total": 0,
        "most_connected": {"$select": {"symbol": {"name": "left"}}, "$are": [{"fan_in": 4, "fan_out": 1}]}
      }},
-    {"call": "graph.architecture", "params": {"workspace_id": "$a", "max_packages": 2},
+    {"call": "graph.architecture", "params": {"workspace_id": "$b", "max_packages": 2},
      "expect": {
        "packages": [{"root": "src"}, {"root": "pkgs/leaf"}],
        "packages_total": 4,
@@ -40,20 +56,27 @@
        "cycles": [],
        "coverage": {"complete": false, "gaps": {"$select": {"reason": "limit_reached"}, "$are": [{"detail": {"$starts": "2 of 4 packages are listed"}}]}}
      }},
-    {"replace": [
-       {"path": "a/pkgs/right/right.ts", "replace": "import { left } from \"../left/left\";\n", "with": ""},
-       {"path": "a/pkgs/right/right.ts", "replace": "return left(n);", "with": "return n;"}
-     ],
+    {"call": "graph.fan", "params": {"workspace_id": "$a", "by": "total", "limit": 1},
+     "expect": {"symbols": [{"fan_in": 2, "fan_out": 1, "symbol": {"name": "left", "path": "pkgs/left/left.ts"}}]}},
+    {"about": "Deleting right.ts leaves left's call naming nothing: its fan-out and its dependency go.",
+     "delete": ["a/pkgs/right/right.ts"],
      "call": "graph.architecture", "params": {"workspace_id": "$a"},
      "expect": {
+       "packages_total": 3,
+       "dependencies": [{"from": 1, "to": 2, "references": 2}],
+       "most_connected": {"$select": {"symbol": {"name": "left"}}, "$are": [{"fan_in": 2, "fan_out": 0}]}
+     }},
+    {"about": "Writing it back restores them.",
+     "write": {"a/pkgs/right/right.ts": ["export function right(n: number): number { return n; }\n"]},
+     "call": "graph.architecture", "params": {"workspace_id": "$a"},
+     "expect": {
+       "packages_total": 4,
        "dependencies": {"$unordered": [
          {"from": 1, "to": 2, "references": 2},
          {"from": 2, "to": 3, "references": 2}
        ]},
-       "cycles": []
+       "most_connected": {"$select": {"symbol": {"name": "left"}}, "$are": [{"fan_in": 2, "fan_out": 1}]}
      }},
-    {"call": "graph.fan", "params": {"workspace_id": "$a", "by": "total", "limit": 1},
-     "expect": {"symbols": [{"fan_in": 2, "fan_out": 1, "symbol": {"name": "left", "path": "pkgs/left/left.ts"}}]}},
     {"call": "graph.unreferenced", "params": {"workspace_id": "$a", "limit": 1},
      "expect": {"symbols": [{"name": "leaf", "path": "pkgs/leaf/leaf.ts"}], "next_cursor": {"$contains": ".unref."}},
      "capture": {"page": "/next_cursor"}},
