@@ -1,0 +1,92 @@
+{
+  "about": "Everyday navigation tasks for the graph replay (milestone 3). Each repository is a disposable clone at the baseline's commit. A symbol is named by its name and file, plus its line when the file defines the name more than once. Expected answers come from the baseline's compiler-backed reference counts (docs/baseline/2026-11-19.md) where they exist, else from reading the code at that commit; `source` says which.",
+  "extensions": [".cs", ".go", ".ts", ".tsx", ".mts", ".cts"],
+  "repositories": {
+    "gameengine": {
+      "source": "F:\\GameDev\\GameEngine",
+      "commit": "11bdfd7f635cb9e19e50d3e57aef905fc1edf3bc",
+      "tasks": [
+        {"id": "find StableId, outline its file", "op": "outline", "type": "StableId", "path": "src/Kiln.Foundation/StableId.cs",
+          "members": ["New", "Derive", "DeriveMember", "Parse", "TryParse", "ToString", "AssetId"],
+          "source": "code"},
+        {"id": "callers of OperationException.InvalidParams", "op": "callers",
+          "symbol": {"name": "InvalidParams", "path": "src/Kiln.Editor.Contracts/Operations/Operation.cs"},
+          "sites": 407, "known": ["RequireSceneExtension"], "wrong_qualifiers": ["KilnException."],
+          "source": "Roslyn: 408 references including the declaration; KilnException.InvalidParams has 42 more call sites of the same name"},
+        {"id": "callees of EditorDocuments.CreateSceneAsync", "op": "callees",
+          "symbol": {"name": "CreateSceneAsync", "path": "src/Kiln.Editor/Documents/EditorDocuments.cs"},
+          "callees": [
+            {"name": "RequireProject", "path": "src/Kiln.Editor/Documents/EditorDocuments.cs"},
+            {"name": "Normalize", "path": "src/Kiln.Editor/Documents/EditorDocuments.cs"},
+            {"name": "RequireSceneExtension", "path": "src/Kiln.Editor/Documents/EditorDocuments.cs"},
+            {"name": "ResolvePath", "path": null},
+            {"name": "EnsureSameProject", "path": "src/Kiln.Editor/Documents/EditorDocuments.cs"},
+            {"name": "AddNewScene", "path": "src/Kiln.Editor/Documents/EditorDocuments.cs"}
+          ],
+          "source": "code"},
+        {"id": "trace SceneEditing.CreateSceneAsync to OperationException.InvalidParams", "op": "trace",
+          "from": {"name": "CreateSceneAsync", "path": "src/Kiln.Editor/Operations/Scenes/SceneEditing.cs"},
+          "to": {"name": "InvalidParams", "path": "src/Kiln.Editor.Contracts/Operations/Operation.cs"},
+          "path": ["CreateSceneAsync", "RequireSceneExtension", "InvalidParams"],
+          "source": "code"},
+        {"id": "coverage", "op": "coverage", "source": "git ls-files"}
+      ]
+    },
+    "tracker": {
+      "source": "F:\\Go\\tracker",
+      "commit": "2b7324ddd6cbb0da2b5d59aa4487cc6d91572b7c",
+      "tasks": [
+        {"id": "find ErrorReport, outline its file", "op": "outline", "type": "ErrorReport", "path": "internal/domain/error_report.go",
+          "members": ["ErrorIssue", "Add", "AddValidation", "Required", "NonBlank", "Positive", "HasIssues"],
+          "source": "code"},
+        {"id": "callers of ErrorReport.AddValidation", "op": "callers",
+          "symbol": {"name": "AddValidation", "path": "internal/domain/error_report.go"},
+          "sites": 103, "known": ["Required", "NonBlank", "Positive"],
+          "source": "gopls: 104 references including the declaration"},
+        {"id": "callees of ErrorReport.AddValidation", "op": "callees",
+          "symbol": {"name": "AddValidation", "path": "internal/domain/error_report.go"},
+          "callees": [
+            {"name": "Add", "path": "internal/domain/error_report.go"},
+            {"name": "NewError", "path": "internal/domain/errors.go"}
+          ],
+          "source": "code"},
+        {"id": "trace main to Service.Bootstrap", "op": "trace",
+          "from": {"name": "main", "path": "cmd/tracker/main.go", "kind": "function"},
+          "to": {"name": "Bootstrap", "path": "internal/app/service.go"},
+          "path": ["run", "Bootstrap"],
+          "source": "code"},
+        {"id": "coverage", "op": "coverage", "source": "git ls-files"}
+      ]
+    },
+    "coordinator": {
+      "source": "F:\\Node\\agent-coordinator-electrobun",
+      "commit": "10966dd532d80d10c8168a6a59dbfb101ad1cbfb",
+      "tasks": [
+        {"id": "find ProjectRuntime, outline its file", "op": "outline", "type": "ProjectRuntime", "path": "src/runtime/project-runtime.ts",
+          "members": ["answerPrompt", "findRun", "toolCall", "runEvents"],
+          "source": "code"},
+        {"id": "callers of ProjectRuntime.findRun", "op": "callers",
+          "symbol": {"name": "findRun", "path": "src/runtime/project-runtime.ts"},
+          "sites": 22, "known": ["runEvents", "runDetail"],
+          "source": "typescript-language-server: 23 references including the declaration"},
+        {"id": "callers of Host.requireActive", "op": "callers",
+          "symbol": {"name": "requireActive", "path": "src/bun/host.ts"},
+          "sites": 40, "known": ["runDetail"],
+          "source": "typescript-language-server: 41 references including the declaration"},
+        {"id": "callees of ProjectRuntime.runEvents", "op": "callees",
+          "symbol": {"name": "runEvents", "path": "src/runtime/project-runtime.ts"},
+          "callees": [
+            {"name": "forRun", "path": "src/store/event-log.ts"},
+            {"name": "findRun", "path": "src/runtime/project-runtime.ts"}
+          ],
+          "source": "code"},
+        {"id": "trace Host.runDetail to EventLog.forRun", "op": "trace",
+          "from": {"name": "runDetail", "path": "src/bun/host.ts"},
+          "to": {"name": "forRun", "path": "src/store/event-log.ts"},
+          "path": ["runDetail", "runEvents", "forRun"],
+          "source": "code"},
+        {"id": "coverage", "op": "coverage", "source": "git ls-files"}
+      ]
+    }
+  }
+}
