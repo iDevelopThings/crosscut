@@ -27,7 +27,8 @@ use crosscut_contracts::capability::{Availability, Operation};
 use crosscut_contracts::error::DomainError;
 use crosscut_contracts::evidence::{Coverage, CoverageGap, GapReason, Page, PageRequest};
 use crosscut_contracts::graph::{
-    CoverageReport, GraphProvider, GraphResult, StructuralQueries, Symbol, SymbolKind, SymbolQuery,
+    CoverageReport, Edge, GraphProvider, GraphResult, NeighborQuery, StructuralQueries, Symbol,
+    SymbolKind, SymbolQuery, TraceQuery,
 };
 use crosscut_contracts::host::{CheckoutProbe, ProbeError, ProbedCheckout};
 use crosscut_contracts::plugin::LanguagePlugin;
@@ -902,6 +903,8 @@ impl WorkspaceLifecycle for Registry {
                         Operation::SearchSymbols,
                         Operation::FileOutline,
                         Operation::IndexCoverage,
+                        Operation::GraphNeighbors,
+                        Operation::TracePaths,
                     ] {
                         capabilities.set(operation, indexed.clone());
                     }
@@ -1397,6 +1400,64 @@ impl StructuralQueries for Registry {
             },
             |report| report.gaps.next.as_ref().map(|next| next.revision),
         )
+    }
+
+    fn neighbors(
+        &self,
+        cx: &RequestContext,
+        workspace: WorkspaceId,
+        query: NeighborQuery,
+    ) -> GraphResult<Page<Edge>> {
+        let handle = query.symbol.revision.workspace_id;
+        self.structural(
+            cx,
+            workspace,
+            Operation::GraphNeighbors,
+            &query.page.clone(),
+            Reach::Workspace,
+            || in_scope(workspace, &[handle]),
+            |cx, graph, snapshot| futures_executor::block_on(graph.neighbors(cx, snapshot, query)),
+            |page| page.next.as_ref().map(|next| next.revision),
+        )
+    }
+
+    fn trace_paths(
+        &self,
+        cx: &RequestContext,
+        workspace: WorkspaceId,
+        query: TraceQuery,
+    ) -> GraphResult<Vec<Vec<Edge>>> {
+        let handles = [
+            query.from.revision.workspace_id,
+            query.to.revision.workspace_id,
+        ];
+        let page = PageRequest {
+            limit: 1,
+            after: None,
+        };
+        self.structural(
+            cx,
+            workspace,
+            Operation::TracePaths,
+            &page,
+            Reach::Workspace,
+            || in_scope(workspace, &handles),
+            |cx, graph, snapshot| {
+                futures_executor::block_on(graph.trace_paths(cx, snapshot, query))
+            },
+            |_| None,
+        )
+    }
+}
+
+/// Refuses a handle of another workspace than the call's, before any revision is held.
+fn in_scope(workspace: WorkspaceId, handles: &[WorkspaceId]) -> Result<(), DomainError> {
+    match handles.iter().find(|actual| **actual != workspace) {
+        None => Ok(()),
+        Some(actual) => Err(DomainError::WrongScope {
+            expected: workspace,
+            actual: *actual,
+        }),
     }
 }
 

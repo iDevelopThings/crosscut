@@ -1,9 +1,12 @@
 //! Structural query requests and responses, with their domain conversions.
 
 use crosscut_contracts::evidence::{
-    Answer, Coverage, CoverageGap, Cursor, GapReason, Page, PageRequest,
+    Answer, Confidence, Coverage, CoverageGap, Cursor, GapReason, Page, PageRequest,
 };
-use crosscut_contracts::graph::{CoverageReport, Symbol, SymbolKind, SymbolQuery};
+use crosscut_contracts::graph::{
+    CoverageReport, Direction, Edge, EdgeKind, EdgeTarget, NeighborQuery, Symbol, SymbolHandle,
+    SymbolKind, SymbolQuery, TraceQuery,
+};
 use crosscut_contracts::scope::WorkspaceRevision;
 use crosscut_contracts::source::{ByteRange, WorkspacePath};
 use crosscut_contracts::store::NameMatch;
@@ -111,6 +114,10 @@ pub struct WireRange {
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct WireSymbol {
+    /// Opaque: names this symbol to graph.neighbors and graph.trace_paths, at this revision
+    /// and, while the same file still defines it under the same qualified name, at later
+    /// ones.
+    pub handle: String,
     pub name: String,
     /// The names of the definitions it is inside, outermost first, then its own, joined by
     /// `.` whatever the language's own notation: `Widget.Size`.
@@ -395,6 +402,38 @@ pub(crate) fn coverage(coverage: &Coverage) -> WireCoverage {
     }
 }
 
+impl From<&Answer<Page<Symbol>>> for SearchSymbolsResponse {
+    fn from(answer: &Answer<Page<Symbol>>) -> Self {
+        Self {
+            revision: answer.revision.into(),
+            provenance: provenance(answer),
+            coverage: coverage(&answer.coverage),
+            symbols: answer.value.items.iter().map(WireSymbol::from).collect(),
+            next_cursor: answer.value.next.as_ref().map(encode_cursor),
+        }
+    }
+}
+
+impl From<&Symbol> for WireSymbol {
+    fn from(symbol: &Symbol) -> Self {
+        Self {
+            handle: encode_handle(&symbol.handle),
+            name: symbol.name.clone(),
+            qualified_name: symbol.handle.qualified_name.clone(),
+            kind: (&symbol.kind).into(),
+            language: symbol.language.0.clone(),
+            path: symbol.handle.path.as_str().to_owned(),
+            line: symbol.name_line.saturating_add(1),
+            body_lines: WireLines {
+                first: symbol.body_lines.first.saturating_add(1),
+                last: symbol.body_lines.last.saturating_add(1),
+            },
+            name_range: range(symbol.handle.name_range),
+            body: range(symbol.body),
+        }
+    }
+}
+
 fn provenance<T>(answer: &Answer<T>) -> WireProvenance {
     WireProvenance {
         provider: answer.provenance.provider.name.clone(),
@@ -402,37 +441,310 @@ fn provenance<T>(answer: &Answer<T>) -> WireProvenance {
     }
 }
 
-fn symbol(symbol: &Symbol) -> WireSymbol {
-    WireSymbol {
-        name: symbol.name.clone(),
-        qualified_name: symbol
-            .containers
-            .iter()
-            .chain([&symbol.name])
-            .map(String::as_str)
-            .collect::<Vec<_>>()
-            .join("."),
-        kind: (&symbol.kind).into(),
-        language: symbol.language.0.clone(),
-        path: symbol.handle.path.as_str().to_owned(),
-        line: symbol.name_line.saturating_add(1),
-        body_lines: WireLines {
-            first: symbol.body_lines.first.saturating_add(1),
-            last: symbol.body_lines.last.saturating_add(1),
+/// A symbol's handle on the wire: the workspace, the revision's sequence, the name's byte
+/// range and the path's length in bytes, joined by `.`, then the path and the qualified name,
+/// so neither needs escaping. Opaque to clients.
+pub(crate) fn encode_handle(handle: &SymbolHandle) -> String {
+    format!(
+        "{}.{}.{}.{}.{}.{}{}",
+        WorkspaceIdStr(handle.revision.workspace_id),
+        handle.revision.sequence,
+        handle.name_range.start,
+        handle.name_range.end,
+        handle.path.as_str().len(),
+        handle.path.as_str(),
+        handle.qualified_name
+    )
+}
+
+pub(crate) fn decode_handle(text: &str) -> Result<SymbolHandle, WireError> {
+    let bad = || WireError::invalid_params("symbol handle was not issued by this daemon");
+    let mut parts = text.splitn(6, '.');
+    let mut next = || parts.next().ok_or_else(bad);
+    let (workspace, sequence, start, end, length, rest) =
+        (next()?, next()?, next()?, next()?, next()?, next()?);
+    let number = |text: &str| -> Result<u64, WireError> {
+        if text.is_empty() || !text.bytes().all(|b| b.is_ascii_digit()) {
+            return Err(bad());
+        }
+        text.parse().map_err(|_| bad())
+    };
+    let workspace: WorkspaceIdStr = workspace.parse().map_err(|_| bad())?;
+    let sequence = number(sequence)?;
+    let start = u32::try_from(number(start)?).map_err(|_| bad())?;
+    let end = u32::try_from(number(end)?).map_err(|_| bad())?;
+    let length = usize::try_from(number(length)?).map_err(|_| bad())?;
+    if length >= rest.len() || !rest.is_char_boundary(length) {
+        return Err(bad());
+    }
+    let (path, qualified_name) = rest.split_at(length);
+    Ok(SymbolHandle {
+        revision: WorkspaceRevision {
+            workspace_id: workspace.0,
+            sequence,
         },
-        name_range: range(symbol.handle.name_range),
-        body: range(symbol.body),
+        path: WorkspacePath::new(path).map_err(|_| bad())?,
+        name_range: ByteRange::new(start, end).ok_or_else(bad)?,
+        qualified_name: qualified_name.to_owned(),
+    })
+}
+
+/// Sites per page when a neighbors request names no limit.
+pub const DEFAULT_EDGE_LIMIT: u32 = 100;
+
+/// Longest path a trace looks for when a request names none.
+pub const DEFAULT_TRACE_DEPTH: u32 = 4;
+
+/// Longest path a trace may be asked for.
+pub const MAX_TRACE_DEPTH: u32 = 16;
+
+/// Paths a trace returns when a request names no limit.
+pub const DEFAULT_TRACE_PATHS: u32 = 8;
+
+/// Most paths a trace may be asked for.
+pub const MAX_TRACE_PATHS: u32 = 64;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum WireDirection {
+    /// Edges into the symbol: what calls, references or contains it.
+    Incoming,
+    /// Edges out of the symbol: what it calls, references or contains.
+    Outgoing,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum WireEdgeKind {
+    Calls,
+    References,
+    Imports,
+    Inherits,
+    Implements,
+    /// A definition directly inside another.
+    Contains,
+}
+
+impl From<WireEdgeKind> for EdgeKind {
+    fn from(kind: WireEdgeKind) -> Self {
+        match kind {
+            WireEdgeKind::Calls => Self::Calls,
+            WireEdgeKind::References => Self::References,
+            WireEdgeKind::Imports => Self::Imports,
+            WireEdgeKind::Inherits => Self::Inherits,
+            WireEdgeKind::Implements => Self::Implements,
+            WireEdgeKind::Contains => Self::Contains,
+        }
     }
 }
 
-impl From<&Answer<Page<Symbol>>> for SearchSymbolsResponse {
-    fn from(answer: &Answer<Page<Symbol>>) -> Self {
+impl From<EdgeKind> for WireEdgeKind {
+    fn from(kind: EdgeKind) -> Self {
+        match kind {
+            EdgeKind::Calls => Self::Calls,
+            EdgeKind::References => Self::References,
+            EdgeKind::Imports => Self::Imports,
+            EdgeKind::Inherits => Self::Inherits,
+            EdgeKind::Implements => Self::Implements,
+            EdgeKind::Contains => Self::Contains,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum WireConfidence {
+    /// Matched by name alone: the target is one of `candidates` definitions of that name.
+    Candidate,
+    /// A fact of the parse itself, such as one definition containing another.
+    Resolved,
+}
+
+/// Where an edge was found.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct WireSite {
+    /// Forward-slash path relative to the workspace root.
+    pub path: String,
+    pub range: WireRange,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct WireEdge {
+    /// The definition the site is inside; absent at file level, outside every definition.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<WireSymbol>,
+    /// The definition referred to; absent when the workspace defines no `name` in the
+    /// referring file's language.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to: Option<WireSymbol>,
+    /// The name the site refers to.
+    pub name: String,
+    pub kind: WireEdgeKind,
+    pub confidence: WireConfidence,
+    /// How many definitions `name` matched, each an edge of its own from the same site: more
+    /// than 1 means the edge is ambiguous, 0 that `to` is absent.
+    pub candidates: u32,
+    pub site: WireSite,
+}
+
+impl From<&Edge> for WireEdge {
+    fn from(edge: &Edge) -> Self {
+        let (to, name) = match &edge.to {
+            EdgeTarget::Symbol(symbol) => (Some(WireSymbol::from(symbol)), symbol.name.clone()),
+            EdgeTarget::Unresolved(name) => (None, name.clone()),
+        };
+        Self {
+            from: edge.from.as_ref().map(WireSymbol::from),
+            to,
+            name,
+            kind: edge.kind.into(),
+            confidence: match edge.confidence {
+                Confidence::Inferred => WireConfidence::Candidate,
+                Confidence::Resolved => WireConfidence::Resolved,
+            },
+            candidates: edge.candidates,
+            site: WireSite {
+                path: edge.site.path.as_str().to_owned(),
+                range: range(edge.site.range),
+            },
+        }
+    }
+}
+
+/// `graph.neighbors`
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct NeighborsRequest {
+    pub workspace_id: WorkspaceIdStr,
+    /// A symbol's `handle`, from graph.search_symbols or an edge.
+    pub symbol: String,
+    pub direction: WireDirection,
+    /// Only edges of these kinds. Every kind when empty or absent.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub kinds: Vec<WireEdgeKind>,
+    /// Most sites in the page, 1 to 1024; 100 when absent. An ambiguous site gives one edge
+    /// per candidate.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u32>,
+    /// `next_cursor` of the previous page of the same call.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<String>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct NeighborsResponse {
+    /// The revision every edge belongs to.
+    pub revision: WireWorkspaceRevision,
+    pub provenance: WireProvenance,
+    pub coverage: WireCoverage,
+    pub edges: Vec<WireEdge>,
+    /// Present when the symbol may have more edges: pass it as `cursor` to continue. A page
+    /// can hold fewer sites than `limit` and still have a cursor.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_cursor: Option<String>,
+}
+
+impl NeighborsRequest {
+    /// The domain query, after checking every field.
+    pub fn query(&self) -> Result<NeighborQuery, WireError> {
+        let limit = self.limit.unwrap_or(DEFAULT_EDGE_LIMIT);
+        if !(1..=crosscut_contracts::store::PAGE_LIMIT).contains(&limit) {
+            return Err(WireError::invalid_params("limit must be from 1 to 1024"));
+        }
+        let after = match &self.cursor {
+            None => None,
+            Some(cursor) => Some(decode_cursor(cursor)?),
+        };
+        Ok(NeighborQuery {
+            symbol: decode_handle(&self.symbol)?,
+            direction: match self.direction {
+                WireDirection::Incoming => Direction::Incoming,
+                WireDirection::Outgoing => Direction::Outgoing,
+            },
+            kinds: self.kinds.iter().map(|kind| (*kind).into()).collect(),
+            page: PageRequest { limit, after },
+        })
+    }
+}
+
+impl From<&Answer<Page<Edge>>> for NeighborsResponse {
+    fn from(answer: &Answer<Page<Edge>>) -> Self {
         Self {
             revision: answer.revision.into(),
             provenance: provenance(answer),
             coverage: coverage(&answer.coverage),
-            symbols: answer.value.items.iter().map(symbol).collect(),
+            edges: answer.value.items.iter().map(WireEdge::from).collect(),
             next_cursor: answer.value.next.as_ref().map(encode_cursor),
+        }
+    }
+}
+
+/// `graph.trace_paths`
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct TracePathsRequest {
+    pub workspace_id: WorkspaceIdStr,
+    /// The `handle` of the symbol the paths start at.
+    pub from: String,
+    /// The `handle` of the symbol the paths end at.
+    pub to: String,
+    /// Most edges in a path, 1 to 16; 4 when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_depth: Option<u32>,
+    /// Most paths returned, 1 to 64; 8 when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_paths: Option<u32>,
+}
+
+/// One path of a trace: edges from `from` to `to`, each starting where the one before ends.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct WirePath {
+    pub edges: Vec<WireEdge>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct TracePathsResponse {
+    /// The revision every edge belongs to.
+    pub revision: WireWorkspaceRevision,
+    pub provenance: WireProvenance,
+    /// Incomplete, with a `limit_reached` gap, when a bound stopped the trace: more paths may
+    /// exist than are listed, even when none are.
+    pub coverage: WireCoverage,
+    /// Shortest first.
+    pub paths: Vec<WirePath>,
+}
+
+impl TracePathsRequest {
+    /// The domain query, after checking every field.
+    pub fn query(&self) -> Result<TraceQuery, WireError> {
+        let max_depth = self.max_depth.unwrap_or(DEFAULT_TRACE_DEPTH);
+        if !(1..=MAX_TRACE_DEPTH).contains(&max_depth) {
+            return Err(WireError::invalid_params("max_depth must be from 1 to 16"));
+        }
+        let max_paths = self.max_paths.unwrap_or(DEFAULT_TRACE_PATHS);
+        if !(1..=MAX_TRACE_PATHS).contains(&max_paths) {
+            return Err(WireError::invalid_params("max_paths must be from 1 to 64"));
+        }
+        Ok(TraceQuery {
+            from: decode_handle(&self.from)?,
+            to: decode_handle(&self.to)?,
+            max_depth,
+            max_paths,
+        })
+    }
+}
+
+impl From<&Answer<Vec<Vec<Edge>>>> for TracePathsResponse {
+    fn from(answer: &Answer<Vec<Vec<Edge>>>) -> Self {
+        Self {
+            revision: answer.revision.into(),
+            provenance: provenance(answer),
+            coverage: coverage(&answer.coverage),
+            paths: answer
+                .value
+                .iter()
+                .map(|path| WirePath {
+                    edges: path.iter().map(WireEdge::from).collect(),
+                })
+                .collect(),
         }
     }
 }
@@ -443,7 +755,7 @@ impl From<&Answer<Page<Symbol>>> for FileOutlineResponse {
             revision: answer.revision.into(),
             provenance: provenance(answer),
             coverage: coverage(&answer.coverage),
-            symbols: answer.value.items.iter().map(symbol).collect(),
+            symbols: answer.value.items.iter().map(WireSymbol::from).collect(),
             next_cursor: answer.value.next.as_ref().map(encode_cursor),
         }
     }
@@ -468,6 +780,33 @@ impl From<&Answer<CoverageReport>> for IndexCoverageResponse {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_handle_round_trips_and_a_malformed_one_is_refused() {
+        let handle = SymbolHandle {
+            revision: WorkspaceRevision {
+                workspace_id: crosscut_contracts::scope::WorkspaceId(7),
+                sequence: 3,
+            },
+            path: WorkspacePath::new("src/a.b/Größe.toy").unwrap(),
+            name_range: ByteRange::new(4, 9).unwrap(),
+            qualified_name: "Demo.Shapes.Circle.Area".into(),
+        };
+        let good = encode_handle(&handle);
+        assert_eq!(decode_handle(&good).unwrap(), handle);
+        let ws = "ws_00000000000000000000000000000007";
+        for bad in [
+            String::new(),
+            format!("{ws}.3.4.9"),
+            format!("{ws}.3.9.4.9.src/a.toyX"),
+            format!("{ws}.3.4.9.99.src/a.toyX"),
+            format!("{ws}.3.4.9.9.src/a.toy"),
+            format!("{ws}.3.4.9.11.src/a.b/GrößeX"),
+            good.replacen(".3.", ".x.", 1),
+        ] {
+            assert!(decode_handle(&bad).is_err(), "{bad:?}");
+        }
+    }
 
     #[test]
     fn a_cursor_round_trips_and_a_malformed_one_is_refused() {

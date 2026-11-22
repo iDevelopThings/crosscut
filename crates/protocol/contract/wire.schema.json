@@ -1276,6 +1276,84 @@
         }
       ]
     },
+    "NeighborsRequest": {
+      "description": "`graph.neighbors`",
+      "properties": {
+        "cursor": {
+          "description": "`next_cursor` of the previous page of the same call.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "direction": {
+          "$ref": "#/$defs/WireDirection"
+        },
+        "kinds": {
+          "description": "Only edges of these kinds. Every kind when empty or absent.",
+          "items": {
+            "$ref": "#/$defs/WireEdgeKind"
+          },
+          "type": "array"
+        },
+        "limit": {
+          "description": "Most sites in the page, 1 to 1024; 100 when absent. An ambiguous site gives one edge\nper candidate.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "symbol": {
+          "description": "A symbol's `handle`, from graph.search_symbols or an edge.",
+          "type": "string"
+        },
+        "workspace_id": {
+          "$ref": "#/$defs/WorkspaceIdStr"
+        }
+      },
+      "required": [
+        "workspace_id",
+        "symbol",
+        "direction"
+      ],
+      "type": "object"
+    },
+    "NeighborsResponse": {
+      "properties": {
+        "coverage": {
+          "$ref": "#/$defs/WireCoverage"
+        },
+        "edges": {
+          "items": {
+            "$ref": "#/$defs/WireEdge"
+          },
+          "type": "array"
+        },
+        "next_cursor": {
+          "description": "Present when the symbol may have more edges: pass it as `cursor` to continue. A page\ncan hold fewer sites than `limit` and still have a cursor.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "provenance": {
+          "$ref": "#/$defs/WireProvenance"
+        },
+        "revision": {
+          "$ref": "#/$defs/WireWorkspaceRevision",
+          "description": "The revision every edge belongs to."
+        }
+      },
+      "required": [
+        "revision",
+        "provenance",
+        "coverage",
+        "edges"
+      ],
+      "type": "object"
+    },
     "OpenRequest": {
       "description": "`workspace.open`: registers the checkout containing `root` and acquires an attachment.",
       "properties": {
@@ -1744,6 +1822,75 @@
       ],
       "type": "object"
     },
+    "TracePathsRequest": {
+      "description": "`graph.trace_paths`",
+      "properties": {
+        "from": {
+          "description": "The `handle` of the symbol the paths start at.",
+          "type": "string"
+        },
+        "max_depth": {
+          "description": "Most edges in a path, 1 to 16; 4 when absent.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "max_paths": {
+          "description": "Most paths returned, 1 to 64; 8 when absent.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "to": {
+          "description": "The `handle` of the symbol the paths end at.",
+          "type": "string"
+        },
+        "workspace_id": {
+          "$ref": "#/$defs/WorkspaceIdStr"
+        }
+      },
+      "required": [
+        "workspace_id",
+        "from",
+        "to"
+      ],
+      "type": "object"
+    },
+    "TracePathsResponse": {
+      "properties": {
+        "coverage": {
+          "$ref": "#/$defs/WireCoverage",
+          "description": "Incomplete, with a `limit_reached` gap, when a bound stopped the trace: more paths may\nexist than are listed, even when none are."
+        },
+        "paths": {
+          "description": "Shortest first.",
+          "items": {
+            "$ref": "#/$defs/WirePath"
+          },
+          "type": "array"
+        },
+        "provenance": {
+          "$ref": "#/$defs/WireProvenance"
+        },
+        "revision": {
+          "$ref": "#/$defs/WireWorkspaceRevision",
+          "description": "The revision every edge belongs to."
+        }
+      },
+      "required": [
+        "revision",
+        "provenance",
+        "coverage",
+        "paths"
+      ],
+      "type": "object"
+    },
     "UsageTotals": {
       "additionalProperties": false,
       "description": "The sum of a process tree's [`ProcessUsage`].",
@@ -1882,6 +2029,20 @@
       ],
       "type": "string"
     },
+    "WireConfidence": {
+      "oneOf": [
+        {
+          "const": "candidate",
+          "description": "Matched by name alone: the target is one of `candidates` definitions of that name.",
+          "type": "string"
+        },
+        {
+          "const": "resolved",
+          "description": "A fact of the parse itself, such as one definition containing another.",
+          "type": "string"
+        }
+      ]
+    },
     "WireCoverage": {
       "description": "Whether the answer covers every file it was asked about. An empty, complete answer means\nnothing matches; an incomplete one lists what the search may have missed.",
       "properties": {
@@ -1939,6 +2100,92 @@
         {
           "const": "project",
           "description": "The project the file is interpreted in.",
+          "type": "string"
+        }
+      ]
+    },
+    "WireDirection": {
+      "oneOf": [
+        {
+          "const": "incoming",
+          "description": "Edges into the symbol: what calls, references or contains it.",
+          "type": "string"
+        },
+        {
+          "const": "outgoing",
+          "description": "Edges out of the symbol: what it calls, references or contains.",
+          "type": "string"
+        }
+      ]
+    },
+    "WireEdge": {
+      "properties": {
+        "candidates": {
+          "description": "How many definitions `name` matched, each an edge of its own from the same site: more\nthan 1 means the edge is ambiguous, 0 that `to` is absent.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "confidence": {
+          "$ref": "#/$defs/WireConfidence"
+        },
+        "from": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/WireSymbol"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The definition the site is inside; absent at file level, outside every definition."
+        },
+        "kind": {
+          "$ref": "#/$defs/WireEdgeKind"
+        },
+        "name": {
+          "description": "The name the site refers to.",
+          "type": "string"
+        },
+        "site": {
+          "$ref": "#/$defs/WireSite"
+        },
+        "to": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/WireSymbol"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The definition referred to; absent when the workspace defines no `name` in the\nreferring file's language."
+        }
+      },
+      "required": [
+        "name",
+        "kind",
+        "confidence",
+        "candidates",
+        "site"
+      ],
+      "type": "object"
+    },
+    "WireEdgeKind": {
+      "oneOf": [
+        {
+          "enum": [
+            "calls",
+            "references",
+            "imports",
+            "inherits",
+            "implements"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "contains",
+          "description": "A definition directly inside another.",
           "type": "string"
         }
       ]
@@ -2309,6 +2556,21 @@
       ],
       "type": "string"
     },
+    "WirePath": {
+      "description": "One path of a trace: edges from `from` to `to`, each starting where the one before ends.",
+      "properties": {
+        "edges": {
+          "items": {
+            "$ref": "#/$defs/WireEdge"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "edges"
+      ],
+      "type": "object"
+    },
     "WireProvenance": {
       "description": "What produced an answer.",
       "properties": {
@@ -2365,6 +2627,23 @@
       ],
       "type": "string"
     },
+    "WireSite": {
+      "description": "Where an edge was found.",
+      "properties": {
+        "path": {
+          "description": "Forward-slash path relative to the workspace root.",
+          "type": "string"
+        },
+        "range": {
+          "$ref": "#/$defs/WireRange"
+        }
+      },
+      "required": [
+        "path",
+        "range"
+      ],
+      "type": "object"
+    },
     "WireSymbol": {
       "properties": {
         "body": {
@@ -2374,6 +2653,10 @@
         "body_lines": {
           "$ref": "#/$defs/WireLines",
           "description": "The lines the whole definition spans, numbered from 1."
+        },
+        "handle": {
+          "description": "Opaque: names this symbol to graph.neighbors and graph.trace_paths, at this revision\nand, while the same file still defines it under the same qualified name, at later\nones.",
+          "type": "string"
         },
         "kind": {
           "$ref": "#/$defs/WireSymbolKind"
@@ -2405,6 +2688,7 @@
         }
       },
       "required": [
+        "handle",
         "name",
         "qualified_name",
         "kind",
@@ -2552,6 +2836,26 @@
         "$ref": "#/$defs/IndexCoverageResponse"
       },
       "summary": "Report what a workspace's latest indexed revision covers: how many files it holds, how many are indexed and how many did not parse throughout, the files beneath an optional directory that a structural answer may miss and why, and workspace-wide gaps such as a language no rules index. Page the gaps with next_cursor."
+    },
+    {
+      "method": "graph.neighbors",
+      "request": {
+        "$ref": "#/$defs/NeighborsRequest"
+      },
+      "response": {
+        "$ref": "#/$defs/NeighborsResponse"
+      },
+      "summary": "List the edges into (incoming: callers, references, the containing definition) or out of (outgoing: callees, references, contained definitions) one symbol, named by a handle from graph.search_symbols or an edge, in the workspace's latest revision. Edges are matched by name: a candidate edge's target is one of `candidates` same-named definitions, so more than 1 means ambiguous; containment is resolved. Each edge gives its site's path and byte range. The answer reflects every edit made before the call and says whether it is complete. Page with next_cursor."
+    },
+    {
+      "method": "graph.trace_paths",
+      "request": {
+        "$ref": "#/$defs/TracePathsRequest"
+      },
+      "response": {
+        "$ref": "#/$defs/TracePathsResponse"
+      },
+      "summary": "Find call and reference paths from one symbol to another, both named by handles, shortest first, each at most max_depth edges, in the workspace's latest revision. Edges are name-matched candidates, as graph.neighbors gives them. A trace cut short by max_depth, max_paths or its own budget is incomplete with a limit_reached gap, so no paths and complete means none exist within the depth."
     },
     {
       "method": "semantic.definition",

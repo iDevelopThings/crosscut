@@ -193,7 +193,11 @@ impl Harness {
             .workspace
     }
 
-    fn search(&self, workspace: WorkspaceId, query: SymbolQuery) -> GraphResult<Page<Symbol>> {
+    pub(crate) fn search(
+        &self,
+        workspace: WorkspaceId,
+        query: SymbolQuery,
+    ) -> GraphResult<Page<Symbol>> {
         self.registry.search_symbols(&cx(), workspace, query)
     }
 

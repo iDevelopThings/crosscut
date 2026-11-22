@@ -1,0 +1,11 @@
+{
+  "cursor": "ws_00000000000000000000000000002222.1763600000000.0a0b",
+  "direction": "outgoing",
+  "kinds": [
+    "calls",
+    "contains"
+  ],
+  "limit": 4,
+  "symbol": "ws_00000000000000000000000000002222.1763600000000.160.166.14.src/widget.toyWidget.render",
+  "workspace_id": "ws_00000000000000000000000000002222"
+}

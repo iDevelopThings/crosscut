@@ -32,6 +32,8 @@ import {
   type GeneratedTextResponse,
   type IndexResponse,
   type Method,
+  type NeighborsRequest,
+  type NeighborsResponse,
   type OpenResponse,
   type Operations,
   type Preamble,
@@ -42,6 +44,8 @@ import {
   type SearchSymbolsRequest,
   type SearchSymbolsResponse,
   type StatusResponse,
+  type TracePathsRequest,
+  type TracePathsResponse,
   type WireError,
   type WorkspaceIdStr,
 } from "./wire.ts";
@@ -512,6 +516,23 @@ export class CrosscutConnection implements AsyncDisposable {
    */
   indexCoverage(request: IndexCoverageRequest, options?: CallOptions): Promise<IndexCoverageResponse> {
     return this.call("graph.index_coverage", request, options);
+  }
+
+  /**
+   * The edges into or out of one symbol (`graph.neighbors`), named by a symbol's `handle`, a
+   * page at a time. A `candidate` edge was matched by name and is one of `candidates`
+   * same-named definitions; containment is `resolved`.
+   */
+  neighbors(request: NeighborsRequest, options?: CallOptions): Promise<NeighborsResponse> {
+    return this.call("graph.neighbors", request, options);
+  }
+
+  /**
+   * Paths of outgoing edges from one symbol to another (`graph.trace_paths`), shortest first.
+   * A trace a bound cut short is incomplete with a `limit_reached` gap.
+   */
+  tracePaths(request: TracePathsRequest, options?: CallOptions): Promise<TracePathsResponse> {
+    return this.call("graph.trace_paths", request, options);
   }
 
   /**

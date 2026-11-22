@@ -1,13 +1,12 @@
 //! A [`GraphProvider`] that answers from the stored index: the facts the indexer extracted,
 //! looked up through [`SymbolIndex`] for exactly the files of one revision.
 //!
-//! Symbol search, file outlines and coverage reports are served. The other operations are
-//! refused as [`DomainError::Unavailable`], with the reason, until their milestone adds them.
+//! Symbol search, file outlines, coverage reports, neighbors and traces are served; neighbors
+//! and traces are in [`crate::edges`]. No operation is refused yet.
 
 use std::sync::Arc;
 
 use crosscut_contracts::BoxFuture;
-use crosscut_contracts::capability::Operation;
 use crosscut_contracts::error::DomainError;
 use crosscut_contracts::evidence::{
     Answer, Coverage, CoverageGap, Cursor, GapReason, Page, PageRequest, Provenance, ProviderInfo,
@@ -20,22 +19,28 @@ use crosscut_contracts::resource::RequestContext;
 use crosscut_contracts::revision::Snapshot;
 use crosscut_contracts::scope::WorkspaceRevision;
 use crosscut_contracts::source::WorkspacePath;
-use crosscut_contracts::store::{GapFile, GapKind, HitCursor, PAGE_LIMIT, SymbolIndex};
+use crosscut_contracts::store::{
+    DefinitionHit, GapFile, GapKind, HitCursor, PAGE_LIMIT, SymbolIndex,
+};
 
 /// Most files an answer lists as gaps. More are summed up in one gap that says so.
 pub const LISTED_GAPS: u32 = 16;
 
-/// The first word of an outline's cursor token, and of a coverage report's. A search token is
-/// bare hex, so no operation's cursor is ever read as another's.
+/// The first word of an outline's cursor token, a coverage report's and a neighbors call's. A
+/// search token is bare hex, so no operation's cursor is ever read as another's.
 const OUTLINE_TOKEN: &str = "outline.";
 const GAPS_TOKEN: &str = "gaps.";
+pub(crate) const EDGES_TOKEN: &str = "edges.";
 
-fn foreign_cursor() -> DomainError {
+pub(crate) fn foreign_cursor() -> DomainError {
     DomainError::InvalidArgument("the cursor was not issued by this operation".into())
 }
 
 /// The token of `page`'s cursor, which must name the revision being read.
-fn token_of(page: &PageRequest, revision: WorkspaceRevision) -> Result<Option<&str>, DomainError> {
+pub(crate) fn token_of(
+    page: &PageRequest,
+    revision: WorkspaceRevision,
+) -> Result<Option<&str>, DomainError> {
     match &page.after {
         None => Ok(None),
         Some(cursor) if cursor.revision != revision => Err(DomainError::InvalidArgument(
@@ -46,7 +51,10 @@ fn token_of(page: &PageRequest, revision: WorkspaceRevision) -> Result<Option<&s
 }
 
 /// The names of the definitions `definition` is inside, outermost first.
-fn containers_of(definitions: &[DefinitionFact], definition: &DefinitionFact) -> Vec<String> {
+pub(crate) fn containers_of(
+    definitions: &[DefinitionFact],
+    definition: &DefinitionFact,
+) -> Vec<String> {
     let mut names = Vec::new();
     let mut at = definition.container;
     // The store refuses a container that is not an earlier definition of the same file.
@@ -60,7 +68,7 @@ fn containers_of(definitions: &[DefinitionFact], definition: &DefinitionFact) ->
 
 /// Answers from the stored index.
 pub struct StoredGraph {
-    symbols: Arc<dyn SymbolIndex>,
+    pub(crate) symbols: Arc<dyn SymbolIndex>,
     provider: ProviderInfo,
 }
 
@@ -70,7 +78,12 @@ impl StoredGraph {
         Self { symbols, provider }
     }
 
-    fn answer<T>(&self, revision: WorkspaceRevision, coverage: Coverage, value: T) -> Answer<T> {
+    pub(crate) fn answer<T>(
+        &self,
+        revision: WorkspaceRevision,
+        coverage: Coverage,
+        value: T,
+    ) -> Answer<T> {
         Answer {
             revision,
             provenance: Provenance {
@@ -106,20 +119,7 @@ impl StoredGraph {
         let items = page
             .hits
             .into_iter()
-            .map(|hit| Symbol {
-                handle: SymbolHandle {
-                    revision,
-                    path: hit.path,
-                    name_range: hit.definition.name_range,
-                },
-                name: hit.definition.name,
-                containers: hit.containers,
-                kind: hit.definition.kind,
-                language: hit.language,
-                body: hit.definition.body_range,
-                name_line: hit.definition.name_line,
-                body_lines: hit.definition.body_lines,
-            })
+            .map(|hit| symbol_of_hit(revision, hit))
             .collect();
         let next = page.next.map(|next| Cursor {
             revision,
@@ -187,19 +187,23 @@ impl StoredGraph {
         let end = definitions.len().min(start.saturating_add(limit));
         let items = definitions[start..end]
             .iter()
-            .map(|definition| Symbol {
-                handle: SymbolHandle {
-                    revision,
-                    path: path.clone(),
-                    name_range: definition.name_range,
-                },
-                name: definition.name.clone(),
-                containers: containers_of(definitions, definition),
-                kind: definition.kind.clone(),
-                language: profile.language.clone(),
-                body: definition.body_range,
-                name_line: definition.name_line,
-                body_lines: definition.body_lines,
+            .map(|definition| {
+                let containers = containers_of(definitions, definition);
+                Symbol {
+                    handle: SymbolHandle {
+                        revision,
+                        path: path.clone(),
+                        name_range: definition.name_range,
+                        qualified_name: SymbolHandle::qualify(&containers, &definition.name),
+                    },
+                    name: definition.name.clone(),
+                    containers,
+                    kind: definition.kind.clone(),
+                    language: profile.language.clone(),
+                    body: definition.body_range,
+                    name_line: definition.name_line,
+                    body_lines: definition.body_lines,
+                }
             })
             .collect();
         let next = (end < definitions.len()).then(|| Cursor {
@@ -271,7 +275,7 @@ impl StoredGraph {
 
     /// The files beneath `under` a lookup may have missed: one page of the store's gap list,
     /// one seek when there are none.
-    fn coverage_of(
+    pub(crate) fn coverage_of(
         &self,
         cx: &RequestContext,
         snapshot: &dyn Snapshot,
@@ -303,6 +307,24 @@ impl StoredGraph {
     }
 }
 
+pub(crate) fn symbol_of_hit(revision: WorkspaceRevision, hit: DefinitionHit) -> Symbol {
+    Symbol {
+        handle: SymbolHandle {
+            revision,
+            path: hit.path,
+            name_range: hit.definition.name_range,
+            qualified_name: SymbolHandle::qualify(&hit.containers, &hit.definition.name),
+        },
+        name: hit.definition.name,
+        containers: hit.containers,
+        kind: hit.definition.kind,
+        language: hit.language,
+        body: hit.definition.body_range,
+        name_line: hit.definition.name_line,
+        body_lines: hit.definition.body_lines,
+    }
+}
+
 fn gap_of(gap: GapFile) -> CoverageGap {
     let (reason, detail) = match gap.kind {
         GapKind::ParseErrors => (
@@ -319,13 +341,6 @@ fn gap_of(gap: GapFile) -> CoverageGap {
         path: Some(gap.file.path),
         detail: detail.to_owned(),
     }
-}
-
-fn unavailable<T>(operation: Operation) -> GraphResult<T> {
-    Err(DomainError::Unavailable {
-        operation,
-        reason: "the stored index does not answer this operation yet".into(),
-    })
 }
 
 impl GraphProvider for StoredGraph {
@@ -350,20 +365,20 @@ impl GraphProvider for StoredGraph {
 
     fn neighbors<'a>(
         &'a self,
-        _cx: &'a RequestContext,
-        _snapshot: Arc<dyn Snapshot>,
-        _query: NeighborQuery,
+        cx: &'a RequestContext,
+        snapshot: Arc<dyn Snapshot>,
+        query: NeighborQuery,
     ) -> BoxFuture<'a, GraphResult<Page<Edge>>> {
-        Box::pin(async { unavailable(Operation::GraphNeighbors) })
+        Box::pin(async move { crate::edges::neighbors(self, cx, &*snapshot, &query) })
     }
 
     fn trace_paths<'a>(
         &'a self,
-        _cx: &'a RequestContext,
-        _snapshot: Arc<dyn Snapshot>,
-        _query: TraceQuery,
+        cx: &'a RequestContext,
+        snapshot: Arc<dyn Snapshot>,
+        query: TraceQuery,
     ) -> BoxFuture<'a, GraphResult<Vec<Vec<Edge>>>> {
-        Box::pin(async { unavailable(Operation::TracePaths) })
+        Box::pin(async move { crate::edges::trace(self, cx, &*snapshot, &query) })
     }
 
     fn coverage<'a>(

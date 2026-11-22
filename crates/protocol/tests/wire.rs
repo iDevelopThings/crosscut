@@ -9,10 +9,12 @@ use std::time::{Duration, Instant};
 use crosscut_contracts::capability::{Availability, CapabilitySet, Operation};
 use crosscut_contracts::error::DomainError;
 use crosscut_contracts::evidence::{
-    Answer, Coverage, CoverageGap, Cursor, GapReason, Page, PageRequest, Provenance, ProviderInfo,
+    Answer, Confidence, Coverage, CoverageGap, Cursor, GapReason, Page, PageRequest, Provenance,
+    ProviderInfo,
 };
 use crosscut_contracts::graph::{
-    CoverageReport, GraphResult, StructuralQueries, Symbol, SymbolHandle, SymbolKind, SymbolQuery,
+    CoverageReport, Direction, Edge, EdgeKind, EdgeTarget, GraphResult, NeighborQuery,
+    StructuralQueries, Symbol, SymbolHandle, SymbolKind, SymbolQuery, TraceQuery,
 };
 use crosscut_contracts::host::ProbeError;
 use crosscut_contracts::plugin::LanguageId;
@@ -24,7 +26,7 @@ use crosscut_contracts::semantic::{
     DiagnosticsQuery, GeneratedDocument, GeneratedTextQuery, QueryPosition, ReferencesQuery,
     ResolvedFile, SemanticQueries, SemanticResult, Severity,
 };
-use crosscut_contracts::source::{ByteRange, LineSpan, WorkspacePath};
+use crosscut_contracts::source::{ByteRange, LineSpan, SourceLocation, WorkspacePath};
 use crosscut_contracts::store::{BaseMapKey, IndexCounts, NameMatch, StoreError};
 use crosscut_contracts::workspace::*;
 use crosscut_protocol::*;
@@ -139,16 +141,17 @@ fn revision() -> WorkspaceRevision {
     }
 }
 
-/// A page of two symbols with more to come, missing one file that did not parse.
-fn answer() -> Answer<Page<Symbol>> {
-    let symbol = |path: &str, containers: &[&str], name: &str, kind: SymbolKind, at: u32| Symbol {
+fn symbol(path: &str, containers: &[&str], name: &str, kind: SymbolKind, at: u32) -> Symbol {
+    let containers: Vec<String> = containers.iter().map(|&c| c.to_owned()).collect();
+    Symbol {
         handle: SymbolHandle {
             revision: revision(),
             path: WorkspacePath::new(path).unwrap(),
             name_range: ByteRange::new(at, at + name.len() as u32).unwrap(),
+            qualified_name: SymbolHandle::qualify(&containers, name),
         },
         name: name.into(),
-        containers: containers.iter().map(|&c| c.to_owned()).collect(),
+        containers,
         kind,
         language: LanguageId("toy".into()),
         body: ByteRange::new(at - 6, at + 40).unwrap(),
@@ -158,7 +161,123 @@ fn answer() -> Answer<Page<Symbol>> {
             first: at / 10,
             last: at / 10 + 2,
         },
+    }
+}
+
+fn toy_provenance() -> Provenance {
+    Provenance {
+        provider: ProviderInfo {
+            name: "tree-sitter".into(),
+            version: "0.1.0".into(),
+        },
+        project: None,
+    }
+}
+
+/// A call from `Widget.render` to a name two files define, one to a name none defines, one
+/// at file level, and the containment of `render`, with more to come.
+fn neighbors_answer() -> Answer<Page<Edge>> {
+    let render = symbol(
+        "src/widget.toy",
+        &["Widget"],
+        "render",
+        SymbolKind::Method,
+        160,
+    );
+    let site = |at: u32, length: u32| SourceLocation {
+        path: WorkspacePath::new("src/widget.toy").unwrap(),
+        range: ByteRange::new(at, at + length).unwrap(),
     };
+    let draw = |path: &str, at: u32| {
+        EdgeTarget::Symbol(symbol(path, &[], "draw", SymbolKind::Function, at))
+    };
+    let call = |to: EdgeTarget, candidates: u32| Edge {
+        from: Some(render.clone()),
+        to,
+        kind: EdgeKind::Calls,
+        confidence: Confidence::Inferred,
+        candidates,
+        site: site(180, 4),
+    };
+    Answer {
+        revision: revision(),
+        provenance: toy_provenance(),
+        coverage: Coverage::Complete,
+        value: Page {
+            items: vec![
+                Edge {
+                    from: Some(symbol(
+                        "src/widget.toy",
+                        &[],
+                        "Widget",
+                        SymbolKind::Type,
+                        120,
+                    )),
+                    to: EdgeTarget::Symbol(render.clone()),
+                    kind: EdgeKind::Contains,
+                    confidence: Confidence::Resolved,
+                    candidates: 1,
+                    site: site(160, 6),
+                },
+                call(draw("src/canvas.toy", 40), 2),
+                call(draw("src/paper.toy", 70), 2),
+                Edge {
+                    to: EdgeTarget::Unresolved("blit".into()),
+                    candidates: 0,
+                    site: site(190, 4),
+                    ..call(draw("src/canvas.toy", 40), 0)
+                },
+                Edge {
+                    from: None,
+                    to: EdgeTarget::Symbol(render.clone()),
+                    kind: EdgeKind::References,
+                    confidence: Confidence::Inferred,
+                    candidates: 1,
+                    site: site(20, 6),
+                },
+            ],
+            next: Some(Cursor {
+                revision: revision(),
+                token: "o160.4".into(),
+            }),
+        },
+    }
+}
+
+/// One path of two calls, from a trace its depth cut short.
+fn trace_answer() -> Answer<Vec<Vec<Edge>>> {
+    let main = symbol("src/main.toy", &[], "main", SymbolKind::Function, 10);
+    let run = symbol("src/main.toy", &[], "run", SymbolKind::Function, 60);
+    let draw = symbol("src/canvas.toy", &[], "draw", SymbolKind::Function, 40);
+    let call = |from: &Symbol, to: &Symbol, at: u32| Edge {
+        from: Some(from.clone()),
+        to: EdgeTarget::Symbol(to.clone()),
+        kind: EdgeKind::Calls,
+        confidence: Confidence::Inferred,
+        candidates: 1,
+        site: SourceLocation {
+            path: from.handle.path.clone(),
+            range: ByteRange::new(at, at + to.name.len() as u32).unwrap(),
+        },
+    };
+    Answer {
+        revision: revision(),
+        provenance: toy_provenance(),
+        coverage: Coverage::Partial(vec![CoverageGap {
+            reason: GapReason::LimitReached,
+            path: None,
+            detail: "the trace stopped at max_depth, 2 edges".into(),
+        }]),
+        value: vec![vec![call(&main, &run, 30), call(&run, &draw, 80)]],
+    }
+}
+
+fn handle_text(symbol: &Symbol) -> String {
+    WireSymbol::from(symbol).handle
+}
+
+/// A page of two symbols with more to come, missing one file that did not parse.
+fn answer() -> Answer<Page<Symbol>> {
     Answer {
         revision: revision(),
         provenance: Provenance {
@@ -511,6 +630,45 @@ fn lifecycle_request_fixtures() {
         },
     );
     check(
+        "graph_neighbors.request",
+        &NeighborsRequest {
+            workspace_id: WorkspaceId(WS).into(),
+            symbol: handle_text(&symbol(
+                "src/widget.toy",
+                &["Widget"],
+                "render",
+                SymbolKind::Method,
+                160,
+            )),
+            direction: WireDirection::Outgoing,
+            kinds: vec![WireEdgeKind::Calls, WireEdgeKind::Contains],
+            limit: Some(4),
+            cursor: Some(cursor_text()),
+        },
+    );
+    check(
+        "graph_trace_paths.request",
+        &TracePathsRequest {
+            workspace_id: WorkspaceId(WS).into(),
+            from: handle_text(&symbol(
+                "src/main.toy",
+                &[],
+                "main",
+                SymbolKind::Function,
+                10,
+            )),
+            to: handle_text(&symbol(
+                "src/canvas.toy",
+                &[],
+                "draw",
+                SymbolKind::Function,
+                40,
+            )),
+            max_depth: Some(2),
+            max_paths: Some(3),
+        },
+    );
+    check(
         "semantic_definition.request",
         &DefinitionRequest {
             workspace_id: WorkspaceId(WS).into(),
@@ -579,6 +737,14 @@ fn lifecycle_response_fixtures_map_from_domain_values() {
     check(
         "graph_index_coverage.response",
         &IndexCoverageResponse::from(&coverage_answer()),
+    );
+    check(
+        "graph_neighbors.response",
+        &NeighborsResponse::from(&neighbors_answer()),
+    );
+    check(
+        "graph_trace_paths.response",
+        &TracePathsResponse::from(&trace_answer()),
     );
     check(
         "semantic_definition.response",
@@ -1231,6 +1397,8 @@ fn the_checked_in_wire_schema_is_current_and_lists_every_operation() {
             METHOD_SEARCH_SYMBOLS,
             METHOD_FILE_OUTLINE,
             METHOD_INDEX_COVERAGE,
+            METHOD_NEIGHBORS,
+            METHOD_TRACE_PATHS,
             METHOD_DEFINITION,
             METHOD_REFERENCES,
             METHOD_DIAGNOSTICS,
@@ -1640,6 +1808,22 @@ fn every_fixture_validates_against_its_generated_schema() {
             serde_json::to_value(schema_for!(IndexCoverageResponse)).unwrap(),
         ),
         (
+            "graph_neighbors.request",
+            serde_json::to_value(schema_for!(NeighborsRequest)).unwrap(),
+        ),
+        (
+            "graph_neighbors.response",
+            serde_json::to_value(schema_for!(NeighborsResponse)).unwrap(),
+        ),
+        (
+            "graph_trace_paths.request",
+            serde_json::to_value(schema_for!(TracePathsRequest)).unwrap(),
+        ),
+        (
+            "graph_trace_paths.response",
+            serde_json::to_value(schema_for!(TracePathsResponse)).unwrap(),
+        ),
+        (
             "semantic_definition.request",
             serde_json::to_value(schema_for!(DefinitionRequest)).unwrap(),
         ),
@@ -1796,6 +1980,8 @@ struct Fake {
     transport_calls: Mutex<Vec<&'static str>>,
     /// Workspace and query of each `search_symbols`.
     searches: Mutex<Vec<(WorkspaceId, SymbolQuery)>>,
+    neighbors: Mutex<Vec<(WorkspaceId, NeighborQuery)>>,
+    traces: Mutex<Vec<(WorkspaceId, TraceQuery)>>,
     /// Workspace, path and page of each `file_outline`.
     outlines: Mutex<Vec<(WorkspaceId, WorkspacePath, PageRequest)>>,
     /// Workspace, directory and page of each `coverage`.
@@ -1858,6 +2044,26 @@ impl StructuralQueries for Fake {
     ) -> GraphResult<Page<Symbol>> {
         self.searches.lock().unwrap().push((workspace, query));
         self.describe(workspace).map(|_| answer())
+    }
+
+    fn neighbors(
+        &self,
+        _: &RequestContext,
+        workspace: WorkspaceId,
+        query: NeighborQuery,
+    ) -> GraphResult<Page<Edge>> {
+        self.neighbors.lock().unwrap().push((workspace, query));
+        self.describe(workspace).map(|_| neighbors_answer())
+    }
+
+    fn trace_paths(
+        &self,
+        _: &RequestContext,
+        workspace: WorkspaceId,
+        query: TraceQuery,
+    ) -> GraphResult<Vec<Vec<Edge>>> {
+        self.traces.lock().unwrap().push((workspace, query));
+        self.describe(workspace).map(|_| trace_answer())
     }
 
     fn file_outline(
@@ -2304,6 +2510,168 @@ fn a_malformed_outline_or_coverage_is_refused_before_it_reaches_the_operation() 
     assert!(operations.coverages.lock().unwrap().is_empty());
 }
 
+/// A neighbors call and a trace reach the operations as the queries they spell, handles
+/// decoded to the symbols they name, and their answers come back as the fixtures hold them.
+/// Defaults apply, and a malformed handle or bound is refused before the operation.
+#[test]
+fn dispatch_runs_neighbors_and_a_trace_with_every_parameter() {
+    let operations = Fake::default();
+    let cx = RequestContext::interactive();
+    let workspace = WorkspaceIdStr(WorkspaceId(WS));
+    let render = symbol(
+        "src/widget.toy",
+        &["Widget"],
+        "render",
+        SymbolKind::Method,
+        160,
+    );
+    let main = symbol("src/main.toy", &[], "main", SymbolKind::Function, 10);
+    let draw = symbol("src/canvas.toy", &[], "draw", SymbolKind::Function, 40);
+    let call =
+        |method: &str, params: Value| dispatch(&operations, &cx, ConnectionId(1), method, params);
+
+    let response = call(
+        METHOD_NEIGHBORS,
+        json!({
+            "workspace_id": workspace,
+            "symbol": handle_text(&render),
+            "direction": "outgoing",
+            "kinds": ["calls", "contains"],
+            "limit": 4,
+            "cursor": cursor_text(),
+        }),
+    )
+    .unwrap();
+    assert_eq!(
+        response,
+        serde_json::to_value(NeighborsResponse::from(&neighbors_answer())).unwrap()
+    );
+    assert_eq!(response["edges"][1]["confidence"], json!("candidate"));
+    assert_eq!(response["edges"][1]["candidates"], json!(2));
+    call(
+        METHOD_NEIGHBORS,
+        json!({"workspace_id": workspace, "symbol": handle_text(&render), "direction": "incoming"}),
+    )
+    .unwrap();
+    assert_eq!(
+        *operations.neighbors.lock().unwrap(),
+        vec![
+            (
+                WorkspaceId(WS),
+                NeighborQuery {
+                    symbol: render.handle.clone(),
+                    direction: Direction::Outgoing,
+                    kinds: vec![EdgeKind::Calls, EdgeKind::Contains],
+                    page: PageRequest {
+                        limit: 4,
+                        after: Some(Cursor {
+                            revision: revision(),
+                            token: "0a0b".into(),
+                        }),
+                    },
+                }
+            ),
+            (
+                WorkspaceId(WS),
+                NeighborQuery {
+                    symbol: render.handle.clone(),
+                    direction: Direction::Incoming,
+                    kinds: Vec::new(),
+                    page: PageRequest {
+                        limit: DEFAULT_EDGE_LIMIT,
+                        after: None,
+                    },
+                }
+            ),
+        ]
+    );
+
+    let response = call(
+        METHOD_TRACE_PATHS,
+        json!({
+            "workspace_id": workspace,
+            "from": handle_text(&main),
+            "to": handle_text(&draw),
+            "max_depth": 2,
+            "max_paths": 3,
+        }),
+    )
+    .unwrap();
+    assert_eq!(
+        response,
+        serde_json::to_value(TracePathsResponse::from(&trace_answer())).unwrap()
+    );
+    assert_eq!(response["coverage"]["complete"], json!(false));
+    call(
+        METHOD_TRACE_PATHS,
+        json!({"workspace_id": workspace, "from": handle_text(&main), "to": handle_text(&draw)}),
+    )
+    .unwrap();
+    assert_eq!(
+        *operations.traces.lock().unwrap(),
+        vec![
+            (
+                WorkspaceId(WS),
+                TraceQuery {
+                    from: main.handle.clone(),
+                    to: draw.handle.clone(),
+                    max_depth: 2,
+                    max_paths: 3,
+                }
+            ),
+            (
+                WorkspaceId(WS),
+                TraceQuery {
+                    from: main.handle.clone(),
+                    to: draw.handle.clone(),
+                    max_depth: DEFAULT_TRACE_DEPTH,
+                    max_paths: DEFAULT_TRACE_PATHS,
+                }
+            ),
+        ]
+    );
+
+    for (method, params) in [
+        (
+            METHOD_NEIGHBORS,
+            json!({"workspace_id": workspace, "symbol": "Widget", "direction": "incoming"}),
+        ),
+        (
+            METHOD_NEIGHBORS,
+            json!({"workspace_id": workspace, "symbol": handle_text(&render), "direction": "sideways"}),
+        ),
+        (
+            METHOD_NEIGHBORS,
+            json!({"workspace_id": workspace, "symbol": handle_text(&render), "direction": "incoming", "limit": 0}),
+        ),
+        (
+            METHOD_TRACE_PATHS,
+            json!({"workspace_id": workspace, "from": handle_text(&main), "to": handle_text(&draw), "max_depth": 17}),
+        ),
+        (
+            METHOD_TRACE_PATHS,
+            json!({"workspace_id": workspace, "from": handle_text(&main), "to": handle_text(&draw), "max_paths": 0}),
+        ),
+        (
+            METHOD_TRACE_PATHS,
+            json!({"workspace_id": workspace, "from": handle_text(&main), "to": "draw"}),
+        ),
+    ] {
+        let error = call(method, params.clone()).unwrap_err();
+        assert_eq!(error.code(), RPC_INVALID_PARAMS, "{params}");
+    }
+    assert_eq!(
+        operations.neighbors.lock().unwrap().len(),
+        2,
+        "no malformed call ran"
+    );
+    assert_eq!(
+        operations.traces.lock().unwrap().len(),
+        2,
+        "no malformed call ran"
+    );
+}
+
 /// A line and column numbered from 1 reach the operation numbered from 0, an offset as it
 /// is, and the answer's three kinds of location and its unsearched gap come back as the
 /// fixture holds them. A position named twice, not at all, or from 0 is refused before the
@@ -2672,6 +3040,8 @@ fn the_operation_list_and_dispatch_name_the_same_methods() {
             METHOD_SEARCH_SYMBOLS,
             METHOD_FILE_OUTLINE,
             METHOD_INDEX_COVERAGE,
+            METHOD_NEIGHBORS,
+            METHOD_TRACE_PATHS,
             METHOD_DEFINITION,
             METHOD_REFERENCES,
             METHOD_DIAGNOSTICS,
@@ -2743,6 +3113,16 @@ fn every_listed_operation_names_its_scope_and_malformed_params_name_none() {
         (
             METHOD_INDEX_COVERAGE,
             json!({"workspace_id": workspace}),
+            CallScope::Workspace(WorkspaceId(0xa1)),
+        ),
+        (
+            METHOD_NEIGHBORS,
+            json!({"workspace_id": workspace, "symbol": "h", "direction": "incoming"}),
+            CallScope::Workspace(WorkspaceId(0xa1)),
+        ),
+        (
+            METHOD_TRACE_PATHS,
+            json!({"workspace_id": workspace, "from": "h", "to": "h"}),
             CallScope::Workspace(WorkspaceId(0xa1)),
         ),
         (

@@ -226,12 +226,29 @@ pub trait FactExtractor: Send + Sync {
     ) -> Result<FileFacts, ExtractError>;
 }
 
-/// Identifies a symbol inside the revision that returned it.
+/// Identifies a symbol inside the revision that returned it. Presented at a later revision,
+/// it names the definition in the same file with the same qualified name: the one at the
+/// same range, else the only one, else none.
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub struct SymbolHandle {
     pub revision: WorkspaceRevision,
     pub path: WorkspacePath,
     pub name_range: ByteRange,
+    /// The names of the definitions it is inside, outermost first, then its own, joined by
+    /// `.`. What finds it again at a later revision, after an edit moved its range.
+    pub qualified_name: String,
+}
+
+impl SymbolHandle {
+    /// [`SymbolHandle::qualified_name`] of a definition `name` inside `containers`.
+    pub fn qualify(containers: &[String], name: &str) -> String {
+        containers
+            .iter()
+            .map(String::as_str)
+            .chain([name])
+            .collect::<Vec<_>>()
+            .join(".")
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -251,17 +268,28 @@ pub struct Symbol {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum EdgeTarget {
-    Symbol(SymbolHandle),
+    Symbol(Symbol),
     /// A name with no candidate in the workspace view.
     Unresolved(String),
 }
 
+/// One relationship between two symbols, found at `site`.
+///
+/// A [`Confidence::Inferred`] edge was matched by name alone: `to` is one of `candidates`
+/// definitions of the referenced name in the view, in the referring file's language, and
+/// each of them is its own edge from the same site. Only `candidates == 1` names one
+/// definition, and even then a compiler may disagree. A [`Confidence::Resolved`] edge is a
+/// fact of the parse itself, such as a definition containing another.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Edge {
-    pub from: SymbolHandle,
+    /// The definition the site is inside; `None` at file level, outside every definition.
+    pub from: Option<Symbol>,
     pub to: EdgeTarget,
     pub kind: EdgeKind,
     pub confidence: Confidence,
+    /// How many definitions the referenced name matched, up to the lookup's limit; 0 for an
+    /// unresolved name. More than one means the edge is ambiguous.
+    pub candidates: u32,
     pub site: SourceLocation,
 }
 
@@ -281,6 +309,9 @@ pub struct SymbolQuery {
     pub page: PageRequest,
 }
 
+/// The edges into (`Incoming`) or out of (`Outgoing`) one symbol, optionally only of some
+/// kinds. Outgoing edges start at sites directly inside the symbol, not inside a definition
+/// it contains, plus the definitions it contains directly.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct NeighborQuery {
     pub symbol: SymbolHandle,
@@ -289,6 +320,13 @@ pub struct NeighborQuery {
     pub page: PageRequest,
 }
 
+/// Paths of outgoing edges from `from` to `to`, each at most `max_depth` edges and visiting
+/// no symbol twice, at most `max_paths` of them, shortest first. Edges of every kind but
+/// [`EdgeKind::Contains`] are followed. An answer cut short by either bound, or by the
+/// provider's own budget, is partial with a [`GapReason::LimitReached`] gap, never a
+/// complete list.
+///
+/// [`GapReason::LimitReached`]: crate::evidence::GapReason::LimitReached
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct TraceQuery {
     pub from: SymbolHandle,
@@ -393,4 +431,23 @@ pub trait StructuralQueries: Send + Sync {
         under: Option<WorkspacePath>,
         gaps: PageRequest,
     ) -> GraphResult<CoverageReport>;
+    /// One page of a symbol's edges at the workspace's latest revision, or at the revision
+    /// the cursor names. The handle is found again at that revision as [`SymbolHandle`]
+    /// says, and refused as [`DomainError::InvalidArgument`] when it names nothing there.
+    /// A handle or cursor of another workspace is [`DomainError::WrongScope`].
+    fn neighbors(
+        &self,
+        cx: &RequestContext,
+        workspace: WorkspaceId,
+        query: NeighborQuery,
+    ) -> GraphResult<Page<Edge>>;
+
+    /// The paths [`TraceQuery`] describes, at the workspace's latest revision, both handles
+    /// found again there as [`StructuralQueries::neighbors`] does.
+    fn trace_paths(
+        &self,
+        cx: &RequestContext,
+        workspace: WorkspaceId,
+        query: TraceQuery,
+    ) -> GraphResult<Vec<Vec<Edge>>>;
 }

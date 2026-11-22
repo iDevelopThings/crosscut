@@ -5,6 +5,8 @@
 //! composes the registry and serves until idle or stopped (ADR 0002, section 2).
 
 mod admission;
+#[cfg(test)]
+mod edge_tests;
 mod extractor;
 #[cfg(test)]
 mod freshness_tests;

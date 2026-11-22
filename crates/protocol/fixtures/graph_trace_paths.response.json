@@ -1,0 +1,135 @@
+{
+  "coverage": {
+    "complete": false,
+    "gaps": [
+      {
+        "detail": "the trace stopped at max_depth, 2 edges",
+        "reason": "limit_reached"
+      }
+    ]
+  },
+  "paths": [
+    {
+      "edges": [
+        {
+          "candidates": 1,
+          "confidence": "candidate",
+          "from": {
+            "body": {
+              "end": 50,
+              "start": 4
+            },
+            "body_lines": {
+              "first": 2,
+              "last": 4
+            },
+            "handle": "ws_00000000000000000000000000002222.1763600000000.10.14.12.src/main.toymain",
+            "kind": "function",
+            "language": "toy",
+            "line": 2,
+            "name": "main",
+            "name_range": {
+              "end": 14,
+              "start": 10
+            },
+            "path": "src/main.toy",
+            "qualified_name": "main"
+          },
+          "kind": "calls",
+          "name": "run",
+          "site": {
+            "path": "src/main.toy",
+            "range": {
+              "end": 33,
+              "start": 30
+            }
+          },
+          "to": {
+            "body": {
+              "end": 100,
+              "start": 54
+            },
+            "body_lines": {
+              "first": 7,
+              "last": 9
+            },
+            "handle": "ws_00000000000000000000000000002222.1763600000000.60.63.12.src/main.toyrun",
+            "kind": "function",
+            "language": "toy",
+            "line": 7,
+            "name": "run",
+            "name_range": {
+              "end": 63,
+              "start": 60
+            },
+            "path": "src/main.toy",
+            "qualified_name": "run"
+          }
+        },
+        {
+          "candidates": 1,
+          "confidence": "candidate",
+          "from": {
+            "body": {
+              "end": 100,
+              "start": 54
+            },
+            "body_lines": {
+              "first": 7,
+              "last": 9
+            },
+            "handle": "ws_00000000000000000000000000002222.1763600000000.60.63.12.src/main.toyrun",
+            "kind": "function",
+            "language": "toy",
+            "line": 7,
+            "name": "run",
+            "name_range": {
+              "end": 63,
+              "start": 60
+            },
+            "path": "src/main.toy",
+            "qualified_name": "run"
+          },
+          "kind": "calls",
+          "name": "draw",
+          "site": {
+            "path": "src/main.toy",
+            "range": {
+              "end": 84,
+              "start": 80
+            }
+          },
+          "to": {
+            "body": {
+              "end": 80,
+              "start": 34
+            },
+            "body_lines": {
+              "first": 5,
+              "last": 7
+            },
+            "handle": "ws_00000000000000000000000000002222.1763600000000.40.44.14.src/canvas.toydraw",
+            "kind": "function",
+            "language": "toy",
+            "line": 5,
+            "name": "draw",
+            "name_range": {
+              "end": 44,
+              "start": 40
+            },
+            "path": "src/canvas.toy",
+            "qualified_name": "draw"
+          }
+        }
+      ]
+    }
+  ],
+  "provenance": {
+    "provider": "tree-sitter",
+    "version": "0.1.0"
+  },
+  "revision": {
+    "sequence": "1763600000000",
+    "workspace_id": "ws_00000000000000000000000000002222"
+  }
+}

@@ -22,10 +22,12 @@ import {
   type DefinitionRequest,
   type DiagnosticsRequest,
   type GeneratedTextRequest,
+  type NeighborsRequest,
   type ReferencesRequest,
   type SearchSymbolsRequest,
   type FileOutlineRequest,
   type IndexCoverageRequest,
+  type TracePathsRequest,
   type WireSymbolKind,
   type WireError,
   type WorkspaceIdStr,
@@ -492,6 +494,8 @@ describe("stand-in daemons", () => {
       ["graph.search_symbols", "graph_search_symbols.response"],
       ["graph.file_outline", "graph_file_outline.response"],
       ["graph.index_coverage", "graph_index_coverage.response"],
+      ["graph.neighbors", "graph_neighbors.response"],
+      ["graph.trace_paths", "graph_trace_paths.response"],
       ["semantic.definition", "semantic_definition.response"],
       ["semantic.references", "semantic_references.response"],
       ["semantic.diagnostics", "semantic_diagnostics.response"],
@@ -532,6 +536,21 @@ describe("stand-in daemons", () => {
       const covered = await client.indexCoverage(covering);
       expect(covered).toEqual(responses.get("graph.index_coverage") as never);
       expect(covered.gaps.map((gap) => gap.path)).toEqual(["src/broken.toy", "src/new.toy"]);
+      // An ambiguous call gives one candidate edge per definition; containment is resolved.
+      const neighbors = (await fixture("graph_neighbors.request")) as NeighborsRequest;
+      const neighbored = await client.neighbors(neighbors);
+      expect(neighbored).toEqual(responses.get("graph.neighbors") as never);
+      expect(neighbored.edges.map((edge) => [edge.confidence, edge.candidates])).toEqual([
+        ["resolved", 1],
+        ["candidate", 2],
+        ["candidate", 2],
+        ["candidate", 0],
+        ["candidate", 1],
+      ]);
+      const trace = (await fixture("graph_trace_paths.request")) as TracePathsRequest;
+      const traced = await client.tracePaths(trace);
+      expect(traced).toEqual(responses.get("graph.trace_paths") as never);
+      expect(traced.coverage.gaps.map((gap) => gap.reason)).toEqual(["limit_reached"]);
       // A generated location and an unsearched project come through the pipe as the fixture holds them.
       const definition = (await fixture("semantic_definition.request")) as DefinitionRequest;
       const defined = await client.definition(definition);
@@ -565,6 +584,8 @@ describe("stand-in daemons", () => {
         { method: "graph.search_symbols", params: search },
         { method: "graph.file_outline", params: outline },
         { method: "graph.index_coverage", params: covering },
+        { method: "graph.neighbors", params: neighbors },
+        { method: "graph.trace_paths", params: trace },
         { method: "semantic.definition", params: definition },
         { method: "semantic.references", params: references },
         { method: "semantic.diagnostics", params: diagnostics },
