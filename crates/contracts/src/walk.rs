@@ -337,3 +337,34 @@ pub trait SourceReader: Send + Sync {
         paths: &[WorkspacePath],
     ) -> Result<CommitFiles, ChangesError>;
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{FileStat, RACY_MARGIN_TICKS};
+
+    /// A stat proves the bytes only once it was taken a full margin after the file's last
+    /// write or metadata change, whichever is later.
+    #[test]
+    fn a_stat_is_racy_until_a_margin_after_the_last_write_or_change() {
+        let stat = |modified_ticks, changed_ticks| FileStat {
+            size: 1,
+            modified_ticks,
+            changed_ticks,
+        };
+        let written = 1_000_000_000;
+        assert_eq!(RACY_MARGIN_TICKS, 312_500, "two 15.625 ms timer periods");
+        for (stat, taken, racy) in [
+            (stat(written, 0), written + RACY_MARGIN_TICKS - 1, true),
+            (stat(written, 0), written + RACY_MARGIN_TICKS, false),
+            (stat(0, written), written + RACY_MARGIN_TICKS - 1, true),
+            (
+                stat(written, written - 1),
+                written + RACY_MARGIN_TICKS,
+                false,
+            ),
+            (stat(written, 0), written - 1, true),
+        ] {
+            assert_eq!(stat.racy(taken), racy, "{stat:?} taken at {taken}");
+        }
+    }
+}

@@ -711,11 +711,15 @@ mod tests {
             ),
             (
                 "index beyond u32::MAX",
-                vec![VERSION, 0, 1, 0, 0, 0, 0, 0, 0x81, 0x80, 0x80, 0x80, 0x10, 0],
+                vec![
+                    VERSION, 0, 1, 0, 0, 0, 0, 0, 0x81, 0x80, 0x80, 0x80, 0x10, 0,
+                ],
             ),
             (
                 "reference line beyond u32::MAX",
-                vec![VERSION, 0, 1, 0, 0, 0, 0, 0x80, 0x80, 0x80, 0x80, 0x10, 0, 0, 0],
+                vec![
+                    VERSION, 0, 1, 0, 0, 0, 0, 0x80, 0x80, 0x80, 0x80, 0x10, 0, 0, 0,
+                ],
             ),
             (
                 "container that names no definition",

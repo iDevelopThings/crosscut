@@ -74,13 +74,6 @@ impl ByteRange {
     }
 }
 
-/// A range in one workspace file.
-#[derive(Clone, Debug, Eq, Hash, PartialEq)]
-pub struct SourceLocation {
-    pub path: WorkspacePath,
-    pub range: ByteRange,
-}
-
 /// A single offset in one workspace file.
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub struct SourcePosition {
