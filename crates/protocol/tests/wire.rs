@@ -819,8 +819,8 @@ fn preamble_fixture() {
     let helper = ProcessUsage {
         pid: 5151,
         parent_pid: Some(4242),
-        name: "gopls.exe".into(),
-        label: Some("go language server".into()),
+        name: "toy-server.exe".into(),
+        label: Some("toy language server".into()),
         cpu_time_ms: 20,
         resident_bytes: 8 << 20,
         committed_bytes: 12 << 20,
@@ -859,7 +859,7 @@ fn preamble_fixture() {
                 claimed_bytes: 1 << 30,
                 waiting: 0,
                 grants: vec![WireGrant {
-                    label: "go language server".into(),
+                    label: "toy language server".into(),
                     bytes: 1 << 30,
                     repository_id: Some(RepositoryId(REPO).into()),
                     pid: Some(5151),

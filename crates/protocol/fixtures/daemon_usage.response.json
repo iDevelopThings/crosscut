@@ -18,7 +18,7 @@
     "grants": [
       {
         "bytes": 1073741824,
-        "label": "go language server",
+        "label": "toy language server",
         "pid": 5151,
         "repository_id": "repo_00000000000000000000000000001111"
       }
@@ -42,8 +42,8 @@
       "cpu_time_ms": 20,
       "io_read_bytes": 4096,
       "io_written_bytes": 512,
-      "label": "go language server",
-      "name": "gopls.exe",
+      "label": "toy language server",
+      "name": "toy-server.exe",
       "parent_pid": 4242,
       "pid": 5151,
       "resident_bytes": 8388608
