@@ -390,3 +390,127 @@ for (const provider of ["claude", "codex"] as const satisfies readonly Provider[
         }
     }, 300_000);
 }
+
+/** A committed Go module with the C# fixture's symbol, `Pick`, in files of the same names. */
+async function goModule(root: string) {
+    await Bun.write(join(root, "go.mod"), "module tracker\n\ngo 1.22\n");
+    await Bun.write(join(root, "Overloads.go"), "package main\n\nfunc Pick(value int64) string { return \"long\" }\n");
+    await Bun.write(join(root, "Caller.go"), "package main\n\nfunc main() { println(Pick(42)) }\n");
+    git(root, "init", "-q");
+    git(root, "config", "core.autocrlf", "false");
+    git(root, "add", "-A");
+    git(root, "commit", "-q", "-m", "go");
+}
+
+for (const provider of ["claude", "codex"] as const satisfies readonly Provider[]) {
+    test(`${provider} CLI registers, searches and asks a definition in a C# and a Go repository on one connection, each answered from its own workspace`, async () => {
+        expect(existsSync(bridge)).toBe(true);
+        expect(existsSync(resolve(bridge, "../csharp-worker", WORKER))).toBe(true);
+        const scratch = await realpath(await mkdtemp(join(tmpdir(), `crosscut-repos-${provider}-`)));
+        const cs = join(scratch, "cs");
+        const go = join(scratch, "go");
+        const home = join(scratch, "home");
+        const env = {CROSSCUT_HOME: home, CROSSCUT_IDLE_EXIT_SECS: "60"};
+        await cp(join(overload, "baseline"), cs, {recursive: true,
+            filter: source => !/[\\/](bin|obj)$/.test(source)});
+        git(cs, "init", "-q");
+        git(cs, "config", "core.autocrlf", "false");
+        git(cs, "add", "-A");
+        git(cs, "commit", "-q", "-m", "baseline");
+        await goModule(go);
+        // The direct client registers both repositories, so the scripted model can be given
+        // their IDs, and waits for the C# worker's first complete answer.
+        const direct = new CrosscutClient({name: "harness", stateDir: home, crosscut: bridge});
+        const connection = await direct.connect();
+        let model: ReturnType<typeof startFakeModel> | undefined;
+        try {
+            const ids = [(await connection.open(cs)).workspace_id, (await connection.open(go)).workspace_id];
+            expect(ids[0]).not.toBe(ids[1]);
+            for (let tries = 0; ; tries++) {
+                const answer = await connection.definition({workspace_id: ids[0], ...PICK});
+                if (answer.coverage.complete) break;
+                if (tries > 240) throw new Error(`no complete definition in ${cs}: ${JSON.stringify(answer)}`);
+                await Bun.sleep(250);
+            }
+
+            // `Pick` in `func main() { println(Pick(42)) }`, numbered from 1.
+            const GO_PICK = {path: "Caller.go", line: 3, column: 24};
+            const log = join(scratch, "lead-mcp.jsonl");
+            model = startFakeModel({repositories: [
+                open(cs), open(go),
+                together(search(ids[0], "Pick"), search(ids[1], "Pick")),
+                together(definition(ids[0], PICK.path, PICK.line, PICK.column),
+                    definition(ids[1], GO_PICK.path, GO_PICK.line, GO_PICK.column)),
+                {text: "Two repositories answered."},
+            ]});
+            const final = await runSession({provider, model, script: "repositories", serverName: "crosscut",
+                tools: ["workspace_open", "graph_search_symbols", "semantic_definition"],
+                server: {command: process.execPath, args: [recorder, log, bridge, "mcp"], env}});
+            expect(model.errors).toEqual([]);
+            const calls = model.calls.filter(call => call.provider === provider && call.script === "repositories");
+            expect(calls.map(call => call.turn)).toEqual([0, 1, 2, 3, 4]);
+            // Both searches were made in one turn, and both definitions in the next.
+            expect(results(calls[2]).map(result => result.name)).toEqual([
+                "mcp__crosscut__workspace_open", "mcp__crosscut__workspace_open"]);
+            expect(results(calls[3])).toHaveLength(4);
+            const [openedCs, openedGo, searchedCs, searchedGo, definedCs, definedGo] = results(calls[4]);
+            expect([searchedCs, searchedGo, definedCs, definedGo].map(result => result.name)).toEqual([
+                "mcp__crosscut__graph_search_symbols", "mcp__crosscut__graph_search_symbols",
+                "mcp__crosscut__semantic_definition", "mcp__crosscut__semantic_definition"]);
+
+            // Registration: each root is its own repository and workspace.
+            const repositories: unknown[] = [];
+            [openedCs, openedGo].forEach((opened, n) => {
+                if (provider === "claude") expect(opened.error).toBe(false);
+                const description = objects(opened.content)[0] ?? {};
+                expect(description.workspace_id).toBe(ids[n]);
+                expect(String(description.root).toLowerCase()).toBe([cs, go][n].toLowerCase());
+                expect(description.checkout_kind).toBe("primary");
+                repositories.push(description.repository_id);
+            });
+            expect(repositories[0]).toMatch(/^repo_[0-9a-f]{32}$/);
+            expect(repositories[0]).not.toBe(repositories[1]);
+
+            // The structural query: each repository's own `Pick`, at its own workspace and revision.
+            const searchedAt: string[] = [];
+            const pickFiles = [["Overloads.cs"], ["Overloads.go"]];
+            [searchedCs, searchedGo].forEach((searched, n) => {
+                if (provider === "claude") expect(searched.error).toBe(false);
+                const answer = answerOf<Record<string, any>>(searched, "symbols");
+                expect(answer.revision?.workspace_id).toBe(ids[n]);
+                searchedAt.push(answer.revision?.sequence);
+                expect(answer.provenance?.provider).toBe("tree-sitter");
+                expect(answer.coverage).toEqual({complete: true, gaps: []});
+                expect((answer.symbols as {path: string}[]).map(symbol => symbol.path).sort()).toEqual(pickFiles[n]);
+            });
+
+            // The definition: the C# repository's overload at the revision its search read; the
+            // Go repository's own typed refusal, never the C# answer.
+            expect(definedCs.input).toEqual({workspace_id: ids[0], ...PICK});
+            if (provider === "claude") expect(definedCs.error).toBe(false);
+            const answer = answerOf<Definition>(definedCs, "definitions");
+            expect(answer.revision).toEqual({workspace_id: ids[0], sequence: searchedAt[0]});
+            expect(answer.coverage).toEqual({complete: true, gaps: []});
+            expect(answer.definitions.map(location => [location.kind, location.path])).toEqual([["workspace", "Overloads.cs"]]);
+            expect(definedGo.input).toEqual({workspace_id: ids[1], ...GO_PICK});
+            if (provider === "claude") expect(definedGo.error).toBe(true);
+            expect(objects(definedGo.content)[0]).toEqual({code: "unavailable", operation: "definition",
+                reason: "Go has no compiler-backed provider in this daemon"});
+
+            // Every tool call went over the one connection the recorder sat on.
+            const recorded: Recorded[] = (await readFile(log, "utf8")).trim().split("\n").map(line => JSON.parse(line));
+            const asked = recorded.filter(entry => entry.direction === "request" && entry.tool)
+                .map(entry => `${entry.tool} ${entry.arguments?.workspace_id ?? entry.arguments?.root}`);
+            expect(asked.sort()).toEqual([
+                `graph_search_symbols ${ids[0]}`, `graph_search_symbols ${ids[1]}`,
+                `semantic_definition ${ids[0]}`, `semantic_definition ${ids[1]}`,
+                `workspace_open ${cs}`, `workspace_open ${go}`].sort());
+            expect(final).toBe("Two repositories answered.");
+        } finally {
+            await model?.stop();
+            await connection.close();
+            Bun.spawnSync([bridge, "daemon", "stop"], {env: {...process.env, ...env}});
+            await rm(scratch, {recursive: true, force: true, maxRetries: 6, retryDelay: 150});
+        }
+    }, 300_000);
+}
