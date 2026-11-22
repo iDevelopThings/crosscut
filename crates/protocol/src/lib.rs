@@ -3,6 +3,7 @@
 //! Depends only on the domain contracts. Identifiers and 64-bit revision sequences are strings
 //! on the wire. Field names and enum values are snake_case. Language IDs are opaque strings.
 
+pub mod analysis;
 pub mod dispatch;
 pub mod edit;
 pub mod endpoint;
@@ -14,6 +15,7 @@ pub mod schema;
 pub mod semantic;
 pub mod structural;
 
+pub use analysis::*;
 pub use dispatch::{
     CallScope, Calls, METHOD_DEFINITION, METHOD_DIAGNOSTICS, METHOD_GENERATED_TEXT, METHOD_INDEX,
     METHOD_NEIGHBORS, METHOD_OPEN, METHOD_REFERENCES, METHOD_RELEASE, METHOD_SEARCH_SYMBOLS,
@@ -23,6 +25,7 @@ pub use dispatch::{
 pub use dispatch::{
     METHOD_APPLY_EDIT, METHOD_FILE_OUTLINE, METHOD_INDEX_COVERAGE, METHOD_PREPARE_RENAME,
 };
+pub use dispatch::{METHOD_ARCHITECTURE, METHOD_CHANGE_IMPACT, METHOD_FAN, METHOD_UNREFERENCED};
 pub use edit::*;
 pub use error::{
     AmbiguousData, DetailData, ErrorData, InvalidRootData, PlanData, PlanStaleData,

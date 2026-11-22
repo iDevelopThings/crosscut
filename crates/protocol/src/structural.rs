@@ -294,12 +294,12 @@ pub struct IndexCoverageResponse {
     pub next_cursor: Option<String>,
 }
 
-fn path_param(name: &str, path: &str) -> Result<WorkspacePath, WireError> {
+pub(crate) fn path_param(name: &str, path: &str) -> Result<WorkspacePath, WireError> {
     WorkspacePath::new(path).map_err(|e| WireError::invalid_params(format!("{name}: {e:?}")))
 }
 
 /// A page request from a request's `limit` and `cursor`.
-fn page_request(
+pub(crate) fn page_request(
     limit: Option<u32>,
     default: u32,
     cursor: Option<&str>,
@@ -465,7 +465,7 @@ impl From<&Symbol> for WireSymbol {
     }
 }
 
-fn provenance<T>(answer: &Answer<T>) -> WireProvenance {
+pub(crate) fn provenance<T>(answer: &Answer<T>) -> WireProvenance {
     WireProvenance {
         provider: answer.provenance.provider.name.clone(),
         version: answer.provenance.provider.version.clone(),

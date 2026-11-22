@@ -1,0 +1,68 @@
+{
+  "coverage": {
+    "complete": true,
+    "gaps": []
+  },
+  "provenance": {
+    "provider": "tree-sitter",
+    "version": "0.1.0"
+  },
+  "revision": {
+    "sequence": "1763600000000",
+    "workspace_id": "ws_00000000000000000000000000002222"
+  },
+  "symbols": [
+    {
+      "fan_in": 3,
+      "fan_out": 1,
+      "sole_fan_in": 2,
+      "symbol": {
+        "body": {
+          "end": 80,
+          "start": 34
+        },
+        "body_lines": {
+          "first": 5,
+          "last": 7
+        },
+        "handle": "ws_00000000000000000000000000002222.1763600000000.40.44.14.lib/canvas.toydraw",
+        "kind": "function",
+        "language": "toy",
+        "line": 5,
+        "name": "draw",
+        "name_range": {
+          "end": 44,
+          "start": 40
+        },
+        "path": "lib/canvas.toy",
+        "qualified_name": "draw"
+      }
+    },
+    {
+      "fan_in": 1,
+      "fan_out": 2,
+      "sole_fan_in": 0,
+      "symbol": {
+        "body": {
+          "end": 50,
+          "start": 4
+        },
+        "body_lines": {
+          "first": 2,
+          "last": 4
+        },
+        "handle": "ws_00000000000000000000000000002222.1763600000000.10.14.12.app/main.toymain",
+        "kind": "function",
+        "language": "toy",
+        "line": 2,
+        "name": "main",
+        "name_range": {
+          "end": 14,
+          "start": 10
+        },
+        "path": "app/main.toy",
+        "qualified_name": "main"
+      }
+    }
+  ]
+}

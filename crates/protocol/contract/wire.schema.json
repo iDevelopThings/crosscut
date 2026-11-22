@@ -50,6 +50,121 @@
       ],
       "type": "object"
     },
+    "ArchitectureRequest": {
+      "description": "`graph.architecture`",
+      "properties": {
+        "max_entry_points": {
+          "description": "Most entry points listed, 1 to 1024; 50 when absent.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "max_packages": {
+          "description": "Most packages listed, most files first, 1 to 1024; 50 when absent.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "max_symbols": {
+          "description": "Most connected symbols listed, 1 to 1024; 20 when absent.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "workspace_id": {
+          "$ref": "#/$defs/WorkspaceIdStr"
+        }
+      },
+      "required": [
+        "workspace_id"
+      ],
+      "type": "object"
+    },
+    "ArchitectureResponse": {
+      "properties": {
+        "coverage": {
+          "$ref": "#/$defs/WireCoverage"
+        },
+        "cycles": {
+          "description": "Sets of listed packages each depending on every other through the set, as indexes\nin `packages`.",
+          "items": {
+            "items": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "type": "array"
+          },
+          "type": "array"
+        },
+        "dependencies": {
+          "description": "Between listed packages, most references first.",
+          "items": {
+            "$ref": "#/$defs/WireDependency"
+          },
+          "type": "array"
+        },
+        "entry_points": {
+          "items": {
+            "$ref": "#/$defs/WireEntryPoint"
+          },
+          "type": "array"
+        },
+        "entry_points_total": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "most_connected": {
+          "description": "By fan_in plus fan_out, most first.",
+          "items": {
+            "$ref": "#/$defs/WireRanked"
+          },
+          "type": "array"
+        },
+        "packages": {
+          "description": "Most files first.",
+          "items": {
+            "$ref": "#/$defs/WirePackage"
+          },
+          "type": "array"
+        },
+        "packages_total": {
+          "description": "Packages in the workspace, listed or not.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "provenance": {
+          "$ref": "#/$defs/WireProvenance"
+        },
+        "revision": {
+          "$ref": "#/$defs/WireWorkspaceRevision"
+        }
+      },
+      "required": [
+        "revision",
+        "provenance",
+        "coverage",
+        "packages",
+        "packages_total",
+        "dependencies",
+        "cycles",
+        "entry_points",
+        "entry_points_total",
+        "most_connected"
+      ],
+      "type": "object"
+    },
     "AttachmentIdStr": {
       "pattern": "^att_[0-9a-f]{32}$",
       "type": "string"
@@ -94,6 +209,91 @@
         "preparing",
         "bytes",
         "budget_bytes"
+      ],
+      "type": "object"
+    },
+    "ChangeImpactRequest": {
+      "description": "`graph.change_impact`",
+      "properties": {
+        "base": {
+          "$ref": "#/$defs/WireChangeBase",
+          "default": "unstaged",
+          "description": "`unstaged` when absent."
+        },
+        "commit": {
+          "description": "With `base: commit`, the commit as Git names one: a branch, a tag, an ID, `HEAD~1`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "depth": {
+          "description": "How many edges of callers to follow from each changed symbol, 1 to 4; 1 when absent.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "max_callers": {
+          "description": "Most callers listed, 1 to 1024; 100 when absent.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "workspace_id": {
+          "$ref": "#/$defs/WorkspaceIdStr"
+        }
+      },
+      "required": [
+        "workspace_id"
+      ],
+      "type": "object"
+    },
+    "ChangeImpactResponse": {
+      "properties": {
+        "callers": {
+          "description": "Breadth first: every caller at depth 1, then 2, each site once; a calling symbol's own\ncallers are followed from where it is first found.",
+          "items": {
+            "$ref": "#/$defs/WireImpactCaller"
+          },
+          "type": "array"
+        },
+        "coverage": {
+          "$ref": "#/$defs/WireCoverage"
+        },
+        "files": {
+          "description": "Changed files in path order.",
+          "items": {
+            "$ref": "#/$defs/WireChangedFile"
+          },
+          "type": "array"
+        },
+        "provenance": {
+          "$ref": "#/$defs/WireProvenance"
+        },
+        "revision": {
+          "$ref": "#/$defs/WireWorkspaceRevision",
+          "description": "The revision callers and symbols' handles belong to."
+        },
+        "symbols": {
+          "items": {
+            "$ref": "#/$defs/WireChangedSymbol"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "revision",
+        "provenance",
+        "coverage",
+        "files",
+        "symbols",
+        "callers"
       ],
       "type": "object"
     },
@@ -1006,6 +1206,67 @@
           "type": "object"
         }
       ]
+    },
+    "FanRequest": {
+      "description": "`graph.fan`",
+      "properties": {
+        "by": {
+          "$ref": "#/$defs/WireFanOrder",
+          "default": "total",
+          "description": "What to rank by; `total` when absent."
+        },
+        "kinds": {
+          "description": "Only symbols of these kinds. Every kind when empty or absent.",
+          "items": {
+            "$ref": "#/$defs/WireSymbolKind"
+          },
+          "type": "array"
+        },
+        "limit": {
+          "description": "Most symbols listed, 1 to 1024; 20 when absent.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "workspace_id": {
+          "$ref": "#/$defs/WorkspaceIdStr"
+        }
+      },
+      "required": [
+        "workspace_id"
+      ],
+      "type": "object"
+    },
+    "FanResponse": {
+      "properties": {
+        "coverage": {
+          "$ref": "#/$defs/WireCoverage",
+          "description": "Always incomplete: it says what name matching cannot see."
+        },
+        "provenance": {
+          "$ref": "#/$defs/WireProvenance"
+        },
+        "revision": {
+          "$ref": "#/$defs/WireWorkspaceRevision"
+        },
+        "symbols": {
+          "description": "Highest first; symbols with nothing to count are left out.",
+          "items": {
+            "$ref": "#/$defs/WireRanked"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "revision",
+        "provenance",
+        "coverage",
+        "symbols"
+      ],
+      "type": "object"
     },
     "FileOutlineRequest": {
       "description": "`graph.file_outline`",
@@ -2089,6 +2350,83 @@
       ],
       "type": "object"
     },
+    "UnreferencedRequest": {
+      "description": "`graph.unreferenced`",
+      "properties": {
+        "cursor": {
+          "description": "`next_cursor` of the previous page of the same call.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "kinds": {
+          "description": "Only symbols of these kinds. Every kind when empty or absent.",
+          "items": {
+            "$ref": "#/$defs/WireSymbolKind"
+          },
+          "type": "array"
+        },
+        "limit": {
+          "description": "Most symbols in the page, 1 to 1024; 100 when absent.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "under": {
+          "description": "Only symbols in files beneath this directory, a forward-slash path relative to the\nworkspace root.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "workspace_id": {
+          "$ref": "#/$defs/WorkspaceIdStr"
+        }
+      },
+      "required": [
+        "workspace_id"
+      ],
+      "type": "object"
+    },
+    "UnreferencedResponse": {
+      "properties": {
+        "coverage": {
+          "$ref": "#/$defs/WireCoverage",
+          "description": "Always incomplete: it says what name matching cannot see, and what was left out as\nrun without a caller."
+        },
+        "next_cursor": {
+          "description": "Present when there may be more: pass it as `cursor` to continue.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "provenance": {
+          "$ref": "#/$defs/WireProvenance"
+        },
+        "revision": {
+          "$ref": "#/$defs/WireWorkspaceRevision"
+        },
+        "symbols": {
+          "description": "In path order.",
+          "items": {
+            "$ref": "#/$defs/WireSymbol"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "revision",
+        "provenance",
+        "coverage",
+        "symbols"
+      ],
+      "type": "object"
+    },
     "UsageTotals": {
       "additionalProperties": false,
       "description": "The sum of a process tree's [`ProcessUsage`].",
@@ -2218,6 +2556,109 @@
       ],
       "type": "object"
     },
+    "WireChangeBase": {
+      "description": "What a change impact compares the workspace with.",
+      "oneOf": [
+        {
+          "const": "unstaged",
+          "description": "The working files against Git's index: unstaged edits and untracked files.",
+          "type": "string"
+        },
+        {
+          "const": "staged",
+          "description": "Git's index against HEAD: what a commit would record.",
+          "type": "string"
+        },
+        {
+          "const": "commit",
+          "description": "The working files against the tree of `commit`: everything since it, staged or not.",
+          "type": "string"
+        }
+      ]
+    },
+    "WireChangeKind": {
+      "enum": [
+        "added",
+        "modified",
+        "removed"
+      ],
+      "type": "string"
+    },
+    "WireChangedFile": {
+      "properties": {
+        "change": {
+          "$ref": "#/$defs/WireChangeKind"
+        },
+        "language": {
+          "description": "The language whose rules read it; absent when none do.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "outside_definitions": {
+          "description": "A changed line lies outside every definition, such as an import.",
+          "type": "boolean"
+        },
+        "path": {
+          "description": "Forward-slash path relative to the workspace root.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "path",
+        "change",
+        "outside_definitions"
+      ],
+      "type": "object"
+    },
+    "WireChangedSymbol": {
+      "properties": {
+        "change": {
+          "$ref": "#/$defs/WireChangeKind"
+        },
+        "kind": {
+          "$ref": "#/$defs/WireSymbolKind"
+        },
+        "language": {
+          "type": "string"
+        },
+        "lines": {
+          "$ref": "#/$defs/WireLines",
+          "description": "Its lines after the change, or before it when removed, numbered from 1."
+        },
+        "name": {
+          "type": "string"
+        },
+        "path": {
+          "type": "string"
+        },
+        "qualified_name": {
+          "type": "string"
+        },
+        "symbol": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/WireSymbol"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The symbol at the answer's revision, with its handle; absent when removed, or when\nonly the index holds it."
+        }
+      },
+      "required": [
+        "change",
+        "path",
+        "name",
+        "qualified_name",
+        "kind",
+        "language",
+        "lines"
+      ],
+      "type": "object"
+    },
     "WireCheckoutKind": {
       "enum": [
         "primary",
@@ -2258,6 +2699,38 @@
       "required": [
         "complete",
         "gaps"
+      ],
+      "type": "object"
+    },
+    "WireDependency": {
+      "description": "References from one package to another, matched by name: the sites whose name only the\nother package defines, so `references` is a floor and the dependency a candidate.",
+      "properties": {
+        "example": {
+          "$ref": "#/$defs/WireSite",
+          "description": "One of the sites."
+        },
+        "from": {
+          "description": "Indexes in `packages`.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "references": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "to": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "from",
+        "to",
+        "references",
+        "example"
       ],
       "type": "object"
     },
@@ -2388,6 +2861,22 @@
         }
       ]
     },
+    "WireEntryPoint": {
+      "properties": {
+        "role": {
+          "description": "What runs it by its language's conventions: `program`, `test`.",
+          "type": "string"
+        },
+        "symbol": {
+          "$ref": "#/$defs/WireSymbol"
+        }
+      },
+      "required": [
+        "symbol",
+        "role"
+      ],
+      "type": "object"
+    },
     "WireError": {
       "additionalProperties": false,
       "description": "A JSON-RPC 2.0 error object. `code` is determined by `data.code`: -32700 for parse_error, -32600 for invalid_request, -32601 for unknown_method, -32602 for invalid_argument, -32000 for every other failure.",
@@ -2416,6 +2905,22 @@
         "data"
       ],
       "type": "object"
+    },
+    "WireFanOrder": {
+      "oneOf": [
+        {
+          "enum": [
+            "fan_in",
+            "fan_out"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "total",
+          "description": "fan_in plus fan_out.",
+          "type": "string"
+        }
+      ]
     },
     "WireGap": {
       "properties": {
@@ -2476,6 +2981,32 @@
           "type": "string"
         }
       ]
+    },
+    "WireImpactCaller": {
+      "properties": {
+        "depth": {
+          "description": "Edges from that symbol: 1 for its own callers.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "edge": {
+          "$ref": "#/$defs/WireEdge",
+          "description": "The incoming edge: `from` is the caller, absent at file level."
+        },
+        "of": {
+          "description": "The index in `symbols` of the changed symbol it leads to.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "of",
+        "depth",
+        "edge"
+      ],
+      "type": "object"
     },
     "WireIndexCounts": {
       "properties": {
@@ -2758,12 +3289,51 @@
         "graph_neighbors",
         "trace_paths",
         "index_coverage",
+        "change_impact",
+        "architecture",
+        "fan",
+        "unreferenced",
         "definition",
         "references",
         "diagnostics",
         "prepare_rename"
       ],
       "type": "string"
+    },
+    "WirePackage": {
+      "properties": {
+        "definitions": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "files": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "language": {
+          "type": "string"
+        },
+        "manifest": {
+          "description": "The file that makes `root` a package, such as a project file or manifest.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "root": {
+          "description": "The package's directory, forward-slash and relative to the workspace root; `\"\"` at\nthe root.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "language",
+        "root",
+        "files",
+        "definitions"
+      ],
+      "type": "object"
     },
     "WirePath": {
       "description": "One path of a trace: edges from `from` to `to`, each starting where the one before ends.",
@@ -2884,6 +3454,39 @@
       "required": [
         "start",
         "end"
+      ],
+      "type": "object"
+    },
+    "WireRanked": {
+      "description": "A symbol with how many reference sites may name it and how many it holds, all matched\nby name, so each count is of candidates.",
+      "properties": {
+        "fan_in": {
+          "description": "Reference sites whose name and language match it.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "fan_out": {
+          "description": "Reference sites directly inside it whose name the workspace defines.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "sole_fan_in": {
+          "description": "Of those, the sites at which it is the only candidate.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "symbol": {
+          "$ref": "#/$defs/WireSymbol"
+        }
+      },
+      "required": [
+        "symbol",
+        "fan_in",
+        "sole_fan_in",
+        "fan_out"
       ],
       "type": "object"
     },
@@ -3203,6 +3806,46 @@
         "$ref": "#/$defs/TracePathsResponse"
       },
       "summary": "Find call and reference paths from one symbol to another, both named by handles, shortest first, each at most max_depth edges, in the workspace's latest revision. Edges are name-matched candidates, as graph.neighbors gives them, but for a method's implements edge to an interface method, which a trace does not follow. A trace cut short by max_depth, max_paths or its own budget is incomplete with one limit_reached gap per bound, saying how much it cut, so no paths and complete means none exist within the depth."
+    },
+    {
+      "method": "graph.change_impact",
+      "request": {
+        "$ref": "#/$defs/ChangeImpactRequest"
+      },
+      "response": {
+        "$ref": "#/$defs/ChangeImpactResponse"
+      },
+      "summary": "What a workspace's changes touch: against Git's index (base unstaged, the default, untracked files included), HEAD against the index (staged), or a commit, branch or tag (base commit with commit, everything since it). Lists each changed file, the symbols added, removed or modified (a changed line of their own, not only of a definition inside them), and their callers to depth edges in the workspace's latest revision, breadth first, each site once. Callers are matched by name, each a candidate edge with its count of same-named definitions, or resolved; a removed symbol's callers are the sites still naming it. A modified or added symbol carries its handle. Bounded by max_callers and 256 files, each cut stated as a limit_reached gap."
+    },
+    {
+      "method": "graph.architecture",
+      "request": {
+        "$ref": "#/$defs/ArchitectureRequest"
+      },
+      "response": {
+        "$ref": "#/$defs/ArchitectureResponse"
+      },
+      "summary": "Overview of a workspace's latest revision: its packages or projects as each language groups files (most files first), the dependencies between them found by name (sites whose name only the other package defines, so a floor), the cycles among them, the entry points by each language's conventions (main, tests), and the most connected symbols by fan-in plus fan-out. Every list is bounded and says so when cut; coverage states what name matching cannot see."
+    },
+    {
+      "method": "graph.fan",
+      "request": {
+        "$ref": "#/$defs/FanRequest"
+      },
+      "response": {
+        "$ref": "#/$defs/FanResponse"
+      },
+      "summary": "Rank a workspace's symbols by fan-in (reference sites that may name them), fan-out (sites inside them whose name the workspace defines) or both, optionally of some kinds. Counts are of name-matched candidates; sole_fan_in counts the sites at which the symbol is the only candidate. Coverage states what is not seen: reflection, dynamic dispatch, other repositories."
+    },
+    {
+      "method": "graph.unreferenced",
+      "request": {
+        "$ref": "#/$defs/UnreferencedRequest"
+      },
+      "response": {
+        "$ref": "#/$defs/UnreferencedResponse"
+      },
+      "summary": "List symbols nothing in the workspace refers to by name, in path order, optionally of some kinds or beneath a directory: candidates for dead code. Namespaces and what holds an entry point are left out; entry points, members whose name an interface declares and kinds whose bare-name uses the language's rules do not capture are left out and counted. The answer is never complete: coverage says it cannot see uses through reflection, dynamic dispatch, generated code or other repositories. Page with next_cursor."
     },
     {
       "method": "semantic.definition",

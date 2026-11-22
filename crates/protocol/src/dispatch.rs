@@ -13,6 +13,10 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::analysis::{
+    ArchitectureRequest, ArchitectureResponse, ChangeImpactRequest, ChangeImpactResponse,
+    FanRequest, FanResponse, UnreferencedRequest, UnreferencedResponse,
+};
 use crate::edit::{
     ApplyEditRequest, ApplyEditResponse, PrepareRenameRequest, PrepareRenameResponse,
 };
@@ -43,6 +47,10 @@ pub const METHOD_FILE_OUTLINE: &str = "graph.file_outline";
 pub const METHOD_INDEX_COVERAGE: &str = "graph.index_coverage";
 pub const METHOD_NEIGHBORS: &str = "graph.neighbors";
 pub const METHOD_TRACE_PATHS: &str = "graph.trace_paths";
+pub const METHOD_CHANGE_IMPACT: &str = "graph.change_impact";
+pub const METHOD_ARCHITECTURE: &str = "graph.architecture";
+pub const METHOD_FAN: &str = "graph.fan";
+pub const METHOD_UNREFERENCED: &str = "graph.unreferenced";
 pub const METHOD_DEFINITION: &str = "semantic.definition";
 pub const METHOD_REFERENCES: &str = "semantic.references";
 pub const METHOD_DIAGNOSTICS: &str = "semantic.diagnostics";
@@ -63,6 +71,10 @@ pub fn reads_only(method: &str) -> bool {
             | METHOD_INDEX_COVERAGE
             | METHOD_NEIGHBORS
             | METHOD_TRACE_PATHS
+            | METHOD_CHANGE_IMPACT
+            | METHOD_ARCHITECTURE
+            | METHOD_FAN
+            | METHOD_UNREFERENCED
             | METHOD_DEFINITION
             | METHOD_REFERENCES
             | METHOD_DIAGNOSTICS
@@ -150,6 +162,46 @@ pub fn visit_operations(visitor: &mut impl OperationVisitor) {
          short by max_depth, max_paths or its own budget is incomplete with one \
          limit_reached gap per bound, saying how much it cut, so no paths and complete means \
          none exist within the depth.",
+    );
+    visitor.operation::<ChangeImpactRequest, ChangeImpactResponse>(
+        METHOD_CHANGE_IMPACT,
+        "What a workspace's changes touch: against Git's index (base unstaged, the default, \
+         untracked files included), HEAD against the index (staged), or a commit, branch or \
+         tag (base commit with commit, everything since it). Lists each changed file, the \
+         symbols added, removed or modified (a changed line of their own, not only of a \
+         definition inside them), and their callers to depth edges in the workspace's \
+         latest revision, breadth first, each site once. Callers are matched by name, each \
+         a candidate edge with its count of same-named definitions, or resolved; a removed \
+         symbol's callers are the sites still naming it. A modified or added symbol carries \
+         its handle. Bounded by max_callers and 256 files, each cut stated as a \
+         limit_reached gap.",
+    );
+    visitor.operation::<ArchitectureRequest, ArchitectureResponse>(
+        METHOD_ARCHITECTURE,
+        "Overview of a workspace's latest revision: its packages or projects as each \
+         language groups files (most files first), the dependencies between them found by \
+         name (sites whose name only the other package defines, so a floor), the cycles \
+         among them, the entry points by each language's conventions (main, tests), and the \
+         most connected symbols by fan-in plus fan-out. Every list is bounded and says so \
+         when cut; coverage states what name matching cannot see.",
+    );
+    visitor.operation::<FanRequest, FanResponse>(
+        METHOD_FAN,
+        "Rank a workspace's symbols by fan-in (reference sites that may name them), fan-out \
+         (sites inside them whose name the workspace defines) or both, optionally of some \
+         kinds. Counts are of name-matched candidates; sole_fan_in counts the sites at \
+         which the symbol is the only candidate. Coverage states what is not seen: \
+         reflection, dynamic dispatch, other repositories.",
+    );
+    visitor.operation::<UnreferencedRequest, UnreferencedResponse>(
+        METHOD_UNREFERENCED,
+        "List symbols nothing in the workspace refers to by name, in path order, optionally \
+         of some kinds or beneath a directory: candidates for dead code. Namespaces and \
+         what holds an entry point are left out; entry points, members whose name an \
+         interface declares and kinds whose bare-name uses the language's rules do not \
+         capture are left out and counted. The answer is never complete: coverage says it \
+         cannot see uses through reflection, dynamic dispatch, generated code or other \
+         repositories. Page with next_cursor.",
     );
     visitor.operation::<DefinitionRequest, DefinitionResponse>(
         METHOD_DEFINITION,
@@ -247,6 +299,18 @@ pub fn scope_of(method: &str, params: &Value) -> Option<CallScope> {
             .ok()
             .map(|request| CallScope::Workspace(request.workspace_id.0)),
         METHOD_TRACE_PATHS => TracePathsRequest::deserialize(params)
+            .ok()
+            .map(|request| CallScope::Workspace(request.workspace_id.0)),
+        METHOD_CHANGE_IMPACT => ChangeImpactRequest::deserialize(params)
+            .ok()
+            .map(|request| CallScope::Workspace(request.workspace_id.0)),
+        METHOD_ARCHITECTURE => ArchitectureRequest::deserialize(params)
+            .ok()
+            .map(|request| CallScope::Workspace(request.workspace_id.0)),
+        METHOD_FAN => FanRequest::deserialize(params)
+            .ok()
+            .map(|request| CallScope::Workspace(request.workspace_id.0)),
+        METHOD_UNREFERENCED => UnreferencedRequest::deserialize(params)
             .ok()
             .map(|request| CallScope::Workspace(request.workspace_id.0)),
         METHOD_DEFINITION => DefinitionRequest::deserialize(params)
@@ -368,6 +432,30 @@ pub fn dispatch(
             let query = request.query()?;
             let answer = operations.trace_paths(cx, request.workspace_id.0, query)?;
             encode(&TracePathsResponse::from(&answer))
+        }
+        METHOD_CHANGE_IMPACT => {
+            let request: ChangeImpactRequest = parse(params)?;
+            let query = request.query()?;
+            let answer = operations.change_impact(cx, request.workspace_id.0, query)?;
+            encode(&ChangeImpactResponse::from(&answer))
+        }
+        METHOD_ARCHITECTURE => {
+            let request: ArchitectureRequest = parse(params)?;
+            let query = request.query()?;
+            let answer = operations.architecture(cx, request.workspace_id.0, query)?;
+            encode(&ArchitectureResponse::from(&answer))
+        }
+        METHOD_FAN => {
+            let request: FanRequest = parse(params)?;
+            let query = request.query()?;
+            let answer = operations.fan(cx, request.workspace_id.0, query)?;
+            encode(&FanResponse::from(&answer))
+        }
+        METHOD_UNREFERENCED => {
+            let request: UnreferencedRequest = parse(params)?;
+            let query = request.query()?;
+            let answer = operations.unreferenced(cx, request.workspace_id.0, query)?;
+            encode(&UnreferencedResponse::from(&answer))
         }
         METHOD_DEFINITION => {
             let request: DefinitionRequest = parse(params)?;

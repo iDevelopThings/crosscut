@@ -15,12 +15,14 @@ use std::ops::ControlFlow;
 use std::os::windows::fs::OpenOptionsExt;
 use std::path::Path;
 
+use crosscut_contracts::analysis::ChangeBase;
 use crosscut_contracts::host::ProbeError;
 use crosscut_contracts::resource::RequestContext;
 use crosscut_contracts::revision::TreeId;
 use crosscut_contracts::source::{ContentId, WorkspacePath};
 use crosscut_contracts::walk::{
-    FileStat, Selection, SourceBytes, SourceReader, TreeEvent, TreeFile, WalkGap, WalkGapReason,
+    ChangesError, FileStat, GitChange, Selection, SourceBytes, SourceReader, TreeEvent, TreeFile,
+    WalkGap, WalkGapReason,
 };
 use gix::bstr::ByteSlice;
 use gix::filter::plumbing::driver::apply::Delay;
@@ -94,6 +96,16 @@ impl SourceReader for GitSourceReader {
         with_tree_files(checkout, tree, |repository, index, pipeline| {
             list_tree(cx, repository, index, pipeline, prefix, selection, visit)
         })
+    }
+
+    fn changes(
+        &self,
+        cx: &RequestContext,
+        checkout: &Path,
+        base: &ChangeBase,
+        visit: &mut dyn FnMut(GitChange) -> ControlFlow<()>,
+    ) -> Result<(), ChangesError> {
+        crate::changes::changes(cx, checkout, base, visit)
     }
 }
 

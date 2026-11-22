@@ -54,6 +54,10 @@ impl LanguagePlugin for Toy {
     fn check_settings(&self, _: &SettingValue) -> Vec<SettingsProblem> {
         Vec::new()
     }
+    fn architecture(&self) -> crosscut_contracts::analysis::ArchitectureRules {
+        crosscut_contracts::analysis::ArchitectureRules::default()
+    }
+
     fn projects(&self) -> Option<&dyn ProjectDiscovery> {
         None
     }

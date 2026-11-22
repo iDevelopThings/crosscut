@@ -1,0 +1,106 @@
+{
+  "about": "Graph analysis over a Go module: its packages, entry points, fan-in and unreferenced symbols, and the impact of unstaged, staged and committed changes as the symbols they touch and their callers to a depth, a removed symbol's callers left dangling, a caller of two changed symbols listed at each site, and a base Git cannot resolve rejected.",
+  "servers": false,
+  "checkouts": {
+    "a": {
+      "repository": ["go-module/baseline"],
+      "files": {
+        "shapes/extra.go": ["package shapes\n", "\n", "func unused() int { return 1 }\n"],
+        "shapes/shapes_test.go": ["package shapes\n", "\n", "import \"testing\"\n", "\n", "func TestArea(t *testing.T) { _ = Unit().Area() }\n"]
+      }
+    }
+  },
+  "steps": [
+    {"open": "a"},
+    {"call": "graph.change_impact", "params": {"workspace_id": "$a"},
+     "expect": {"files": [], "symbols": [], "callers": [], "coverage": {"complete": true, "gaps": []}}},
+    {"call": "graph.architecture", "params": {"workspace_id": "$a"},
+     "expect": {
+       "packages": [
+         {"language": "go", "root": "shapes", "manifest": null, "files": 3, "definitions": {"$above": 0}},
+         {"language": "go", "root": "app", "manifest": null, "files": 1, "definitions": {"$above": 0}}
+       ],
+       "packages_total": 2,
+       "dependencies": [{"from": 1, "to": 0, "references": 2, "example": {"path": "app/main.go"}}],
+       "cycles": [],
+       "entry_points": {"$unordered": [
+         {"role": "program", "symbol": {"name": "main", "path": "app/main.go"}},
+         {"role": "test", "symbol": {"name": "TestArea", "path": "shapes/shapes_test.go"}}
+       ]},
+       "entry_points_total": 2,
+       "most_connected": {"$select": {"symbol": {"qualified_name": "Square.Area"}}, "$are": [{"fan_in": 2, "sole_fan_in": 2, "fan_out": 3}]},
+       "coverage": {"complete": false}
+     }},
+    {"call": "graph.fan", "params": {"workspace_id": "$a", "by": "fan_in", "limit": 5},
+     "expect": {"symbols": [{"fan_in": 4, "sole_fan_in": 4, "symbol": {"qualified_name": "Square"}}, {"fan_in": 2}, {"fan_in": 2}, {"fan_in": 2}, {"fan_in": 1, "symbol": {"qualified_name": "Scale"}}],
+                "coverage": {"complete": false}}},
+    {"call": "graph.unreferenced", "params": {"workspace_id": "$a"},
+     "expect": {
+       "symbols": [{"name": "unused", "path": "shapes/extra.go"}],
+       "coverage": {"complete": false, "gaps": {"$unordered": [
+         {"reason": "other", "detail": {"$starts": "references are matched by name"}},
+         {"reason": "other", "detail": {"$starts": "left out, as run without a caller in the workspace: 2 entry points"}},
+         {"reason": "other", "detail": {"$starts": "left out: 1 definitions of kinds"}}
+       ]}}
+     }},
+    {"replace": [{"path": "a/shapes/shapes.go", "replace": "return s.Side * s.Side }", "with": "return s.Side * s.Side * 1 }"}],
+     "call": "graph.change_impact", "params": {"workspace_id": "$a", "depth": 2},
+     "expect": {
+       "files": [{"path": "shapes/shapes.go", "change": "modified", "outside_definitions": false}],
+       "symbols": [{"change": "modified", "qualified_name": "Square.Area", "symbol": {"name": "Area"}}],
+       "callers": {"$unordered": [
+         {"of": 0, "depth": 1, "edge": {"confidence": "candidate", "from": {"name": "TestArea"}, "to": {"name": "Area"}}},
+         {"of": 0, "depth": 1, "edge": {"confidence": "candidate", "from": {"name": "Scale"}, "to": {"name": "Area"}}},
+         {"of": 0, "depth": 2, "edge": {"from": {"name": "main"}, "to": {"name": "Scale"}}}
+       ]},
+       "coverage": {"complete": true}
+     }},
+    {"run": {"in": "a", "command": ["git", "add", "-A"]},
+     "call": "graph.change_impact", "params": {"workspace_id": "$a", "base": "staged"},
+     "expect": {
+       "files": {"$unordered": [{"path": "shapes/shapes.go", "change": "modified"}]},
+       "symbols": [{"change": "modified", "qualified_name": "Square.Area"}],
+       "callers": {"$unordered": [
+         {"depth": 1, "edge": {"from": {"name": "TestArea"}}},
+         {"depth": 1, "edge": {"from": {"name": "Scale"}}}
+       ]}
+     }},
+    {"call": "graph.change_impact", "params": {"workspace_id": "$a"},
+     "expect": {"files": [], "symbols": [], "callers": [], "coverage": {"complete": true, "gaps": []}}},
+    {"replace": [{"path": "a/shapes/shapes.go", "replace": "return s.Area() * k }", "with": "return s.Area() * k * 1 }"}],
+     "call": "graph.change_impact", "params": {"workspace_id": "$a", "base": "staged"},
+     "expect": {
+       "symbols": [{"change": "modified", "qualified_name": "Square.Area"}],
+       "callers": {"$unordered": [
+         {"depth": 1, "edge": {"from": {"name": "TestArea"}}},
+         {"depth": 1, "edge": {"from": {"name": "Scale"}}}
+       ]}
+     }},
+    {"call": "graph.change_impact", "params": {"workspace_id": "$a"},
+     "expect": {
+       "files": [{"path": "shapes/shapes.go", "change": "modified"}],
+       "symbols": [{"change": "modified", "qualified_name": "Scale"}],
+       "callers": [{"of": 0, "depth": 1, "edge": {"from": {"name": "main"}, "to": {"name": "Scale"}}}]
+     }},
+    {"run": {"in": "a", "command": ["git", "-c", "user.name=Crosscut test", "-c", "user.email=test@localhost", "-c", "commit.gpgSign=false", "commit", "-q", "-m", "area"]},
+     "replace": [{"path": "a/shapes/shapes.go", "replace": "func Unit() Square { return Square{Side: 1} }\n", "with": ""}],
+     "call": "graph.change_impact", "params": {"workspace_id": "$a", "base": "commit", "commit": "HEAD~1"},
+     "expect": {
+       "files": [{"path": "shapes/shapes.go", "change": "modified", "outside_definitions": false}],
+       "symbols": [
+         {"change": "removed", "name": "Unit", "lines": {"first": 4, "last": 4}, "symbol": null},
+         {"change": "modified", "qualified_name": "Square.Area", "symbol": {"name": "Area"}},
+         {"change": "modified", "qualified_name": "Scale", "symbol": {"name": "Scale"}}
+       ],
+       "callers": {"$unordered": [
+         {"of": 0, "depth": 1, "edge": {"candidates": 0, "name": "Unit", "from": {"name": "main"}, "to": null}},
+         {"of": 0, "depth": 1, "edge": {"candidates": 0, "name": "Unit", "from": {"name": "TestArea"}, "to": null}},
+         {"of": 1, "depth": 1, "edge": {"from": {"name": "TestArea"}, "to": {"name": "Area"}}},
+         {"of": 1, "depth": 1, "edge": {"from": {"name": "Scale"}, "to": {"name": "Area"}}},
+         {"of": 2, "depth": 1, "edge": {"from": {"name": "main"}, "to": {"name": "Scale"}}}
+       ]}
+     }},
+    {"call": "graph.change_impact", "params": {"workspace_id": "$a", "base": "commit", "commit": "nope"},
+     "error": {"code": "invalid_argument"}}
+  ]
+}

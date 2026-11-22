@@ -2,6 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::analysis::AnalysisQueries;
 use crate::capability::CapabilitySet;
 use crate::edit::{EditOperations, JournalRecord};
 use crate::error::DomainError;
@@ -186,11 +187,11 @@ pub trait WorkspaceLifecycle: Send + Sync {
 
 /// Every operation a transport dispatches to.
 pub trait Operations:
-    WorkspaceLifecycle + StructuralQueries + SemanticQueries + EditOperations
+    WorkspaceLifecycle + StructuralQueries + AnalysisQueries + SemanticQueries + EditOperations
 {
 }
 
-impl<T: WorkspaceLifecycle + StructuralQueries + SemanticQueries + EditOperations> Operations
-    for T
+impl<T: WorkspaceLifecycle + StructuralQueries + AnalysisQueries + SemanticQueries + EditOperations>
+    Operations for T
 {
 }

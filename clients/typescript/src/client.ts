@@ -18,6 +18,14 @@ import {
   PROTOCOL_VERSION,
   TRANSPORT_METHODS,
   type ApplyEditResponse,
+  type ArchitectureRequest,
+  type ArchitectureResponse,
+  type ChangeImpactRequest,
+  type ChangeImpactResponse,
+  type FanRequest,
+  type FanResponse,
+  type UnreferencedRequest,
+  type UnreferencedResponse,
   type AttachmentIdStr,
   type DaemonStatus,
   type DaemonUsage,
@@ -537,6 +545,37 @@ export class CrosscutConnection implements AsyncDisposable {
    */
   tracePaths(request: TracePathsRequest, options?: CallOptions): Promise<TracePathsResponse> {
     return this.call("graph.trace_paths", request, options);
+  }
+
+  /**
+   * What the workspace's changes touch (`graph.change_impact`): against the index (`unstaged`,
+   * the default), `HEAD` against the index (`staged`), or a `commit`. Lists the changed files,
+   * the symbols added, removed or modified, and their callers to `depth` edges, each edge a
+   * name-matched `candidate` unless `resolved`.
+   */
+  changeImpact(request: ChangeImpactRequest, options?: CallOptions): Promise<ChangeImpactResponse> {
+    return this.call("graph.change_impact", request, options);
+  }
+
+  /**
+   * The workspace's packages, the name-matched dependencies and cycles between them, its entry
+   * points and its most connected symbols (`graph.architecture`), each list bounded.
+   */
+  architecture(request: ArchitectureRequest, options?: CallOptions): Promise<ArchitectureResponse> {
+    return this.call("graph.architecture", request, options);
+  }
+
+  /** Symbols ranked by fan-in, fan-out or both (`graph.fan`), counted by name. */
+  fan(request: FanRequest, options?: CallOptions): Promise<FanResponse> {
+    return this.call("graph.fan", request, options);
+  }
+
+  /**
+   * Symbols nothing in the workspace names (`graph.unreferenced`), a page at a time. Never
+   * complete: the coverage says what name matching cannot see.
+   */
+  unreferenced(request: UnreferencedRequest, options?: CallOptions): Promise<UnreferencedResponse> {
+    return this.call("graph.unreferenced", request, options);
   }
 
   /**

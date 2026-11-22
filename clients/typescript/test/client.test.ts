@@ -30,6 +30,10 @@ import {
   type FileOutlineRequest,
   type IndexCoverageRequest,
   type TracePathsRequest,
+  type ChangeImpactRequest,
+  type ArchitectureRequest,
+  type FanRequest,
+  type UnreferencedRequest,
   type WireSymbolKind,
   type WireError,
   type WorkspaceIdStr,
@@ -498,6 +502,10 @@ describe("stand-in daemons", () => {
       ["graph.index_coverage", "graph_index_coverage.response"],
       ["graph.neighbors", "graph_neighbors.response"],
       ["graph.trace_paths", "graph_trace_paths.response"],
+      ["graph.change_impact", "graph_change_impact.response"],
+      ["graph.architecture", "graph_architecture.response"],
+      ["graph.fan", "graph_fan.response"],
+      ["graph.unreferenced", "graph_unreferenced.response"],
       ["semantic.definition", "semantic_definition.response"],
       ["semantic.references", "semantic_references.response"],
       ["semantic.diagnostics", "semantic_diagnostics.response"],
@@ -555,6 +563,19 @@ describe("stand-in daemons", () => {
       const traced = await client.tracePaths(trace);
       expect(traced).toEqual(responses.get("graph.trace_paths") as never);
       expect(traced.coverage.gaps.map((gap) => gap.reason)).toEqual(["limit_reached"]);
+      // A removed symbol's caller has no target; a cycle names packages by index.
+      const impact = (await fixture("graph_change_impact.request")) as ChangeImpactRequest;
+      const impacted = await client.changeImpact(impact);
+      expect(impacted).toEqual(responses.get("graph.change_impact") as never);
+      expect(impacted.callers.map((caller) => caller.edge.to === undefined)).toEqual([false, true]);
+      const overview = (await fixture("graph_architecture.request")) as ArchitectureRequest;
+      const architecture = await client.architecture(overview);
+      expect(architecture).toEqual(responses.get("graph.architecture") as never);
+      expect(architecture.cycles).toEqual([[0, 1]]);
+      const ranking = (await fixture("graph_fan.request")) as FanRequest;
+      expect(await client.fan(ranking)).toEqual(responses.get("graph.fan") as never);
+      const unused = (await fixture("graph_unreferenced.request")) as UnreferencedRequest;
+      expect(await client.unreferenced(unused)).toEqual(responses.get("graph.unreferenced") as never);
       // A generated location and an unsearched project come through the pipe as the fixture holds them.
       const definition = (await fixture("semantic_definition.request")) as DefinitionRequest;
       const defined = await client.definition(definition);
@@ -598,6 +619,10 @@ describe("stand-in daemons", () => {
         { method: "graph.index_coverage", params: covering },
         { method: "graph.neighbors", params: neighbors },
         { method: "graph.trace_paths", params: trace },
+        { method: "graph.change_impact", params: impact },
+        { method: "graph.architecture", params: overview },
+        { method: "graph.fan", params: ranking },
+        { method: "graph.unreferenced", params: unused },
         { method: "semantic.definition", params: definition },
         { method: "semantic.references", params: references },
         { method: "semantic.diagnostics", params: diagnostics },

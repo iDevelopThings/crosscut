@@ -1,0 +1,38 @@
+{
+  "coverage": {
+    "complete": true,
+    "gaps": []
+  },
+  "next_cursor": "ws_00000000000000000000000000002222.1763600000000.unref.0a0b.0.1",
+  "provenance": {
+    "provider": "tree-sitter",
+    "version": "0.1.0"
+  },
+  "revision": {
+    "sequence": "1763600000000",
+    "workspace_id": "ws_00000000000000000000000000002222"
+  },
+  "symbols": [
+    {
+      "body": {
+        "end": 60,
+        "start": 14
+      },
+      "body_lines": {
+        "first": 3,
+        "last": 5
+      },
+      "handle": "ws_00000000000000000000000000002222.1763600000000.20.25.11.lib/old.toyspare",
+      "kind": "function",
+      "language": "toy",
+      "line": 3,
+      "name": "spare",
+      "name_range": {
+        "end": 25,
+        "start": 20
+      },
+      "path": "lib/old.toy",
+      "qualified_name": "spare"
+    }
+  ]
+}

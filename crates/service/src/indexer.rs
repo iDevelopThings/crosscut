@@ -563,6 +563,11 @@ impl Indexer {
         }
     }
 
+    /// What the indexer was composed of, for reads beside its passes.
+    pub(crate) fn parts(&self) -> &IndexerParts {
+        &self.parts
+    }
+
     /// Which plugins' structural rules can be used. Waits for the extractor the first time.
     pub fn rules(&self) -> &RuleSupport {
         self.rules.get_or_init(|| rule_support(&self.parts))

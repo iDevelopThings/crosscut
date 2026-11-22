@@ -705,6 +705,10 @@ impl LanguagePlugin for EditedRules {
     ) -> Vec<crosscut_contracts::settings::SettingsProblem> {
         self.inner.check_settings(table)
     }
+    fn architecture(&self) -> crosscut_contracts::analysis::ArchitectureRules {
+        crosscut_contracts::analysis::ArchitectureRules::default()
+    }
+
     fn projects(&self) -> Option<&dyn crosscut_contracts::project::ProjectDiscovery> {
         None
     }

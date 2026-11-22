@@ -126,7 +126,7 @@ pub(crate) fn neighbors(
 
 /// An answer at the snapshot's revision: the store's gaps for the whole view, since an edge
 /// may come from any file, then the operation's own.
-fn answer<T>(
+pub(crate) fn answer<T>(
     graph: &StoredGraph,
     cx: &RequestContext,
     snapshot: &dyn Snapshot,
@@ -291,7 +291,7 @@ enum Bound {
 /// An operation's own gaps: one per bound, saying how often it cut, one for every name with
 /// more definitions than [`CANDIDATES`], and the rest each detail once.
 #[derive(Default)]
-struct Gaps {
+pub(crate) struct Gaps {
     cuts: BTreeMap<Bound, u64>,
     /// In the order met, each once.
     crowded: Vec<String>,
@@ -304,13 +304,13 @@ impl Gaps {
         *self.cuts.entry(bound).or_default() += 1;
     }
 
-    fn crowded(&mut self, name: &str) {
+    pub(crate) fn crowded(&mut self, name: &str) {
         if self.seen.insert(name.to_owned()) {
             self.crowded.push(name.to_owned());
         }
     }
 
-    fn push(&mut self, reason: GapReason, detail: String) {
+    pub(crate) fn push(&mut self, reason: GapReason, detail: String) {
         if !self.other.iter().any(|gap| gap.detail == detail) {
             self.other.push(CoverageGap {
                 reason,
@@ -320,7 +320,7 @@ impl Gaps {
         }
     }
 
-    fn into_gaps(self) -> Vec<CoverageGap> {
+    pub(crate) fn into_gaps(self) -> Vec<CoverageGap> {
         let limit = |detail: String| CoverageGap {
             reason: GapReason::LimitReached,
             path: None,
@@ -374,26 +374,26 @@ impl Gaps {
 }
 
 /// A file of the view whose facts are stored.
-struct File {
-    language: LanguageId,
-    facts: Arc<FileFacts>,
+pub(crate) struct File {
+    pub(crate) language: LanguageId,
+    pub(crate) facts: Arc<FileFacts>,
     /// Each definition's containers ([`FileFacts::containers`]).
-    containers: Vec<Vec<String>>,
+    pub(crate) containers: Vec<Vec<String>>,
 }
 
 /// A definition of the view, with its file's facts.
-struct Located {
-    file: Rc<File>,
-    index: u32,
-    symbol: Symbol,
+pub(crate) struct Located {
+    pub(crate) file: Rc<File>,
+    pub(crate) index: u32,
+    pub(crate) symbol: Symbol,
 }
 
 /// The files of one revision, each read from the store at most once per call.
-struct View<'a> {
+pub(crate) struct View<'a> {
     symbols: &'a dyn SymbolIndex,
     method_sets: &'a HashSet<LanguageId>,
-    cx: &'a RequestContext,
-    revision: WorkspaceRevision,
+    pub(crate) cx: &'a RequestContext,
+    pub(crate) revision: WorkspaceRevision,
     files: RefCell<HashMap<WorkspacePath, Option<Rc<File>>>>,
 }
 
@@ -468,7 +468,11 @@ fn inferred(
 }
 
 impl<'a> View<'a> {
-    fn new(graph: &'a StoredGraph, cx: &'a RequestContext, revision: WorkspaceRevision) -> Self {
+    pub(crate) fn new(
+        graph: &'a StoredGraph,
+        cx: &'a RequestContext,
+        revision: WorkspaceRevision,
+    ) -> Self {
         Self {
             symbols: &*graph.symbols,
             method_sets: &graph.method_sets,
@@ -478,7 +482,7 @@ impl<'a> View<'a> {
         }
     }
 
-    fn file(&self, path: &WorkspacePath) -> Result<Option<Rc<File>>, DomainError> {
+    pub(crate) fn file(&self, path: &WorkspacePath) -> Result<Option<Rc<File>>, DomainError> {
         if let Some(file) = self.files.borrow().get(path) {
             return Ok(file.clone());
         }
@@ -497,7 +501,7 @@ impl<'a> View<'a> {
     }
 
     /// The definition at `index` of `file`, which is at `path`.
-    fn symbol(&self, path: &WorkspacePath, file: &File, index: u32) -> Symbol {
+    pub(crate) fn symbol(&self, path: &WorkspacePath, file: &File, index: u32) -> Symbol {
         let definition = &file.facts.definitions[index as usize];
         let containers = file.containers[index as usize].clone();
         Symbol {
@@ -520,7 +524,7 @@ impl<'a> View<'a> {
     /// The definition `handle` names at this revision: in the same file, with the same
     /// qualified name, the one at the same range, else the only one. The registry has checked
     /// that the handle is of this workspace.
-    fn locate(&self, handle: &SymbolHandle) -> Result<Located, DomainError> {
+    pub(crate) fn locate(&self, handle: &SymbolHandle) -> Result<Located, DomainError> {
         let refused = |why: &str| {
             DomainError::InvalidArgument(format!(
                 "`{}` in {} {why} at revision {}; search for it again",
@@ -560,7 +564,7 @@ impl<'a> View<'a> {
     }
 
     /// The definition of this revision a candidate `symbol` of it names.
-    fn located(&self, symbol: &Symbol) -> Result<Option<Located>, DomainError> {
+    pub(crate) fn located(&self, symbol: &Symbol) -> Result<Option<Located>, DomainError> {
         let Some(file) = self.file(&symbol.handle.path)? else {
             return Ok(None);
         };
@@ -606,7 +610,7 @@ impl<'a> View<'a> {
     }
 
     /// The candidates of one name.
-    fn candidates_of(
+    pub(crate) fn candidates_of(
         &self,
         name: &str,
         language: &LanguageId,
@@ -1373,7 +1377,7 @@ impl<'a> View<'a> {
     /// definition holding it and the implementations found by name, then the same-language
     /// references to its name, from `after`. Returns where the references continue, if they
     /// do.
-    fn incoming(
+    pub(crate) fn incoming(
         &self,
         at: &Located,
         kinds: &[EdgeKind],

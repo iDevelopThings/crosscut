@@ -12,8 +12,9 @@ pub mod worker;
 
 use std::path::PathBuf;
 
+use crosscut_contracts::analysis::{ArchitectureRules, EntryPointRule};
 use crosscut_contracts::capability::{Availability, CapabilitySet, Operation};
-use crosscut_contracts::graph::{GrammarEntry, StructuralRules};
+use crosscut_contracts::graph::{GrammarEntry, StructuralRules, SymbolKind};
 use crosscut_contracts::plugin::{LanguageId, LanguagePlugin, WalkExclusion};
 use crosscut_contracts::project::ProjectDiscovery;
 use crosscut_contracts::semantic::SemanticBackend;
@@ -107,6 +108,23 @@ impl LanguagePlugin for CSharpPlugin {
     /// ADR 0005 §2–4).
     fn check_settings(&self, table: &SettingValue) -> Vec<SettingsProblem> {
         settings::check(table)
+    }
+
+    fn architecture(&self) -> ArchitectureRules {
+        ArchitectureRules {
+            // A project is the directory of its project file.
+            package_manifests: vec!["*.csproj".into()],
+            package_per_directory: false,
+            entry_points: vec![EntryPointRule {
+                kind: Some(SymbolKind::Method),
+                name: "Main".into(),
+                file: None,
+                nested: true,
+                role: "program".into(),
+            }],
+            // A field or variable read by a bare name not in PascalCase is not captured.
+            unseen_kinds: vec![SymbolKind::Field, SymbolKind::Variable],
+        }
     }
 
     fn projects(&self) -> Option<&dyn ProjectDiscovery> {

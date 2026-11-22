@@ -2,6 +2,7 @@
 
 use std::fmt;
 
+use crate::analysis::ArchitectureRules;
 use crate::capability::CapabilitySet;
 use crate::graph::StructuralRules;
 use crate::project::ProjectDiscovery;
@@ -63,6 +64,11 @@ pub trait LanguagePlugin: Send + Sync {
     fn check_settings(&self, table: &SettingValue) -> Vec<SettingsProblem>;
 
     fn projects(&self) -> Option<&dyn ProjectDiscovery>;
+
+    /// How the plugin's files form packages and which definitions are entry points, for the
+    /// architecture and unreferenced-symbol analyses. With none, its files are in no package
+    /// and no definition is an entry point, which those answers say.
+    fn architecture(&self) -> ArchitectureRules;
 
     fn semantic(&self) -> Option<&dyn SemanticBackend>;
 }

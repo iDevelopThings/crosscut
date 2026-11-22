@@ -8,6 +8,7 @@
 //! The source reader reads working files without blocking editors, and a Git tree's files as a fresh checkout writes them. The watch reads each checkout root's change notifications and synchronises a call with a cookie file (ADR 0006 §3). Base checkouts are written from a tree through the same pipeline and prepared through the job-backed process host. This crate builds for Windows only.
 
 mod base;
+mod changes;
 mod clock;
 mod identity;
 mod ids;
