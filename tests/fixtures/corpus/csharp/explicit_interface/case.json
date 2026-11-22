@@ -38,7 +38,8 @@
         "in Job.cs#Demo.Job.Run@12": [
           "Demo.Job@Job.cs:8 -Contains-> Demo.Job.Run@Job.cs:12 (1, resolved) at 12:17-12:20",
           "Demo.Use.Direct@Job.cs:17 -Calls-> Demo.Job.Run@Job.cs:12 (1) at 17:47-17:50"
-        ]
+        ],
+        "out Job.cs#Demo.Job.Run@12": []
       }
     }
   ],
@@ -61,16 +62,11 @@
         "Demo.Use.Through@Job.cs:19 -References-> Demo.IRun@Job.cs:3 (1) at 19:32-19:36"
       ]
     },
-    "step 1 neighbors out Job.cs#Demo.Job.Run@10": {
-      "reason": "an explicit interface implementation's Implements edge targets the interface type, not the member it implements",
-      "tree_sitter": [
-        "Demo.Job.Run@Job.cs:10 -Implements-> Demo.IRun@Job.cs:3 (1) at 10:10-10:14"
-      ]
-    },
     "step 1 neighbors in Job.cs#Demo.IRun.Run": {
-      "reason": "name match only: a call through the interface also gives each implementation as a candidate, where the compiler resolves the interface method; an explicit interface implementation's Implements edge targets the interface type, not the member it implements",
+      "reason": "name match only: a call through the interface also gives each implementation as a candidate, where the compiler resolves the interface method",
       "tree_sitter": [
         "Demo.IRun@Job.cs:3 -Contains-> Demo.IRun.Run@Job.cs:5 (1, resolved) at 5:10-5:13",
+        "Demo.Job.Run@Job.cs:10 -Implements-> Demo.IRun.Run@Job.cs:5 (1) at 10:10-10:14",
         "Demo.Use.Direct@Job.cs:17 -Calls-> Demo.IRun.Run@Job.cs:5 (3) at 17:47-17:50",
         "Demo.Use.Through@Job.cs:19 -Calls-> Demo.IRun.Run@Job.cs:5 (3) at 19:49-19:52"
       ]

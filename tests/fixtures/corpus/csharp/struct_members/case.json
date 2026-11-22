@@ -44,30 +44,5 @@
         ]
       }
     }
-  ],
-  "misses": {
-    "step 1 neighbors out Vec.cs#Demo.Use.ByValue": {
-      "reason": "no field references: a field read or written through a value, a pointer, ref, in or this is not a reference",
-      "tree_sitter": [
-        "Demo.Use.ByValue@Vec.cs:12 -Calls-> Demo.Vec.Length@Vec.cs:7 (1) at 12:46-12:52",
-        "Demo.Use.ByValue@Vec.cs:12 -References-> Demo.Vec@Vec.cs:3 (1) at 12:34-12:37"
-      ]
-    },
-    "step 1 neighbors out Vec.cs#Demo.Use.ByRef": {
-      "reason": "no field references: a field read or written through a value, a pointer, ref, in or this is not a reference",
-      "tree_sitter": [
-        "Demo.Use.ByRef@Vec.cs:14 -References-> Demo.Vec@Vec.cs:3 (1) at 14:34-14:37"
-      ]
-    },
-    "step 1 neighbors out Vec.cs#Demo.Vec.Length": {
-      "reason": "no field references: a field read or written through a value, a pointer, ref, in or this is not a reference",
-      "tree_sitter": []
-    },
-    "step 1 neighbors in Vec.cs#Demo.Vec.X": {
-      "reason": "no field references: a field read or written through a value, a pointer, ref, in or this is not a reference",
-      "tree_sitter": [
-        "Demo.Vec@Vec.cs:3 -Contains-> Demo.Vec.X@Vec.cs:5 (1, resolved) at 5:19-5:20"
-      ]
-    }
-  }
+  ]
 }

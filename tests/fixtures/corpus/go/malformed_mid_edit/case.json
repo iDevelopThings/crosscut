@@ -28,13 +28,14 @@
         ]
       },
       "neighbors": {
-        "out shapes.go#Area": [
-          "Area@shapes.go:11 -Calls-> square@shapes.go:17 (1) at 12:16-12:22",
-          "Area@shapes.go:11 -References-> Circle@shapes.go:3 (1) at 11:10-11:16",
+        "out shapes.go#Circle.Area": [
+          "Circle.Area@shapes.go:11 -Calls-> square@shapes.go:17 (1) at 12:16-12:22",
+          "Circle.Area@shapes.go:11 -References-> Circle.Radius@shapes.go:4 (1) at 12:25-12:31",
+          "Circle.Area@shapes.go:11 -References-> Circle@shapes.go:3 (1) at 11:10-11:16",
           "gap ParseError shapes.go"
         ],
         "in shapes.go#square": [
-          "Area@shapes.go:11 -Calls-> square@shapes.go:17 (1) at 12:16-12:22",
+          "Circle.Area@shapes.go:11 -Calls-> square@shapes.go:17 (1) at 12:16-12:22",
           "gap ParseError shapes.go"
         ]
       },
@@ -67,34 +68,5 @@
         "files 1 indexed 1 parse_errors 0"
       ]
     }
-  ],
-  "misses": {
-    "step 2 outline shapes.go": {
-      "reason": "a Go method is not contained in its receiver type, so its qualified name lacks the type and two types' methods share one name",
-      "tree_sitter": [
-        "def Module shapes at 1:9 lines 1-1 in -",
-        "def Type Circle at 3:6 lines 3-5 in -",
-        "def Field Circle.Radius at 4:2 lines 4-4 in Circle",
-        "def Function NewCircle at 7:6 lines 7-9 in -",
-        "def Method Area at 11:18 lines 11-13 in -",
-        "def Function Perimeter at 15:6 lines 15-15 in -",
-        "def Function square at 17:6 lines 17-19 in -",
-        "def Function Total at 21:6 lines 21-23 in -",
-        "gap ParseError shapes.go"
-      ]
-    },
-    "step 3 outline shapes.go": {
-      "reason": "a Go method is not contained in its receiver type, so its qualified name lacks the type and two types' methods share one name",
-      "tree_sitter": [
-        "def Module shapes at 1:9 lines 1-1 in -",
-        "def Type Circle at 3:6 lines 3-5 in -",
-        "def Field Circle.Radius at 4:2 lines 4-4 in Circle",
-        "def Function NewCircle at 7:6 lines 7-9 in -",
-        "def Method Area at 11:18 lines 11-13 in -",
-        "def Function Perimeter at 15:6 lines 15-15 in -",
-        "def Function square at 17:6 lines 17-19 in -",
-        "def Function Total at 21:6 lines 21-23 in -"
-      ]
-    }
-  }
+  ]
 }

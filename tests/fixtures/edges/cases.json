@@ -22,5 +22,9 @@
   "chain": {
     "path": "go/chain.go",
     "text": "package shapes\n\nfunc a() { b(); c() }\n\nfunc b() { c() }\n\nfunc c() { d() }\n\nfunc d() {}\n"
+  },
+  "crowded": {
+    "path": "go/crowded.go",
+    "text": "package shapes\n\nfunc leaf() {}\n\nfunc goal() {}\n\nfunc start() {\n\tvar x T0\n\tx.m1()\n\tx.m2()\n\tx.m3()\n\tgoal()\n}\n\ntype T0 struct{}\n\nfunc (T0) m1() { leaf() }\n\nfunc (T0) m2() { leaf() }\n\nfunc (T0) m3() { leaf() }\n\ntype T1 struct{}\n\nfunc (T1) m1() { leaf() }\n\nfunc (T1) m2() { leaf() }\n\nfunc (T1) m3() { leaf() }\n\ntype T2 struct{}\n\nfunc (T2) m1() { leaf() }\n\nfunc (T2) m2() { leaf() }\n\nfunc (T2) m3() { leaf() }\n\ntype T3 struct{}\n\nfunc (T3) m1() { leaf() }\n\nfunc (T3) m2() { leaf() }\n\nfunc (T3) m3() { leaf() }\n\ntype T4 struct{}\n\nfunc (T4) m1() { leaf() }\n\nfunc (T4) m2() { leaf() }\n\nfunc (T4) m3() { leaf() }\n\ntype T5 struct{}\n\nfunc (T5) m1() { leaf() }\n\nfunc (T5) m2() { leaf() }\n\nfunc (T5) m3() { leaf() }\n\ntype T6 struct{}\n\nfunc (T6) m1() { leaf() }\n\nfunc (T6) m2() { leaf() }\n\nfunc (T6) m3() { leaf() }\n\ntype T7 struct{}\n\nfunc (T7) m1() { leaf() }\n\nfunc (T7) m2() { leaf() }\n\nfunc (T7) m3() { leaf() }\n\ntype T8 struct{}\n\nfunc (T8) m1() { leaf() }\n\nfunc (T8) m2() { leaf() }\n\nfunc (T8) m3() { leaf() }\n\ntype T9 struct{}\n\nfunc (T9) m1() { leaf() }\n\nfunc (T9) m2() { leaf() }\n\nfunc (T9) m3() { leaf() }\n"
   }
 }

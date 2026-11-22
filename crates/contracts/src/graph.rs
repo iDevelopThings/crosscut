@@ -33,7 +33,17 @@ pub struct StructuralRules {
     ///   [`SymbolKind`] in lower case (`type`, `function`, ...), or any other word for
     ///   [`SymbolKind::Other`].
     /// - `@reference.<kind>` on a reference's node; `<kind>` is an [`EdgeKind`] in lower case
-    ///   (`calls`, `references`, `imports`, `inherits`, `implements`, `contains`).
+    ///   (`calls`, `references`, `imports`, `inherits`, `implements`, `contains`), or
+    ///   `member` for a `references` one of [`Reach::Member`].
+    ///   - `inherits` names a base. Where the base is an interface and the referring
+    ///     definition is not, the edge is [`EdgeKind::Implements`], so a language whose syntax
+    ///     does not tell an interface base from a class base can capture both alike.
+    ///   - `implements` inside a type names an interface it implements. Inside a method or
+    ///     property it is an explicit implementation: the edge targets the interface's member
+    ///     of the method's own name.
+    ///   - `contains` names the definition that holds the enclosing one although it is
+    ///     declared outside that definition's body, such as a method declared beside its
+    ///     receiver's type. The enclosing definition's qualified name then starts with it.
     /// - `@name` once in the same match: the name of the definition or reference, whose
     ///   text is its name and whose range is its site.
     /// - A capture whose name starts with `_` is free for the query's own predicates.
@@ -50,6 +60,10 @@ pub struct StructuralRules {
     pub tags_query: String,
     /// Bump when the query or its interpretation changes.
     pub rules_version: u32,
+    /// Whether a type implements every interface whose methods it has, without naming it,
+    /// as in a language with structural interfaces. Such implementations are found by method
+    /// names alone, as other edges are.
+    pub implements_by_method_set: bool,
 }
 
 #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
@@ -168,6 +182,40 @@ pub struct ReferenceFact {
     pub range: ByteRange,
     /// Index of the definition the reference occurs in.
     pub enclosing: Option<u32>,
+    pub reach: Reach,
+}
+
+/// What a reference's name can name.
+#[derive(Clone, Copy, Debug, Default, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub enum Reach {
+    /// Any definition of the name.
+    #[default]
+    Any,
+    /// A member reached through a value, a pointer or `this`, or by its bare name inside its
+    /// type: only a field, property, method or constant inside another definition matches.
+    /// One that matches none gives no edge, since it is a member of something outside the
+    /// view or a local of the same spelling.
+    Member,
+}
+
+impl Reach {
+    /// Whether a definition of `kind` inside `containers` can be what a reference of this
+    /// reach names.
+    pub fn admits(self, kind: &SymbolKind, containers: &[String]) -> bool {
+        match self {
+            Reach::Any => true,
+            Reach::Member => {
+                !containers.is_empty()
+                    && matches!(
+                        kind,
+                        SymbolKind::Field
+                            | SymbolKind::Property
+                            | SymbolKind::Method
+                            | SymbolKind::Constant
+                    )
+            }
+        }
+    }
 }
 
 /// What one file's bytes yield. Path-free so identical bytes share one record.
@@ -177,6 +225,53 @@ pub struct FileFacts {
     pub references: Vec<ReferenceFact>,
     /// Ranges the parser could not make sense of.
     pub error_ranges: Vec<ByteRange>,
+}
+
+impl FileFacts {
+    /// Each definition's containers, outermost first: its container's and then its container,
+    /// following `container` outward. A definition with no container but a
+    /// [`EdgeKind::Contains`] reference inside it is held by the definition that reference
+    /// names, so its one container is that name. One pass over the record.
+    pub fn containers(&self) -> Vec<Vec<String>> {
+        let mut owners: Vec<Option<&str>> = vec![None; self.definitions.len()];
+        for reference in &self.references {
+            if reference.kind == EdgeKind::Contains
+                && let Some(owner) = reference
+                    .enclosing
+                    .and_then(|at| owners.get_mut(at as usize))
+            {
+                owner.get_or_insert(reference.name.as_str());
+            }
+        }
+        let mut built: Vec<Vec<String>> = Vec::with_capacity(self.definitions.len());
+        for (at, definition) in self.definitions.iter().enumerate() {
+            let chain = match definition.container.map(|c| c as usize) {
+                // A container comes before what it holds, so its chain is built.
+                Some(container) if container < at => {
+                    let mut names = built[container].clone();
+                    names.push(self.definitions[container].name.clone());
+                    names
+                }
+                _ => owners[at]
+                    .map(|owner| vec![owner.to_owned()])
+                    .unwrap_or_default(),
+            };
+            built.push(chain);
+        }
+        built
+    }
+
+    /// The name of the definition holding definition `index` from outside its body, if any:
+    /// the first [`EdgeKind::Contains`] reference inside it.
+    pub fn owner_of(&self, index: u32) -> Option<&str> {
+        if self.definitions.get(index as usize)?.container.is_some() {
+            return None;
+        }
+        self.references
+            .iter()
+            .find(|r| r.kind == EdgeKind::Contains && r.enclosing == Some(index))
+            .map(|r| r.name.as_str())
+    }
 }
 
 /// One file to extract.
@@ -322,9 +417,10 @@ pub struct NeighborQuery {
 
 /// Paths of outgoing edges from `from` to `to`, each at most `max_depth` edges and visiting
 /// no symbol twice, at most `max_paths` of them, shortest first. Edges of every kind but
-/// [`EdgeKind::Contains`] are followed. An answer cut short by either bound, or by the
-/// provider's own budget, is partial with a [`GapReason::LimitReached`] gap, never a
-/// complete list.
+/// [`EdgeKind::Contains`] are followed, except a member's [`EdgeKind::Implements`] edge to an
+/// interface's member, which leads to a declaration rather than along the code. An answer cut
+/// short by either bound, or by the provider's own budget, is partial with one
+/// [`GapReason::LimitReached`] gap per bound, saying how much it cut, never a complete list.
 ///
 /// [`GapReason::LimitReached`]: crate::evidence::GapReason::LimitReached
 #[derive(Clone, Debug, Eq, PartialEq)]

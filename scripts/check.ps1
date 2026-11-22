@@ -172,6 +172,7 @@ try {
     $required.Add('edge_tests::an_edit_made_just_before_the_call_is_in_the_edges', 0)
     $required.Add('edge_tests::two_same_named_definitions_in_different_files_give_ambiguous_candidates', 0)
     $required.Add('edge_tests::a_trace_gives_the_paths_within_its_depth_and_says_when_a_bound_cut_it', 0)
+    $required.Add('edge_tests::a_trace_lists_one_gap_per_bound_with_how_much_it_cut', 0)
     $required.Add('edge_tests::a_deleted_declarations_edges_are_gone_at_the_next_revision', 0)
     $required.Add('edge_tests::another_workspaces_handle_or_cursor_is_refused', 0)
     # The recorded graph corpus (tests/fixtures/corpus): each case's answer or its recorded known miss.

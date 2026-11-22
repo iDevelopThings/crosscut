@@ -217,6 +217,7 @@ impl World {
                 name: "tree-sitter".into(),
                 version: "test".into(),
             },
+            &plugins,
         ));
         let indexer = Indexer::new(
             IndexerParts {

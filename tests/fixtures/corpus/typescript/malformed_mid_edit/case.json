@@ -29,6 +29,7 @@
       "neighbors": {
         "out shapes.ts#Circle.area": [
           "Circle.area@shapes.ts:8 -Calls-> square@shapes.ts:15 (1) at 9:19-9:25",
+          "Circle.area@shapes.ts:8 -References-> Circle.radius@shapes.ts:2 (1) at 9:31-9:37",
           "gap ParseError shapes.ts"
         ],
         "in shapes.ts#square": [

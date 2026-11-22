@@ -3,7 +3,9 @@
 use std::collections::HashSet;
 use std::ops::ControlFlow;
 
-use crosscut_contracts::graph::{DefinitionFact, EdgeKind, ExtractError, FileFacts, ReferenceFact};
+use crosscut_contracts::graph::{
+    DefinitionFact, EdgeKind, ExtractError, FileFacts, Reach, ReferenceFact,
+};
 use crosscut_contracts::resource::RequestContext;
 use crosscut_contracts::source::{ByteRange, LineIndex};
 use tree_sitter::{Node, QueryCursor, QueryCursorOptions, StreamingIterator, Tree};
@@ -155,11 +157,12 @@ fn collect(
                     },
                 ));
             }
-            Role::Reference(kind) => references.push(ReferenceFact {
+            Role::Reference(kind, reach) => references.push(ReferenceFact {
                 name: text,
                 kind,
                 range: range(name)?,
                 enclosing: None,
+                reach,
             }),
             Role::Name | Role::Helper => unreachable!("only roles are kept"),
         }
@@ -240,9 +243,11 @@ fn nest(mut definitions: Vec<DefinitionFact>) -> Vec<DefinitionFact> {
 }
 
 /// Sorts references by position, drops one at a definition's own name, one two patterns
-/// found alike and a plain `References` one at a site with a more specific kind, and gives
-/// each the innermost definition whose body holds it. Linear after sorting, with
-/// `definitions` in [`nest`]'s order.
+/// found alike (of a [`Reach::Any`] and a [`Reach::Member`] one at one site, the member one)
+/// and a plain `References` one at a site with a more specific kind, other than `Contains`,
+/// which says where a definition belongs rather than what it refers to; and gives each the
+/// innermost definition whose body holds it. Linear after sorting, with `definitions` in
+/// [`nest`]'s order.
 fn enclose(
     mut references: Vec<ReferenceFact>,
     definitions: &[DefinitionFact],
@@ -250,15 +255,21 @@ fn enclose(
     let names: HashSet<ByteRange> = definitions.iter().map(|d| d.name_range).collect();
     references.retain(|reference| !names.contains(&reference.range));
     references.sort_by(|a, b| {
-        (a.range.start, a.range.end, a.kind).cmp(&(b.range.start, b.range.end, b.kind))
+        (a.range.start, a.range.end, a.kind, a.reach).cmp(&(
+            b.range.start,
+            b.range.end,
+            b.kind,
+            b.reach,
+        ))
     });
     references.dedup_by(|b, a| a.kind == b.kind && a.range == b.range);
     let specific: HashSet<ByteRange> = references
         .iter()
-        .filter(|r| r.kind != EdgeKind::References)
+        .filter(|r| !matches!(r.kind, EdgeKind::References | EdgeKind::Contains))
         .map(|r| r.range)
         .collect();
     references.retain(|r| r.kind != EdgeKind::References || !specific.contains(&r.range));
+    drop_members_inside_names(&mut references, definitions);
 
     // One sweep in position order with the chain of open definitions. Syntax nodes nest or
     // are disjoint, so a definition that does not hold this reference holds no later one.
@@ -288,6 +299,40 @@ fn enclose(
         reference.enclosing = open.last().map(|&top| top as u32);
     }
     references
+}
+
+/// Drops each [`Reach::Member`] reference that lies inside a longer name a definition or
+/// another reference already takes, such as a part of a dotted namespace or import: it is
+/// part of that name, not a member. `references` is in position order.
+fn drop_members_inside_names(references: &mut Vec<ReferenceFact>, definitions: &[DefinitionFact]) {
+    if !references.iter().any(|r| r.reach == Reach::Member) {
+        return;
+    }
+    let mut names: Vec<ByteRange> = definitions
+        .iter()
+        .map(|d| d.name_range)
+        .chain(
+            references
+                .iter()
+                .filter(|r| r.reach == Reach::Any)
+                .map(|r| r.range),
+        )
+        .collect();
+    names.sort_by_key(|range| (range.start, range.end));
+    // The furthest end of the names starting at or before each one.
+    let mut furthest = Vec::with_capacity(names.len());
+    let mut end = 0;
+    for range in &names {
+        end = end.max(range.end);
+        furthest.push(end);
+    }
+    references.retain(|r| {
+        if r.reach != Reach::Member {
+            return true;
+        }
+        let before = names.partition_point(|range| range.start <= r.range.start);
+        before == 0 || furthest[before - 1] < r.range.end
+    });
 }
 
 /// The ranges of every error and missing node, not descending into an error. A missing
@@ -388,6 +433,7 @@ mod tests {
             kind: EdgeKind::Calls,
             range: ByteRange::new(at, at + 1).unwrap(),
             enclosing: None,
+            reach: Reach::Any,
         };
         let mut at_name = reference(11);
         at_name.range = definitions[1].name_range;

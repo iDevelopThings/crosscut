@@ -30,6 +30,7 @@
       "neighbors": {
         "out Shapes.cs#Demo.Circle.Area": [
           "Demo.Circle.Area@Shapes.cs:7 -Calls-> Demo.Circle.Square@Shapes.cs:11 (1) at 7:36-7:42",
+          "Demo.Circle.Area@Shapes.cs:7 -References-> Demo.Circle.Radius@Shapes.cs:5 (1) at 7:43-7:49",
           "gap ParseError Shapes.cs"
         ],
         "in Shapes.cs#Demo.Circle.Square": [

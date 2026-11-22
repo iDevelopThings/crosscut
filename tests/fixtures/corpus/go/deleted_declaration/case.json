@@ -4,15 +4,16 @@
     {
       "neighbors": {
         "in shapes.go#square": [
-          "Area@shapes.go:11 -Calls-> square@shapes.go:15 (1) at 12:16-12:22"
+          "Circle.Area@shapes.go:11 -Calls-> square@shapes.go:15 (1) at 12:16-12:22"
         ],
         "out shapes.go#Total": [
-          "Total@shapes.go:19 -Calls-> Area@shapes.go:11 (1) at 20:22-20:26",
+          "Total@shapes.go:19 -Calls-> Circle.Area@shapes.go:11 (1) at 20:22-20:26",
           "Total@shapes.go:19 -Calls-> NewCircle@shapes.go:7 (1) at 20:9-20:18"
         ],
-        "out shapes.go#Area": [
-          "Area@shapes.go:11 -Calls-> square@shapes.go:15 (1) at 12:16-12:22",
-          "Area@shapes.go:11 -References-> Circle@shapes.go:3 (1) at 11:10-11:16"
+        "out shapes.go#Circle.Area": [
+          "Circle.Area@shapes.go:11 -Calls-> square@shapes.go:15 (1) at 12:16-12:22",
+          "Circle.Area@shapes.go:11 -References-> Circle.Radius@shapes.go:4 (1) at 12:25-12:31",
+          "Circle.Area@shapes.go:11 -References-> Circle@shapes.go:3 (1) at 11:10-11:16"
         ]
       }
     },
@@ -33,7 +34,7 @@
           "Total@shapes.go:15 -Calls-> ?Area (0) at 16:22-16:26",
           "Total@shapes.go:15 -Calls-> NewCircle@shapes.go:7 (1) at 16:9-16:18"
         ],
-        "out shapes.go#Area": [
+        "out shapes.go#Circle.Area": [
           "error InvalidArgument"
         ]
       }

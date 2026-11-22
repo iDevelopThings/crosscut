@@ -4,7 +4,7 @@
 use std::path::PathBuf;
 
 use crosscut_contracts::graph::{
-    DefinitionFact, EdgeKind, ExtractionProfile, FileFacts, ReferenceFact, SymbolKind,
+    DefinitionFact, EdgeKind, ExtractionProfile, FileFacts, Reach, ReferenceFact, SymbolKind,
 };
 use crosscut_contracts::plugin::LanguageId;
 use crosscut_contracts::resource::RequestContext;
@@ -63,6 +63,7 @@ fn facts(defs: u32, refs: u32, name: impl Fn(u32) -> String) -> FileFacts {
                 kind: EdgeKind::Calls,
                 range: range(i * 4 + 2),
                 enclosing: None,
+                reach: Reach::Any,
             })
             .collect(),
         error_ranges: Vec::new(),

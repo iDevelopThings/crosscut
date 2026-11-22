@@ -14,7 +14,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use crosscut_contracts::graph::{
-    ExtractError, ExtractInput, ExtractionProfile, FactExtractor, FileFacts, ProfileChoice,
+    ExtractError, ExtractInput, ExtractionProfile, FactExtractor, FileFacts, ProfileChoice, Reach,
 };
 use crosscut_contracts::plugin::LanguagePlugin;
 use crosscut_contracts::resource::{CancelSignal, Interruption, RequestContext};
@@ -116,15 +116,17 @@ pub(crate) fn position(bytes: &[u8], at: u32) -> String {
 }
 
 /// The facts as text, checking that every name is the text at its range and on its line.
-/// A definition shows the lines its body spans, numbered from 1.
+/// A definition shows the lines its body spans, numbered from 1, and the definition holding
+/// it, which may name it from outside its body (`FileFacts::containers`).
 fn render(bytes: &[u8], facts: &FileFacts) -> String {
     let mut out = String::new();
+    let holders = facts.containers();
     let name_of = |index: Option<u32>| {
         index.map_or("-".to_owned(), |i| {
             facts.definitions[i as usize].name.clone()
         })
     };
-    for definition in &facts.definitions {
+    for (definition, holders) in facts.definitions.iter().zip(&holders) {
         let range = definition.name_range;
         assert_eq!(
             &bytes[range.start as usize..range.end as usize],
@@ -150,7 +152,7 @@ fn render(bytes: &[u8], facts: &FileFacts) -> String {
             at,
             lines.first + 1,
             lines.last + 1,
-            name_of(definition.container)
+            holders.last().map_or("-", String::as_str)
         )
         .unwrap();
     }
@@ -162,8 +164,12 @@ fn render(bytes: &[u8], facts: &FileFacts) -> String {
         );
         writeln!(
             out,
-            "ref {:?} {} at {} in {}",
+            "ref {:?}{} {} at {} in {}",
             reference.kind,
+            match reference.reach {
+                Reach::Any => "",
+                Reach::Member => " member",
+            },
             reference.name,
             position(bytes, range.start),
             name_of(reference.enclosing)

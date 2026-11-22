@@ -4,13 +4,16 @@
     {
       "neighbors": {
         "out run.go#Go": [
-          "Go@run.go:11 -Calls-> Run@run.go:5 (1) at 12:10-12:13",
+          "Go@run.go:11 -Calls-> Printer.Run@run.go:5 (1) at 12:10-12:13",
           "Go@run.go:11 -References-> Printer@run.go:3 (1) at 11:18-11:25"
         ],
-        "in run.go#Run@5": [
-          "Go@run.go:11 -Calls-> Run@run.go:5 (1) at 12:10-12:13"
+        "in run.go#Printer.Run@5": [
+          "Go@run.go:11 -Calls-> Printer.Run@run.go:5 (1) at 12:10-12:13",
+          "Printer@run.go:3 -Contains-> Printer.Run@run.go:5 (1, resolved) at 5:19-5:22"
         ],
-        "in run.go#Run@9": []
+        "in run.go#Runner.Run@9": [
+          "Runner@run.go:7 -Contains-> Runner.Run@run.go:9 (1, resolved) at 9:18-9:21"
+        ]
       }
     }
   ],
@@ -18,21 +21,23 @@
     "step 1 neighbors out run.go#Go": {
       "reason": "name match only: the receiver's type is not used, so every same-named method is a candidate where the compiler resolves one",
       "tree_sitter": [
-        "Go@run.go:11 -Calls-> Run@run.go:5 (2) at 12:10-12:13",
-        "Go@run.go:11 -Calls-> Run@run.go:9 (2) at 12:10-12:13",
+        "Go@run.go:11 -Calls-> Printer.Run@run.go:5 (2) at 12:10-12:13",
+        "Go@run.go:11 -Calls-> Runner.Run@run.go:9 (2) at 12:10-12:13",
         "Go@run.go:11 -References-> Printer@run.go:3 (1) at 11:18-11:25"
       ]
     },
-    "step 1 neighbors in run.go#Run@5": {
+    "step 1 neighbors in run.go#Printer.Run@5": {
       "reason": "name match only: the receiver's type is not used, so every same-named method is a candidate where the compiler resolves one",
       "tree_sitter": [
-        "Go@run.go:11 -Calls-> Run@run.go:5 (2) at 12:10-12:13"
+        "Go@run.go:11 -Calls-> Printer.Run@run.go:5 (2) at 12:10-12:13",
+        "Printer@run.go:3 -Contains-> Printer.Run@run.go:5 (1, resolved) at 5:19-5:22"
       ]
     },
-    "step 1 neighbors in run.go#Run@9": {
+    "step 1 neighbors in run.go#Runner.Run@9": {
       "reason": "name match only: the receiver's type is not used, so every same-named method is a candidate where the compiler resolves one",
       "tree_sitter": [
-        "Go@run.go:11 -Calls-> Run@run.go:9 (2) at 12:10-12:13"
+        "Go@run.go:11 -Calls-> Runner.Run@run.go:9 (2) at 12:10-12:13",
+        "Runner@run.go:7 -Contains-> Runner.Run@run.go:9 (1, resolved) at 9:18-9:21"
       ]
     }
   }

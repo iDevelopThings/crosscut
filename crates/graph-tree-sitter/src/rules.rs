@@ -1,14 +1,14 @@
 //! A plugin's [`StructuralRules`] compiled once: the grammar, the query, and what each capture
 //! of the query means.
 
-use crosscut_contracts::graph::{EdgeKind, GrammarEntry, StructuralRules, SymbolKind};
+use crosscut_contracts::graph::{EdgeKind, GrammarEntry, Reach, StructuralRules, SymbolKind};
 use tree_sitter::{Language, Parser, Query};
 
 /// What one capture of a tags query stands for.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) enum Role {
     Definition(SymbolKind),
-    Reference(EdgeKind),
+    Reference(EdgeKind, Reach),
     Name,
     /// Free for the query's own predicates.
     Helper,
@@ -83,15 +83,17 @@ fn role(capture: &str) -> Option<Role> {
         return (!kind.is_empty()).then(|| Role::Definition(SymbolKind::from_word(kind)));
     }
     let kind = capture.strip_prefix("reference.")?;
-    Some(Role::Reference(match kind {
-        "calls" => EdgeKind::Calls,
-        "references" => EdgeKind::References,
-        "imports" => EdgeKind::Imports,
-        "inherits" => EdgeKind::Inherits,
-        "implements" => EdgeKind::Implements,
-        "contains" => EdgeKind::Contains,
+    let (kind, reach) = match kind {
+        "calls" => (EdgeKind::Calls, Reach::Any),
+        "references" => (EdgeKind::References, Reach::Any),
+        "member" => (EdgeKind::References, Reach::Member),
+        "imports" => (EdgeKind::Imports, Reach::Any),
+        "inherits" => (EdgeKind::Inherits, Reach::Any),
+        "implements" => (EdgeKind::Implements, Reach::Any),
+        "contains" => (EdgeKind::Contains, Reach::Any),
         _ => return None,
-    }))
+    };
+    Some(Role::Reference(kind, reach))
 }
 
 #[cfg(test)]
@@ -112,7 +114,11 @@ mod tests {
         );
         assert_eq!(
             role("reference.calls"),
-            Some(Role::Reference(EdgeKind::Calls))
+            Some(Role::Reference(EdgeKind::Calls, Reach::Any))
+        );
+        assert_eq!(
+            role("reference.member"),
+            Some(Role::Reference(EdgeKind::References, Reach::Member))
         );
         for unknown in [
             "doc",

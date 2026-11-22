@@ -55,8 +55,11 @@
 //! another map's rows.
 //!
 //! A `defs` row also holds `containers`, the names of the definitions it is inside, found
-//! from the facts when the row is written, so a hit needs no read to give its qualified
+//! from the facts when the row is written ([`FileFacts::containers`], which counts a
+//! definition held from outside its body), so a hit needs no read to give its qualified
 //! name.
+//!
+//! [`FileFacts::containers`]: crosscut_contracts::graph::FileFacts::containers
 //!
 //! Postings are derived from the entry's facts, so deleting an entry's postings needs no
 //! index by file: decode the facts and delete each row by its primary key. `defs_by_file`
@@ -212,6 +215,7 @@ CREATE TABLE refs (
     range_start INTEGER NOT NULL,
     range_end INTEGER NOT NULL,
     enclosing INTEGER,
+    reach TEXT NOT NULL,
     PRIMARY KEY (map, name, file, idx)
 ) STRICT, WITHOUT ROWID;
 

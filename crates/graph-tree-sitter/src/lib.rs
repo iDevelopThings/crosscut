@@ -35,7 +35,7 @@ use crate::rules::Compiled;
 /// Version of how this crate interprets a tags query's captures and recovers from errors.
 /// Part of every [`ExtractionProfile`], so a change here never serves facts the old
 /// interpretation made.
-pub const EXTRACTOR_VERSION: u32 = 3;
+pub const EXTRACTOR_VERSION: u32 = 4;
 
 /// What the extractor has done and holds, for status and tests.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]

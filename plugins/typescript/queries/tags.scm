@@ -59,6 +59,10 @@
     (member_expression property: (property_identifier) @name)
   ]) @reference.calls
 
+; A field or method reached through a value or `this`, such as `v.x`. A call's member is a
+; call, which takes the site.
+(member_expression property: [(property_identifier) (private_property_identifier)] @name) @reference.member
+
 (extends_clause
   value: [
     (identifier) @name

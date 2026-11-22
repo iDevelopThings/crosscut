@@ -211,7 +211,7 @@ fn main() -> ExitCode {
             },
             IndexerOptions::default(),
         );
-        let graph = Arc::new(StoredGraph::new(store.clone(), provenance()));
+        let graph = Arc::new(StoredGraph::new(store.clone(), provenance(), &plugins));
         // Workers start at the first semantic call that needs one.
         let semantic = Semantic::new(
             SemanticParts {

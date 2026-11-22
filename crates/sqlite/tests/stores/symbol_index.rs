@@ -6,7 +6,7 @@
 use std::collections::BTreeSet;
 
 use crosscut_contracts::graph::{
-    DefinitionFact, EdgeKind, ExtractionProfile, FileFacts, ReferenceFact, SymbolKind,
+    DefinitionFact, EdgeKind, ExtractionProfile, FileFacts, Reach, ReferenceFact, SymbolKind,
 };
 use crosscut_contracts::revision::{FileChange, FileEntry};
 use crosscut_contracts::scope::{WorkspaceId, WorkspaceRevision};
@@ -64,6 +64,7 @@ fn facts(
                 kind: *kind,
                 range: range(1000 + i * 10),
                 enclosing: *enclosing,
+                reach: Reach::Any,
             })
             .collect(),
         error_ranges: (0..errors).map(|i| range(5000 + i as u32)).collect(),
