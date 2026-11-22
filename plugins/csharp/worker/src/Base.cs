@@ -157,8 +157,18 @@ sealed partial class Base
                     // listens when they load, and the compilation would load the generators.
                     var found = Analyzers(project);
                     var compilation = await project.GetCompilationAsync();
-                    compilation?.GetDeclarationDiagnostics();
-                    Log.Write($"warmed {project.Name}: {found.Analyzers.Length} analyzers, {found.Gaps.Length} load gaps");
+                    // Raw compiler diagnostics come before the project's suppressors, which the
+                    // build and answers apply; running them here would analyze every project, so
+                    // errors a loaded suppressor claims are counted apart instead.
+                    var suppressible = found.Analyzers.OfType<DiagnosticSuppressor>()
+                        .SelectMany(s => s.SupportedSuppressions)
+                        .Select(s => s.SuppressedDiagnosticId)
+                        .ToHashSet();
+                    var raw = compilation?.GetDeclarationDiagnostics()
+                        .Where(d => d.Severity == DiagnosticSeverity.Error).ToList() ?? [];
+                    var errors = raw.Where(d => !suppressible.Contains(d.Id)).ToList();
+                    var first = errors.Count > 0 ? $" (first: {errors[0]})" : "";
+                    Log.Write($"warmed {project.Name}: {found.Analyzers.Length} analyzers, {found.Gaps.Length} load gaps, {errors.Count} declaration errors{first}, {raw.Count - errors.Count} a suppressor claims");
                 }
                 catch (Exception error)
                 {

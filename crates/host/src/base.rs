@@ -601,11 +601,13 @@ impl Inner {
                 })
             })
         };
-        writer.await.map_err(|e| {
+        let files = writer.await.map_err(|e| {
             DomainError::Internal(format!("the base checkout writer failed: {e}"))
         })??;
         for step in &request.spec.prepare {
-            self.step(cx, directory, step).await?;
+            for run in expand(step, &files) {
+                self.step(cx, directory, &run).await?;
+            }
         }
         let measured = directory.to_path_buf();
         let bytes = tokio::task::spawn_blocking(move || {
@@ -946,6 +948,13 @@ fn key_of(request: &BaseCheckoutRequest) -> Key {
             part(value.as_bytes());
         }
         part(&step.expected_bytes.to_le_bytes());
+        match &step.each {
+            Some(each) => {
+                part(each.pattern.as_bytes());
+                part(&(each.at as u64).to_le_bytes());
+            }
+            None => part(b"once"),
+        }
     }
     *hasher.finalize().as_bytes()
 }
@@ -1164,16 +1173,18 @@ fn check_conversion(
 
 /// Writes the tree's files the spec includes into `directory`, as a checkout under the
 /// source's conversion settings writes them. `admit` is asked for the blobs' total size first.
+/// Returns the paths written, relative to `directory` with forward slashes, in path order.
 fn write_checkout(
     cx: &RequestContext,
     request: &BaseCheckoutRequest,
     directory: &Path,
     admit: impl FnOnce(u64) -> Result<(), DomainError>,
-) -> Result<(), DomainError> {
+) -> Result<Vec<String>, DomainError> {
     cx.check()?;
     check_names(&request.source, &request.tree)?;
     let mut admit = Some(admit);
     let mut admitted = Ok(());
+    let mut files = Vec::new();
     let written = with_tree_files(
         &request.source,
         &request.tree,
@@ -1258,10 +1269,36 @@ fn write_checkout(
                 }
                 fs::write(&path, &bytes)
                     .map_err(|e| ProbeError::Io(format!("{}: {e}", path.display())))?;
+                files.push(text.to_owned());
             }
             Ok(())
         },
     );
     admitted?;
-    written.map_err(probe_error)
+    written.map_err(probe_error)?;
+    files.sort();
+    Ok(files)
+}
+
+/// The runs of `step`: once, or once per written file its `each` pattern matches, in path
+/// order, with that file's path inserted into its arguments.
+fn expand(step: &PrepareStep, files: &[String]) -> Vec<PrepareStep> {
+    let Some(each) = &step.each else {
+        return vec![step.clone()];
+    };
+    let mode =
+        gix_glob::wildmatch::Mode::NO_MATCH_SLASH_LITERAL | gix_glob::wildmatch::Mode::IGNORE_CASE;
+    files
+        .iter()
+        .filter(|file| {
+            gix_glob::wildmatch(each.pattern.as_bytes().into(), file.as_bytes().into(), mode)
+        })
+        .map(|file| {
+            let mut run = step.clone();
+            run.each = None;
+            run.label = format!("{} {file}", step.label);
+            run.args.insert(each.at.min(run.args.len()), file.clone());
+            run
+        })
+        .collect()
 }

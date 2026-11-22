@@ -1,6 +1,6 @@
 // Crosscut's C# worker (ADR 0005). One process per base solution: it listens on a loopback
 // port, and every connection is one language-server session holding its own fork of the
-// base. Usage: crosscut-csharp-worker --port <port>
+// base. Usage: crosscut-csharp-worker --port <port> [--log-directory <directory>]
 
 using System.Net;
 using System.Net.Sockets;
@@ -16,10 +16,12 @@ static class Program
         {
             if (args[i] == "--port" && i + 1 < args.Length && int.TryParse(args[i + 1], out var value))
                 port = value;
+            else if (args[i] == "--log-directory" && i + 1 < args.Length)
+                Log.To(Path.Combine(args[++i], "worker.log"));
         }
         if (port is null)
         {
-            Console.Error.WriteLine("usage: crosscut-csharp-worker --port <port>");
+            Console.Error.WriteLine("usage: crosscut-csharp-worker --port <port> [--log-directory <directory>]");
             return 2;
         }
         var listener = new TcpListener(IPAddress.Loopback, port.Value);
@@ -64,10 +66,25 @@ static class Program
 static class Log
 {
     static readonly object gate = new();
+    static StreamWriter? file;
+
+    /// Also appends every line to `path`, so a load's warnings outlive the process.
+    public static void To(string path)
+    {
+        lock (gate)
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            file = new StreamWriter(path, append: true) { AutoFlush = true };
+        }
+    }
 
     public static void Write(string message)
     {
         lock (gate)
-            Console.Error.WriteLine($"{DateTime.Now:HH:mm:ss.fff} {message}");
+        {
+            var line = $"{DateTime.Now:HH:mm:ss.fff} {message}";
+            Console.Error.WriteLine(line);
+            file?.WriteLine(line);
+        }
     }
 }

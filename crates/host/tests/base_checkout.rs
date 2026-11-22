@@ -31,7 +31,7 @@ use crosscut_contracts::resource::{
 };
 use crosscut_contracts::revision::TreeId;
 use crosscut_contracts::scope::RepositoryId;
-use crosscut_contracts::semantic::{BaseCheckoutSpec, PrepareStep};
+use crosscut_contracts::semantic::{BaseCheckoutSpec, PrepareStep, StepFiles};
 use crosscut_contracts::settings::WalkSettings;
 use crosscut_contracts::walk::{Selection, SourceReader, TreeEvent, TreeWalker};
 use crosscut_host::{
@@ -174,6 +174,7 @@ fn cmd(label: &str, script: &str) -> PrepareStep {
         directory: None,
         environment: Vec::new(),
         expected_bytes: 0,
+        each: None,
     }
 }
 
@@ -663,6 +664,71 @@ fn a_written_files_bytes_equal_the_base_maps_under_two_autocrlf_settings() {
                 roots[0].root(),
                 roots[1].root(),
                 "two conversions, two checkouts"
+            );
+        });
+    });
+}
+
+/// A step with `each` runs once per file the checkout wrote that its pattern matches, in path
+/// order and without regard to case, with the path among its arguments; an untracked file of the
+/// source is not among them, a pattern matching nothing runs nothing, and the pattern is part of
+/// the checkout's identity (ADR 0005 §4).
+#[test]
+fn a_step_for_each_matching_file_runs_once_per_written_file_in_path_order() {
+    for_each_root("base-each", |scratch| {
+        let source = repository(&scratch.join("origin"));
+        fs::write(
+            source.join("src").join("untracked.txt"),
+            "no
+",
+        )
+        .unwrap();
+        runtime().block_on(async {
+            let host = Counting::new(false);
+            host.open();
+            let store = store(scratch, host.clone(), options());
+            let cx = RequestContext::interactive();
+            let each = |label: &str, pattern: &str| {
+                let mut step = cmd(label, "");
+                step.args = vec![
+                    "/d".into(),
+                    "/c".into(),
+                    "echo".into(),
+                    ">>".into(),
+                    format!("{label}.txt"),
+                ];
+                step.each = Some(StepFiles {
+                    pattern: pattern.into(),
+                    at: 3,
+                });
+                step
+            };
+            let spec = whole(vec![
+                each("ran", "**/*.TXT"),
+                each("none", "*.missing"),
+                cmd("after", "echo after>> ran.txt"),
+            ]);
+            let held = store.acquire(&cx, request(&source, spec)).await.unwrap();
+            let ran = fs::read_to_string(held.root().join("ran.txt")).unwrap();
+            let lines: Vec<&str> = ran.lines().map(str::trim).collect();
+            assert_eq!(
+                lines,
+                ["docs/guide.txt", "src/main.txt", "src/skip.txt", "after"]
+            );
+            assert!(!held.root().join("none.txt").exists());
+            assert_eq!(host.spawned(), 4, "three matching files and the plain step");
+            // The same steps but for one pattern.
+            let other = whole(vec![
+                each("ran", "src/*.txt"),
+                each("none", "*.missing"),
+                cmd("after", "echo after>> ran.txt"),
+            ]);
+            let second = store.acquire(&cx, request(&source, other)).await.unwrap();
+            assert_ne!(second.root(), held.root(), "the pattern keys the checkout");
+            let ran = fs::read_to_string(second.root().join("ran.txt")).unwrap();
+            assert_eq!(
+                ran.lines().map(str::trim).collect::<Vec<_>>(),
+                ["src/main.txt", "src/skip.txt", "after"]
             );
         });
     });

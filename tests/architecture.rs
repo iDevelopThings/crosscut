@@ -231,6 +231,8 @@ fn core_crates_do_not_name_a_language() {
         // The daemon's plugin registration list and manifest compose the plugins by name.
         "apps/daemon/Cargo.toml",
         "apps/daemon/src/plugins.rs",
+        // The shipped plugins over the daemon's real parts, which name what they compose.
+        "apps/daemon/src/shipped_tests.rs",
         // This file defines the forbidden words and literals, and its controls contain them.
         "tests/architecture.rs",
     ];

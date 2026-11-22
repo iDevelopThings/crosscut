@@ -19,6 +19,8 @@ mod search_tests;
 mod semantic_tests;
 mod server;
 #[cfg(test)]
+mod shipped_tests;
+#[cfg(test)]
 mod structural_tests;
 mod turns;
 mod usage;
@@ -159,11 +161,12 @@ fn main() -> ExitCode {
                 return ExitCode::FAILURE;
             }
         };
+        let plugins = plugins::with_logs(state.join("logs"));
         let base_directory = state.join("base-checkouts");
         let bases = match BaseCheckoutStore::open(
             base_directory.clone(),
             Arc::new(JobProcessHost::new()),
-            plugins::all(),
+            plugins.clone(),
             tokio::runtime::Handle::current(),
             base_options,
         ) {
@@ -179,7 +182,6 @@ fn main() -> ExitCode {
             env!("CARGO_PKG_VERSION"),
             state.display()
         );
-        let plugins = plugins::all();
         let indexer = Indexer::new(
             IndexerParts {
                 walker: Arc::new(CheckoutWalker::new()),
