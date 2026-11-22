@@ -282,7 +282,7 @@ impl Harness {
         )
         .with_indexer(indexer.clone())
         .with_graph(Arc::new(graph));
-        registry.connect(CONNECTION);
+        registry.connect(CONNECTION, "test");
         Self {
             db,
             registry,

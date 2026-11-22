@@ -8,6 +8,7 @@
 //! The source reader reads working files without blocking editors, and a Git tree's files as a fresh checkout writes them. The watch reads each checkout root's change notifications and synchronises a call with a cookie file (ADR 0006 §3). Base checkouts are written from a tree through the same pipeline and prepared through the job-backed process host. This crate builds for Windows only.
 
 mod base;
+mod budget;
 mod clock;
 mod identity;
 mod ids;
@@ -25,12 +26,13 @@ pub use base::{
     BaseCheckoutOptions, BaseCheckoutStore, BaseCheckoutUsage, DEFAULT_DISK_BUDGET_BYTES,
     DEFAULT_GRACE,
 };
+pub use budget::{Grant, MachineBudget};
 pub use clock::SystemClock;
 pub use ids::RandomIds;
 pub use probe::GitCheckoutProbe;
 pub use settings::FileSettings;
 pub use source::GitSourceReader;
-pub use spawn::JobProcessHost;
+pub use spawn::{Accounting, JobProcessHost};
 pub use usage::ProcessTreeMeter;
 pub use walk::CheckoutWalker;
 pub use watch::{COOKIE_PREFIX, DirectoryWatcher, WatchOptions, is_remote};

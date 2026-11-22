@@ -221,6 +221,124 @@
       "pattern": "^ctx_[0-9a-f]{32}$",
       "type": "string"
     },
+    "DaemonConfig": {
+      "additionalProperties": false,
+      "description": "`daemon.config`: what the daemon read from its environment when it started.",
+      "properties": {
+        "base_checkout_disk_budget_bytes": {
+          "description": "`CROSSCUT_BASE_CHECKOUT_DISK_GIB`, in bytes.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "environment": {
+          "description": "Each setting the daemon reads, with the value it found, if any.",
+          "items": {
+            "$ref": "#/$defs/WireSetting"
+          },
+          "type": "array"
+        },
+        "git_executable": {
+          "description": "`CROSSCUT_GIT`: the Git the daemon runs; absent for `git` on the `PATH`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "idle_exit_secs": {
+          "description": "`CROSSCUT_IDLE_EXIT_SECS`.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "memory_budget_bytes": {
+          "description": "`CROSSCUT_MEMORY_BUDGET_GIB`, in bytes: what helper processes may claim together.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "state_dir": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "state_dir",
+        "idle_exit_secs",
+        "base_checkout_disk_budget_bytes",
+        "memory_budget_bytes",
+        "environment"
+      ],
+      "type": "object"
+    },
+    "DaemonConnections": {
+      "additionalProperties": false,
+      "description": "`daemon.connections`: every open connection, oldest first.",
+      "properties": {
+        "connections": {
+          "items": {
+            "$ref": "#/$defs/WireConnection"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "connections"
+      ],
+      "type": "object"
+    },
+    "DaemonLog": {
+      "additionalProperties": false,
+      "description": "Where the daemon's log is and its last lines.",
+      "properties": {
+        "exists": {
+          "type": "boolean"
+        },
+        "lines": {
+          "description": "The last lines, oldest first.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "path": {
+          "description": "The log file, in the state directory. `crosscut daemon start` sends the daemon's\noutput there; a daemon started otherwise may have written none.",
+          "type": "string"
+        },
+        "size_bytes": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "truncated": {
+          "description": "Whether the file holds lines before the first one returned.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "path",
+        "exists",
+        "size_bytes",
+        "lines",
+        "truncated"
+      ],
+      "type": "object"
+    },
+    "DaemonLogRequest": {
+      "additionalProperties": false,
+      "description": "`daemon.log`",
+      "properties": {
+        "lines": {
+          "description": "How many of the last lines, at most 1000; default 100.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
     "DaemonStatus": {
       "additionalProperties": false,
       "description": "`daemon.status`: the daemon a client is managing, as it is now.",
@@ -307,6 +425,10 @@
           "$ref": "#/$defs/LifetimeUsage",
           "description": "Every process the tree has had, exited ones included."
         },
+        "memory": {
+          "$ref": "#/$defs/MemoryBudgetUsage",
+          "description": "The machine-wide memory budget helper processes claim from, and its grants."
+        },
         "processes": {
           "description": "The daemon first, then each live process in its tree, each after the process that\nstarted it when that one still runs.",
           "items": {
@@ -331,7 +453,8 @@
         "total",
         "processes",
         "lifetime",
-        "base_checkouts"
+        "base_checkouts",
+        "memory"
       ],
       "type": "object"
     },
@@ -1672,6 +1795,112 @@
       ],
       "type": "object"
     },
+    "MaintenanceRequest": {
+      "additionalProperties": false,
+      "description": "`maintenance.status` and `maintenance.run` take no parameters.",
+      "type": "object"
+    },
+    "MaintenanceResponse": {
+      "description": "Where the maintenance scheduler stands.",
+      "properties": {
+        "cycle_running": {
+          "description": "Whether a cycle is running now.",
+          "type": "boolean"
+        },
+        "cycles": {
+          "description": "Cycles ended since the daemon started, completed or not.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "interval_secs": {
+          "description": "From one cycle's start to the next's.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "last_cycle": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/WireCycleReport"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "last_ended_at_ms": {
+          "description": "When the last cycle ended, in milliseconds since the Unix epoch.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "retired": {
+          "description": "Retired workspaces still recorded, awaiting draining and pruning, oldest first; at\nmost 1023.",
+          "items": {
+            "$ref": "#/$defs/WireRetiredWorkspace"
+          },
+          "type": "array"
+        },
+        "retired_truncated": {
+          "description": "Whether more are recorded than `retired` lists.",
+          "type": "boolean"
+        },
+        "scheduled": {
+          "description": "Whether a scheduler runs in this daemon.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "scheduled",
+        "cycle_running",
+        "cycles",
+        "interval_secs",
+        "retired",
+        "retired_truncated"
+      ],
+      "type": "object"
+    },
+    "MemoryBudgetUsage": {
+      "additionalProperties": false,
+      "description": "The memory budget and what holds a share of it.",
+      "properties": {
+        "claimed_bytes": {
+          "description": "The sum of the grants.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "grants": {
+          "description": "Each grant, largest first.",
+          "items": {
+            "$ref": "#/$defs/WireGrant"
+          },
+          "type": "array"
+        },
+        "total_bytes": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "waiting": {
+          "description": "Claims waiting for room.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "total_bytes",
+        "claimed_bytes",
+        "waiting",
+        "grants"
+      ],
+      "type": "object"
+    },
     "Mode": {
       "description": "How the connection will be used.",
       "oneOf": [
@@ -1833,6 +2062,10 @@
         },
         "mode": {
           "$ref": "#/$defs/Mode"
+        },
+        "replace": {
+          "description": "When the daemon speaks another protocol version: refuse, and stop, so this client can\nstart a daemon of its own version. Read before anything else of the preamble but its\nversion, so a daemon of any version honours it. A daemon of the same version ignores it.",
+          "type": "boolean"
         }
       },
       "required": [
@@ -1852,12 +2085,25 @@
           "minimum": 0,
           "type": "integer"
         },
+        "pid": {
+          "description": "The daemon's process ID, on a refusal, so a client that asked it to `replace` itself\ncan wait for it to exit.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
         "refused": {
           "description": "Why the connection was refused, as a sentence to show the user. Absent when accepted.",
           "type": [
             "string",
             "null"
           ]
+        },
+        "stopping": {
+          "description": "On a refusal: the daemon is stopping because the preamble asked it to `replace` itself.",
+          "type": "boolean"
         }
       },
       "required": [
@@ -1985,6 +2231,13 @@
           "format": "uint64",
           "minimum": 0,
           "type": "integer"
+        },
+        "label": {
+          "description": "What the daemon started it as (its `ProcessSpec` label, such as \"go language server\"),\nfor the root of a helper's tree; absent for the daemon and for processes a helper\nstarted itself.",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "name": {
           "description": "The executable's file name.",
@@ -2166,6 +2419,34 @@
     "RepositoryIdStr": {
       "pattern": "^repo_[0-9a-f]{32}$",
       "type": "string"
+    },
+    "RestartWorkerRequest": {
+      "additionalProperties": false,
+      "description": "`semantic.restart_worker`",
+      "properties": {
+        "worker": {
+          "description": "The worker's number from `semantic.workers`.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "worker"
+      ],
+      "type": "object"
+    },
+    "RestartWorkerResponse": {
+      "description": "The worker after its restart, with the views it reopened.",
+      "properties": {
+        "worker": {
+          "$ref": "#/$defs/WireWorker"
+        }
+      },
+      "required": [
+        "worker"
+      ],
+      "type": "object"
     },
     "SearchSymbolsRequest": {
       "description": "`graph.search_symbols`",
@@ -2447,6 +2728,47 @@
       ],
       "type": "object"
     },
+    "WarmRequest": {
+      "additionalProperties": false,
+      "description": "`semantic.warm`",
+      "properties": {
+        "workspace_id": {
+          "$ref": "#/$defs/WorkspaceIdStr"
+        }
+      },
+      "required": [
+        "workspace_id"
+      ],
+      "type": "object"
+    },
+    "WarmResponse": {
+      "properties": {
+        "complete": {
+          "description": "`false` when discovery listed more projects than one warm opens.",
+          "type": "boolean"
+        },
+        "revision": {
+          "$ref": "#/$defs/WireRevision",
+          "description": "The revision the views were opened at."
+        },
+        "views": {
+          "items": {
+            "$ref": "#/$defs/WireWarmedView"
+          },
+          "type": "array"
+        },
+        "workspace_id": {
+          "$ref": "#/$defs/WorkspaceIdStr"
+        }
+      },
+      "required": [
+        "workspace_id",
+        "revision",
+        "views",
+        "complete"
+      ],
+      "type": "object"
+    },
     "WireAnalyzed": {
       "description": "What was analyzed. An empty answer for open files only does not show a project clean.",
       "oneOf": [
@@ -2480,6 +2802,30 @@
           "type": "object"
         }
       ]
+    },
+    "WireAttachment": {
+      "description": "One live attachment and who holds it.",
+      "properties": {
+        "attachment_id": {
+          "$ref": "#/$defs/AttachmentIdStr"
+        },
+        "client": {
+          "description": "The name that connection's client gave in its preamble.",
+          "type": "string"
+        },
+        "connection_id": {
+          "description": "The connection that owns it, as `daemon.connections` lists it.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "attachment_id",
+        "connection_id",
+        "client"
+      ],
+      "type": "object"
     },
     "WireCall": {
       "description": "One function at the other end of the calls, and where they are.",
@@ -2594,6 +2940,123 @@
       ],
       "type": "object"
     },
+    "WireChange": {
+      "description": "The params of a `crosscut/changed` notification: what changed, so a client asks again for\nthat alone. A change is reported after it is visible to the method that reads it.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "A connection opened or closed: `daemon.connections`.",
+          "properties": {
+            "kind": {
+              "const": "connections",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "A workspace was opened, gained or lost an attachment, or was retired or pruned:\n`workspace.list`.",
+          "properties": {
+            "kind": {
+              "const": "workspace",
+              "type": "string"
+            },
+            "workspace_id": {
+              "$ref": "#/$defs/WorkspaceIdStr"
+            }
+          },
+          "required": [
+            "kind",
+            "workspace_id"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "A workspace's pass started or ended: its `index` in `workspace.list` or\n`workspace.status`. `revision` is its latest after a pass that ended.",
+          "properties": {
+            "kind": {
+              "const": "index",
+              "type": "string"
+            },
+            "revision": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/WireRevision"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "running": {
+              "type": "boolean"
+            },
+            "workspace_id": {
+              "$ref": "#/$defs/WorkspaceIdStr"
+            }
+          },
+          "required": [
+            "kind",
+            "workspace_id",
+            "running"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "A worker started, stopped, was given up or restarted, or opened or closed a view:\n`semantic.workers`.",
+          "properties": {
+            "kind": {
+              "const": "worker",
+              "type": "string"
+            },
+            "worker": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "kind",
+            "worker"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "A maintenance cycle ended: `maintenance.status`.",
+          "properties": {
+            "kind": {
+              "const": "maintenance",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "The connection fell behind and changes were dropped: read everything again.",
+          "properties": {
+            "kind": {
+              "const": "lagged",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        }
+      ]
+    },
     "WireCheckoutKind": {
       "enum": [
         "primary",
@@ -2617,6 +3080,50 @@
         }
       ]
     },
+    "WireConnection": {
+      "additionalProperties": false,
+      "description": "One open connection.",
+      "properties": {
+        "calls": {
+          "description": "Its calls admitted and not yet finished, waiting or running.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "client": {
+          "description": "The name its client gave in its preamble.",
+          "type": "string"
+        },
+        "connected_secs": {
+          "description": "Whole seconds since its preamble was accepted.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "connection_id": {
+          "description": "As `workspace.list` names an attachment's connection.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "mode": {
+          "$ref": "#/$defs/Mode"
+        },
+        "this": {
+          "description": "Whether it is the connection that asked.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "connection_id",
+        "client",
+        "mode",
+        "connected_secs",
+        "calls",
+        "this"
+      ],
+      "type": "object"
+    },
     "WireCoverage": {
       "description": "Whether the answer covers every file it was asked about. An empty, complete answer means\nnothing matches; an incomplete one lists what the search may have missed.",
       "properties": {
@@ -2634,6 +3141,51 @@
       "required": [
         "complete",
         "gaps"
+      ],
+      "type": "object"
+    },
+    "WireCycleReport": {
+      "description": "What one maintenance cycle did.",
+      "properties": {
+        "bases_swept": {
+          "description": "Whether the base sweep reached the end.",
+          "type": "boolean"
+        },
+        "facts_deleted": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "failure": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/WireError"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Why the cycle ended early; the next continues where it stopped."
+        },
+        "pruned": {
+          "description": "Workspaces deleted with everything stored for them.",
+          "items": {
+            "$ref": "#/$defs/WorkspaceIdStr"
+          },
+          "type": "array"
+        },
+        "retired": {
+          "description": "Live workspaces retired because their checkout is gone.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "retired",
+        "pruned",
+        "facts_deleted",
+        "bases_swept"
       ],
       "type": "object"
     },
@@ -2853,6 +3405,46 @@
         }
       ]
     },
+    "WireGrant": {
+      "additionalProperties": false,
+      "description": "One share of the memory budget.",
+      "properties": {
+        "bytes": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "label": {
+          "description": "What holds it, as its process's `label` reads.",
+          "type": "string"
+        },
+        "pid": {
+          "description": "The process holding it, once started.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "repository_id": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RepositoryIdStr"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The repository it was claimed for; absent for machine-wide work."
+        }
+      },
+      "required": [
+        "label",
+        "bytes"
+      ],
+      "type": "object"
+    },
     "WireHover": {
       "description": "What the provider says about a symbol.",
       "properties": {
@@ -2946,6 +3538,17 @@
             }
           ],
           "description": "The last pass since the daemon started, when it succeeded."
+        },
+        "progress": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/WirePassProgress"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "How far the running pass has got, while `running`."
         },
         "revision": {
           "anyOf": [
@@ -3175,6 +3778,63 @@
       ],
       "type": "string"
     },
+    "WirePassPhase": {
+      "description": "What a running pass is doing.",
+      "enum": [
+        "waiting",
+        "walking",
+        "reading",
+        "publishing",
+        "extracting",
+        "posting"
+      ],
+      "type": "string"
+    },
+    "WirePassProgress": {
+      "description": "How far a running pass has got. The counts grow as it goes; none is a total.",
+      "properties": {
+        "elapsed_ms": {
+          "description": "Since the pass began, or was asked for while waiting.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "extracted": {
+          "description": "Files parsed.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "full": {
+          "description": "A whole walk of the root, rather than of the paths that changed.",
+          "type": "boolean"
+        },
+        "phase": {
+          "$ref": "#/$defs/WirePassPhase"
+        },
+        "read": {
+          "description": "Files whose content is known, read or vouched for by the stat cache.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "walked": {
+          "description": "Files the walk listed.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "phase",
+        "full",
+        "elapsed_ms",
+        "walked",
+        "read",
+        "extracted"
+      ],
+      "type": "object"
+    },
     "WirePath": {
       "description": "One path of a trace: edges from `from` to `to`, each starting where the one before ends.",
       "properties": {
@@ -3297,6 +3957,23 @@
       ],
       "type": "object"
     },
+    "WireReadiness": {
+      "oneOf": [
+        {
+          "enum": [
+            "loading",
+            "ready",
+            "failed"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "reloading",
+          "description": "Loaded once, now re-reading project inputs; answers may be partial.",
+          "type": "string"
+        }
+      ]
+    },
     "WireRecoveredEdit": {
       "description": "An edit application recovery finished after a stop.",
       "properties": {
@@ -3355,9 +4032,66 @@
       ],
       "type": "string"
     },
+    "WireRetiredWorkspace": {
+      "properties": {
+        "drain_after_ms": {
+          "description": "When maintenance drains what is stored for it and prunes its record.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "repository_id": {
+          "$ref": "#/$defs/RepositoryIdStr"
+        },
+        "retired_at_ms": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "root": {
+          "description": "Its last known root.",
+          "type": "string"
+        },
+        "workspace_id": {
+          "$ref": "#/$defs/WorkspaceIdStr"
+        }
+      },
+      "required": [
+        "workspace_id",
+        "repository_id",
+        "root",
+        "retired_at_ms",
+        "drain_after_ms"
+      ],
+      "type": "object"
+    },
     "WireRevision": {
       "pattern": "^[0-9]{1,20}$",
       "type": "string"
+    },
+    "WireSetting": {
+      "additionalProperties": false,
+      "properties": {
+        "meaning": {
+          "description": "What it sets.",
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "value": {
+          "description": "What the environment held; absent when it was not set, and the default applies.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "name",
+        "meaning"
+      ],
+      "type": "object"
     },
     "WireSeverity": {
       "enum": [
@@ -3481,6 +4215,316 @@
       ],
       "description": "A kind every language shares, or one a language declares."
     },
+    "WireView": {
+      "description": "One view: one project of one workspace.",
+      "properties": {
+        "busy": {
+          "description": "Requests using it now.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "checkout": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/WireViewCheckout"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "language": {
+          "type": "string"
+        },
+        "project": {
+          "$ref": "#/$defs/WireCandidate"
+        },
+        "readiness": {
+          "$ref": "#/$defs/WireReadiness"
+        },
+        "reason": {
+          "description": "Why it failed.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "revision": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/WireRevision"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The revision it answers for; absent for a view its worker gave up."
+        },
+        "workspace_id": {
+          "$ref": "#/$defs/WorkspaceIdStr"
+        }
+      },
+      "required": [
+        "workspace_id",
+        "language",
+        "project",
+        "readiness",
+        "busy"
+      ],
+      "type": "object"
+    },
+    "WireViewCheckout": {
+      "oneOf": [
+        {
+          "const": "own",
+          "description": "The workspace's own checkout, as it is on disk.",
+          "type": "string"
+        },
+        {
+          "const": "shared_base",
+          "description": "A shared base checkout with the workspace's differences overlaid.",
+          "type": "string"
+        }
+      ]
+    },
+    "WireWarmOutcome": {
+      "oneOf": [
+        {
+          "const": "opened",
+          "description": "Opened by this call.",
+          "type": "string"
+        },
+        {
+          "const": "already_open",
+          "description": "Already open at this revision or a later one.",
+          "type": "string"
+        },
+        {
+          "const": "failed",
+          "description": "Could not be opened, as `error` says; the first query that needs it tries again.",
+          "type": "string"
+        }
+      ]
+    },
+    "WireWarmedView": {
+      "properties": {
+        "error": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/WireError"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "language": {
+          "type": "string"
+        },
+        "outcome": {
+          "$ref": "#/$defs/WireWarmOutcome"
+        },
+        "project": {
+          "$ref": "#/$defs/WireCandidate"
+        }
+      },
+      "required": [
+        "language",
+        "project",
+        "outcome"
+      ],
+      "type": "object"
+    },
+    "WireWorker": {
+      "description": "One semantic worker with its views.",
+      "properties": {
+        "failures": {
+          "description": "Consecutive failures since its last answer.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "idle_stop_secs": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "in_flight": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "language": {
+          "type": "string"
+        },
+        "max_concurrent_requests": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "max_views": {
+          "description": "The running worker's policy.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "reason": {
+          "description": "Why it was given up.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "retry_in_ms": {
+          "description": "When a call tries a given-up worker again.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "sharing_key": {
+          "description": "The backend's sharing key, for diagnosis only.",
+          "type": "string"
+        },
+        "state": {
+          "$ref": "#/$defs/WireWorkerRun"
+        },
+        "views": {
+          "items": {
+            "$ref": "#/$defs/WireView"
+          },
+          "type": "array"
+        },
+        "worker": {
+          "description": "Its number in this daemon, which `semantic.restart_worker` names.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "worker",
+        "language",
+        "sharing_key",
+        "state",
+        "failures",
+        "in_flight",
+        "views"
+      ],
+      "type": "object"
+    },
+    "WireWorkerRun": {
+      "oneOf": [
+        {
+          "enum": [
+            "starting",
+            "running"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "stopped",
+          "description": "Not running; the next call that needs it starts it.",
+          "type": "string"
+        },
+        {
+          "const": "given_up",
+          "description": "Given up after repeated failures, as `reason` says.",
+          "type": "string"
+        }
+      ]
+    },
+    "WireWorkspaceCursor": {
+      "additionalProperties": false,
+      "description": "Where a listing continues: after this workspace of this repository.",
+      "properties": {
+        "repository_id": {
+          "$ref": "#/$defs/RepositoryIdStr"
+        },
+        "workspace_id": {
+          "$ref": "#/$defs/WorkspaceIdStr"
+        }
+      },
+      "required": [
+        "repository_id",
+        "workspace_id"
+      ],
+      "type": "object"
+    },
+    "WireWorkspaceEntry": {
+      "description": "Fields shared by the open and status responses.",
+      "properties": {
+        "attachments": {
+          "description": "Live attachments across every connection, oldest connection first. Release one with\n`workspace.release` from any connection.",
+          "items": {
+            "$ref": "#/$defs/WireAttachment"
+          },
+          "type": "array"
+        },
+        "checkout_kind": {
+          "$ref": "#/$defs/WireCheckoutKind"
+        },
+        "index": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/WireIndexStatus"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Its index's pass state and latest revision, without the totals `workspace.status`\ngives; absent when this daemon does not index."
+        },
+        "last_opened_at_ms": {
+          "description": "When it was last opened, in milliseconds since the Unix epoch.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "nested": {
+          "items": {
+            "$ref": "#/$defs/WireNested"
+          },
+          "type": "array"
+        },
+        "repository_id": {
+          "$ref": "#/$defs/RepositoryIdStr"
+        },
+        "repository_kind": {
+          "$ref": "#/$defs/WireRepositoryKind"
+        },
+        "root": {
+          "description": "Absolute resolved checkout root. It can differ from the opened path.",
+          "type": "string"
+        },
+        "workspace_id": {
+          "$ref": "#/$defs/WorkspaceIdStr"
+        }
+      },
+      "required": [
+        "repository_id",
+        "workspace_id",
+        "root",
+        "repository_kind",
+        "checkout_kind",
+        "nested",
+        "last_opened_at_ms",
+        "attachments"
+      ],
+      "type": "object"
+    },
     "WireWorkspaceRevision": {
       "description": "A workspace revision as it appears in error data.",
       "properties": {
@@ -3497,13 +4541,175 @@
       ],
       "type": "object"
     },
+    "WorkersRequest": {
+      "additionalProperties": false,
+      "description": "`semantic.workers`: every worker, or those holding a view of one workspace.",
+      "properties": {
+        "workspace_id": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/WorkspaceIdStr"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Only this workspace's views, and the workers holding one."
+        }
+      },
+      "type": "object"
+    },
+    "WorkersResponse": {
+      "properties": {
+        "workers": {
+          "items": {
+            "$ref": "#/$defs/WireWorker"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "workers"
+      ],
+      "type": "object"
+    },
     "WorkspaceIdStr": {
       "pattern": "^ws_[0-9a-f]{32}$",
       "type": "string"
+    },
+    "WorkspaceListRequest": {
+      "additionalProperties": false,
+      "description": "`workspace.list`: a page of live workspaces.",
+      "properties": {
+        "cursor": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/WireWorkspaceCursor"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The previous page's `next_cursor`, to continue after it."
+        },
+        "limit": {
+          "description": "Most workspaces to list, from 1 to 256; 50 when absent.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "WorkspaceListResponse": {
+      "description": "A page of live registered workspaces, by repository then workspace ID.",
+      "properties": {
+        "next_cursor": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/WireWorkspaceCursor"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Present when more follow: pass it back as `cursor`."
+        },
+        "workspaces": {
+          "items": {
+            "$ref": "#/$defs/WireWorkspaceEntry"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "workspaces"
+      ],
+      "type": "object"
     }
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "management": [
+    {
+      "method": "workspace.list",
+      "request": {
+        "$ref": "#/$defs/WorkspaceListRequest"
+      },
+      "response": {
+        "$ref": "#/$defs/WorkspaceListResponse"
+      },
+      "summary": "List every live registered workspace with its attachments, each with the connection and client name that holds it, and its index's progress and coverage. Release an attachment for the user with workspace.release."
+    },
+    {
+      "method": "maintenance.status",
+      "request": {
+        "$ref": "#/$defs/MaintenanceRequest"
+      },
+      "response": {
+        "$ref": "#/$defs/MaintenanceResponse"
+      },
+      "summary": "Report the maintenance scheduler: whether a cycle runs, the last cycle's report and the retired workspaces still awaiting draining."
+    },
+    {
+      "method": "maintenance.run",
+      "request": {
+        "$ref": "#/$defs/MaintenanceRequest"
+      },
+      "response": {
+        "$ref": "#/$defs/MaintenanceResponse"
+      },
+      "summary": "Run a maintenance cycle now and wait for it to end, then report as maintenance.status does. A cycle already running finishes first."
+    },
+    {
+      "method": "semantic.workers",
+      "request": {
+        "$ref": "#/$defs/WorkersRequest"
+      },
+      "response": {
+        "$ref": "#/$defs/WorkersResponse"
+      },
+      "summary": "List the semantic workers (language servers and Crosscut workers) with their state and each view: its workspace, project, revision, readiness and checkout. Name a workspace for its views alone."
+    },
+    {
+      "method": "semantic.restart_worker",
+      "request": {
+        "$ref": "#/$defs/RestartWorkerRequest"
+      },
+      "response": {
+        "$ref": "#/$defs/RestartWorkerResponse"
+      },
+      "summary": "Stop a semantic worker and start it again with its views reopened, clearing a give-up, and answer with its state."
+    },
+    {
+      "method": "semantic.warm",
+      "request": {
+        "$ref": "#/$defs/WarmRequest"
+      },
+      "response": {
+        "$ref": "#/$defs/WarmResponse"
+      },
+      "summary": "Open a workspace's semantic views ahead of its first query, one per project its languages discover, at its current revision, and wait for them to open."
+    }
+  ],
   "messages": {
+    "change": {
+      "$ref": "#/$defs/WireChange"
+    },
+    "daemon_config": {
+      "$ref": "#/$defs/DaemonConfig"
+    },
+    "daemon_connections": {
+      "$ref": "#/$defs/DaemonConnections"
+    },
+    "daemon_log": {
+      "$ref": "#/$defs/DaemonLog"
+    },
+    "daemon_log_request": {
+      "$ref": "#/$defs/DaemonLogRequest"
+    },
     "daemon_status": {
       "$ref": "#/$defs/DaemonStatus"
     },
@@ -3716,8 +4922,13 @@
   "title": "Crosscut wire contract",
   "transport_methods": {
     "cancel": "$/cancelRequest",
+    "changed": "crosscut/changed",
+    "daemon_config": "daemon.config",
+    "daemon_connections": "daemon.connections",
+    "daemon_log": "daemon.log",
     "daemon_status": "daemon.status",
     "daemon_stop": "daemon.stop",
+    "daemon_subscribe": "daemon.subscribe",
     "daemon_usage": "daemon.usage"
   }
 }

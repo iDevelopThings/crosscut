@@ -1,0 +1,58 @@
+{
+  "next_cursor": {
+    "repository_id": "repo_00000000000000000000000000001111",
+    "workspace_id": "ws_00000000000000000000000000002222"
+  },
+  "workspaces": [
+    {
+      "attachments": [
+        {
+          "attachment_id": "att_00000000000000000000000000003333",
+          "client": "coordinator",
+          "connection_id": 4
+        }
+      ],
+      "checkout_kind": "linked_worktree",
+      "index": {
+        "counts": {
+          "files": 120,
+          "indexed": 96,
+          "with_parse_errors": 2
+        },
+        "last_pass": {
+          "base": "abababababababababababababababababababababababababababababababab",
+          "extracted": 2,
+          "files": 120,
+          "gaps": 0,
+          "hashed": 5,
+          "overlay_len": 3,
+          "published": true,
+          "reused": 94,
+          "revision": "1763600000000",
+          "unextracted": 1
+        },
+        "progress": {
+          "elapsed_ms": 1250,
+          "extracted": 40,
+          "full": true,
+          "phase": "extracting",
+          "read": 120,
+          "walked": 120
+        },
+        "revision": "1763600000000",
+        "running": true
+      },
+      "last_opened_at_ms": 1763000000000,
+      "nested": [
+        {
+          "kind": "submodule",
+          "relative_root": "vendor/lib"
+        }
+      ],
+      "repository_id": "repo_00000000000000000000000000001111",
+      "repository_kind": "git",
+      "root": "F:\\work\\toy-feature",
+      "workspace_id": "ws_00000000000000000000000000002222"
+    }
+  ]
+}

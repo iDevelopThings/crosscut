@@ -103,6 +103,7 @@ async fn greet(state: &Path, mode: Mode, start: bool) -> Result<Connection, Gree
     let (read, mut write) = tokio::io::split(pipe);
     let mut read = BufReader::new(read);
     let preamble = Preamble {
+        replace: false,
         crosscut: PROTOCOL_VERSION,
         mode,
         client: format!("crosscut/{}", env!("CARGO_PKG_VERSION")),
@@ -187,7 +188,7 @@ async fn reach(state: &Path, start: bool) -> Result<NamedPipeClient, Failure> {
 }
 
 fn log_path(state: &Path) -> std::path::PathBuf {
-    state.join("daemon.log")
+    endpoint::log_path(state)
 }
 
 /// Starts `crosscutd` from this executable's directory, detached, logging to the state dir.

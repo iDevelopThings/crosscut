@@ -1,0 +1,10 @@
+{
+  "exists": true,
+  "lines": [
+    "crosscutd 0.1.0: listening on \\\\.\\pipe\\crosscut-0123456789abcdef",
+    "crosscutd: connection 1 from claude-code closed, releasing 1 attachments"
+  ],
+  "path": "C:\\Users\\Toy\\AppData\\Local\\crosscut\\daemon.log",
+  "size_bytes": 5120,
+  "truncated": true
+}

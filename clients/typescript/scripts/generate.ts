@@ -19,6 +19,7 @@ interface Operation {
 interface WireSchema {
   protocol: number;
   operations: Operation[];
+  management: Operation[];
   transport_methods: Record<string, string>;
   rpc_codes: Record<string, number>;
   $defs: Record<string, JSONSchema & { pattern?: string }>;
@@ -114,7 +115,7 @@ export async function generateWire(schemaText: string): Promise<string> {
     },
   );
 
-  const operations = schema.operations
+  const operations = [...schema.operations, ...schema.management]
     .map((op) => {
       const request = defName(op.request.$ref);
       const response = defName(op.response.$ref);
@@ -148,13 +149,16 @@ export async function generateWire(schemaText: string): Promise<string> {
     `/** The protocol version a client states in its preamble. */`,
     `export const PROTOCOL_VERSION = ${schema.protocol};`,
     "",
-    `/** Each operation's method with its request and response. */`,
+    `/** Each operation's and management method's request and response. */`,
     `export interface Operations {\n${operations}\n}`,
     "",
     `export type Method = keyof Operations;`,
     "",
     `/** The operations in the daemon's order. */`,
     `export const METHODS = ${JSON.stringify(schema.operations.map((op) => op.method))} as const satisfies readonly Method[];`,
+    "",
+    `/** The management methods, the direct client's alone: never MCP tools. */`,
+    `export const MANAGEMENT_METHODS = ${JSON.stringify(schema.management.map((op) => op.method))} as const satisfies readonly Method[];`,
     "",
     `/** Direct mode's own methods. */`,
     constant("TRANSPORT_METHODS", schema.transport_methods),

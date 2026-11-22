@@ -23,7 +23,7 @@ use std::time::{Duration, Instant};
 use crosscut_contracts::BoxFuture;
 use crosscut_contracts::error::DomainError;
 use crosscut_contracts::resource::{CancelSignal, RequestContext};
-use crosscut_contracts::scope::WorkspaceId;
+use crosscut_contracts::scope::Timestamp;
 use crosscut_contracts::store::PAGE_LIMIT;
 use crosscut_contracts::workspace::WorkspaceLifecycle;
 
@@ -54,18 +54,8 @@ impl Default for MaintenanceOptions {
     }
 }
 
-/// What one cycle did.
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
-pub struct CycleReport {
-    pub retired: u32,
-    /// Workspaces whose records were deleted, with everything stored for them.
-    pub pruned: Vec<WorkspaceId>,
-    pub facts_deleted: u64,
-    /// Whether the base sweep reached the end.
-    pub bases_swept: bool,
-    /// Why the cycle ended early, if it did. The next cycle continues where it stopped.
-    pub failed: Option<DomainError>,
-}
+pub use crosscut_contracts::manage::CycleReport;
+use crosscut_contracts::manage::{Change, ChangeSink, Notifier};
 
 /// Runs maintenance cycles on a thread of its own until stopped.
 pub struct Maintenance {
@@ -75,6 +65,8 @@ pub struct Maintenance {
     stop: Arc<Stop>,
     state: Mutex<State>,
     changed: Condvar,
+    /// Where cycle ends go.
+    changes: Notifier,
 }
 
 #[derive(Default)]
@@ -82,7 +74,22 @@ struct State {
     /// Cycles ended, whether completed or not.
     cycles: u64,
     last: Option<CycleReport>,
+    last_ended_at: Option<Timestamp>,
     running: bool,
+    /// A cycle is running now.
+    in_cycle: bool,
+    /// A client asked for a cycle now: the wait before the next one ends.
+    requested: bool,
+}
+
+/// Where the scheduler stands, for [`crosscut_contracts::manage::Management::maintenance`].
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct SchedulerState {
+    pub running: bool,
+    pub in_cycle: bool,
+    pub cycles: u64,
+    pub last: Option<CycleReport>,
+    pub last_ended_at: Option<Timestamp>,
 }
 
 impl Maintenance {
@@ -102,6 +109,7 @@ impl Maintenance {
                 ..State::default()
             }),
             changed: Condvar::new(),
+            changes: Notifier::default(),
         });
         let running = maintenance.clone();
         std::thread::Builder::new()
@@ -137,6 +145,56 @@ impl Maintenance {
         state.last.clone()
     }
 
+    /// Sends each cycle's end to `sink`.
+    pub fn notify_to(&self, sink: Arc<dyn ChangeSink>) {
+        self.changes.set(sink);
+    }
+
+    /// Where the scheduler stands.
+    pub fn state(&self) -> SchedulerState {
+        let state = lock(&self.state);
+        SchedulerState {
+            running: state.running,
+            in_cycle: state.in_cycle,
+            cycles: state.cycles,
+            last: state.last.clone(),
+            last_ended_at: state.last_ended_at,
+        }
+    }
+
+    pub fn interval(&self) -> Duration {
+        self.options.interval
+    }
+
+    /// Asks for a cycle now and waits until one that started after the request has ended,
+    /// or the scheduler has. A cycle already running finishes first; the requested one
+    /// follows it at once. Cancelling `cx` ends the wait and leaves the request standing.
+    pub fn run_now(&self, cx: &RequestContext) -> Result<SchedulerState, DomainError> {
+        let target = {
+            let mut state = lock(&self.state);
+            if !state.running {
+                return Err(DomainError::Internal(
+                    "the maintenance scheduler has stopped".into(),
+                ));
+            }
+            state.requested = true;
+            self.changed.notify_all();
+            // The cycle running now started before the request, so the one after it counts.
+            state.cycles + if state.in_cycle { 2 } else { 1 }
+        };
+        let mut state = lock(&self.state);
+        while state.cycles < target && state.running {
+            cx.check()?;
+            state = self
+                .changed
+                .wait_timeout(state, RequestContext::POLL)
+                .unwrap_or_else(PoisonError::into_inner)
+                .0;
+        }
+        drop(state);
+        Ok(self.state())
+    }
+
     /// Waits until the scheduler's thread has ended, or `timeout` passes. Whether it has.
     pub fn wait_stopped(&self, timeout: Duration) -> bool {
         let until = Instant::now() + timeout;
@@ -169,6 +227,11 @@ impl Maintenance {
         let mut wait = self.options.first;
         while self.sleep(wait) {
             let started = Instant::now();
+            {
+                let mut state = lock(&self.state);
+                state.in_cycle = true;
+                state.requested = false;
+            }
             let report = self.cycle();
             if let Some(error) = &report.failed
                 && !self.stopped()
@@ -179,13 +242,16 @@ impl Maintenance {
                 let mut state = lock(&self.state);
                 state.cycles += 1;
                 state.last = Some(report);
+                state.last_ended_at = Some(now());
+                state.in_cycle = false;
                 self.changed.notify_all();
             }
+            self.changes.send(Change::Maintenance);
             wait = self.options.interval.saturating_sub(started.elapsed());
         }
     }
 
-    /// Waits `period` unless stopped first. Whether to go on.
+    /// Waits `period` unless stopped first, or a cycle is asked for. Whether to go on.
     fn sleep(&self, period: Duration) -> bool {
         let until = Instant::now() + period;
         let mut state = lock(&self.state);
@@ -194,7 +260,7 @@ impl Maintenance {
                 return false;
             }
             let left = until.saturating_duration_since(Instant::now());
-            if left.is_zero() {
+            if left.is_zero() || state.requested {
                 return true;
             }
             state = self
@@ -289,6 +355,16 @@ impl CancelSignal for Stop {
             }
         })
     }
+}
+
+/// Wall-clock time of a report. Not injected: no decision reads it.
+fn now() -> Timestamp {
+    let millis = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| {
+            u64::try_from(since.as_millis()).unwrap_or(u64::MAX)
+        });
+    Timestamp(millis)
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {

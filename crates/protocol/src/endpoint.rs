@@ -39,6 +39,12 @@ pub fn state_dir_from(
     Ok(PathBuf::from(local).join("crosscut"))
 }
 
+/// The daemon's log in `state_dir`: `crosscut daemon start` sends the daemon's output there,
+/// and `daemon.log` reads it back.
+pub fn log_path(state_dir: &Path) -> PathBuf {
+    state_dir.join("daemon.log")
+}
+
 /// The pipe of the daemon whose state lives in `state_dir`.
 ///
 /// Windows compares paths without regard to case or separator style, so neither changes the

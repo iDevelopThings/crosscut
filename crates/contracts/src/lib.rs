@@ -10,6 +10,7 @@ pub mod evidence;
 pub mod fair;
 pub mod graph;
 pub mod host;
+pub mod manage;
 pub mod plugin;
 pub mod project;
 pub mod resource;

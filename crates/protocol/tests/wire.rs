@@ -21,6 +21,7 @@ use crosscut_contracts::graph::{
     StructuralQueries, Symbol, SymbolHandle, SymbolKind, SymbolQuery, TraceQuery,
 };
 use crosscut_contracts::host::ProbeError;
+use crosscut_contracts::manage::*;
 use crosscut_contracts::plugin::LanguageId;
 use crosscut_contracts::project::ProjectCandidate;
 use crosscut_contracts::resource::{Interruption, RequestContext, Share};
@@ -91,6 +92,154 @@ fn description() -> WorkspaceDescription {
     }
 }
 
+fn progress() -> PassProgress {
+    PassProgress {
+        phase: PassPhase::Extracting,
+        full: true,
+        elapsed: Duration::from_millis(1250),
+        walked: 120,
+        read: 120,
+        extracted: 40,
+    }
+}
+
+fn toy_project() -> ProjectCandidate {
+    ProjectCandidate {
+        key: "toy.proj".into(),
+        kind_label: "toy project".into(),
+        display_name: "Toy".into(),
+        anchor: Some(WorkspacePath::new("toy.proj").unwrap()),
+    }
+}
+
+fn workspace_entries() -> Vec<WorkspaceEntry> {
+    vec![WorkspaceEntry {
+        description: description(),
+        last_opened_at: Timestamp(1_763_000_000_000),
+        attachments: vec![AttachmentInfo {
+            attachment: AttachmentId(ATT),
+            connection: ConnectionId(4),
+            client: "coordinator".into(),
+        }],
+        index: status().index,
+    }]
+}
+
+fn workspace_page() -> WorkspacePage {
+    WorkspacePage {
+        entries: workspace_entries(),
+        next: Some(WorkspaceCursor {
+            repository: RepositoryId(REPO),
+            workspace: WorkspaceId(WS),
+        }),
+    }
+}
+
+fn maintenance_status() -> MaintenanceStatus {
+    MaintenanceStatus {
+        scheduled: true,
+        cycle_running: false,
+        cycles: 3,
+        last: Some(CycleReport {
+            retired: 1,
+            pruned: vec![WorkspaceId(0x4444)],
+            facts_deleted: 12,
+            bases_swept: true,
+            failed: Some(DomainError::Cancelled),
+        }),
+        last_ended_at: Some(Timestamp(1_763_000_060_000)),
+        interval: Duration::from_secs(3600),
+        retired: vec![RetiredWorkspace {
+            workspace: WorkspaceId(0x6666),
+            repository: RepositoryId(REPO),
+            root: PathBuf::from(r"F:\work\toy-old"),
+            retired_at: Timestamp(1_762_000_000_000),
+            drain_after: Timestamp(1_764_592_000_000),
+        }],
+        retired_truncated: false,
+    }
+}
+
+fn workers() -> Vec<WorkerState> {
+    vec![
+        WorkerState {
+            number: WorkerNumber(1),
+            language: LanguageId("toy".into()),
+            sharing_key: "toy:base".into(),
+            run: WorkerRun::Running,
+            failures: 0,
+            in_flight: 1,
+            max_views: Some(8),
+            max_concurrent_requests: Some(4),
+            idle_stop: Some(Duration::from_secs(900)),
+            views: vec![ViewState {
+                workspace: WorkspaceId(WS),
+                language: LanguageId("toy".into()),
+                project: toy_project(),
+                revision: Some(WorkspaceRevision {
+                    workspace_id: WorkspaceId(WS),
+                    sequence: 7,
+                }),
+                readiness: crosscut_contracts::semantic::Readiness::Ready,
+                checkout: Some(ViewCheckout::SharedBase),
+                busy: 1,
+            }],
+        },
+        WorkerState {
+            number: WorkerNumber(2),
+            language: LanguageId("toy".into()),
+            sharing_key: "toy:own".into(),
+            run: WorkerRun::GivenUp {
+                reason: "toy-server exited with 1".into(),
+                retry_in: Some(Duration::from_secs(30)),
+            },
+            failures: 4,
+            in_flight: 0,
+            max_views: None,
+            max_concurrent_requests: None,
+            idle_stop: None,
+            views: vec![ViewState {
+                workspace: WorkspaceId(WS),
+                language: LanguageId("toy".into()),
+                project: toy_project(),
+                revision: None,
+                readiness: crosscut_contracts::semantic::Readiness::Failed {
+                    reason: "toy-server exited with 1".into(),
+                },
+                checkout: None,
+                busy: 0,
+            }],
+        },
+    ]
+}
+
+fn warm_report() -> WarmReport {
+    WarmReport {
+        workspace: WorkspaceId(WS),
+        revision: WorkspaceRevision {
+            workspace_id: WorkspaceId(WS),
+            sequence: 7,
+        },
+        views: vec![
+            WarmedView {
+                language: LanguageId("toy".into()),
+                project: toy_project(),
+                outcome: WarmOutcome::Opened,
+            },
+            WarmedView {
+                language: LanguageId("toy".into()),
+                project: ProjectCandidate {
+                    key: "other.proj".into(),
+                    anchor: Some(WorkspacePath::new("other.proj").unwrap()),
+                    ..toy_project()
+                },
+                outcome: WarmOutcome::Failed(DomainError::Busy),
+            },
+        ],
+        complete: true,
+    }
+}
+
 fn opened() -> OpenedWorkspace {
     OpenedWorkspace {
         description: description(),
@@ -120,6 +269,7 @@ fn status() -> WorkspaceStatus {
                 with_parse_errors: 2,
             }),
             unwatched: None,
+            progress: Some(progress()),
         }),
         recovered_edits: vec![JournalRecord {
             plan: EditPlanId(PLAN),
@@ -620,8 +770,86 @@ fn preamble_fixture() {
         crosscut: PROTOCOL_VERSION,
         mode: Mode::Mcp,
         client: "toy-client/1.0".into(),
+        replace: false,
     };
     check("preamble", &preamble);
+    check(
+        "preamble.replace",
+        &Preamble {
+            crosscut: PROTOCOL_VERSION + 1,
+            mode: Mode::Direct,
+            client: "coordinator".into(),
+            replace: true,
+        },
+    );
+    check(
+        "daemon_connections.response",
+        &DaemonConnections {
+            connections: vec![
+                WireConnection {
+                    connection_id: 1,
+                    client: "claude-code".into(),
+                    mode: Mode::Mcp,
+                    connected_secs: 340,
+                    calls: 2,
+                    this: false,
+                },
+                WireConnection {
+                    connection_id: 4,
+                    client: "coordinator".into(),
+                    mode: Mode::Direct,
+                    connected_secs: 0,
+                    calls: 0,
+                    this: true,
+                },
+            ],
+        },
+    );
+    check("daemon_log.request", &DaemonLogRequest { lines: Some(20) });
+    check(
+        "daemon_log.response",
+        &DaemonLog {
+            path: r"C:\Users\Toy\AppData\Local\crosscut\daemon.log".into(),
+            exists: true,
+            size_bytes: 5120,
+            lines: vec![
+                "crosscutd 0.1.0: listening on \\\\.\\pipe\\crosscut-0123456789abcdef".into(),
+                "crosscutd: connection 1 from claude-code closed, releasing 1 attachments".into(),
+            ],
+            truncated: true,
+        },
+    );
+    check(
+        "daemon_config.response",
+        &DaemonConfig {
+            state_dir: r"C:\Users\Toy\AppData\Local\crosscut".into(),
+            idle_exit_secs: 900,
+            git_executable: None,
+            base_checkout_disk_budget_bytes: 32 << 30,
+            memory_budget_bytes: 16 << 30,
+            environment: vec![
+                WireSetting {
+                    name: "CROSSCUT_IDLE_EXIT_SECS".into(),
+                    value: Some("900".into()),
+                    meaning: "seconds without connections or calls before the daemon exits".into(),
+                },
+                WireSetting {
+                    name: "CROSSCUT_GIT".into(),
+                    value: None,
+                    meaning: "the Git executable the daemon runs".into(),
+                },
+            ],
+        },
+    );
+    check(
+        "notification_changed.index",
+        &WireChange::Index {
+            workspace_id: WorkspaceId(WS).into(),
+            running: false,
+            revision: Some(WireRevision(7)),
+        },
+    );
+    check("notification_changed.lagged", &WireChange::Lagged);
     check(
         "daemon_status.response",
         &DaemonStatus {
@@ -640,6 +868,7 @@ fn preamble_fixture() {
         pid: 4242,
         parent_pid: None,
         name: "crosscutd.exe".into(),
+        label: None,
         cpu_time_ms: 1500,
         resident_bytes: 40 << 20,
         committed_bytes: 60 << 20,
@@ -649,7 +878,8 @@ fn preamble_fixture() {
     let helper = ProcessUsage {
         pid: 5151,
         parent_pid: Some(4242),
-        name: "git.exe".into(),
+        name: "toy-server.exe".into(),
+        label: Some("toy language server".into()),
         cpu_time_ms: 20,
         resident_bytes: 8 << 20,
         committed_bytes: 12 << 20,
@@ -683,6 +913,17 @@ fn preamble_fixture() {
                 bytes: 3 << 30,
                 budget_bytes: 32 << 30,
             },
+            memory: MemoryBudgetUsage {
+                total_bytes: 16 << 30,
+                claimed_bytes: 1 << 30,
+                waiting: 0,
+                grants: vec![WireGrant {
+                    label: "toy language server".into(),
+                    bytes: 1 << 30,
+                    repository_id: Some(RepositoryId(REPO).into()),
+                    pid: Some(5151),
+                }],
+            },
         },
     );
     check(
@@ -690,11 +931,24 @@ fn preamble_fixture() {
         &PreambleReply {
             crosscut: PROTOCOL_VERSION,
             refused: Some("This client speaks Crosscut protocol 2 but the running daemon speaks 1. Restart the daemon with `crosscut daemon stop`.".into()),
+            pid: Some(4242),
+            stopping: false,
+        },
+    );
+    check(
+        "preamble_reply.replaced",
+        &PreambleReply {
+            crosscut: PROTOCOL_VERSION,
+            refused: Some("This client speaks Crosscut protocol 2 but this daemon speaks 1; it is stopping so the client can start its own.".into()),
+            pid: Some(4242),
+            stopping: true,
         },
     );
     let accepted = PreambleReply {
         crosscut: PROTOCOL_VERSION,
         refused: None,
+        pid: None,
+        stopping: false,
     };
     assert_eq!(
         serde_json::to_value(&accepted).unwrap(),
@@ -984,6 +1238,45 @@ fn lifecycle_response_fixtures_map_from_domain_values() {
         &PrepareRenameResponse::from(&rename_answer()),
     );
     check(
+        "workspace_list.request",
+        &WorkspaceListRequest {
+            limit: Some(20),
+            cursor: workspace_page().next.map(Into::into),
+        },
+    );
+    check(
+        "workspace_list.response",
+        &WorkspaceListResponse::from(&workspace_page()),
+    );
+    check(
+        "maintenance.response",
+        &MaintenanceResponse::from(&maintenance_status()),
+    );
+    check(
+        "semantic_workers.request",
+        &WorkersRequest {
+            workspace_id: Some(WorkspaceId(WS).into()),
+        },
+    );
+    check(
+        "semantic_workers.response",
+        &WorkersResponse::from(workers().as_slice()),
+    );
+    check(
+        "semantic_restart_worker.request",
+        &RestartWorkerRequest { worker: 1 },
+    );
+    check(
+        "semantic_warm.request",
+        &WarmRequest {
+            workspace_id: WorkspaceId(WS).into(),
+        },
+    );
+    check(
+        "semantic_warm.response",
+        &WarmResponse::from(&warm_report()),
+    );
+    check(
         "edit_apply.response",
         &ApplyEditResponse::from(&apply_outcome()),
     );
@@ -993,6 +1286,7 @@ fn lifecycle_response_fixtures_map_from_domain_values() {
         revision: None,
         counts: None,
         unwatched: Some("the checkout is on a remote volume".into()),
+        progress: None,
     };
     check(
         "workspace_status.index_failed",
@@ -2133,6 +2427,70 @@ fn every_fixture_validates_against_its_generated_schema() {
             "edit_apply.response",
             serde_json::to_value(schema_for!(ApplyEditResponse)).unwrap(),
         ),
+        (
+            "workspace_list.request",
+            serde_json::to_value(schema_for!(WorkspaceListRequest)).unwrap(),
+        ),
+        (
+            "workspace_list.response",
+            serde_json::to_value(schema_for!(WorkspaceListResponse)).unwrap(),
+        ),
+        (
+            "preamble.replace",
+            serde_json::to_value(schema_for!(Preamble)).unwrap(),
+        ),
+        (
+            "preamble_reply.replaced",
+            serde_json::to_value(schema_for!(PreambleReply)).unwrap(),
+        ),
+        (
+            "daemon_connections.response",
+            serde_json::to_value(schema_for!(DaemonConnections)).unwrap(),
+        ),
+        (
+            "daemon_log.request",
+            serde_json::to_value(schema_for!(DaemonLogRequest)).unwrap(),
+        ),
+        (
+            "daemon_log.response",
+            serde_json::to_value(schema_for!(DaemonLog)).unwrap(),
+        ),
+        (
+            "daemon_config.response",
+            serde_json::to_value(schema_for!(DaemonConfig)).unwrap(),
+        ),
+        (
+            "notification_changed.index",
+            serde_json::to_value(schema_for!(WireChange)).unwrap(),
+        ),
+        (
+            "notification_changed.lagged",
+            serde_json::to_value(schema_for!(WireChange)).unwrap(),
+        ),
+        (
+            "maintenance.response",
+            serde_json::to_value(schema_for!(MaintenanceResponse)).unwrap(),
+        ),
+        (
+            "semantic_workers.request",
+            serde_json::to_value(schema_for!(WorkersRequest)).unwrap(),
+        ),
+        (
+            "semantic_workers.response",
+            serde_json::to_value(schema_for!(WorkersResponse)).unwrap(),
+        ),
+        (
+            "semantic_restart_worker.request",
+            serde_json::to_value(schema_for!(RestartWorkerRequest)).unwrap(),
+        ),
+        (
+            "semantic_warm.request",
+            serde_json::to_value(schema_for!(WarmRequest)).unwrap(),
+        ),
+        (
+            "semantic_warm.response",
+            serde_json::to_value(schema_for!(WarmResponse)).unwrap(),
+        ),
     ];
     let mut checked = 0;
     for entry in std::fs::read_dir(fixture_path("x").parent().unwrap()).unwrap() {
@@ -2256,6 +2614,8 @@ struct Fake {
     index_deadlines: Mutex<Vec<Option<Instant>>>,
     /// Calls of `connect`, `disconnect` and `maintain`, none of which a client may reach.
     transport_calls: Mutex<Vec<&'static str>>,
+    /// Cursor and limit of each `workspaces`.
+    listings: Mutex<Vec<(Option<WorkspaceCursor>, u32)>>,
     /// Workspace and query of each `search_symbols`.
     searches: Mutex<Vec<(WorkspaceId, SymbolQuery)>>,
     neighbors: Mutex<Vec<(WorkspaceId, NeighborQuery)>>,
@@ -2440,8 +2800,60 @@ impl Fake {
     }
 }
 
+impl Management for Fake {
+    fn workspaces(
+        &self,
+        _: &RequestContext,
+        after: Option<WorkspaceCursor>,
+        limit: u32,
+    ) -> Result<WorkspacePage, DomainError> {
+        self.listings.lock().unwrap().push((after, limit));
+        Ok(workspace_page())
+    }
+
+    fn maintenance(&self, _: &RequestContext) -> Result<MaintenanceStatus, DomainError> {
+        Ok(maintenance_status())
+    }
+
+    fn run_maintenance(&self, _: &RequestContext) -> Result<MaintenanceStatus, DomainError> {
+        self.transport_calls.lock().unwrap().push("run_maintenance");
+        Ok(maintenance_status())
+    }
+
+    fn workers(
+        &self,
+        _: &RequestContext,
+        workspace: Option<WorkspaceId>,
+    ) -> Result<Vec<WorkerState>, DomainError> {
+        match workspace {
+            None => Ok(workers()),
+            Some(workspace) if workspace == WorkspaceId(WS) => Ok(workers()),
+            Some(workspace) => Err(DomainError::UnknownWorkspace(workspace)),
+        }
+    }
+
+    fn restart_worker(
+        &self,
+        _: &RequestContext,
+        worker: WorkerNumber,
+    ) -> Result<WorkerState, DomainError> {
+        workers()
+            .into_iter()
+            .find(|state| state.number == worker)
+            .ok_or_else(|| DomainError::InvalidArgument(format!("no worker {}", worker.0)))
+    }
+
+    fn warm(&self, _: &RequestContext, workspace: WorkspaceId) -> Result<WarmReport, DomainError> {
+        if workspace == WorkspaceId(WS) {
+            Ok(warm_report())
+        } else {
+            Err(DomainError::UnknownWorkspace(workspace))
+        }
+    }
+}
+
 impl WorkspaceLifecycle for Fake {
-    fn connect(&self, _: ConnectionId) {
+    fn connect(&self, _: ConnectionId, _: &str) {
         self.transport_calls.lock().unwrap().push("connect");
     }
 
@@ -2603,6 +3015,80 @@ fn dispatch_runs_open_status_release_end_to_end() {
         release(&WorkspaceId(0xdead).into(), &opened.attachment_id),
         json!({ "released": false }),
         "releasing in an unknown workspace is not an error"
+    );
+}
+
+/// Each management method parses its params, absent ones included, reaches its operation
+/// and answers in its wire shape; none is an MCP tool.
+#[test]
+fn dispatch_runs_each_management_method() {
+    let operations = Fake::default();
+    let cx = RequestContext::interactive();
+    let call =
+        |method: &str, params: Value| dispatch(&operations, &cx, ConnectionId(1), method, params);
+    assert_eq!(
+        call(METHOD_WORKSPACE_LIST, Value::Null).unwrap(),
+        serde_json::to_value(WorkspaceListResponse::from(&workspace_page())).unwrap()
+    );
+    let cursor = WireWorkspaceCursor::from(workspace_page().next.unwrap());
+    call(
+        METHOD_WORKSPACE_LIST,
+        json!({ "limit": 7, "cursor": cursor }),
+    )
+    .unwrap();
+    assert_eq!(
+        *operations.listings.lock().unwrap(),
+        [(None, 50), (workspace_page().next, 7)]
+    );
+    for limit in [0, 257] {
+        assert!(matches!(
+            call(METHOD_WORKSPACE_LIST, json!({ "limit": limit }))
+                .unwrap_err()
+                .data,
+            ErrorData::InvalidArgument(_)
+        ));
+    }
+    assert_eq!(
+        call(METHOD_MAINTENANCE_STATUS, json!({})).unwrap(),
+        serde_json::to_value(MaintenanceResponse::from(&maintenance_status())).unwrap()
+    );
+    call(METHOD_MAINTENANCE_RUN, Value::Null).unwrap();
+    assert_eq!(
+        *operations.transport_calls.lock().unwrap(),
+        vec!["run_maintenance"]
+    );
+    let all: WorkersResponse =
+        serde_json::from_value(call(METHOD_WORKERS, Value::Null).unwrap()).unwrap();
+    assert_eq!(all.workers.len(), 2);
+    let unknown = call(
+        METHOD_WORKERS,
+        json!({ "workspace_id": WorkspaceIdStr::from(WorkspaceId(0xdead)) }),
+    )
+    .unwrap_err();
+    assert!(matches!(unknown.data, ErrorData::UnknownWorkspace(_)));
+    let restarted: RestartWorkerResponse =
+        serde_json::from_value(call(METHOD_RESTART_WORKER, json!({ "worker": 2 })).unwrap())
+            .unwrap();
+    assert_eq!(restarted.worker.state, WireWorkerRun::GivenUp);
+    assert!(matches!(
+        call(METHOD_RESTART_WORKER, Value::Null).unwrap_err().data,
+        ErrorData::InvalidArgument(_)
+    ));
+    let warmed: WarmResponse = serde_json::from_value(
+        call(
+            METHOD_WARM,
+            json!({ "workspace_id": WorkspaceIdStr::from(WorkspaceId(WS)) }),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(warmed.views[1].outcome, WireWarmOutcome::Failed);
+    assert_eq!(
+        scope_of(
+            METHOD_WARM,
+            &json!({ "workspace_id": WorkspaceIdStr::from(WorkspaceId(WS)) })
+        ),
+        Some(CallScope::Workspace(WorkspaceId(WS)))
     );
 }
 
@@ -3607,6 +4093,50 @@ fn every_listed_operation_names_its_scope_and_malformed_params_name_none() {
         None
     );
     assert_eq!(scope_of("connect", &json!({"root": "C:/src/one"})), None);
+
+    // A management call names its workspace, or is admitted under the management share.
+    let managed = [
+        (
+            METHOD_WORKSPACE_LIST,
+            json!({"limit": 5}),
+            CallScope::Management,
+        ),
+        (
+            METHOD_MAINTENANCE_STATUS,
+            Value::Null,
+            CallScope::Management,
+        ),
+        (METHOD_MAINTENANCE_RUN, json!({}), CallScope::Management),
+        (METHOD_WORKERS, json!({}), CallScope::Management),
+        (
+            METHOD_WORKERS,
+            json!({"workspace_id": workspace}),
+            CallScope::Workspace(WorkspaceId(0xa1)),
+        ),
+        (
+            METHOD_RESTART_WORKER,
+            json!({"worker": 3}),
+            CallScope::Management,
+        ),
+        (
+            METHOD_WARM,
+            json!({"workspace_id": workspace}),
+            CallScope::Workspace(WorkspaceId(0xa1)),
+        ),
+    ];
+    let mut listed = Methods(Vec::new());
+    visit_management(&mut listed);
+    let mut covered: Vec<_> = managed.iter().map(|(method, ..)| *method).collect();
+    covered.dedup();
+    assert_eq!(listed.0, covered);
+    for (method, params, scope) in managed {
+        assert_eq!(scope_of(method, &params), Some(scope), "{method}");
+    }
+    assert_eq!(
+        scope_of(METHOD_WORKSPACE_LIST, &json!({"limit": "x"})),
+        None
+    );
+    assert_eq!(scope_of(METHOD_RESTART_WORKER, &json!({})), None);
 }
 
 #[test]

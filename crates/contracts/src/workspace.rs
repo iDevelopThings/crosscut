@@ -6,6 +6,7 @@ use crate::capability::CapabilitySet;
 use crate::edit::{EditOperations, JournalRecord};
 use crate::error::DomainError;
 use crate::graph::StructuralQueries;
+use crate::manage::Management;
 use crate::plugin::LanguageId;
 use crate::resource::{RequestContext, Share};
 use crate::scope::{
@@ -65,6 +66,42 @@ pub struct IndexStatus {
     /// Why the checkout is not watched, so reads of it answer `CheckoutUnwatched`; `None`
     /// while it is watched (ADR 0006 §3).
     pub unwatched: Option<String>,
+    /// How far the running pass has got, while `running`.
+    pub progress: Option<PassProgress>,
+}
+
+/// What a running pass is doing.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PassPhase {
+    /// Asked for, and waiting for the pass before it to end.
+    Waiting,
+    /// Listing the checkout's files, or the paths that changed.
+    Walking,
+    /// Reading and hashing the files the stat cache does not vouch for.
+    Reading,
+    /// Choosing or building a base and publishing the revision.
+    Publishing,
+    /// Parsing the files whose facts are not stored.
+    Extracting,
+    /// Writing the name postings that make the files findable.
+    Posting,
+}
+
+/// How far a running pass has got. The counts grow as it goes; none is a total, since a
+/// pass learns how much there is only as it walks.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct PassProgress {
+    pub phase: PassPhase,
+    /// A whole walk of the root, rather than of the paths that changed.
+    pub full: bool,
+    /// Since the pass began, or was asked for while `Waiting`.
+    pub elapsed: std::time::Duration,
+    /// Files the walk listed.
+    pub walked: u64,
+    /// Files whose content is known: read and hashed, or vouched for by the stat cache.
+    pub read: u64,
+    /// Files parsed.
+    pub extracted: u64,
 }
 
 /// What one indexing pass did.
@@ -110,9 +147,10 @@ pub struct MaintenanceReport {
 }
 
 pub trait WorkspaceLifecycle: Send + Sync {
-    /// Announces a transport connection before its first request. Attachments can only be
+    /// Announces a transport connection before its first request, with the name its client
+    /// gave, which management answers show beside its attachments. Attachments can only be
     /// acquired by a connection that is currently connected.
-    fn connect(&self, connection: ConnectionId);
+    fn connect(&self, connection: ConnectionId, client: &str);
 
     /// Registers the checkout containing `path` and acquires an attachment owned by `connection`.
     /// Opening the same checkout again returns the same workspace with a new attachment.
@@ -186,11 +224,11 @@ pub trait WorkspaceLifecycle: Send + Sync {
 
 /// Every operation a transport dispatches to.
 pub trait Operations:
-    WorkspaceLifecycle + StructuralQueries + SemanticQueries + EditOperations
+    WorkspaceLifecycle + StructuralQueries + SemanticQueries + EditOperations + Management
 {
 }
 
-impl<T: WorkspaceLifecycle + StructuralQueries + SemanticQueries + EditOperations> Operations
-    for T
+impl<T: WorkspaceLifecycle + StructuralQueries + SemanticQueries + EditOperations + Management>
+    Operations for T
 {
 }

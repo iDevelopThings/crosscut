@@ -1,0 +1,56 @@
+{
+  "workers": [
+    {
+      "failures": 0,
+      "idle_stop_secs": 900,
+      "in_flight": 1,
+      "language": "toy",
+      "max_concurrent_requests": 4,
+      "max_views": 8,
+      "sharing_key": "toy:base",
+      "state": "running",
+      "views": [
+        {
+          "busy": 1,
+          "checkout": "shared_base",
+          "language": "toy",
+          "project": {
+            "anchor": "toy.proj",
+            "display_name": "Toy",
+            "key": "toy.proj",
+            "kind_label": "toy project"
+          },
+          "readiness": "ready",
+          "revision": "7",
+          "workspace_id": "ws_00000000000000000000000000002222"
+        }
+      ],
+      "worker": 1
+    },
+    {
+      "failures": 4,
+      "in_flight": 0,
+      "language": "toy",
+      "reason": "toy-server exited with 1",
+      "retry_in_ms": 30000,
+      "sharing_key": "toy:own",
+      "state": "given_up",
+      "views": [
+        {
+          "busy": 0,
+          "language": "toy",
+          "project": {
+            "anchor": "toy.proj",
+            "display_name": "Toy",
+            "key": "toy.proj",
+            "kind_label": "toy project"
+          },
+          "readiness": "failed",
+          "reason": "toy-server exited with 1",
+          "workspace_id": "ws_00000000000000000000000000002222"
+        }
+      ],
+      "worker": 2
+    }
+  ]
+}

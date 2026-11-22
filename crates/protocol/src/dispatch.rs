@@ -5,6 +5,7 @@ use std::path::Path;
 use std::pin::Pin;
 
 use crosscut_contracts::error::DomainError;
+use crosscut_contracts::manage::{DEFAULT_LISTED_WORKSPACES, MAX_LISTED_WORKSPACES, WorkerNumber};
 use crosscut_contracts::resource::RequestContext;
 use crosscut_contracts::scope::{ConnectionId, WorkspaceId};
 use crosscut_contracts::workspace::Operations;
@@ -17,6 +18,11 @@ use crate::edit::{
     ApplyEditRequest, ApplyEditResponse, PrepareRenameRequest, PrepareRenameResponse,
 };
 use crate::error::WireError;
+use crate::manage::{
+    MaintenanceRequest, MaintenanceResponse, RestartWorkerRequest, RestartWorkerResponse,
+    WarmRequest, WarmResponse, WorkersRequest, WorkersResponse, WorkspaceListRequest,
+    WorkspaceListResponse,
+};
 use crate::message::{
     IndexRequest, IndexResponse, OpenRequest, OpenResponse, ReleaseRequest, ReleaseResponse,
     StatusRequest, StatusResponse,
@@ -55,6 +61,14 @@ pub const METHOD_CALL_HIERARCHY: &str = "semantic.call_hierarchy";
 pub const METHOD_PREPARE_RENAME: &str = "semantic.prepare_rename";
 pub const METHOD_APPLY_EDIT: &str = "edit.apply";
 
+// The management methods, on `visit_management`: the direct client's, never MCP tools.
+pub const METHOD_WORKSPACE_LIST: &str = "workspace.list";
+pub const METHOD_MAINTENANCE_STATUS: &str = "maintenance.status";
+pub const METHOD_MAINTENANCE_RUN: &str = "maintenance.run";
+pub const METHOD_WORKERS: &str = "semantic.workers";
+pub const METHOD_RESTART_WORKER: &str = "semantic.restart_worker";
+pub const METHOD_WARM: &str = "semantic.warm";
+
 /// Whether `method` only reads: it changes no registration, attachment or index, so a client
 /// may run several such calls at once on one connection. An MCP client learns this as the
 /// tool's `readOnlyHint`; Claude Code runs a batch of read-only tools concurrently and the
@@ -76,6 +90,9 @@ pub fn reads_only(method: &str) -> bool {
             | METHOD_IMPLEMENTATIONS
             | METHOD_CALL_HIERARCHY
             | METHOD_PREPARE_RENAME
+            | METHOD_WORKSPACE_LIST
+            | METHOD_MAINTENANCE_STATUS
+            | METHOD_WORKERS
     )
 }
 
@@ -242,6 +259,45 @@ pub fn visit_operations(visitor: &mut impl OperationVisitor) {
     );
 }
 
+/// Visits every management method [`dispatch`] serves, in a stable order: what an
+/// application managing Crosscut calls through the direct client. Not model tools, so the MCP
+/// catalog leaves them out: releasing, restarting or warming what other sessions use is the
+/// user's decision, and a model's tool list is better without them.
+pub fn visit_management(visitor: &mut impl OperationVisitor) {
+    visitor.operation::<WorkspaceListRequest, WorkspaceListResponse>(
+        METHOD_WORKSPACE_LIST,
+        "List every live registered workspace with its attachments, each with the connection \
+         and client name that holds it, and its index's progress and coverage. Release an \
+         attachment for the user with workspace.release.",
+    );
+    visitor.operation::<MaintenanceRequest, MaintenanceResponse>(
+        METHOD_MAINTENANCE_STATUS,
+        "Report the maintenance scheduler: whether a cycle runs, the last cycle's report and \
+         the retired workspaces still awaiting draining.",
+    );
+    visitor.operation::<MaintenanceRequest, MaintenanceResponse>(
+        METHOD_MAINTENANCE_RUN,
+        "Run a maintenance cycle now and wait for it to end, then report as \
+         maintenance.status does. A cycle already running finishes first.",
+    );
+    visitor.operation::<WorkersRequest, WorkersResponse>(
+        METHOD_WORKERS,
+        "List the semantic workers (language servers and Crosscut workers) with their state \
+         and each view: its workspace, project, revision, readiness and checkout. Name a \
+         workspace for its views alone.",
+    );
+    visitor.operation::<RestartWorkerRequest, RestartWorkerResponse>(
+        METHOD_RESTART_WORKER,
+        "Stop a semantic worker and start it again with its views reopened, clearing a \
+         give-up, and answer with its state.",
+    );
+    visitor.operation::<WarmRequest, WarmResponse>(
+        METHOD_WARM,
+        "Open a workspace's semantic views ahead of its first query, one per project its \
+         languages discover, at its current revision, and wait for them to open.",
+    );
+}
+
 /// What a call names, before anything resolves it: the path an open names, or the workspace
 /// a status or release names. The daemon admits the call under the repository this names
 /// (`WorkspaceLifecycle::share_of_root` and `share_of_workspace`), so two spellings of one
@@ -251,6 +307,8 @@ pub fn visit_operations(visitor: &mut impl OperationVisitor) {
 pub enum CallScope {
     Root(String),
     Workspace(WorkspaceId),
+    /// A management call that spans repositories, admitted under its own share.
+    Management,
 }
 
 /// The scope `method` names in `params`, or `None` when they do not parse, a call that fails
@@ -311,6 +369,25 @@ pub fn scope_of(method: &str, params: &Value) -> Option<CallScope> {
         METHOD_APPLY_EDIT => ApplyEditRequest::deserialize(params)
             .ok()
             .map(|request| CallScope::Workspace(request.workspace_id.0)),
+        METHOD_WARM => WarmRequest::deserialize(params)
+            .ok()
+            .map(|request| CallScope::Workspace(request.workspace_id.0)),
+        METHOD_WORKERS => optional::<WorkersRequest>(params).map(|request| {
+            request
+                .workspace_id
+                .map_or(CallScope::Management, |workspace| {
+                    CallScope::Workspace(workspace.0)
+                })
+        }),
+        METHOD_WORKSPACE_LIST => {
+            optional::<WorkspaceListRequest>(params).map(|_| CallScope::Management)
+        }
+        METHOD_MAINTENANCE_STATUS | METHOD_MAINTENANCE_RUN => {
+            optional::<MaintenanceRequest>(params).map(|_| CallScope::Management)
+        }
+        METHOD_RESTART_WORKER => RestartWorkerRequest::deserialize(params)
+            .ok()
+            .map(|_| CallScope::Management),
         _ => None,
     }
 }
@@ -339,11 +416,28 @@ fn listed(method: &str) -> bool {
     }
     let mut find = Find(method, false);
     visit_operations(&mut find);
+    visit_management(&mut find);
     find.1
 }
 
 fn parse<T: DeserializeOwned>(params: Value) -> Result<T, WireError> {
     serde_json::from_value(params).map_err(WireError::invalid_params)
+}
+
+/// A management method's params, where no params means none of its optional ones.
+fn parse_optional<T: DeserializeOwned + Default>(params: Value) -> Result<T, WireError> {
+    if params.is_null() {
+        return Ok(T::default());
+    }
+    parse(params)
+}
+
+/// The request of params that may be absent, or `None` when they do not parse.
+fn optional<T: DeserializeOwned + Default>(params: &Value) -> Option<T> {
+    if params.is_null() {
+        return Some(T::default());
+    }
+    T::deserialize(params).ok()
 }
 
 fn encode<T: Serialize>(response: &T) -> Result<Value, WireError> {
@@ -465,6 +559,41 @@ pub fn dispatch(
             let request: ApplyEditRequest = parse(params)?;
             let outcome = operations.apply_edit(cx, request.workspace_id.0, request.plan_id.0)?;
             encode(&ApplyEditResponse::from(&outcome))
+        }
+        METHOD_WORKSPACE_LIST => {
+            let request: WorkspaceListRequest = parse_optional(params)?;
+            let limit = request.limit.unwrap_or(DEFAULT_LISTED_WORKSPACES);
+            if !(1..=MAX_LISTED_WORKSPACES).contains(&limit) {
+                return Err(WireError::invalid_params("limit must be from 1 to 256"));
+            }
+            let page = operations.workspaces(cx, request.cursor.map(Into::into), limit)?;
+            encode(&WorkspaceListResponse::from(&page))
+        }
+        METHOD_MAINTENANCE_STATUS => {
+            let MaintenanceRequest {} = parse_optional(params)?;
+            encode(&MaintenanceResponse::from(&operations.maintenance(cx)?))
+        }
+        METHOD_MAINTENANCE_RUN => {
+            let MaintenanceRequest {} = parse_optional(params)?;
+            encode(&MaintenanceResponse::from(&operations.run_maintenance(cx)?))
+        }
+        METHOD_WORKERS => {
+            let request: WorkersRequest = parse_optional(params)?;
+            let workers = operations.workers(cx, request.workspace_id.map(|id| id.0))?;
+            encode(&WorkersResponse::from(workers.as_slice()))
+        }
+        METHOD_RESTART_WORKER => {
+            let request: RestartWorkerRequest = parse(params)?;
+            let worker = operations.restart_worker(cx, WorkerNumber(request.worker))?;
+            encode(&RestartWorkerResponse {
+                worker: (&worker).into(),
+            })
+        }
+        METHOD_WARM => {
+            let request: WarmRequest = parse(params)?;
+            encode(&WarmResponse::from(
+                &operations.warm(cx, request.workspace_id.0)?,
+            ))
         }
         other => Err(WireError::unknown_method(other)),
     }

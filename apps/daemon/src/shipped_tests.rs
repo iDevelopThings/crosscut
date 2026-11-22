@@ -327,7 +327,7 @@ impl World {
             .with_semantic(semantic.clone())
             .with_edits(edits),
         );
-        registry.connect(CONNECTION);
+        registry.connect(CONNECTION, "test");
         Self {
             runtime,
             registry,

@@ -22,6 +22,7 @@ use crosscut_contracts::capability::{Availability, CapabilitySet, Operation};
 use crosscut_contracts::error::DomainError;
 use crosscut_contracts::graph::StructuralRules;
 use crosscut_contracts::host::ProbeError;
+use crosscut_contracts::manage::Management;
 use crosscut_contracts::plugin::{LanguageId, LanguagePlugin};
 use crosscut_contracts::project::ProjectDiscovery;
 use crosscut_contracts::resource::{CancelSignal, Interruption, RequestContext};
@@ -87,8 +88,8 @@ impl Fixture {
             plugins,
             options,
         );
-        registry.connect(A);
-        registry.connect(B);
+        registry.connect(A, "test");
+        registry.connect(B, "test");
         registry
     }
 
@@ -174,6 +175,47 @@ fn unrelated_repositories_with_the_same_leaf_names_get_distinct_ids() {
     assert_ne!(one.workspace, two.workspace);
     assert_eq!(one.root, PathBuf::from("/one/app"));
     assert_eq!(two.root, PathBuf::from("/two/app"));
+}
+
+#[test]
+fn the_workspace_listing_pages_by_repository_then_workspace_and_names_who_holds_each() {
+    let f = Fixture::new();
+    f.probe.primary("/one/app");
+    f.probe.worktree("/one/app", "/one/review");
+    f.probe.primary("/two/app");
+    f.probe.primary("/three/app");
+    let registry = f.registry(Vec::new());
+    let mut opened: Vec<(RepositoryId, WorkspaceId)> =
+        ["/one/app", "/one/review", "/two/app", "/three/app"]
+            .into_iter()
+            .map(|path| {
+                let d = open(&registry, A, path).description;
+                (d.repository, d.workspace)
+            })
+            .collect();
+    opened.sort_by_key(|(repository, workspace)| (repository.0, workspace.0));
+
+    let mut listed = Vec::new();
+    let mut after = None;
+    let mut pages = 0;
+    loop {
+        let page = registry.workspaces(&cx(), after, 3).unwrap();
+        pages += 1;
+        assert!(page.entries.len() <= 3, "{page:?}");
+        for entry in &page.entries {
+            assert_eq!(entry.attachments.len(), 1);
+            assert_eq!(entry.attachments[0].client, "test");
+            listed.push((entry.description.repository, entry.description.workspace));
+        }
+        match page.next {
+            Some(next) => after = Some(next),
+            None => break,
+        }
+    }
+    assert_eq!(listed, opened);
+    assert_eq!(pages, 2);
+    // A page that ends exactly at the last workspace says no other follows.
+    assert!(registry.workspaces(&cx(), None, 4).unwrap().next.is_none());
 }
 
 #[test]
@@ -816,7 +858,7 @@ fn concurrent_opens_of_one_new_root_create_one_workspace() {
     let connections: Vec<ConnectionId> =
         (0..THREADS as u64).map(|n| ConnectionId(100 + n)).collect();
     for connection in &connections {
-        registry.connect(*connection);
+        registry.connect(*connection, "test");
     }
 
     let opened: Vec<OpenedWorkspace> = std::thread::scope(|scope| {
@@ -891,7 +933,7 @@ fn a_failed_write_leaves_no_repository_and_no_workspace_and_a_retry_succeeds() {
     assert!(f.store.repositories().is_empty());
     assert!(f.store.workspaces().is_empty());
     assert_eq!(registry.disconnect(A), 0, "no attachment was minted");
-    registry.connect(A);
+    registry.connect(A, "test");
 
     let opened = open(&registry, A, "/repo");
     assert_eq!(
@@ -983,7 +1025,7 @@ fn release_and_disconnect_touch_neither_the_store_nor_the_probe() {
     );
     assert_eq!(registry.disconnect(B), 1);
     assert_eq!(registry.disconnect(B), 0);
-    registry.connect(B);
+    registry.connect(B, "test");
 
     assert_eq!(f.store.calls(), store_calls);
     assert_eq!(f.probe.calls(), probe_calls);
@@ -1046,7 +1088,7 @@ fn disconnect_during_an_open_held_in_the_probe_leaves_no_attachment() {
     let pending = std::thread::spawn(move || opener.open(&cx(), A, Path::new("/repo")));
     gate.wait_reached();
     assert_eq!(registry.disconnect(A), 0);
-    registry.connect(A);
+    registry.connect(A, "test");
     gate.open();
 
     assert_eq!(pending.join().unwrap(), Err(DomainError::Cancelled));
@@ -1054,7 +1096,7 @@ fn disconnect_during_an_open_held_in_the_probe_leaves_no_attachment() {
     assert_eq!(attachments(&registry, workspace), 0);
     assert_eq!(registry.disconnect(A), 0);
 
-    registry.connect(A);
+    registry.connect(A, "test");
     let reopened = open(&registry, A, "/repo");
     assert_eq!(reopened.description.workspace, workspace);
     assert_eq!(attachments(&registry, workspace), 1);
@@ -1078,7 +1120,7 @@ fn disconnect_during_an_open_held_in_its_store_transaction_leaves_no_attachment(
     let workspace = f.store.workspaces()[0].id;
     assert_eq!(attachments(&registry, workspace), 0);
 
-    registry.connect(A);
+    registry.connect(A, "test");
     assert_eq!(open(&registry, A, "/repo").description.workspace, workspace);
     assert_eq!(attachments(&registry, workspace), 1);
 }

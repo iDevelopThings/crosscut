@@ -34,6 +34,7 @@ import {
   type IndexCoverageRequest,
   type TracePathsRequest,
   type WireSymbolKind,
+  type WireChange,
   type WireError,
   type WorkspaceIdStr,
 } from "../src/index.ts";
@@ -192,6 +193,15 @@ function standIn(dir: string, answer: (request: Record<string, unknown>, end: ()
 
 async function fixture(name: string): Promise<unknown> {
   return Bun.file(join(FIXTURES, `${name}.json`)).json();
+}
+
+/** Waits until `done` holds, polling. */
+async function until(what: string, done: () => boolean | Promise<boolean>, waitMs = 20_000) {
+  const deadline = Date.now() + waitMs;
+  while (!(await done())) {
+    if (Date.now() > deadline) throw new Error(`timed out waiting for ${what}`);
+    await Bun.sleep(20);
+  }
 }
 
 /** Starts the daemon of `dir` through the real CLI, with extra environment. */
@@ -477,6 +487,193 @@ describe("the real daemon", () => {
   );
 
   test(
+    "a user sees each workspace's attachments by connection and client and releases another session's",
+    async () => {
+      const dir = await home("list");
+      const repo = await repository(dir, "repo");
+      const crosscut = attached(dir, "ts-user");
+      expect(await crosscut.workspaces()).toBeUndefined();
+      await using alpha = await crosscutOf(dir, "ts-alpha").connect();
+      await using beta = await attached(dir, "ts-beta").connect();
+      const a = await alpha.open(repo);
+      const b = await beta.open(repo);
+      await alpha.index(a.workspace_id);
+
+      const entry = (await crosscut.workspaces())!.workspaces.find((w) => w.workspace_id === a.workspace_id)!;
+      expect(entry.repository_id).toBe(a.repository_id);
+      expect(samePath(entry.root, repo)).toBe(true);
+      expect(entry.last_opened_at_ms).toBeGreaterThan(0);
+      expect(entry.index?.running).toBe(false);
+      expect(entry.index?.revision).toBeTruthy();
+      expect(entry.attachments.map((x) => [x.client, x.attachment_id])).toEqual([
+        ["ts-alpha", a.attachment_id],
+        ["ts-beta", b.attachment_id],
+      ]);
+
+      // The connections name the same clients; the asking one is marked.
+      const connections = (await crosscut.connections())!.connections;
+      const beta_ = entry.attachments[1]!;
+      expect(connections.find((c) => c.client === "ts-beta")?.connection_id).toBe(beta_.connection_id);
+      expect(connections.filter((c) => c.this).map((c) => c.client)).toEqual(["ts-user"]);
+      expect(connections.every((c) => c.mode === "direct")).toBe(true);
+
+      // The user releases the other session's attachment; its own stays.
+      expect(await crosscut.releaseAttachment(a.workspace_id, b.attachment_id)).toBe(true);
+      expect(await crosscut.releaseAttachment(a.workspace_id, b.attachment_id)).toBe(false);
+      const after = (await crosscut.workspaces())!.workspaces.find((w) => w.workspace_id === a.workspace_id)!;
+      expect(after.attachments.map((x) => x.client)).toEqual(["ts-alpha"]);
+      expect((await alpha.status(a.workspace_id)).attachments).toBe(1);
+    },
+    SLOW,
+  );
+
+  test(
+    "a subscriber is told of connections, workspaces and index passes once each is visible",
+    async () => {
+      const dir = await home("subscribe");
+      const repo = await repository(dir, "repo");
+      const crosscut = crosscutOf(dir, "ts-watcher");
+      await using watcher = await crosscut.connect();
+      const changes: WireChange[] = [];
+      await watcher.subscribe((change) => changes.push(change));
+
+      await using other = await attached(dir, "ts-other").connect();
+      await until("the connection change", () => changes.some((c) => c.kind === "connections"));
+      expect((await crosscut.connections())!.connections.map((c) => c.client)).toContain("ts-other");
+
+      const opened = await other.open(repo);
+      await until("the workspace change", () =>
+        changes.some((c) => c.kind === "workspace" && c.workspace_id === opened.workspace_id),
+      );
+      await until("the end of the open's pass", () =>
+        changes.some((c) => c.kind === "index" && c.workspace_id === opened.workspace_id && !c.running),
+      );
+      const ended = [...changes].reverse().find((c) => c.kind === "index" && !c.running) as Extract<WireChange, { kind: "index" }>;
+      // What the notification names is already what the status reads.
+      const status = await other.status(opened.workspace_id);
+      expect(ended.revision).toBeTruthy();
+      expect(status.index?.revision).toBe(ended.revision!);
+      expect(
+        changes.some((c) => c.kind === "index" && c.workspace_id === opened.workspace_id && c.running),
+      ).toBe(true);
+
+      const before = changes.length;
+      await other.release(opened.workspace_id, opened.attachment_id);
+      await until("the release's change", () =>
+        changes
+          .slice(before)
+          .some((c) => c.kind === "workspace" && c.workspace_id === opened.workspace_id),
+      );
+      expect(changes.some((c) => c.kind === "lagged")).toBe(false);
+    },
+    SLOW,
+  );
+
+  test(
+    "the daemon reports the configuration its environment set, its memory budget and its log's tail",
+    async () => {
+      const dir = await home("config");
+      expect(await attached(dir).config()).toBeUndefined();
+      expect(await attached(dir).log()).toBeUndefined();
+      await startWithEnv(dir, { CROSSCUT_MEMORY_BUDGET_GIB: "3" });
+      const crosscut = attached(dir, "ts-config");
+
+      const config = (await crosscut.config())!;
+      expect(samePath(config.state_dir, dir)).toBe(true);
+      expect(config.idle_exit_secs).toBe(30);
+      expect(config.memory_budget_bytes).toBe(3 * 2 ** 30);
+      const setting = (name: string) => config.environment.find((s) => s.name === name);
+      expect(setting("CROSSCUT_MEMORY_BUDGET_GIB")?.value).toBe("3");
+      expect(setting("CROSSCUT_IDLE_EXIT_SECS")?.value).toBe("30");
+      expect(setting("CROSSCUT_HOME")?.meaning.length).toBeGreaterThan(0);
+
+      const usage = (await crosscut.usage())!;
+      expect(usage.memory.total_bytes).toBe(3 * 2 ** 30);
+      expect(usage.memory.claimed_bytes).toBe(usage.memory.grants.reduce((sum, g) => sum + g.bytes, 0));
+
+      const log = (await crosscut.log(1000))!;
+      expect(log.exists).toBe(true);
+      expect(samePath(log.path, join(dir, "daemon.log"))).toBe(true);
+      expect(log.size_bytes).toBeGreaterThan(0);
+      expect(log.lines.some((line) => line.includes(": listening on"))).toBe(true);
+      // Only the last line, and the tail says whether more came before it.
+      const last = (await crosscut.log(1))!;
+      expect(last.lines).toEqual([log.lines.at(-1)!]);
+      expect(last.truncated).toBe(log.lines.length > 1);
+      expect(log.truncated).toBe(false);
+    },
+    SLOW,
+  );
+
+  test(
+    "maintenance runs on demand and reports a retired workspace awaiting draining",
+    async () => {
+      const dir = await home("maintain");
+      let repo = await repository(dir, "repo");
+      const crosscut = crosscutOf(dir, "ts-maintainer");
+      const first = await crosscut.connect();
+      const opened = await first.open(repo);
+      await first.close();
+
+      // Another directory at the same root replaces the workspace, which retires it.
+      await rm(repo, { recursive: true, force: true, maxRetries: 5 });
+      repo = await repository(dir, "repo");
+      await using client = await attached(dir).connect();
+      const replaced = (await rejection(client.status(opened.workspace_id))) as CrosscutError;
+      expect(replaced.code).toBe("workspace_replaced");
+
+      const status = (await crosscut.maintenance())!;
+      expect(status.scheduled).toBe(true);
+      const retired = status.retired.find((r) => r.workspace_id === opened.workspace_id)!;
+      expect(retired.repository_id).toBe(opened.repository_id);
+      expect(samePath(retired.root, repo)).toBe(true);
+      expect(retired.drain_after_ms - retired.retired_at_ms).toBe(30 * 24 * 60 * 60 * 1000);
+
+      const ran = await crosscut.runMaintenance();
+      expect(ran.cycles).toBeGreaterThan(status.cycles);
+      expect(ran.last_cycle?.failure ?? null).toBeNull();
+      expect(ran.last_ended_at_ms).toBeGreaterThan(0);
+      expect((await crosscut.maintenance())!.cycles).toBe(ran.cycles);
+    },
+    SLOW,
+  );
+
+  test(
+    "a daemon asked by a client of another version to replace itself refuses with its process and exits",
+    async () => {
+      const dir = await home("replaced");
+      const crosscut = crosscutOf(dir, "ts-current");
+      const { pid } = await crosscut.start();
+      const replies: string[] = [];
+      const socket = await Bun.connect({
+        unix: pipeName(dir),
+        socket: { data: (_socket, bytes) => void replies.push(new TextDecoder().decode(bytes)) },
+      });
+      socket.write(`${JSON.stringify({ crosscut: 0, mode: "direct", client: "ts-old", replace: true })}\n`);
+      await until("the refusal", () => replies.join("").includes("\n"));
+      const reply = JSON.parse(replies.join("").trim());
+      expect(reply).toMatchObject({ crosscut: 1, pid, stopping: true });
+      expect(reply.refused).toContain("0");
+      await until("the replaced daemon's exit", () => {
+        try {
+          process.kill(pid, 0);
+          return false;
+        } catch {
+          return true;
+        }
+      });
+      // A client of the same version that asks to replace is simply served.
+      const again = crosscutOf(dir, "ts-current", { replaceOtherVersion: true });
+      const restarted = await again.start();
+      expect(restarted.pid).not.toBe(pid);
+      await using connection = await again.connect();
+      expect((await again.status())?.pid).toBe(restarted.pid);
+      await connection.close();
+    },
+    SLOW,
+  );
+
+  test(
     "starting needs the crosscut executable",
     async () => {
       const dir = await home("no-exe");
@@ -736,6 +933,39 @@ describe("stand-in daemons", () => {
       server.stop(true);
     }
   });
+
+  test(
+    "a client asked to replace a daemon of another version waits for it to exit and starts its own",
+    async () => {
+      const dir = await home("replace");
+      const old = Bun.spawn(["cmd.exe", "/d", "/c", "ping -n 60 127.0.0.1 >nul"], { stdout: "ignore" });
+      const preambles: unknown[] = [];
+      const server = Bun.listen({
+        unix: pipeName(dir),
+        socket: {
+          data(socket, bytes) {
+            preambles.push(JSON.parse(new TextDecoder().decode(bytes).trim()));
+            socket.write(
+              `${JSON.stringify({ crosscut: 9, refused: "another version", pid: old.pid, stopping: true })}\n`,
+            );
+            socket.end();
+            // The old daemon lets go of its pipe, then its process ends a moment later.
+            server.stop(true);
+            setTimeout(() => old.kill(), 300);
+          },
+        },
+      });
+      const crosscut = crosscutOf(dir, "ts-replacing", { replaceOtherVersion: true });
+      await using connection = await crosscut.connect();
+      expect(preambles).toEqual([{ crosscut: 1, mode: "direct", client: "ts-replacing", replace: true }]);
+      expect(old.killed || old.exitCode !== null).toBe(true);
+      const status = (await crosscut.status())!;
+      expect(status.protocol).toBe(1);
+      expect(status.pid).not.toBe(old.pid);
+      await connection.close();
+    },
+    SLOW,
+  );
 
   test("a daemon that closes without answering is tried again", async () => {
     const dir = await home("unanswered");

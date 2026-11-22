@@ -120,8 +120,15 @@ impl RequestContext {
 /// of the repository's anchor (its Git common directory, or a plain directory's root), which
 /// is what the store keys a repository by. Every worktree of a repository and every spelling
 /// of a path inside it name one share.
+///
+/// Management calls that span repositories (listing workspaces, maintenance, the workers)
+/// share [`Share::Management`], so they neither wait behind one repository's backlog nor
+/// share the share of calls whose repository is unknown.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
-pub struct Share(pub RootIdentity);
+pub enum Share {
+    Repository(RootIdentity),
+    Management,
+}
 
 /// A share of the machine-wide memory budget. Dropping it returns the share.
 pub trait MemoryGrant: Send + Sync {
@@ -148,6 +155,29 @@ pub trait MemoryBudget: Send + Sync {
     fn total_bytes(&self) -> u64;
 
     fn claimed_bytes(&self) -> u64;
+
+    /// Every grant now, largest first, with the claims waiting for room.
+    fn report(&self) -> BudgetReport;
+}
+
+/// What the memory budget holds now.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct BudgetReport {
+    pub total_bytes: u64,
+    pub claimed_bytes: u64,
+    pub waiting: u32,
+    pub grants: Vec<GrantReport>,
+}
+
+/// One grant of the memory budget.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct GrantReport {
+    pub label: String,
+    pub bytes: u64,
+    /// The repository it was claimed for; `None` for machine-wide work.
+    pub origin: Option<RepositoryId>,
+    /// The process holding it, once its holder has said.
+    pub pid: Option<u32>,
 }
 
 /// How the scheduler treats a process tree.

@@ -1,0 +1,6 @@
+{
+  "crosscut": 1,
+  "pid": 4242,
+  "refused": "This client speaks Crosscut protocol 2 but this daemon speaks 1; it is stopping so the client can start its own.",
+  "stopping": true
+}

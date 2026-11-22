@@ -18,6 +18,7 @@ mod freshness_tests;
 mod indexing_tests;
 #[cfg(test)]
 mod isolation_tests;
+mod log;
 #[cfg(test)]
 mod maintenance_tests;
 #[cfg(test)]
@@ -49,10 +50,10 @@ use std::time::Duration;
 use crosscut_contracts::evidence::ProviderInfo;
 use crosscut_contracts::resource::RequestContext;
 use crosscut_host::{
-    BaseCheckoutOptions, BaseCheckoutStore, CheckoutWalker, FileWriter, GitCheckoutProbe,
-    GitSourceReader, JobProcessHost, RandomIds, SystemClock,
+    Accounting, BaseCheckoutOptions, BaseCheckoutStore, CheckoutWalker, FileWriter,
+    GitCheckoutProbe, GitSourceReader, JobProcessHost, MachineBudget, RandomIds, SystemClock,
 };
-use crosscut_protocol::endpoint;
+use crosscut_protocol::{DaemonConfig, WireSetting, endpoint};
 use crosscut_service::edit::{EditParts, Edits};
 use crosscut_service::graph::StoredGraph;
 use crosscut_service::indexer::{Indexer, IndexerOptions, IndexerParts};
@@ -73,6 +74,31 @@ const GIT_ENV: &str = "CROSSCUT_GIT";
 /// The disk budget for base checkouts, in GiB, when the default is not the one to use.
 const BASE_DISK_ENV: &str = "CROSSCUT_BASE_CHECKOUT_DISK_GIB";
 
+/// The memory helper processes may claim together, in GiB, when half the machine's memory is
+/// not the one to use.
+const MEMORY_ENV: &str = "CROSSCUT_MEMORY_BUDGET_GIB";
+
+/// What each setting the daemon reads from its environment sets, for `daemon.config`.
+const SETTINGS: [(&str, &str); 5] = [
+    (
+        endpoint::HOME_ENV,
+        "the state directory, which names the pipe and holds the database",
+    ),
+    (
+        IDLE_ENV,
+        "seconds without connections or calls before the daemon exits",
+    ),
+    (GIT_ENV, "the Git executable the daemon runs"),
+    (BASE_DISK_ENV, "the disk budget for base checkouts, in GiB"),
+    (
+        MEMORY_ENV,
+        "the memory helper processes may claim together, in GiB",
+    ),
+];
+
+/// Most bytes of memory the budget defaults to when the machine does not say how much it has.
+const MEMORY_FALLBACK: u64 = 8 << 30;
+
 /// Most bytes of parse trees, with their source, the extractor keeps for incremental parses.
 const TREE_CACHE_BYTES: usize = 256 << 20;
 
@@ -87,6 +113,44 @@ fn idle_period() -> Result<Duration, String> {
             .parse::<u64>()
             .map(Duration::from_secs)
             .map_err(|e| format!("{IDLE_ENV} must be a number of seconds: {e}")),
+    }
+}
+
+fn memory_budget() -> Result<u64, String> {
+    match std::env::var(MEMORY_ENV) {
+        Err(_) => Ok(MachineBudget::default_total().unwrap_or(MEMORY_FALLBACK)),
+        Ok(text) => text
+            .trim()
+            .parse::<u64>()
+            .map(|gib| gib.saturating_mul(1 << 30))
+            .map_err(|e| format!("{MEMORY_ENV} must be a whole number of GiB: {e}")),
+    }
+}
+
+/// What `daemon.config` reports: the settings as the daemon resolved them, and what the
+/// environment held for each.
+fn config(
+    state: &std::path::Path,
+    idle: Duration,
+    bases: &BaseCheckoutOptions,
+    memory: u64,
+) -> DaemonConfig {
+    DaemonConfig {
+        state_dir: state.display().to_string(),
+        idle_exit_secs: idle.as_secs(),
+        git_executable: std::env::var_os(GIT_ENV)
+            .filter(|git| !git.is_empty())
+            .map(|git| git.to_string_lossy().into_owned()),
+        base_checkout_disk_budget_bytes: bases.disk_budget_bytes,
+        memory_budget_bytes: memory,
+        environment: SETTINGS
+            .iter()
+            .map(|(name, meaning)| WireSetting {
+                name: (*name).into(),
+                value: std::env::var_os(name).map(|v| v.to_string_lossy().into_owned()),
+                meaning: (*meaning).into(),
+            })
+            .collect(),
     }
 }
 
@@ -134,9 +198,10 @@ fn main() -> ExitCode {
         let state = endpoint::state_dir()?;
         let idle = idle_period()?;
         let bases = base_options()?;
-        Ok::<_, String>((state, idle, bases))
+        let memory = memory_budget()?;
+        Ok::<_, String>((state, idle, bases, memory))
     })();
-    let (state, idle, base_options) = match started {
+    let (state, idle, base_options, memory) = match started {
         Ok(started) => started,
         Err(e) => {
             eprintln!("crosscutd: {e}");
@@ -181,10 +246,14 @@ fn main() -> ExitCode {
             }
         };
         let plugins = plugins::with_logs(state.join("logs"));
+        let config = config(&state, idle, &base_options, memory);
+        // Every helper the daemon starts claims from one budget and is labelled in its usage.
+        let accounting = Accounting::new(MachineBudget::new(memory));
+        let host = || Arc::new(JobProcessHost::new().accounted(accounting.clone()));
         let base_directory = state.join("base-checkouts");
         let bases = match BaseCheckoutStore::open(
             base_directory.clone(),
-            Arc::new(JobProcessHost::new()),
+            host(),
             plugins.clone(),
             tokio::runtime::Handle::current(),
             base_options,
@@ -229,7 +298,7 @@ fn main() -> ExitCode {
                 plugins: plugins.clone(),
                 settings: Arc::new(crosscut_host::FileSettings),
                 bases: bases.clone(),
-                host: Arc::new(JobProcessHost::new()),
+                host: host(),
                 runtime: tokio::runtime::Handle::current(),
             },
             SemanticOptions::default(),
@@ -256,6 +325,8 @@ fn main() -> ExitCode {
             .with_semantic(semantic.clone())
             .with_edits(edits),
         );
+        let changes = server::Changes::new();
+        registry.notify_to(changes.clone());
         // Edit applications a stop interrupted are finished before any call is served
         // (ADR 0007 §4).
         let (recovered, failures) = registry.recover_edits(&RequestContext::background());
@@ -271,7 +342,11 @@ fn main() -> ExitCode {
             Some(indexer.clone()),
             MaintenanceOptions::default(),
         ) {
-            Ok(maintenance) => Some(maintenance),
+            Ok(maintenance) => {
+                maintenance.notify_to(changes.clone());
+                registry.scheduled_by(&maintenance);
+                Some(maintenance)
+            }
             Err(e) => {
                 eprintln!("crosscutd: {e}; the store will not be maintained");
                 None
@@ -281,6 +356,9 @@ fn main() -> ExitCode {
             state_dir: state.display().to_string(),
             idle,
             started: std::time::Instant::now(),
+            config,
+            accounting,
+            changes,
         };
         let served = server::run(&name, first, security, registry, about, measurer, bases).await;
         indexer.stop();

@@ -24,25 +24,30 @@ use std::time::{Duration, Instant};
 
 use crosscut_contracts::BoxFuture;
 use crosscut_contracts::error::DomainError;
+use crosscut_contracts::manage::{Change, ChangeSink};
 use crosscut_contracts::resource::UsageSample;
+use crosscut_contracts::resource::{BudgetReport, MemoryBudget};
 use crosscut_contracts::resource::{CancelSignal, RequestContext};
 use crosscut_contracts::scope::ConnectionId;
 use crosscut_contracts::workspace::Operations;
+use crosscut_host::Accounting;
 use crosscut_host::{BaseCheckoutStore, BaseCheckoutUsage};
 use crosscut_protocol::rpc::{
-    self, CancelParams, METHOD_CANCEL, METHOD_DAEMON_STATUS, METHOD_DAEMON_STOP,
-    METHOD_DAEMON_USAGE,
+    self, CancelParams, METHOD_CANCEL, METHOD_DAEMON_CONFIG, METHOD_DAEMON_CONNECTIONS,
+    METHOD_DAEMON_LOG, METHOD_DAEMON_STATUS, METHOD_DAEMON_STOP, METHOD_DAEMON_SUBSCRIBE,
+    METHOD_DAEMON_USAGE, NOTIFICATION_CHANGED,
 };
 use crosscut_protocol::{
-    BaseCheckoutsUsage, CallScope, Calls, DaemonStatus, DaemonUsage, LifetimeUsage, Mode,
-    PROTOCOL_VERSION, Preamble, PreambleReply, UsageTotals, WireError,
+    BaseCheckoutsUsage, CallScope, Calls, DaemonConfig, DaemonConnections, DaemonLogRequest,
+    DaemonStatus, DaemonUsage, LifetimeUsage, MemoryBudgetUsage, Mode, PROTOCOL_VERSION, Preamble,
+    PreambleReply, UsageTotals, WireChange, WireConnection, WireError, WireGrant, WireRevision,
 };
 use serde_json::{Value, json};
 use tokio::io::{
     AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader, ReadBuf,
 };
 use tokio::net::windows::named_pipe::NamedPipeServer;
-use tokio::sync::{Semaphore, mpsc, oneshot, watch};
+use tokio::sync::{Semaphore, broadcast, mpsc, oneshot, watch};
 use tokio_util::sync::CancellationToken;
 
 use crate::admission::{Admission, CONNECTION_CALLS, Places};
@@ -120,17 +125,94 @@ struct Daemon {
     admission: Admission,
     /// Threads resolving the repository a call names on disk before it is admitted.
     resolving: Arc<Semaphore>,
+    /// Open connections by ID, for `daemon.connections`.
+    open: Mutex<std::collections::BTreeMap<u64, OpenConnection>>,
+}
+
+/// One open connection as `daemon.connections` reports it.
+struct OpenConnection {
+    client: String,
+    mode: Mode,
+    since: Instant,
+    /// Its calls admitted and not finished.
+    calls: Count,
+}
+
+/// Changes of state, for every subscribed connection. Sending never blocks; a subscriber that
+/// falls behind by more than [`CHANGES_KEPT`] is told it lagged.
+pub struct Changes(broadcast::Sender<Change>);
+
+/// Changes kept for a subscriber that has not taken them yet.
+const CHANGES_KEPT: usize = 256;
+
+impl Changes {
+    pub fn new() -> Arc<Self> {
+        Arc::new(Self(broadcast::channel(CHANGES_KEPT).0))
+    }
+}
+
+impl ChangeSink for Changes {
+    fn changed(&self, change: Change) {
+        let _ = self.0.send(change);
+    }
+}
+
+fn wire_change(change: &Change) -> WireChange {
+    match change {
+        Change::Connections => WireChange::Connections,
+        Change::Workspace(workspace) => WireChange::Workspace {
+            workspace_id: (*workspace).into(),
+        },
+        Change::Index {
+            workspace,
+            running,
+            revision,
+        } => WireChange::Index {
+            workspace_id: (*workspace).into(),
+            running: *running,
+            revision: revision.map(|r| WireRevision(r.sequence)),
+        },
+        Change::Worker(worker) => WireChange::Worker { worker: worker.0 },
+        Change::Maintenance => WireChange::Maintenance,
+    }
 }
 
 /// Calls resolving the repository they name at once, across every connection. Each is a few
 /// metadata calls; past these a call waits for one to finish, first come, first served.
 const RESOLVING: usize = 4;
 
-/// The daemon's fixed facts, for `daemon.status`.
+/// The daemon's fixed facts, for `daemon.status` and `daemon.config`, and what it shares
+/// with the composed service.
 pub struct About {
     pub state_dir: String,
     pub idle: Duration,
     pub started: Instant,
+    pub config: DaemonConfig,
+    /// The memory budget and the label of each helper process, for `daemon.usage`.
+    pub accounting: Arc<Accounting>,
+    pub changes: Arc<Changes>,
+}
+
+#[cfg(test)]
+impl About {
+    /// A daemon of `state_dir` with the default settings and an unlimited budget.
+    pub fn for_test(state_dir: &Path, idle: Duration) -> Self {
+        Self {
+            state_dir: state_dir.display().to_string(),
+            idle,
+            started: Instant::now(),
+            config: DaemonConfig {
+                state_dir: state_dir.display().to_string(),
+                idle_exit_secs: idle.as_secs(),
+                git_executable: None,
+                base_checkout_disk_budget_bytes: 0,
+                memory_budget_bytes: u64::MAX,
+                environment: Vec::new(),
+            },
+            accounting: Accounting::new(crosscut_host::MachineBudget::new(u64::MAX)),
+            changes: Changes::new(),
+        }
+    }
 }
 
 /// A live count, kept by guards.
@@ -173,12 +255,26 @@ impl Daemon {
     }
 }
 
-/// A measurement as `daemon.usage` reports it.
-fn daemon_usage(started: Instant, sample: UsageSample, bases: BaseCheckoutUsage) -> DaemonUsage {
+/// A measurement as `daemon.usage` reports it, each helper's root process with the label it
+/// was started as.
+fn daemon_usage(
+    started: Instant,
+    sample: UsageSample,
+    bases: BaseCheckoutUsage,
+    accounting: &Accounting,
+) -> DaemonUsage {
+    let labels = accounting.labels();
+    let BudgetReport {
+        total_bytes,
+        claimed_bytes,
+        waiting,
+        grants,
+    } = accounting.budget().report();
     let processes: Vec<crosscut_protocol::ProcessUsage> = sample
         .processes
         .into_iter()
         .map(|p| crosscut_protocol::ProcessUsage {
+            label: labels.get(&p.pid).cloned(),
             pid: p.pid,
             parent_pid: p.parent,
             name: p.name,
@@ -217,6 +313,20 @@ fn daemon_usage(started: Instant, sample: UsageSample, bases: BaseCheckoutUsage)
             preparing: bases.preparing,
             bytes: bases.bytes,
             budget_bytes: bases.budget_bytes,
+        },
+        memory: MemoryBudgetUsage {
+            total_bytes,
+            claimed_bytes,
+            waiting,
+            grants: grants
+                .into_iter()
+                .map(|grant| WireGrant {
+                    label: grant.label,
+                    bytes: grant.bytes,
+                    repository_id: grant.origin.map(Into::into),
+                    pid: grant.pid,
+                })
+                .collect(),
         },
     }
 }
@@ -273,6 +383,7 @@ pub async fn run(
         calls_waiting: Count::default(),
         admission: Admission::default(),
         resolving: Arc::new(Semaphore::new(RESOLVING)),
+        open: Mutex::default(),
     });
     let mut listening = first;
     let exit = loop {
@@ -345,8 +456,12 @@ async fn serve_connection(daemon: Arc<Daemon>, stream: NamedPipeServer, _active:
     let preamble = match read_preamble(&mut read).await {
         Ok(preamble) => preamble,
         Err(refused) => {
-            eprintln!("crosscutd: refused a connection: {refused}");
-            let _ = reply(&mut write, Some(refused)).await;
+            eprintln!("crosscutd: refused a connection: {}", refused.message);
+            let _ = reply(&mut write, Some(&refused)).await;
+            if refused.stopping {
+                eprintln!("crosscutd: stopping for a client of another protocol version");
+                daemon.stop.cancel();
+            }
             return;
         }
     };
@@ -354,9 +469,20 @@ async fn serve_connection(daemon: Arc<Daemon>, stream: NamedPipeServer, _active:
         return;
     }
     let id = ConnectionId(daemon.next_connection.fetch_add(1, Ordering::Relaxed));
-    daemon.operations.connect(id);
+    daemon.operations.connect(id, &preamble.client);
     let closed = daemon.stop.child_token();
     let _connected = daemon.connections.enter();
+    let mine = Count::default();
+    daemon.open.lock().unwrap().insert(
+        id.0,
+        OpenConnection {
+            client: preamble.client.clone(),
+            mode: preamble.mode,
+            since: Instant::now(),
+            calls: mine.clone(),
+        },
+    );
+    daemon.about.changes.changed(Change::Connections);
     let calls = Arc::new(ConnectionCalls {
         operations: daemon.operations.clone(),
         connection: id,
@@ -367,6 +493,7 @@ async fn serve_connection(daemon: Arc<Daemon>, stream: NamedPipeServer, _active:
         places: Places::default(),
         admission: daemon.admission.clone(),
         resolving: daemon.resolving.clone(),
+        mine,
     });
     // The buffered preamble reader stays underneath, so bytes sent with the preamble are kept.
     let read = BufReader::new(CancelAtEnd {
@@ -386,10 +513,12 @@ async fn serve_connection(daemon: Arc<Daemon>, stream: NamedPipeServer, _active:
                 () = closed.cancelled() => {}
             }
         }
-        Mode::Direct => direct(&daemon, calls, read, write, &closed).await,
+        Mode::Direct => direct(&daemon, id, calls, read, write, &closed).await,
     }
     closed.cancel();
     let released = daemon.operations.disconnect(id);
+    daemon.open.lock().unwrap().remove(&id.0);
+    daemon.about.changes.changed(Change::Connections);
     if released > 0 {
         eprintln!(
             "crosscutd: connection {} from {} closed, releasing {released} attachments",
@@ -398,15 +527,36 @@ async fn serve_connection(daemon: Arc<Daemon>, stream: NamedPipeServer, _active:
     }
 }
 
+/// Why a preamble was refused, and whether the daemon stops for it.
+struct Refusal {
+    message: String,
+    stopping: bool,
+}
+
+impl From<String> for Refusal {
+    fn from(message: String) -> Self {
+        Self {
+            message,
+            stopping: false,
+        }
+    }
+}
+
+impl From<&str> for Refusal {
+    fn from(message: &str) -> Self {
+        message.to_owned().into()
+    }
+}
+
 async fn read_preamble<R: tokio::io::AsyncBufRead + Unpin>(
     read: &mut R,
-) -> Result<Preamble, String> {
+) -> Result<Preamble, Refusal> {
     let mut line = Vec::new();
     let mut limited = read.take(PREAMBLE_LIMIT);
     let reading = limited.read_until(b'\n', &mut line);
     match tokio::time::timeout(PREAMBLE_WAIT, reading).await {
         Err(_) => return Err("no preamble within ten seconds".into()),
-        Ok(Err(e)) => return Err(format!("reading the preamble failed: {e}")),
+        Ok(Err(e)) => return Err(format!("reading the preamble failed: {e}").into()),
         Ok(Ok(_)) if !line.ends_with(b"\n") => {
             return Err("the connection ended before a complete preamble line".into());
         }
@@ -415,27 +565,41 @@ async fn read_preamble<R: tokio::io::AsyncBufRead + Unpin>(
     // The version alone is read first, so a client of another version gets the restart
     // message even when the rest of its preamble has changed shape.
     let value: Value = serde_json::from_slice(&line)
-        .map_err(|e| format!("the first line is not a Crosscut preamble: {e}"))?;
+        .map_err(|e| Refusal::from(format!("the first line is not a Crosscut preamble: {e}")))?;
     match value.get("crosscut").and_then(Value::as_u64) {
         Some(version) if version == u64::from(PROTOCOL_VERSION) => {}
+        // Read before the rest of the preamble, whose shape may differ between versions.
+        Some(version) if value.get("replace").and_then(Value::as_bool) == Some(true) => {
+            return Err(Refusal {
+                message: format!(
+                    "This client speaks Crosscut protocol {version} but this daemon speaks \
+                     {PROTOCOL_VERSION}; it is stopping so the client can start its own."
+                ),
+                stopping: true,
+            });
+        }
         Some(version) => {
             return Err(format!(
                 "This client speaks Crosscut protocol {version} but the running daemon speaks \
                  {PROTOCOL_VERSION}. Stop the daemon with `crosscut daemon stop`, then start \
                  the client again."
-            ));
+            )
+            .into());
         }
         None => {
             return Err("the first line is not a Crosscut preamble: no `crosscut` version".into());
         }
     }
-    serde_json::from_value(value).map_err(|e| format!("the preamble is malformed: {e}"))
+    serde_json::from_value(value)
+        .map_err(|e| Refusal::from(format!("the preamble is malformed: {e}")))
 }
 
-async fn reply<W: AsyncWrite + Unpin>(write: &mut W, refused: Option<String>) -> io::Result<()> {
+async fn reply<W: AsyncWrite + Unpin>(write: &mut W, refused: Option<&Refusal>) -> io::Result<()> {
     let reply = PreambleReply {
         crosscut: PROTOCOL_VERSION,
-        refused,
+        refused: refused.map(|refused| refused.message.clone()),
+        pid: refused.map(|_| std::process::id()),
+        stopping: refused.is_some_and(|refused| refused.stopping),
     };
     write_line(write, &serde_json::to_value(reply).unwrap_or(Value::Null)).await
 }
@@ -449,7 +613,8 @@ async fn write_line<W: AsyncWrite + Unpin>(write: &mut W, value: &Value) -> io::
 
 /// Newline-delimited JSON-RPC. Requests run concurrently and are answered as they finish.
 async fn direct<R, W>(
-    daemon: &Daemon,
+    daemon: &Arc<Daemon>,
+    connection: ConnectionId,
     calls: Arc<ConnectionCalls>,
     mut read: R,
     mut write: W,
@@ -482,6 +647,8 @@ async fn direct<R, W>(
     // connection-wide refusal never fires in direct mode, only in MCP.
     let places = Arc::new(Semaphore::new(CONNECTION_CALLS));
     let usage = daemon.measurer.clone().map(Asker::new);
+    // The task forwarding changes, once the client subscribes.
+    let mut subscription: Option<tokio::task::JoinHandle<()>> = None;
     let mut line = Vec::new();
     loop {
         line.clear();
@@ -529,6 +696,64 @@ async fn direct<R, W>(
             }
             continue;
         }
+        if request.method == METHOD_DAEMON_CONNECTIONS {
+            let answer = serde_json::to_value(daemon.connections_of(connection))
+                .map_err(|e| DomainError::Internal(e.to_string()).into());
+            if lines.send((rpc::response(id, answer), None)).await.is_err() {
+                break;
+            }
+            continue;
+        }
+        if request.method == METHOD_DAEMON_CONFIG {
+            let answer = serde_json::to_value(&daemon.about.config)
+                .map_err(|e| DomainError::Internal(e.to_string()).into());
+            if lines.send((rpc::response(id, answer), None)).await.is_err() {
+                break;
+            }
+            continue;
+        }
+        if request.method == METHOD_DAEMON_LOG {
+            let asked = if request.params.is_null() {
+                Ok(DaemonLogRequest::default())
+            } else {
+                serde_json::from_value::<DaemonLogRequest>(request.params)
+                    .map_err(WireError::invalid_params)
+            };
+            let path = crosscut_protocol::endpoint::log_path(Path::new(&daemon.about.state_dir));
+            let lines = lines.clone();
+            tokio::spawn(async move {
+                let answer = match asked {
+                    Ok(asked) => tokio::task::spawn_blocking(move || {
+                        let lines = asked.lines.unwrap_or(crate::log::DEFAULT_LINES);
+                        let log = crate::log::tail(&path, lines)?;
+                        serde_json::to_value(log).map_err(|e| DomainError::Internal(e.to_string()))
+                    })
+                    .await
+                    .unwrap_or_else(|e| Err(DomainError::Internal(e.to_string())))
+                    .map_err(WireError::from),
+                    Err(error) => Err(error),
+                };
+                let _ = lines.send((rpc::response(id, answer), None)).await;
+            });
+            continue;
+        }
+        if request.method == METHOD_DAEMON_SUBSCRIBE {
+            if subscription.is_none() {
+                subscription = Some(forward_changes(
+                    daemon.about.changes.0.subscribe(),
+                    lines.clone(),
+                    closed.clone(),
+                ));
+            }
+            if lines
+                .send((rpc::response(id, Ok(json!({}))), None))
+                .await
+                .is_err()
+            {
+                break;
+            }
+            continue;
+        }
         if request.method == METHOD_DAEMON_STOP {
             let (written, done) = oneshot::channel();
             let _ = lines
@@ -564,6 +789,7 @@ async fn direct<R, W>(
             };
             let started = daemon.about.started;
             let bases = daemon.bases.clone();
+            let accounting = daemon.about.accounting.clone();
             let lines = lines.clone();
             let closed = closed.clone();
             tokio::spawn(async move {
@@ -576,8 +802,13 @@ async fn direct<R, W>(
                 let usage = sample
                     .ok_or_else(|| DomainError::Internal("the measuring thread has ended".into()))
                     .and_then(|sample| {
-                        serde_json::to_value(daemon_usage(started, sample, bases.usage()))
-                            .map_err(|e| DomainError::Internal(e.to_string()))
+                        serde_json::to_value(daemon_usage(
+                            started,
+                            sample,
+                            bases.usage(),
+                            &accounting,
+                        ))
+                        .map_err(|e| DomainError::Internal(e.to_string()))
                     })
                     .map_err(WireError::from);
                 let _ = lines.send((rpc::response(id, usage), None)).await;
@@ -625,9 +856,61 @@ async fn direct<R, W>(
     // The loop has ended: by end of stream (which `CancelAtEnd` has already turned into a
     // cancel), a read error or a stop. Cancel what still runs now, not when it finishes.
     closed.cancel();
+    if let Some(subscription) = subscription {
+        subscription.abort();
+    }
     drop(lines);
     // The cancelled calls answer at once; a closed stream ends the writer at once.
     let _ = writer.await;
+}
+
+/// Sends each change to the connection as a notification, in order, until it closes. Waits
+/// for queue space like a response, so a client that does not read lags instead of growing
+/// the daemon.
+fn forward_changes(
+    mut changes: broadcast::Receiver<Change>,
+    lines: mpsc::Sender<(Value, Option<oneshot::Sender<()>>)>,
+    closed: CancellationToken,
+) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        loop {
+            let change = tokio::select! {
+                change = changes.recv() => change,
+                () = closed.cancelled() => return,
+            };
+            let change = match change {
+                Ok(change) => wire_change(&change),
+                Err(broadcast::error::RecvError::Lagged(_)) => WireChange::Lagged,
+                Err(broadcast::error::RecvError::Closed) => return,
+            };
+            let params = serde_json::to_value(change).unwrap_or(Value::Null);
+            let note = rpc::notification(NOTIFICATION_CHANGED, params);
+            if lines.send((note, None)).await.is_err() {
+                return;
+            }
+        }
+    })
+}
+
+impl Daemon {
+    fn connections_of(&self, asking: ConnectionId) -> DaemonConnections {
+        DaemonConnections {
+            connections: self
+                .open
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|(&id, open)| WireConnection {
+                    connection_id: id,
+                    client: open.client.clone(),
+                    mode: open.mode,
+                    connected_secs: open.since.elapsed().as_secs(),
+                    calls: open.calls.get(),
+                    this: id == asking.0,
+                })
+                .collect(),
+        }
+    }
 }
 
 /// The calls of one connection.
@@ -645,6 +928,8 @@ struct ConnectionCalls {
     /// The daemon's admission, shared by every connection.
     admission: Admission,
     resolving: Arc<Semaphore>,
+    /// Counts this connection's calls into `daemon.connections`.
+    mine: Count,
 }
 
 /// A cancellation token as the domain's signal.
@@ -680,7 +965,7 @@ impl Calls for ConnectionCalls {
         let method = method.to_owned();
         // Held by the work itself, so a cancelled call keeps the daemon awake until its
         // thread has actually stopped.
-        let active = self.activity.enter();
+        let active = (self.activity.enter(), self.mine.enter());
         let waiting = self.waiting.enter();
         let running = self.running.clone();
         let cancel_on_drop = token.clone().drop_guard();
@@ -689,6 +974,9 @@ impl Calls for ConnectionCalls {
             let admitted = async {
                 let share = match scope {
                     None => None,
+                    Some(CallScope::Management) => {
+                        Some(crosscut_contracts::resource::Share::Management)
+                    }
                     Some(CallScope::Workspace(workspace)) => {
                         operations.share_of_workspace(workspace)
                     }

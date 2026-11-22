@@ -15,8 +15,10 @@ use std::sync::Arc;
 
 use crosscut_contracts::error::DomainError;
 use crosscut_contracts::graph::{EdgeKind, FileFacts, SymbolKind};
+use crosscut_contracts::host::ProbeError;
 use crosscut_contracts::resource::{CancelSignal, RequestContext};
 use crosscut_contracts::revision::FileEntry;
+use crosscut_contracts::revision::TreeId;
 use crosscut_contracts::scope::{
     ConnectionId, NestedKind, Timestamp, WorkspaceId, WorkspaceRevision,
 };
@@ -26,13 +28,14 @@ use crosscut_contracts::store::{
     IndexCounts, NameMatch, PAGE_LIMIT, ReferenceHit, RegistryStore, StoreResult, SymbolIndex,
     ViewStore, WorkspaceRecord,
 };
-use crosscut_contracts::workspace::{IndexReport, WorkspaceLifecycle};
+use crosscut_contracts::walk::{FileStat, Selection, SourceBytes, SourceReader, TreeEvent};
+use crosscut_contracts::workspace::{IndexReport, PassPhase, WorkspaceLifecycle};
 use crosscut_graph_tree_sitter::TreeSitterExtractor;
 use crosscut_host::{CheckoutWalker, GitCheckoutProbe, GitSourceReader, RandomIds, SystemClock};
 use crosscut_service::indexer::{Indexer, IndexerOptions, IndexerParts};
 use crosscut_service::registry::{Registry, RegistryOptions};
 use crosscut_sqlite::SqliteStore;
-use git_scratch::{Scratch, add_worktree, for_each_root, git};
+use git_scratch::{Scratch, add_worktree, for_each_root, git, on_one_root};
 
 const CONNECTION: ConnectionId = ConnectionId(1);
 
@@ -206,6 +209,10 @@ struct Harness {
 
 impl Harness {
     fn new(scratch: &Scratch) -> Self {
+        Self::reading_through(scratch, Arc::new(GitSourceReader::new()))
+    }
+
+    fn reading_through(scratch: &Scratch, reader: Arc<dyn SourceReader>) -> Self {
         let store = Arc::new(SqliteStore::open(&scratch.join("crosscut.db")).unwrap());
         let plugins = crate::plugins::all();
         // The cache is bounded by Tree-sitter's heap across the whole process, which every
@@ -216,7 +223,7 @@ impl Harness {
         let indexer = Indexer::new(
             IndexerParts {
                 walker: Arc::new(CheckoutWalker::new()),
-                reader: Arc::new(GitSourceReader::new()),
+                reader,
                 settings: Arc::new(crosscut_host::FileSettings),
                 extractor: extractor.clone(),
                 facts: store.clone(),
@@ -241,7 +248,7 @@ impl Harness {
             plugins,
             RegistryOptions::default(),
         );
-        registry.connect(CONNECTION);
+        registry.connect(CONNECTION, "test");
         Self {
             between,
             store,
@@ -741,6 +748,106 @@ fn concurrent_passes_of_two_worktrees_build_their_base_once() {
             2,
             "each source file parsed once: {reports:?}"
         );
+    });
+}
+
+/// A reader whose first working-file read waits until the test lets it go.
+struct HeldReader {
+    inner: GitSourceReader,
+    gate: std::sync::Mutex<(bool, bool)>,
+    changed: std::sync::Condvar,
+}
+
+impl HeldReader {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            inner: GitSourceReader::new(),
+            gate: std::sync::Mutex::new((false, false)),
+            changed: std::sync::Condvar::new(),
+        })
+    }
+
+    /// Waits until a read is held.
+    fn wait_held(&self) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        let mut gate = self.gate.lock().unwrap();
+        while !gate.0 {
+            assert!(std::time::Instant::now() < deadline, "no read was held");
+            gate = self
+                .changed
+                .wait_timeout(gate, std::time::Duration::from_millis(20))
+                .unwrap()
+                .0;
+        }
+    }
+
+    fn let_go(&self) {
+        self.gate.lock().unwrap().1 = true;
+        self.changed.notify_all();
+    }
+}
+
+impl SourceReader for HeldReader {
+    fn read(&self, cx: &RequestContext, path: &Path) -> Result<Option<SourceBytes>, ProbeError> {
+        let mut gate = self.gate.lock().unwrap();
+        gate.0 = true;
+        self.changed.notify_all();
+        while !gate.1 {
+            gate = self.changed.wait(gate).unwrap();
+        }
+        drop(gate);
+        self.inner.read(cx, path)
+    }
+
+    fn stat(&self, path: &Path) -> Result<Option<FileStat>, ProbeError> {
+        self.inner.stat(path)
+    }
+
+    fn tree(
+        &self,
+        cx: &RequestContext,
+        checkout: &Path,
+        tree: &TreeId,
+        prefix: Option<&WorkspacePath>,
+        selection: Selection<'_>,
+        visit: &mut dyn FnMut(TreeEvent) -> std::ops::ControlFlow<()>,
+    ) -> Result<(), ProbeError> {
+        self.inner
+            .tree(cx, checkout, tree, prefix, selection, visit)
+    }
+}
+
+#[test]
+fn a_running_pass_reports_its_phase_and_what_it_has_walked_and_read() {
+    on_one_root("index-progress", |scratch| {
+        let reader = HeldReader::new();
+        let harness = Harness::reading_through(scratch, reader.clone());
+        let root = committed("repo-a", &scratch.join("repo"));
+        // An unstaged file, so the pass reads a working file.
+        std::fs::write(root.join("README.txt"), "edited\n").unwrap();
+        let record = harness.open(&root);
+        let indexer = harness.indexer.clone();
+        let pass = std::thread::spawn({
+            let record = record.clone();
+            move || indexer.index(&cx(), record)
+        });
+        reader.wait_held();
+        let status = harness.indexer.status(&cx(), record.id).unwrap();
+        assert!(status.running, "{status:?}");
+        let progress = status
+            .progress
+            .expect("a running pass reports its progress");
+        assert_eq!(progress.phase, PassPhase::Reading, "{progress:?}");
+        assert!(
+            progress.full,
+            "the first pass walks the whole checkout: {progress:?}"
+        );
+        assert_eq!(progress.walked, 3, "{progress:?}");
+        assert_eq!(progress.read, 0, "{progress:?}");
+        reader.let_go();
+        assert!(pass.join().unwrap().unwrap().published);
+        let status = harness.indexer.status(&cx(), record.id).unwrap();
+        assert!(!status.running && status.progress.is_none(), "{status:?}");
     });
 }
 
