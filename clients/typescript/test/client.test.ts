@@ -21,7 +21,9 @@ import {
   type DaemonUsage,
   type DefinitionRequest,
   type DiagnosticsRequest,
+  type EditPlanIdStr,
   type GeneratedTextRequest,
+  type PrepareRenameRequest,
   type NeighborsRequest,
   type ReferencesRequest,
   type SearchSymbolsRequest,
@@ -500,6 +502,8 @@ describe("stand-in daemons", () => {
       ["semantic.references", "semantic_references.response"],
       ["semantic.diagnostics", "semantic_diagnostics.response"],
       ["semantic.generated_text", "semantic_generated_text.response"],
+      ["semantic.prepare_rename", "semantic_prepare_rename.response"],
+      ["edit.apply", "edit_apply.response"],
       ["daemon.status", "daemon_status.response"],
       ["daemon.usage", "daemon_usage.response"],
     ];
@@ -573,6 +577,14 @@ describe("stand-in daemons", () => {
       expect(diagnosed.diagnostics.map((diagnostic) => diagnostic.severity)).toEqual(["error", "warning"]);
       const generated = (await fixture("semantic_generated_text.request")) as GeneratedTextRequest;
       expect(await client.generatedText(generated)).toEqual(responses.get("semantic.generated_text") as never);
+      const rename = (await fixture("semantic_prepare_rename.request")) as PrepareRenameRequest;
+      const prepared = await client.prepareRename(rename);
+      expect(prepared).toEqual(responses.get("semantic.prepare_rename") as never);
+      expect(prepared.files.map((file) => file.edits.map((edit) => edit.lines.first))).toEqual([[3], [1, 7]]);
+      const apply = (await fixture("edit_apply.request")) as { workspace_id: WorkspaceIdStr; plan_id: EditPlanIdStr };
+      const applied = await client.applyEdit(apply.workspace_id, prepared.plan_id);
+      expect(applied).toEqual(responses.get("edit.apply") as never);
+      expect(applied.conflicts).toEqual(["src/widget.toy"]);
       expect(await crosscut.status()).toEqual(responses.get("daemon.status") as never);
       expect(await crosscut.usage()).toEqual(responses.get("daemon.usage") as never);
       const sent = server.requests.map(({ method, params }) => ({ method, params }));
@@ -590,6 +602,8 @@ describe("stand-in daemons", () => {
         { method: "semantic.references", params: references },
         { method: "semantic.diagnostics", params: diagnostics },
         { method: "semantic.generated_text", params: generated },
+        { method: "semantic.prepare_rename", params: rename },
+        { method: "edit.apply", params: apply },
         { method: "daemon.status", params: undefined },
         { method: "daemon.usage", params: undefined },
       ]);

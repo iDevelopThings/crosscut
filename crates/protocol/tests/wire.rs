@@ -7,6 +7,10 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use crosscut_contracts::capability::{Availability, CapabilitySet, Operation};
+use crosscut_contracts::edit::{
+    EditOperations, EditOutcome, EditPlanId, JournalOperation, JournalRecord, JournalState,
+    PreparedEdit, PreviewEdit, PreviewFile, RenameQuery,
+};
 use crosscut_contracts::error::DomainError;
 use crosscut_contracts::evidence::{
     Answer, Confidence, Coverage, CoverageGap, Cursor, GapReason, Page, PageRequest, Provenance,
@@ -26,7 +30,7 @@ use crosscut_contracts::semantic::{
     DiagnosticsQuery, GeneratedDocument, GeneratedTextQuery, QueryPosition, ReferencesQuery,
     ResolvedFile, SemanticQueries, SemanticResult, Severity,
 };
-use crosscut_contracts::source::{ByteRange, LineSpan, SourceLocation, WorkspacePath};
+use crosscut_contracts::source::{ByteRange, ContentId, LineSpan, SourceLocation, WorkspacePath};
 use crosscut_contracts::store::{BaseMapKey, IndexCounts, NameMatch, StoreError};
 use crosscut_contracts::workspace::*;
 use crosscut_protocol::*;
@@ -67,6 +71,7 @@ fn check<T: Serialize + DeserializeOwned + PartialEq + Debug>(name: &str, value:
 const REPO: u128 = 0x1111;
 const WS: u128 = 0x2222;
 const ATT: u128 = 0x3333;
+const PLAN: u128 = 0x5555;
 
 fn description() -> WorkspaceDescription {
     WorkspaceDescription {
@@ -112,6 +117,21 @@ fn status() -> WorkspaceStatus {
             }),
             unwatched: None,
         }),
+        recovered_edits: vec![JournalRecord {
+            plan: EditPlanId(PLAN),
+            workspace: WorkspaceId(WS),
+            state: JournalState::Conflicted {
+                paths: vec![WorkspacePath::new("src/widget.toy").unwrap()],
+            },
+            operations: ["src/main.toy", "src/widget.toy"]
+                .into_iter()
+                .map(|path| JournalOperation {
+                    path: WorkspacePath::new(path).unwrap(),
+                    expected: Some(ContentId([1; 32])),
+                    replacement: Some(ContentId([2; 32])),
+                })
+                .collect(),
+        }],
     }
 }
 
@@ -478,6 +498,48 @@ fn generated_text_answer() -> Answer<String> {
     }
 }
 
+/// A rename of `Size` to `Extent` in two files, one with two edits.
+fn rename_answer() -> Answer<PreparedEdit> {
+    let edit = |start, line, old: &str| PreviewEdit {
+        range: ByteRange::new(start, start + old.len() as u32).unwrap(),
+        lines: LineSpan {
+            first: line,
+            last: line,
+        },
+        old_text: old.into(),
+        new_text: "Extent".into(),
+    };
+    Answer {
+        revision: revision(),
+        provenance: definition_answer().provenance,
+        coverage: Coverage::Complete,
+        value: PreparedEdit {
+            plan: EditPlanId(PLAN),
+            files: vec![
+                PreviewFile {
+                    path: WorkspacePath::new("src/main.toy").unwrap(),
+                    edits: vec![edit(40, 2, "Size")],
+                },
+                PreviewFile {
+                    path: WorkspacePath::new("src/widget.toy").unwrap(),
+                    edits: vec![edit(12, 0, "Size"), edit(90, 6, "Size")],
+                },
+            ],
+        },
+    }
+}
+
+fn apply_outcome() -> EditOutcome {
+    EditOutcome {
+        applied: vec![WorkspacePath::new("src/main.toy").unwrap()],
+        conflicts: vec![WorkspacePath::new("src/widget.toy").unwrap()],
+        revision: Some(WorkspaceRevision {
+            workspace_id: WorkspaceId(WS),
+            sequence: 43,
+        }),
+    }
+}
+
 fn cursor_text() -> String {
     format!("{}.1763600000000.0a0b", WorkspaceIdStr(WorkspaceId(WS)))
 }
@@ -712,6 +774,24 @@ fn lifecycle_request_fixtures() {
             revision: revision().into(),
         },
     );
+    check(
+        "semantic_prepare_rename.request",
+        &PrepareRenameRequest {
+            workspace_id: WorkspaceId(WS).into(),
+            path: "src/widget.toy".into(),
+            line: Some(1),
+            column: Some(13),
+            offset: None,
+            new_name: "Extent".into(),
+        },
+    );
+    check(
+        "edit_apply.request",
+        &ApplyEditRequest {
+            workspace_id: WorkspaceId(WS).into(),
+            plan_id: EditPlanId(PLAN).into(),
+        },
+    );
 }
 
 #[test]
@@ -761,6 +841,14 @@ fn lifecycle_response_fixtures_map_from_domain_values() {
     check(
         "semantic_generated_text.response",
         &GeneratedTextResponse::from(&generated_text_answer()),
+    );
+    check(
+        "semantic_prepare_rename.response",
+        &PrepareRenameResponse::from(&rename_answer()),
+    );
+    check(
+        "edit_apply.response",
+        &ApplyEditResponse::from(&apply_outcome()),
     );
     let failed = IndexStatus {
         running: false,
@@ -816,6 +904,14 @@ fn error_cases() -> Vec<(&'static str, DomainError)> {
             DomainError::WrongScope {
                 expected: ws(WS),
                 actual: ws(0x4444),
+            },
+        ),
+        ("unknown_plan", DomainError::UnknownPlan(EditPlanId(PLAN))),
+        (
+            "plan_stale",
+            DomainError::PlanStale {
+                paths: vec![WorkspacePath::new("src/widget.toy").unwrap()],
+                detail: "src/widget.toy changed since the plan was prepared".into(),
             },
         ),
         (
@@ -1403,6 +1499,8 @@ fn the_checked_in_wire_schema_is_current_and_lists_every_operation() {
             METHOD_REFERENCES,
             METHOD_DIAGNOSTICS,
             METHOD_GENERATED_TEXT,
+            METHOD_PREPARE_RENAME,
+            METHOD_APPLY_EDIT,
         ]
     );
     assert_eq!(actual["protocol"], json!(PROTOCOL_VERSION));
@@ -1855,6 +1953,22 @@ fn every_fixture_validates_against_its_generated_schema() {
             "semantic_generated_text.response",
             serde_json::to_value(schema_for!(GeneratedTextResponse)).unwrap(),
         ),
+        (
+            "semantic_prepare_rename.request",
+            serde_json::to_value(schema_for!(PrepareRenameRequest)).unwrap(),
+        ),
+        (
+            "semantic_prepare_rename.response",
+            serde_json::to_value(schema_for!(PrepareRenameResponse)).unwrap(),
+        ),
+        (
+            "edit_apply.request",
+            serde_json::to_value(schema_for!(ApplyEditRequest)).unwrap(),
+        ),
+        (
+            "edit_apply.response",
+            serde_json::to_value(schema_for!(ApplyEditResponse)).unwrap(),
+        ),
     ];
     let mut checked = 0;
     for entry in std::fs::read_dir(fixture_path("x").parent().unwrap()).unwrap() {
@@ -1991,6 +2105,30 @@ struct Fake {
     references: Mutex<Vec<(WorkspaceId, ReferencesQuery)>>,
     diagnostics: Mutex<Vec<(WorkspaceId, DiagnosticsQuery)>>,
     generated: Mutex<Vec<(WorkspaceId, GeneratedTextQuery)>>,
+    renames: Mutex<Vec<(WorkspaceId, RenameQuery)>>,
+    applies: Mutex<Vec<(WorkspaceId, EditPlanId)>>,
+}
+
+impl EditOperations for Fake {
+    fn prepare_rename(
+        &self,
+        _: &RequestContext,
+        workspace: WorkspaceId,
+        query: RenameQuery,
+    ) -> Result<Answer<PreparedEdit>, DomainError> {
+        self.renames.lock().unwrap().push((workspace, query));
+        self.describe(workspace).map(|_| rename_answer())
+    }
+
+    fn apply_edit(
+        &self,
+        _: &RequestContext,
+        workspace: WorkspaceId,
+        plan: EditPlanId,
+    ) -> Result<EditOutcome, DomainError> {
+        self.applies.lock().unwrap().push((workspace, plan));
+        self.describe(workspace).map(|_| apply_outcome())
+    }
 }
 
 impl SemanticQueries for Fake {
@@ -2891,6 +3029,82 @@ fn dispatch_runs_references_diagnostics_and_generated_text() {
     assert_eq!(operations.generated.lock().unwrap().len(), 1);
 }
 
+/// A rename is prepared by line or offset with its new name, and a plan is applied by its
+/// ID; an empty name, a missing position or a malformed plan ID never reaches the operation.
+#[test]
+fn dispatch_prepares_a_rename_and_applies_a_plan() {
+    let operations = Fake::default();
+    let cx = RequestContext::interactive();
+    let workspace = WorkspaceIdStr(WorkspaceId(WS));
+    let call =
+        |method: &str, params: Value| dispatch(&operations, &cx, ConnectionId(1), method, params);
+    let response = call(
+        METHOD_PREPARE_RENAME,
+        json!({"workspace_id": workspace, "path": "src/widget.toy", "line": 1, "column": 13,
+            "new_name": "Extent"}),
+    )
+    .unwrap();
+    assert_eq!(
+        response,
+        serde_json::to_value(PrepareRenameResponse::from(&rename_answer())).unwrap()
+    );
+    assert_eq!(
+        response["plan_id"],
+        json!("plan_00000000000000000000000000005555")
+    );
+    assert_eq!(response["files"][1]["edits"][1]["lines"]["first"], json!(7));
+    assert_eq!(
+        operations.renames.lock().unwrap()[0],
+        (
+            WorkspaceId(WS),
+            RenameQuery {
+                path: WorkspacePath::new("src/widget.toy").unwrap(),
+                at: QueryPosition::Line {
+                    line: 0,
+                    column: 12
+                },
+                new_name: "Extent".into(),
+            }
+        )
+    );
+    let response = call(
+        METHOD_APPLY_EDIT,
+        json!({"workspace_id": workspace, "plan_id": "plan_00000000000000000000000000005555"}),
+    )
+    .unwrap();
+    assert_eq!(
+        response,
+        serde_json::to_value(ApplyEditResponse::from(&apply_outcome())).unwrap()
+    );
+    assert_eq!(
+        operations.applies.lock().unwrap()[0],
+        (WorkspaceId(WS), EditPlanId(PLAN))
+    );
+    for (method, params) in [
+        (
+            METHOD_PREPARE_RENAME,
+            json!({"workspace_id": workspace, "path": "src/widget.toy", "line": 1,
+                "new_name": ""}),
+        ),
+        (
+            METHOD_PREPARE_RENAME,
+            json!({"workspace_id": workspace, "path": "src/widget.toy", "new_name": "X"}),
+        ),
+        (
+            METHOD_APPLY_EDIT,
+            json!({"workspace_id": workspace, "plan_id": "ws_00000000000000000000000000005555"}),
+        ),
+    ] {
+        let error = call(method, params.clone()).unwrap_err();
+        assert!(
+            matches!(error.data, ErrorData::InvalidArgument(_)),
+            "{params}: {error:?}"
+        );
+    }
+    assert_eq!(operations.renames.lock().unwrap().len(), 1);
+    assert_eq!(operations.applies.lock().unwrap().len(), 1);
+}
+
 #[test]
 fn a_malformed_search_is_refused_before_it_reaches_the_operation() {
     let operations = Fake::default();
@@ -3046,6 +3260,8 @@ fn the_operation_list_and_dispatch_name_the_same_methods() {
             METHOD_REFERENCES,
             METHOD_DIAGNOSTICS,
             METHOD_GENERATED_TEXT,
+            METHOD_PREPARE_RENAME,
+            METHOD_APPLY_EDIT,
         ]
     );
     let lifecycle = Fake::default();
@@ -3145,6 +3361,17 @@ fn every_listed_operation_names_its_scope_and_malformed_params_name_none() {
             json!({"workspace_id": workspace, "path": "a.toy", "project": "a.toyproj",
                 "generator": "g", "hint_name": "h",
                 "revision": {"workspace_id": workspace, "sequence": "1"}}),
+            CallScope::Workspace(WorkspaceId(0xa1)),
+        ),
+        (
+            METHOD_PREPARE_RENAME,
+            json!({"workspace_id": workspace, "path": "a.toy", "line": 1, "new_name": "B"}),
+            CallScope::Workspace(WorkspaceId(0xa1)),
+        ),
+        (
+            METHOD_APPLY_EDIT,
+            json!({"workspace_id": workspace,
+                "plan_id": "plan_00000000000000000000000000000001"}),
             CallScope::Workspace(WorkspaceId(0xa1)),
         ),
     ];

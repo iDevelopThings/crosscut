@@ -1,6 +1,8 @@
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.Diagnostics;
+using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.FindSymbols;
+using Microsoft.CodeAnalysis.Rename;
 using Microsoft.CodeAnalysis.Text;
 using OmniSharp.Extensions.JsonRpc;
 using Lsp = OmniSharp.Extensions.LanguageServer.Protocol.Models;
@@ -71,6 +73,53 @@ static class Answers
                 locations.Add(location);
         }
         return locations;
+    }
+
+    /// Renaming the symbol at `position` to `newName`, as Roslyn's renamer computes it over
+    /// the fork's solution: the text edits of each source file it changes, keyed by `file:`
+    /// URI, or null when nothing renameable is there. A name that is not a C# identifier, or a
+    /// symbol declared outside the solution's source, is refused. The gaps are those of
+    /// `References`: a project that did not load or that the search cannot reach may hold uses
+    /// the rename would miss.
+    public static async Task<Dictionary<string, List<Lsp.TextEdit>>?> Rename(
+        Fork fork, string path, Lsp.Position position, string newName, List<Gap> gaps, CancellationToken cancel)
+    {
+        var symbol = await SymbolAt(fork, path, position, gaps, cancel);
+        if (symbol is null)
+            return null;
+        var bare = newName.StartsWith('@') ? newName[1..] : newName;
+        if (!SyntaxFacts.IsValidIdentifier(bare))
+            throw new RpcErrorException(-32602, null!, $"{newName} is not a C# identifier");
+        var solution = fork.Solution;
+        var definition = await SymbolFinder.FindSourceDefinitionAsync(symbol, solution, cancel) ?? symbol;
+        if (!definition.Locations.Any(location => location.IsInSource))
+            throw new RpcErrorException(-32602, null!, $"{definition.ToDisplayString()} is not declared in the solution's source");
+        foreach (var project in solution.Projects)
+            gaps.AddRange(fork.Base.Analyzers(project).Gaps);
+        NotSearched(fork.Base, solution, definition, gaps);
+        var renamed = await Renamer.RenameSymbolAsync(solution, definition, new SymbolRenameOptions(), newName, cancel);
+        var edits = new Dictionary<string, List<Lsp.TextEdit>>(StringComparer.Ordinal);
+        // A linked file is a document of each project holding it: its edits once.
+        var seen = new HashSet<string>(Uris.PathComparer);
+        foreach (var project in renamed.GetChanges(solution).GetProjectChanges())
+        {
+            foreach (var id in project.GetChangedDocuments(onlyGetDocumentsWithTextChanges: true))
+            {
+                var before = solution.GetDocument(id)!;
+                if (before.FilePath is not { Length: > 0 } file || !Path.IsPathRooted(file) || !seen.Add(Uris.Normal(file)))
+                    continue;
+                var text = await before.GetTextAsync(cancel);
+                var changes = await renamed.GetDocument(id)!.GetTextChangesAsync(before, cancel);
+                edits[Uris.FileUri(Uris.Normal(file))] = changes
+                    .Select(change => new Lsp.TextEdit
+                    {
+                        Range = Range(text.Lines.GetLinePositionSpan(change.Span)),
+                        NewText = change.NewText ?? "",
+                    })
+                    .ToList();
+            }
+        }
+        return edits;
     }
 
     /// Diagnostics of every document at `path` (a linked file is in several projects): the
@@ -278,6 +327,9 @@ static class Answers
             Tags = tags.Count > 0 ? new Lsp.Container<Lsp.DiagnosticTag>(tags) : null,
         };
     }
+
+    static Lsp.Range Range(LinePositionSpan span) => new(
+        span.Start.Line, span.Start.Character, span.End.Line, span.End.Character);
 
     static Lsp.Range Range(FileLinePositionSpan span) => new(
         span.StartLinePosition.Line, span.StartLinePosition.Character,

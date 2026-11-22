@@ -4,6 +4,7 @@
 //! on the wire. Field names and enum values are snake_case. Language IDs are opaque strings.
 
 pub mod dispatch;
+pub mod edit;
 pub mod endpoint;
 pub mod error;
 pub mod id;
@@ -19,16 +20,19 @@ pub use dispatch::{
     METHOD_STATUS, METHOD_TRACE_PATHS, OperationVisitor, dispatch, reads_only, scope_of,
     visit_operations,
 };
-pub use dispatch::{METHOD_FILE_OUTLINE, METHOD_INDEX_COVERAGE};
+pub use dispatch::{
+    METHOD_APPLY_EDIT, METHOD_FILE_OUTLINE, METHOD_INDEX_COVERAGE, METHOD_PREPARE_RENAME,
+};
+pub use edit::*;
 pub use error::{
-    AmbiguousData, DetailData, ErrorData, InvalidRootData, RPC_INVALID_PARAMS, RPC_INVALID_REQUEST,
-    RPC_METHOD_NOT_FOUND, RPC_OPERATION_FAILED, RPC_PARSE_ERROR, ReplacedData, RevisionExpiredData,
-    StoreData, UnavailableData, UnknownMethodData, WireCandidate, WireError, WorkspaceData,
-    WrongScopeData,
+    AmbiguousData, DetailData, ErrorData, InvalidRootData, PlanData, PlanStaleData,
+    RPC_INVALID_PARAMS, RPC_INVALID_REQUEST, RPC_METHOD_NOT_FOUND, RPC_OPERATION_FAILED,
+    RPC_PARSE_ERROR, ReplacedData, RevisionExpiredData, StoreData, UnavailableData,
+    UnknownMethodData, WireCandidate, WireError, WorkspaceData, WrongScopeData,
 };
 pub use id::{
-    AttachmentIdStr, ContextIdStr, IdKind, IdParseError, IdProblem, RepositoryIdStr, WireRevision,
-    WireWorkspaceRevision, WorkspaceIdStr,
+    AttachmentIdStr, ContextIdStr, EditPlanIdStr, IdKind, IdParseError, IdProblem, RepositoryIdStr,
+    WireRevision, WireWorkspaceRevision, WorkspaceIdStr,
 };
 pub use message::*;
 pub use schema::wire_schema;

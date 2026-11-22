@@ -16,6 +16,7 @@ use std::time::{Duration, Instant};
 
 use crosscut_contracts::BoxFuture;
 use crosscut_contracts::capability::{CapabilitySet, Operation};
+use crosscut_contracts::edit::SourceWriter;
 use crosscut_contracts::error::DomainError;
 use crosscut_contracts::evidence::{Answer, Coverage, GapReason, PageRequest, ProviderInfo};
 use crosscut_contracts::graph::StructuralRules;
@@ -36,8 +37,8 @@ use crosscut_contracts::store::BATCH_LIMIT;
 use crosscut_contracts::workspace::WorkspaceLifecycle;
 use crosscut_graph_tree_sitter::TreeSitterExtractor;
 use crosscut_host::{
-    BaseCheckoutOptions, BaseCheckoutStore, CheckoutWalker, GitCheckoutProbe, GitSourceReader,
-    JobProcessHost, ProcessTreeMeter, RandomIds, SystemClock,
+    BaseCheckoutOptions, BaseCheckoutStore, CheckoutWalker, FileWriter, GitCheckoutProbe,
+    GitSourceReader, JobProcessHost, ProcessTreeMeter, RandomIds, SystemClock,
 };
 use crosscut_lang_csharp::CSharpPlugin;
 use crosscut_lang_csharp::server::RoslynLanguageServer;
@@ -45,6 +46,7 @@ use crosscut_lsp::{
     DeletedFile, Diagnostics, Extensions, Launch, LspServer, LspWorker, Notification, ReadyWhen,
     Sessions, ViewContext, WorkerConfig,
 };
+use crosscut_service::edit::{EditParts, Edits};
 use crosscut_service::graph::StoredGraph;
 use crosscut_service::indexer::{Indexer, IndexerOptions, IndexerParts};
 use crosscut_service::registry::{Registry, RegistryOptions};
@@ -54,7 +56,7 @@ use crosscut_sqlite::SqliteStore;
 use crate::indexing_tests::git_scratch::{Scratch, add_worktree, for_each_root, git};
 use crate::indexing_tests::{cx, path, patient_watcher};
 
-const CONNECTION: ConnectionId = ConnectionId(1);
+pub(crate) const CONNECTION: ConnectionId = ConnectionId(1);
 
 /// The real C# plugin, recording each placement. See the module documentation.
 pub(crate) struct Recording {
@@ -184,7 +186,7 @@ fn bundle() -> PathBuf {
 impl World {
     /// Every file the daemon keeps goes beneath `state`. Base checkouts are in `b`: a short
     /// name, since a native build beneath one is held to `cmd`'s 8191-character line.
-    fn new(state: &Path, starts_servers: bool) -> Self {
+    pub(crate) fn new(state: &Path, starts_servers: bool) -> Self {
         Self::with_plugins(state, starts_servers, Vec::new())
     }
 
@@ -194,6 +196,17 @@ impl World {
         state: &Path,
         starts_servers: bool,
         others: Vec<Arc<dyn LanguagePlugin>>,
+    ) -> Self {
+        Self::with_writer(state, starts_servers, others, Arc::new(FileWriter))
+    }
+
+    /// With `writer` as the edit service's: the real one, or one that stops part way
+    /// through an application (`edit_tests`).
+    pub(crate) fn with_writer(
+        state: &Path,
+        starts_servers: bool,
+        others: Vec<Arc<dyn LanguagePlugin>>,
+        writer: Arc<dyn SourceWriter>,
     ) -> Self {
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .enable_all()
@@ -258,6 +271,14 @@ impl World {
             },
             SemanticOptions::default(),
         );
+        let edits = Edits::new(EditParts {
+            indexer: indexer.clone(),
+            semantic: semantic.clone(),
+            reader: Arc::new(GitSourceReader::new()),
+            writer,
+            journal: store.clone(),
+            ids: Arc::new(RandomIds),
+        });
         let registry = Arc::new(
             Registry::new(
                 Arc::new(GitCheckoutProbe::new()),
@@ -269,7 +290,8 @@ impl World {
             )
             .with_indexer(indexer.clone())
             .with_graph(graph)
-            .with_semantic(semantic.clone()),
+            .with_semantic(semantic.clone())
+            .with_edits(edits),
         );
         registry.connect(CONNECTION);
         Self {
@@ -282,7 +304,7 @@ impl World {
         }
     }
 
-    fn open(&self, root: &Path) -> WorkspaceId {
+    pub(crate) fn open(&self, root: &Path) -> WorkspaceId {
         let workspace = self
             .registry
             .open(&cx(), CONNECTION, root)
@@ -293,7 +315,7 @@ impl World {
         workspace
     }
 
-    fn definition(
+    pub(crate) fn definition(
         &self,
         workspace: WorkspaceId,
         file: &str,
@@ -563,7 +585,7 @@ pub(crate) fn overload_fixture() -> PathBuf {
 }
 
 /// The definition of `Pick` in `Caller.cs`, once complete, retried while the worker loads.
-fn pick(world: &World, workspace: WorkspaceId) -> Answer<Vec<AnsweredLocation>> {
+pub(crate) fn pick(world: &World, workspace: WorkspaceId) -> Answer<Vec<AnsweredLocation>> {
     let deadline = Instant::now() + Duration::from_secs(120);
     loop {
         let answer = world

@@ -35,10 +35,11 @@ const EXTENSIONS: &[&str] = &[".cs"];
 const TREES: &[&str] = &["bin", "obj"];
 
 /// What [`CSharpPlugin`] answers through its worker.
-const SEMANTIC_OPERATIONS: [Operation; 3] = [
+const SEMANTIC_OPERATIONS: [Operation; 4] = [
     Operation::Definition,
     Operation::References,
     Operation::Diagnostics,
+    Operation::PrepareRename,
 ];
 
 /// Registered by the daemon.
@@ -75,7 +76,7 @@ impl LanguagePlugin for CSharpPlugin {
     /// a location one of them returned.
     fn capabilities(&self) -> CapabilitySet {
         let mut set = CapabilitySet::all_unavailable(
-            "the service routes only definition, references and diagnostics to the C# backend",
+            "the service routes only definition, references, diagnostics and rename to the C# backend",
         );
         for operation in SEMANTIC_OPERATIONS {
             set.set(operation, Availability::Available);

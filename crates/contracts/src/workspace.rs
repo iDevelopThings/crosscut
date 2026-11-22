@@ -3,6 +3,7 @@
 use std::path::{Path, PathBuf};
 
 use crate::capability::CapabilitySet;
+use crate::edit::{EditOperations, JournalRecord};
 use crate::error::DomainError;
 use crate::graph::StructuralQueries;
 use crate::plugin::LanguageId;
@@ -46,6 +47,9 @@ pub struct WorkspaceStatus {
     pub languages: Vec<LanguageStatus>,
     /// `None` when nothing in this process indexes workspaces.
     pub index: Option<IndexStatus>,
+    /// Applications of this workspace's edit plans that recovery finished after a stop, until
+    /// its next application (ADR 0007 §4).
+    pub recovered_edits: Vec<JournalRecord>,
 }
 
 /// How far a workspace's index is.
@@ -181,6 +185,12 @@ pub trait WorkspaceLifecycle: Send + Sync {
 }
 
 /// Every operation a transport dispatches to.
-pub trait Operations: WorkspaceLifecycle + StructuralQueries + SemanticQueries {}
+pub trait Operations:
+    WorkspaceLifecycle + StructuralQueries + SemanticQueries + EditOperations
+{
+}
 
-impl<T: WorkspaceLifecycle + StructuralQueries + SemanticQueries> Operations for T {}
+impl<T: WorkspaceLifecycle + StructuralQueries + SemanticQueries + EditOperations> Operations
+    for T
+{
+}

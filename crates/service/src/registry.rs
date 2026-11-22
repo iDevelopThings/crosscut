@@ -21,11 +21,15 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
+use crate::edit::Edits;
 use crate::indexer::{Drain, Indexer};
 use crate::semantic::Semantic;
 use crosscut_contracts::capability::{Availability, Operation};
+use crosscut_contracts::edit::{
+    EditOperations, EditOutcome, EditPlanId, PreparedEdit, RenameQuery,
+};
 use crosscut_contracts::error::DomainError;
-use crosscut_contracts::evidence::{Coverage, CoverageGap, GapReason, Page, PageRequest};
+use crosscut_contracts::evidence::{Answer, Coverage, CoverageGap, GapReason, Page, PageRequest};
 use crosscut_contracts::graph::{
     CoverageReport, Edge, GraphProvider, GraphResult, NeighborQuery, StructuralQueries, Symbol,
     SymbolKind, SymbolQuery, TraceQuery,
@@ -115,6 +119,8 @@ pub struct Registry {
     /// Routes compiler-backed queries to workers. `None`, or no indexer, and they are
     /// refused as unavailable.
     semantic: Option<Arc<Semantic>>,
+    /// Prepares and applies edit plans. `None` and they are refused as unavailable.
+    edits: Option<Arc<Edits>>,
     /// The share each workspace opened or resolved since the daemon started is admitted
     /// under, so a transport admits a call naming it without waiting. A record never
     /// changes repository, so an entry never goes stale; bounded by the workspaces opened.
@@ -539,6 +545,7 @@ impl Registry {
             indexer: None,
             graph: None,
             semantic: None,
+            edits: None,
             shares: Mutex::new(HashMap::new()),
         }
     }
@@ -559,6 +566,50 @@ impl Registry {
     pub fn with_semantic(mut self, semantic: Arc<Semantic>) -> Self {
         self.semantic = Some(semantic);
         self
+    }
+
+    /// Prepares and applies edit plans through `edits` (ADR 0007).
+    pub fn with_edits(mut self, edits: Arc<Edits>) -> Self {
+        self.edits = Some(edits);
+        self
+    }
+
+    /// Finishes every edit application the journal holds unfinished (ADR 0007 §4). The
+    /// daemon calls it once at startup, before it serves. A record whose workspace cannot
+    /// be validated is marked conflicted with nothing touched. Returns how many records it
+    /// finished, and the failures, which leave their records for the next start.
+    pub fn recover_edits(&self, cx: &RequestContext) -> (usize, Vec<DomainError>) {
+        let Some(edits) = &self.edits else {
+            return (0, Vec::new());
+        };
+        let (mut finished, mut failures) = (0, Vec::new());
+        let mut after = None;
+        loop {
+            let page = match edits.unfinished(cx, after) {
+                Ok(page) => page,
+                Err(error) => {
+                    failures.push(error);
+                    break;
+                }
+            };
+            let Some(last) = page.last() else { break };
+            after = Some(last.plan);
+            for journal in page {
+                let workspace = journal.workspace;
+                let outcome = match self
+                    .resolve(cx, workspace)
+                    .and_then(|_| self.record(cx, workspace))
+                {
+                    Ok(record) => edits.recover(cx, &record, journal).map(drop),
+                    Err(_) => edits.abandon(cx, journal),
+                };
+                match outcome {
+                    Ok(()) => finished += 1,
+                    Err(error) => failures.push(error),
+                }
+            }
+        }
+        (finished, failures)
     }
 
     /// Whether a search for `kind` could find anything: a common kind, or one a plugin's
@@ -874,10 +925,15 @@ impl WorkspaceLifecycle for Registry {
         // The structural operations are answered from the index, whatever the plugin's own
         // backend can do.
         let rules = self.structure().map(|(indexer, _)| indexer.rules());
+        let recovered_edits = match &self.edits {
+            Some(edits) => edits.recovered(cx, workspace)?,
+            None => Vec::new(),
+        };
         Ok(WorkspaceStatus {
             description,
             attachments,
             index,
+            recovered_edits,
             languages: self
                 .plugins
                 .iter()
@@ -1521,5 +1577,41 @@ impl SemanticQueries for Registry {
     ) -> SemanticResult<String> {
         let (semantic, record) = self.semantic_call(cx, workspace, Operation::Definition)?;
         semantic.generated_text(cx, record, query)
+    }
+}
+
+impl EditOperations for Registry {
+    fn prepare_rename(
+        &self,
+        cx: &RequestContext,
+        workspace: WorkspaceId,
+        query: RenameQuery,
+    ) -> Result<Answer<PreparedEdit>, DomainError> {
+        let edits = self.edits(Operation::PrepareRename)?;
+        let (_, record) = self.semantic_call(cx, workspace, Operation::PrepareRename)?;
+        edits.prepare_rename(cx, record, query)
+    }
+
+    fn apply_edit(
+        &self,
+        cx: &RequestContext,
+        workspace: WorkspaceId,
+        plan: EditPlanId,
+    ) -> Result<EditOutcome, DomainError> {
+        let edits = self.edits(Operation::PrepareRename)?;
+        // The plan's owner first: another workspace's plan is refused before this one is
+        // resolved (ADR 0007 §3.1).
+        let plan = edits.plan_of(workspace, plan)?;
+        let (_, record) = self.semantic_call(cx, workspace, Operation::PrepareRename)?;
+        edits.apply(cx, record, plan)
+    }
+}
+
+impl Registry {
+    fn edits(&self, operation: Operation) -> Result<&Arc<Edits>, DomainError> {
+        self.edits.as_ref().ok_or_else(|| DomainError::Unavailable {
+            operation,
+            reason: "this daemon was composed without the edit service".into(),
+        })
     }
 }

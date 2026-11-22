@@ -17,6 +17,7 @@ import {
 import {
   PROTOCOL_VERSION,
   TRANSPORT_METHODS,
+  type ApplyEditResponse,
   type AttachmentIdStr,
   type DaemonStatus,
   type DaemonUsage,
@@ -37,6 +38,9 @@ import {
   type OpenResponse,
   type Operations,
   type Preamble,
+  type EditPlanIdStr,
+  type PrepareRenameRequest,
+  type PrepareRenameResponse,
   type PreambleReply,
   type ReferencesRequest,
   type ReferencesResponse,
@@ -568,6 +572,24 @@ export class CrosscutConnection implements AsyncDisposable {
    */
   generatedText(request: GeneratedTextRequest, options?: CallOptions): Promise<GeneratedTextResponse> {
     return this.call("semantic.generated_text", request, options);
+  }
+
+  /**
+   * Previews renaming the symbol at a position (`semantic.prepare_rename`): every edit per
+   * file, and a `plan_id` bound to this workspace, its revision and each file's bytes. Writes
+   * nothing.
+   */
+  prepareRename(request: PrepareRenameRequest, options?: CallOptions): Promise<PrepareRenameResponse> {
+    return this.call("semantic.prepare_rename", request, options);
+  }
+
+  /**
+   * Applies a prepared plan in the workspace it was prepared for (`edit.apply`). A plan whose
+   * files or revision moved on is `plan_stale` and nothing is written; the answer's revision
+   * already holds the written files.
+   */
+  applyEdit(workspaceId: WorkspaceIdStr, planId: EditPlanIdStr, options?: CallOptions): Promise<ApplyEditResponse> {
+    return this.call("edit.apply", { workspace_id: workspaceId, plan_id: planId }, options);
   }
 
   /** Calls one of the daemon's own methods, for {@link CrosscutClient}. */

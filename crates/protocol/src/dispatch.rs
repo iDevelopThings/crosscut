@@ -13,6 +13,9 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::edit::{
+    ApplyEditRequest, ApplyEditResponse, PrepareRenameRequest, PrepareRenameResponse,
+};
 use crate::error::WireError;
 use crate::message::{
     IndexRequest, IndexResponse, OpenRequest, OpenResponse, ReleaseRequest, ReleaseResponse,
@@ -44,6 +47,8 @@ pub const METHOD_DEFINITION: &str = "semantic.definition";
 pub const METHOD_REFERENCES: &str = "semantic.references";
 pub const METHOD_DIAGNOSTICS: &str = "semantic.diagnostics";
 pub const METHOD_GENERATED_TEXT: &str = "semantic.generated_text";
+pub const METHOD_PREPARE_RENAME: &str = "semantic.prepare_rename";
+pub const METHOD_APPLY_EDIT: &str = "edit.apply";
 
 /// Whether `method` only reads: it changes no registration, attachment or index, so a client
 /// may run several such calls at once on one connection. An MCP client learns this as the
@@ -62,6 +67,7 @@ pub fn reads_only(method: &str) -> bool {
             | METHOD_REFERENCES
             | METHOD_DIAGNOSTICS
             | METHOD_GENERATED_TEXT
+            | METHOD_PREPARE_RENAME
     )
 }
 
@@ -180,6 +186,25 @@ pub fn visit_operations(visitor: &mut impl OperationVisitor) {
          the workspace has moved past that revision the call answers revision_expired; ask \
          the locating query again.",
     );
+    visitor.operation::<PrepareRenameRequest, PrepareRenameResponse>(
+        METHOD_PREPARE_RENAME,
+        "Preview renaming the symbol at a position, as the language's compiler-backed \
+         provider for this workspace resolves it: name the position as semantic.definition \
+         does, and the new name. Writes nothing. Returns every edit per file, with its lines, \
+         the text it replaces and the new text, and a plan_id bound to this workspace, its \
+         revision and the bytes of each file. Apply it with edit.apply. The answer says \
+         whether the rename found every use; an incomplete one says why.",
+    );
+    visitor.operation::<ApplyEditRequest, ApplyEditResponse>(
+        METHOD_APPLY_EDIT,
+        "Apply a plan from semantic.prepare_rename in the workspace it was prepared for. \
+         Checks before writing anything that every file still holds the bytes the plan was \
+         computed from and that the workspace has not moved past the plan's revision; \
+         otherwise answers plan_stale, naming the files that changed, and writes nothing: \
+         prepare it again. Keeps each file's encoding and line endings. Returns the files \
+         written, any an editor changed meanwhile (left as found), and the revision indexed \
+         from the written files, so the next search already sees the new name.",
+    );
 }
 
 /// What a call names, before anything resolves it: the path an open names, or the workspace
@@ -234,6 +259,12 @@ pub fn scope_of(method: &str, params: &Value) -> Option<CallScope> {
             .ok()
             .map(|request| CallScope::Workspace(request.workspace_id.0)),
         METHOD_GENERATED_TEXT => GeneratedTextRequest::deserialize(params)
+            .ok()
+            .map(|request| CallScope::Workspace(request.workspace_id.0)),
+        METHOD_PREPARE_RENAME => PrepareRenameRequest::deserialize(params)
+            .ok()
+            .map(|request| CallScope::Workspace(request.workspace_id.0)),
+        METHOD_APPLY_EDIT => ApplyEditRequest::deserialize(params)
             .ok()
             .map(|request| CallScope::Workspace(request.workspace_id.0)),
         _ => None,
@@ -361,6 +392,17 @@ pub fn dispatch(
             let query = request.query()?;
             let answer = operations.generated_text(cx, request.workspace_id.0, query)?;
             encode(&GeneratedTextResponse::from(&answer))
+        }
+        METHOD_PREPARE_RENAME => {
+            let request: PrepareRenameRequest = parse(params)?;
+            let query = request.query()?;
+            let answer = operations.prepare_rename(cx, request.workspace_id.0, query)?;
+            encode(&PrepareRenameResponse::from(&answer))
+        }
+        METHOD_APPLY_EDIT => {
+            let request: ApplyEditRequest = parse(params)?;
+            let outcome = operations.apply_edit(cx, request.workspace_id.0, request.plan_id.0)?;
+            encode(&ApplyEditResponse::from(&outcome))
         }
         other => Err(WireError::unknown_method(other)),
     }

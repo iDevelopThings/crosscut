@@ -37,11 +37,12 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::{Duration, Instant};
 
 use crosscut_contracts::capability::Operation;
+use crosscut_contracts::edit::{FileOperation, RenameQuery};
 use crosscut_contracts::error::DomainError;
 use crosscut_contracts::evidence::{Answer, Coverage, CoverageGap, Page, PageRequest};
 use crosscut_contracts::host::{BaseCheckoutRequest, BaseCheckouts};
 use crosscut_contracts::plugin::{LanguageId, LanguagePlugin};
-use crosscut_contracts::project::{ProjectCandidate, SemanticInputs};
+use crosscut_contracts::project::{InputFingerprint, ProjectCandidate, SemanticInputs};
 use crosscut_contracts::resource::{ProcessHost, RequestContext, WorkClass};
 use crosscut_contracts::revision::{FileChange, RevisionDelta, Snapshot, SnapshotError};
 use crosscut_contracts::scope::{ProjectContextId, WorkspaceId, WorkspaceRevision};
@@ -102,6 +103,21 @@ pub struct ViewReport {
     /// The revision the view answers for; `None` for a view of a worker given up.
     pub revision: Option<WorkspaceRevision>,
     pub readiness: Readiness,
+}
+
+/// The project context and inputs fingerprint of the view a call was answered in.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ViewBinding {
+    pub project: ProjectContextId,
+    pub inputs: InputFingerprint,
+}
+
+/// A prepared rename: the operations, the view they came from, and the snapshot at the
+/// answer's revision when the service still holds it.
+pub struct Renamed {
+    pub answer: Answer<Vec<FileOperation>>,
+    pub binding: ViewBinding,
+    pub snapshot: Option<Arc<dyn Snapshot>>,
 }
 
 /// Routes semantic calls to workers. See the module documentation.
@@ -364,6 +380,66 @@ impl Semantic {
         Ok(routed.finish(text))
     }
 
+    /// A rename's file operations at `query`, for a workspace the caller has validated, with
+    /// the view they were computed in and the snapshot at the answer's revision, if the
+    /// service still holds it (ADR 0007 §2).
+    pub fn prepare_rename(
+        &self,
+        cx: &RequestContext,
+        record: WorkspaceRecord,
+        query: &RenameQuery,
+    ) -> Result<Renamed, DomainError> {
+        let cx = cx.for_repository(record.repository);
+        let cx_ref = &cx;
+        let new_name = &query.new_name;
+        let routed = self.routed(
+            &cx,
+            record,
+            Operation::PrepareRename,
+            &query.path,
+            Some(&query.at),
+            |worker, view, at| {
+                let new_name = new_name.clone();
+                Box::pin(async move {
+                    worker
+                        .prepare_rename(cx_ref, view, at.expect("asked at"), new_name)
+                        .await
+                })
+            },
+        )?;
+        let (lines, binding) = (routed.lines.clone(), routed.binding);
+        let operations = routed.answer.value.operations.clone();
+        Ok(Renamed {
+            answer: routed.finish(operations),
+            binding,
+            snapshot: lines,
+        })
+    }
+
+    /// The project and inputs `path`'s view would have in `snapshot`, without routing
+    /// anything: what an edit plan is checked against when it is applied (ADR 0007 §3).
+    pub fn binding(
+        &self,
+        cx: &RequestContext,
+        record: WorkspaceRecord,
+        snapshot: &Arc<dyn Snapshot>,
+        path: &WorkspacePath,
+    ) -> Result<ViewBinding, DomainError> {
+        let plugin = self.plugin_for(Operation::PrepareRename, path)?;
+        let plan = self.plan(
+            cx,
+            &plugin,
+            Operation::PrepareRename,
+            record,
+            snapshot,
+            path,
+        )?;
+        Ok(ViewBinding {
+            project: plan.key.project,
+            inputs: plan.spec.inputs,
+        })
+    }
+
     /// Runs `call` on the view of `path`'s project: settles the workspace's freshness first
     /// (ADR 0006 §1), checks `at` against the file's bytes at that revision, then routes.
     /// `cx` is already scoped to the workspace's repository.
@@ -399,6 +475,10 @@ impl Semantic {
             answer,
             lines,
             gaps: current.gaps,
+            binding: ViewBinding {
+                project: plan.key.project,
+                inputs: plan.spec.inputs,
+            },
         })
     }
 
@@ -1181,6 +1261,7 @@ struct Routed<T> {
     answer: Answer<T>,
     lines: Option<Arc<dyn Snapshot>>,
     gaps: Vec<CoverageGap>,
+    binding: ViewBinding,
 }
 
 impl<T> Routed<T> {

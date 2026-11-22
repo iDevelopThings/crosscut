@@ -232,12 +232,12 @@ pub struct GeneratedTextResponse {
     pub text: String,
 }
 
-fn workspace_path(name: &str, text: &str) -> Result<WorkspacePath, WireError> {
+pub(crate) fn workspace_path(name: &str, text: &str) -> Result<WorkspacePath, WireError> {
     WorkspacePath::new(text).map_err(|e| WireError::invalid_params(format!("{name}: {e:?}")))
 }
 
 /// A position named by `offset`, or by `line` and optionally `column`, not both.
-fn position(
+pub(crate) fn position(
     offset: Option<u32>,
     line: Option<u32>,
     column: Option<u32>,

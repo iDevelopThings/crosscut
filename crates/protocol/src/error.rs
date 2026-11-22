@@ -26,7 +26,7 @@ use crosscut_contracts::store::StoreError;
 use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
 
-use crate::id::{WireWorkspaceRevision, WorkspaceIdStr};
+use crate::id::{EditPlanIdStr, WireWorkspaceRevision, WorkspaceIdStr};
 use crate::message::WireOperation;
 
 /// JSON-RPC 2.0: the line is not valid JSON.
@@ -59,6 +59,11 @@ pub enum ErrorData {
     WorkspaceGone(WorkspaceData),
     RevisionExpired(RevisionExpiredData),
     WrongScope(WrongScopeData),
+    /// No edit plan has this ID: it was applied, evicted, or prepared before the daemon
+    /// restarted. Prepare it again.
+    UnknownPlan(PlanData),
+    /// The plan no longer matches its workspace; nothing was written. Prepare it again.
+    PlanStale(PlanStaleData),
     Unavailable(UnavailableData),
     Ambiguous(AmbiguousData),
     InvalidRoot(InvalidRootData),
@@ -97,6 +102,8 @@ impl ErrorData {
             | Self::WorkspaceGone(_)
             | Self::RevisionExpired(_)
             | Self::WrongScope(_)
+            | Self::UnknownPlan(_)
+            | Self::PlanStale(_)
             | Self::Unavailable(_)
             | Self::Ambiguous(_)
             | Self::InvalidRoot(_)
@@ -143,6 +150,23 @@ pub struct RevisionExpiredData {
 pub struct WrongScopeData {
     pub expected: WorkspaceIdStr,
     pub actual: WorkspaceIdStr,
+}
+
+/// Fields of `unknown_plan`.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PlanData {
+    pub plan_id: EditPlanIdStr,
+}
+
+/// Fields of `plan_stale`.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PlanStaleData {
+    /// Files whose bytes changed since the plan was prepared; empty when something else
+    /// moved, such as another file of the workspace or the project's configuration.
+    pub paths: Vec<String>,
+    pub detail: String,
 }
 
 /// Fields of `unavailable`.
@@ -518,6 +542,19 @@ impl From<&DomainError> for WireError {
                 ErrorData::WrongScope(WrongScopeData {
                     expected: (*expected).into(),
                     actual: (*actual).into(),
+                }),
+            ),
+            DomainError::UnknownPlan(plan) => Self::new(
+                "No edit plan has this ID; prepare it again.",
+                ErrorData::UnknownPlan(PlanData {
+                    plan_id: EditPlanIdStr(*plan),
+                }),
+            ),
+            DomainError::PlanStale { paths, detail } => Self::new(
+                format!("The edit plan is stale and nothing was written: {detail}"),
+                ErrorData::PlanStale(PlanStaleData {
+                    paths: paths.iter().map(|path| path.as_str().to_owned()).collect(),
+                    detail: detail.clone(),
                 }),
             ),
             DomainError::Unavailable { operation, reason } => Self::new(

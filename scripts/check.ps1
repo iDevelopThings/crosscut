@@ -278,6 +278,17 @@ try {
     $required.Add('shipped_tests::a_checkouts_solution_selects_what_its_view_loads_and_a_changed_table_a_new_fingerprint', 0)
     $required.Add('shipped_tests::the_overload_fixture_answers_each_worktree_from_its_own_fork_of_one_worker', 0)
     # Milestone 2's cross-repository isolation cases through the pipe (apps/daemon/src/isolation_tests.rs).
+    # The edit service (ADR 0007): rename preview and apply through the daemon's real parts,
+    # its journal, and the splice that keeps encoding and line endings.
+    $required.Add('edit_tests::a_rename_applies_in_each_worktree_from_its_own_bytes_and_the_next_search_sees_it', 0)
+    $required.Add('edit_tests::a_stale_or_conflicting_plan_writes_nothing_and_a_fresh_one_keeps_every_other_byte', 0)
+    $required.Add('edit_tests::a_plan_presented_with_another_repositorys_workspace_is_refused_before_any_write', 0)
+    $required.Add('edit_tests::recovery_after_a_stop_mid_apply_finishes_the_plan_and_preserves_an_external_edit', 0)
+    $required.Add('journal::tests::records_read_back_by_state_and_workspace_and_are_removed_whole', 0)
+    $required.Add('dispatch_prepares_a_rename_and_applies_a_plan', 0)
+    $required.Add('edit::tests::a_splice_keeps_every_other_byte_and_the_files_line_ending', 0)
+    $required.Add('edit::tests::an_edit_a_backend_could_only_get_wrong_is_refused', 0)
+    $required.Add('edit::tests::a_staged_file_is_named_beside_its_target_by_its_plan', 0)
     $required.Add('isolation_tests::two_repositories_sharing_a_symbol_and_its_files_answer_each_session_from_its_own_workspace', 0)
     $required.Add('isolation_tests::two_csharp_repositories_on_one_tree_each_get_their_own_worker_and_answers', 0)
     $required.Add('isolation_tests::a_lead_disconnected_during_a_call_leaves_its_reviewer_and_the_other_repository_served', 0)
@@ -579,7 +590,8 @@ try {
                         "$cli CLI receives the workspace, a symbol search, a definition and the typed error from the real Crosscut bridge",
                         "$cli CLI receives a symbol's candidate and resolved edges and a traced path from the real Crosscut bridge",
                         "$cli CLI registers, searches and asks a definition in two divergent worktrees at once on one connection, and a reviewer of B shares its worker",
-                        "$cli CLI registers, searches and asks a definition in a C# and a Go repository on one connection, each answered from its own workspace")) {
+                        "$cli CLI registers, searches and asks a definition in a C# and a Go repository on one connection, each answered from its own workspace",
+                        "$cli CLI previews and applies a C# rename through the real Crosscut bridge, and its next search sees the new name")) {
                     if (@($passed -ceq $case).Count -ne 1) { throw "Missing passing harness case: $case" }
                 }
             }

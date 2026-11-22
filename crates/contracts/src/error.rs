@@ -3,10 +3,12 @@
 use std::fmt;
 
 use crate::capability::Operation;
+use crate::edit::EditPlanId;
 use crate::host::ProbeError;
 use crate::project::ProjectCandidate;
 use crate::resource::Interruption;
 use crate::scope::{WorkspaceId, WorkspaceRevision};
+use crate::source::WorkspacePath;
 use crate::store::StoreError;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -33,6 +35,16 @@ pub enum DomainError {
     WrongScope {
         expected: WorkspaceId,
         actual: WorkspaceId,
+    },
+    /// No edit plan has this ID: it was applied, evicted, or prepared before the daemon
+    /// restarted. Prepare it again.
+    UnknownPlan(EditPlanId),
+    /// The plan no longer matches its workspace: the bytes of `paths` changed, or the
+    /// revision, the project's inputs or the plan's completeness keep it from applying, as
+    /// `detail` says. Nothing was written. Prepare it again.
+    PlanStale {
+        paths: Vec<WorkspacePath>,
+        detail: String,
     },
     Unavailable {
         operation: Operation,
@@ -108,6 +120,8 @@ impl fmt::Display for DomainError {
             Self::WorkspaceGone(_) => f.write_str("the checkout no longer exists"),
             Self::RevisionExpired { .. } => f.write_str("the revision is no longer current"),
             Self::WrongScope { .. } => f.write_str("the handle belongs to another workspace"),
+            Self::UnknownPlan(_) => f.write_str("no edit plan has this ID"),
+            Self::PlanStale { detail, .. } => write!(f, "the edit plan is stale: {detail}"),
             Self::Unavailable { reason, .. } => write!(f, "the operation is unavailable: {reason}"),
             Self::Ambiguous { alternatives } => {
                 write!(f, "{} project contexts apply", alternatives.len())

@@ -22,7 +22,8 @@ use rusqlite::Connection;
 use crate::error::SqlResultExt;
 use crate::testing::{PATIENCE, Scratch};
 use crate::{
-    SqliteStore, collect, entries, facts, hashes, lookup, postings, profiles, registry, views,
+    SqliteStore, collect, entries, facts, hashes, journal, lookup, postings, profiles, registry,
+    views,
 };
 
 fn cx() -> RequestContext {
@@ -356,6 +357,7 @@ fn all_statements() -> Vec<(&'static str, String)> {
         postings::statements(),
         collect::statements(),
         lookup::statements(),
+        journal::statements(),
     ]
     .concat()
 }
