@@ -1868,7 +1868,7 @@ fn an_unknown_toy_language_appears_in_status_with_its_capabilities() {
     let ids: Vec<_> = languages.iter().map(|l| l.id.0.as_str()).collect();
     assert_eq!(ids, ["toy", "toy2"]);
     assert_eq!(languages[0].display_name, "toy language");
-    // Symbol search, outlines, coverage, neighbors and traces are answered from the index, so the service, not
+    // Every graph operation is answered from the index, so the service, not
     // the plugin, says whether they are available: here, composed without one, they are not,
     // though the plugin claims an outline.
     assert_eq!(
@@ -1882,6 +1882,9 @@ fn an_unknown_toy_language_appears_in_status_with_its_capabilities() {
         Operation::IndexCoverage,
         Operation::GraphNeighbors,
         Operation::TracePaths,
+        Operation::SymbolSource,
+        Operation::SearchText,
+        Operation::RankSymbols,
     ] {
         expected.set(
             operation,
