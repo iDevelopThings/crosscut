@@ -266,6 +266,7 @@ impl Harness {
         );
         let graph = StoredGraph::new(
             store.clone(),
+            store.clone(),
             ProviderInfo {
                 name: "tree-sitter".into(),
                 version: "test".into(),

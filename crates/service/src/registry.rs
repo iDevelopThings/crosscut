@@ -25,6 +25,10 @@ use crate::edit::Edits;
 use crate::indexer::{Drain, Indexer};
 use crate::maintenance::Maintenance;
 use crate::semantic::Semantic;
+use crosscut_contracts::analysis::{
+    AnalysisQueries, Architecture, ArchitectureQuery, ChangeImpact, FanQuery, GraphAnalysis,
+    ImpactQuery, Ranked, UnreferencedQuery,
+};
 use crosscut_contracts::capability::{Availability, Operation};
 use crosscut_contracts::edit::{
     EditOperations, EditOutcome, EditPlanId, PreparedEdit, RenameQuery,
@@ -123,6 +127,9 @@ pub struct Registry {
     /// Answers structural queries over the indexer's revisions. `None`, or no indexer, and
     /// they are refused as unavailable.
     graph: Option<Arc<dyn GraphProvider>>,
+    /// Answers the whole-view analyses beside `graph`. `None`, and they are refused as
+    /// unavailable.
+    analysis: Option<Arc<dyn GraphAnalysis>>,
     /// Routes compiler-backed queries to workers. `None`, or no indexer, and they are
     /// refused as unavailable.
     semantic: Option<Arc<Semantic>>,
@@ -582,6 +589,7 @@ impl Registry {
             maintenance_cursor: Mutex::new(None),
             indexer: None,
             graph: None,
+            analysis: None,
             semantic: None,
             edits: None,
             shares: Mutex::new(HashMap::new()),
@@ -599,6 +607,13 @@ impl Registry {
     /// Answers structural queries over the indexer's revisions.
     pub fn with_graph(mut self, graph: Arc<dyn GraphProvider>) -> Self {
         self.graph = Some(graph);
+        self
+    }
+
+    /// Answers change impact, architecture, fan and unreferenced symbols over the indexer's
+    /// revisions.
+    pub fn with_analysis(mut self, analysis: Arc<dyn GraphAnalysis>) -> Self {
+        self.analysis = Some(analysis);
         self
     }
 
@@ -666,6 +681,20 @@ impl Registry {
             }
         }
         (finished, failures)
+    }
+
+    /// Refuses a kind no language defines, which would answer a complete empty list.
+    fn known_kinds(&self, kinds: &[SymbolKind]) -> Result<(), DomainError> {
+        match kinds.iter().find(|kind| !self.defines_kind(kind)) {
+            None => Ok(()),
+            Some(unknown) => Err(DomainError::InvalidArgument(format!(
+                "no language defines symbols of kind `{}`; the common kinds are {}",
+                unknown.word(),
+                SymbolKind::BUILT_IN
+                    .map(|kind| kind.word().to_owned())
+                    .join(", ")
+            ))),
+        }
     }
 
     /// Whether a search for `kind` could find anything: a common kind, or one a plugin's
@@ -1023,6 +1052,22 @@ impl WorkspaceLifecycle for Registry {
                         Operation::TracePaths,
                     ] {
                         capabilities.set(operation, indexed.clone());
+                    }
+                    // The analyses read the index, so its absence is the reason first.
+                    let analysed = match &self.analysis {
+                        Some(_) => indexed.clone(),
+                        None if indexed != Availability::Available => indexed.clone(),
+                        None => Availability::Unavailable {
+                            reason: "this daemon was composed without graph analysis".into(),
+                        },
+                    };
+                    for operation in [
+                        Operation::ChangeImpact,
+                        Operation::Architecture,
+                        Operation::Fan,
+                        Operation::Unreferenced,
+                    ] {
+                        capabilities.set(operation, analysed.clone());
                     }
                     // A worker given up for this workspace's views makes the operation
                     // unavailable here, with the reason.
@@ -1459,16 +1504,7 @@ impl StructuralQueries for Registry {
     ) -> GraphResult<Page<Symbol>> {
         let page = query.page.clone();
         let kinds = query.kinds.clone();
-        let check = move || match kinds.iter().find(|kind| !self.defines_kind(kind)) {
-            None => Ok(()),
-            Some(unknown) => Err(DomainError::InvalidArgument(format!(
-                "no language defines symbols of kind `{}`; the common kinds are {}",
-                unknown.word(),
-                SymbolKind::BUILT_IN
-                    .map(|kind| kind.word().to_owned())
-                    .join(", ")
-            ))),
-        };
+        let check = move || self.known_kinds(&kinds);
         self.structural(
             cx,
             workspace,
@@ -1569,6 +1605,114 @@ impl StructuralQueries for Registry {
                 futures_executor::block_on(graph.trace_paths(cx, snapshot, query))
             },
             |_| None,
+        )
+    }
+}
+
+impl Registry {
+    /// The analysis provider, or the operation refused as unavailable.
+    fn analysis(&self, operation: Operation) -> Result<&Arc<dyn GraphAnalysis>, DomainError> {
+        self.analysis
+            .as_ref()
+            .ok_or_else(|| DomainError::Unavailable {
+                operation,
+                reason: "this daemon was composed without graph analysis".into(),
+            })
+    }
+}
+
+/// A first page: the analyses that page by their own bounds take no cursor.
+const FIRST: PageRequest = PageRequest {
+    limit: 1,
+    after: None,
+};
+
+impl AnalysisQueries for Registry {
+    fn change_impact(
+        &self,
+        cx: &RequestContext,
+        workspace: WorkspaceId,
+        query: ImpactQuery,
+    ) -> GraphResult<ChangeImpact> {
+        let analysis = self.analysis(Operation::ChangeImpact)?;
+        self.structural(
+            cx,
+            workspace,
+            Operation::ChangeImpact,
+            &FIRST,
+            Reach::Workspace,
+            || Ok(()),
+            |cx, _, snapshot| {
+                let Some(indexer) = &self.indexer else {
+                    return Err(DomainError::Internal("no indexer".into()));
+                };
+                let changes = indexer.changes(cx, &*snapshot, &query.base)?;
+                futures_executor::block_on(analysis.change_impact(cx, snapshot, changes, query))
+            },
+            |_| None,
+        )
+    }
+
+    fn architecture(
+        &self,
+        cx: &RequestContext,
+        workspace: WorkspaceId,
+        query: ArchitectureQuery,
+    ) -> GraphResult<Architecture> {
+        let analysis = self.analysis(Operation::Architecture)?;
+        self.structural(
+            cx,
+            workspace,
+            Operation::Architecture,
+            &FIRST,
+            Reach::Workspace,
+            || Ok(()),
+            |cx, _, snapshot| {
+                futures_executor::block_on(analysis.architecture(cx, snapshot, query))
+            },
+            |_| None,
+        )
+    }
+
+    fn fan(
+        &self,
+        cx: &RequestContext,
+        workspace: WorkspaceId,
+        query: FanQuery,
+    ) -> GraphResult<Vec<Ranked>> {
+        let analysis = self.analysis(Operation::Fan)?;
+        let kinds = query.kinds.clone();
+        self.structural(
+            cx,
+            workspace,
+            Operation::Fan,
+            &FIRST,
+            Reach::Workspace,
+            || self.known_kinds(&kinds),
+            |cx, _, snapshot| futures_executor::block_on(analysis.fan(cx, snapshot, query)),
+            |_| None,
+        )
+    }
+
+    fn unreferenced(
+        &self,
+        cx: &RequestContext,
+        workspace: WorkspaceId,
+        query: UnreferencedQuery,
+    ) -> GraphResult<Page<Symbol>> {
+        let analysis = self.analysis(Operation::Unreferenced)?;
+        let kinds = query.kinds.clone();
+        self.structural(
+            cx,
+            workspace,
+            Operation::Unreferenced,
+            &query.page.clone(),
+            Reach::Workspace,
+            || self.known_kinds(&kinds),
+            |cx, _, snapshot| {
+                futures_executor::block_on(analysis.unreferenced(cx, snapshot, query))
+            },
+            |page| page.next.as_ref().map(|next| next.revision),
         )
     }
 }

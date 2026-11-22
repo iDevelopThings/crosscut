@@ -211,7 +211,10 @@ impl Play<'_> {
         }
         for edit in map
             .get("replace")
-            .and_then(Value::as_array)
+            .map(|list| {
+                list.as_array()
+                    .unwrap_or_else(|| panic!("{what}: replace is a list"))
+            })
             .into_iter()
             .flatten()
         {
@@ -231,7 +234,10 @@ impl Play<'_> {
         }
         for file in map
             .get("delete")
-            .and_then(Value::as_array)
+            .map(|list| {
+                list.as_array()
+                    .unwrap_or_else(|| panic!("{what}: delete is a list"))
+            })
             .into_iter()
             .flatten()
         {

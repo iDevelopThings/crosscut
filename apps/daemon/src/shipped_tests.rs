@@ -105,6 +105,9 @@ impl LanguagePlugin for Recording {
     fn projects(&self) -> Option<&dyn ProjectDiscovery> {
         self.inner.projects()
     }
+    fn architecture(&self) -> crosscut_contracts::analysis::ArchitectureRules {
+        self.inner.architecture()
+    }
     fn semantic(&self) -> Option<&dyn SemanticBackend> {
         Some(self)
     }
@@ -259,6 +262,7 @@ impl World {
         let store = Arc::new(SqliteStore::open(&state.join("crosscut.db")).unwrap());
         let graph = Arc::new(StoredGraph::new(
             store.clone(),
+            store.clone(),
             ProviderInfo {
                 name: "tree-sitter".into(),
                 version: "test".into(),
@@ -323,7 +327,8 @@ impl World {
                 RegistryOptions::default(),
             )
             .with_indexer(indexer.clone())
-            .with_graph(graph)
+            .with_graph(graph.clone())
+            .with_analysis(graph)
             .with_semantic(semantic.clone())
             .with_edits(edits),
         );

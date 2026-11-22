@@ -10,8 +10,9 @@ pub mod server;
 
 use std::path::PathBuf;
 
+use crosscut_contracts::analysis::{ArchitectureRules, EntryPointRule};
 use crosscut_contracts::capability::{Availability, CapabilitySet, Operation};
-use crosscut_contracts::graph::{GrammarEntry, StructuralRules};
+use crosscut_contracts::graph::{GrammarEntry, StructuralRules, SymbolKind};
 use crosscut_contracts::plugin::{LanguageId, LanguagePlugin, WalkExclusion};
 use crosscut_contracts::project::ProjectDiscovery;
 use crosscut_contracts::semantic::SemanticBackend;
@@ -105,6 +106,33 @@ impl LanguagePlugin for GoPlugin {
     /// Only the shared `server` block (ADR 0004 §2).
     fn check_settings(&self, table: &SettingValue) -> Vec<SettingsProblem> {
         crosscut_lsp::settings::check_table(table, &[], &|_, _| None)
+    }
+
+    fn architecture(&self) -> ArchitectureRules {
+        ArchitectureRules {
+            package_manifests: vec!["go.mod".into()],
+            // A Go package is its directory.
+            package_per_directory: true,
+            entry_points: [
+                ("main", None, "program"),
+                ("init", None, "program"),
+                ("Test*", Some("*_test.go"), "test"),
+                ("Benchmark*", Some("*_test.go"), "test"),
+                ("Fuzz*", Some("*_test.go"), "test"),
+                ("Example*", Some("*_test.go"), "test"),
+            ]
+            .into_iter()
+            .map(|(name, file, role)| EntryPointRule {
+                kind: Some(SymbolKind::Function),
+                name: name.into(),
+                file: file.map(str::to_owned),
+                nested: false,
+                role: role.into(),
+            })
+            .collect(),
+            // A variable or constant read by its bare name is not captured.
+            unseen_kinds: vec![SymbolKind::Variable, SymbolKind::Constant],
+        }
     }
 
     fn projects(&self) -> Option<&dyn ProjectDiscovery> {

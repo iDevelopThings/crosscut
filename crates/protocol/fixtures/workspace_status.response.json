@@ -58,6 +58,26 @@
         },
         {
           "available": false,
+          "operation": "change_impact",
+          "reason": "toy backend not installed"
+        },
+        {
+          "available": false,
+          "operation": "architecture",
+          "reason": "toy backend not installed"
+        },
+        {
+          "available": false,
+          "operation": "fan",
+          "reason": "toy backend not installed"
+        },
+        {
+          "available": false,
+          "operation": "unreferenced",
+          "reason": "toy backend not installed"
+        },
+        {
+          "available": false,
           "operation": "definition",
           "reason": "toy backend not installed"
         },

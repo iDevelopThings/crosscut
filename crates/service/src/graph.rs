@@ -4,10 +4,14 @@
 //! Symbol search, file outlines, coverage reports, neighbors and traces are served; neighbors
 //! and traces are in [`crate::edges`]. No operation is refused yet.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use crosscut_contracts::BoxFuture;
+use crosscut_contracts::analysis::{
+    Architecture, ArchitectureQuery, ArchitectureRules, ChangeImpact, ChangeSet, FanQuery,
+    GraphAnalysis, ImpactQuery, Ranked, UnreferencedQuery,
+};
 use crosscut_contracts::error::DomainError;
 use crosscut_contracts::evidence::{
     Answer, Coverage, CoverageGap, Cursor, GapReason, Page, PageRequest, Provenance, ProviderInfo,
@@ -22,8 +26,10 @@ use crosscut_contracts::revision::Snapshot;
 use crosscut_contracts::scope::WorkspaceRevision;
 use crosscut_contracts::source::WorkspacePath;
 use crosscut_contracts::store::{
-    DefinitionHit, GapFile, GapKind, HitCursor, PAGE_LIMIT, SymbolIndex,
+    DefinitionHit, FactStore, GapFile, GapKind, HitCursor, PAGE_LIMIT, SymbolIndex,
 };
+
+use crate::analysis::Models;
 
 /// Most files an answer lists as gaps. More are summed up in one gap that says so.
 pub const LISTED_GAPS: u32 = 16;
@@ -55,6 +61,11 @@ pub(crate) fn token_of(
 /// Answers from the stored index.
 pub struct StoredGraph {
     pub(crate) symbols: Arc<dyn SymbolIndex>,
+    /// The facts a whole-view analysis reads in batches.
+    pub(crate) facts: Arc<dyn FactStore>,
+    /// Each plugin's packages and entry points.
+    pub(crate) architecture: HashMap<LanguageId, ArchitectureRules>,
+    pub(crate) models: Models,
     provider: ProviderInfo,
     /// The languages whose rules say a type implements an interface by having its methods
     /// ([`StructuralRules::implements_by_method_set`]).
@@ -68,6 +79,7 @@ impl StoredGraph {
     /// are those whose rules extracted them, for how each language's edges are read.
     pub fn new(
         symbols: Arc<dyn SymbolIndex>,
+        facts: Arc<dyn FactStore>,
         provider: ProviderInfo,
         plugins: &[Arc<dyn LanguagePlugin>],
     ) -> Self {
@@ -81,8 +93,15 @@ impl StoredGraph {
             })
             .map(|plugin| plugin.id())
             .collect();
+        let architecture = plugins
+            .iter()
+            .map(|plugin| (plugin.id(), plugin.architecture()))
+            .collect();
         Self {
             symbols,
+            facts,
+            architecture,
+            models: Models::default(),
             provider,
             method_sets,
         }
@@ -398,5 +417,44 @@ impl GraphProvider for StoredGraph {
         gaps: PageRequest,
     ) -> BoxFuture<'a, GraphResult<CoverageReport>> {
         Box::pin(async move { self.report(cx, &*snapshot, under.as_ref(), &gaps) })
+    }
+}
+
+impl GraphAnalysis for StoredGraph {
+    fn change_impact<'a>(
+        &'a self,
+        cx: &'a RequestContext,
+        snapshot: Arc<dyn Snapshot>,
+        changes: ChangeSet,
+        query: ImpactQuery,
+    ) -> BoxFuture<'a, GraphResult<ChangeImpact>> {
+        Box::pin(async move { StoredGraph::change_impact(self, cx, &*snapshot, changes, &query) })
+    }
+
+    fn architecture<'a>(
+        &'a self,
+        cx: &'a RequestContext,
+        snapshot: Arc<dyn Snapshot>,
+        query: ArchitectureQuery,
+    ) -> BoxFuture<'a, GraphResult<Architecture>> {
+        Box::pin(async move { StoredGraph::architecture(self, cx, &*snapshot, &query) })
+    }
+
+    fn fan<'a>(
+        &'a self,
+        cx: &'a RequestContext,
+        snapshot: Arc<dyn Snapshot>,
+        query: FanQuery,
+    ) -> BoxFuture<'a, GraphResult<Vec<Ranked>>> {
+        Box::pin(async move { StoredGraph::fan(self, cx, &*snapshot, &query) })
+    }
+
+    fn unreferenced<'a>(
+        &'a self,
+        cx: &'a RequestContext,
+        snapshot: Arc<dyn Snapshot>,
+        query: UnreferencedQuery,
+    ) -> BoxFuture<'a, GraphResult<Page<Symbol>>> {
+        Box::pin(async move { StoredGraph::unreferenced(self, cx, &*snapshot, &query) })
     }
 }

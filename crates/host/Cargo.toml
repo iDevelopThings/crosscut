@@ -8,7 +8,7 @@ publish.workspace = true
 crosscut-contracts = { path = "../contracts" }
 dunce = "1.0.5"
 getrandom = "0.4.3"
-gix = { version = "0.90.0", default-features = false, features = ["attributes", "parallel", "sha1", "sha256"] }
+gix = { version = "0.90.0", default-features = false, features = ["attributes", "parallel", "revision", "sha1", "sha256", "status"] }
 blake3 = "1.8.7"
 walkdir = "2.5.0"
 which = "8.0.6"

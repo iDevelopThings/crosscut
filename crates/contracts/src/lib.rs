@@ -3,6 +3,7 @@
 //! Keep this crate independent of wire formats, operating systems, databases and language backends.
 //! A language is an opaque value its plugin declares. Nothing here lists or branches on languages.
 
+pub mod analysis;
 pub mod capability;
 pub mod edit;
 pub mod error;

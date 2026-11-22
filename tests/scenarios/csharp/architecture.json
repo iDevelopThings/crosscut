@@ -1,0 +1,43 @@
+{
+  "about": "Architecture and unreferenced symbols over C# projects: each project file makes a package of the files beneath it, nested directories included, a file under no project is counted as unpackaged, a reference to another project's names is a dependency, a nested Main is an entry point and the class holding it is not unreferenced. An overload added beside a method is added, with its own handle.",
+  "servers": false,
+  "checkouts": {
+    "a": {
+      "repository": [],
+      "files": {
+        "src/App/App.csproj": ["<Project Sdk=\"Microsoft.NET.Sdk\" />\n"],
+        "src/App/Program.cs": ["class Program\n", "{\n", "    static void Main() { Lib.Helper.Run(); }\n", "}\n"],
+        "src/Lib/Lib.csproj": ["<Project Sdk=\"Microsoft.NET.Sdk\" />\n"],
+        "src/Lib/Helper.cs": ["namespace Lib\n", "{\n", "    public static class Helper\n", "    {\n", "        public static void Run() { More.Step(); }\n", "    }\n", "}\n"],
+        "src/Lib/Deep/More.cs": ["namespace Lib\n", "{\n", "    static class More\n", "    {\n", "        public static void Step() { }\n", "    }\n", "}\n"],
+        "tools/Script.cs": ["class Script { void Go() { } }\n"]
+      }
+    }
+  },
+  "steps": [
+    {"open": "a"},
+    {"call": "graph.architecture", "params": {"workspace_id": "$a"},
+     "expect": {
+       "packages": [
+         {"language": "csharp", "root": "src/Lib", "manifest": "src/Lib/Lib.csproj", "files": 2, "definitions": 6},
+         {"language": "csharp", "root": "src/App", "manifest": "src/App/App.csproj", "files": 1, "definitions": 2}
+       ],
+       "packages_total": 2,
+       "dependencies": [{"from": 1, "to": 0, "references": 3, "example": {"path": "src/App/Program.cs"}}],
+       "cycles": [],
+       "entry_points": [{"role": "program", "symbol": {"qualified_name": "Program.Main", "path": "src/App/Program.cs"}}],
+       "entry_points_total": 1,
+       "coverage": {"complete": false, "gaps": {"$select": {"detail": {"$contains": "beneath no package manifest"}}, "$are": [{"detail": {"$starts": "1 `csharp` files"}}]}}
+     }},
+    {"call": "graph.unreferenced", "params": {"workspace_id": "$a"},
+     "expect": {"symbols": [{"qualified_name": "Script", "path": "tools/Script.cs"}, {"qualified_name": "Script.Go"}],
+                "coverage": {"gaps": {"$select": {"detail": {"$starts": "left out, as run"}}, "$are": [{"detail": {"$contains": "1 entry points"}}]}}}},
+    {"about": "An overload added beside Run is added, and its handle is the new one, not the first Run.",
+     "replace": [{"path": "a/src/Lib/Helper.cs", "replace": "        public static void Run() { More.Step(); }\n", "with": "        public static void Run() { More.Step(); }\n        public static void Run(int n) { }\n"}],
+     "call": "graph.change_impact", "params": {"workspace_id": "$a"},
+     "expect": {
+       "files": [{"path": "src/Lib/Helper.cs", "change": "modified", "outside_definitions": false}],
+       "symbols": [{"change": "added", "qualified_name": "Lib.Helper.Run", "lines": {"first": 6, "last": 6}, "symbol": {"line": 6}}]
+     }}
+  ]
+}

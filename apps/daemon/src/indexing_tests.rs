@@ -13,6 +13,7 @@ pub(crate) mod git_scratch;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use crosscut_contracts::analysis::ChangeBase;
 use crosscut_contracts::error::DomainError;
 use crosscut_contracts::graph::{EdgeKind, FileFacts, SymbolKind};
 use crosscut_contracts::host::ProbeError;
@@ -28,7 +29,9 @@ use crosscut_contracts::store::{
     IndexCounts, NameMatch, PAGE_LIMIT, ReferenceHit, RegistryStore, StoreResult, SymbolIndex,
     ViewStore, WorkspaceRecord,
 };
-use crosscut_contracts::walk::{FileStat, Selection, SourceBytes, SourceReader, TreeEvent};
+use crosscut_contracts::walk::{
+    ChangesError, FileStat, GitChange, Selection, SourceBytes, SourceReader, TreeEvent,
+};
 use crosscut_contracts::workspace::{IndexReport, PassPhase, WorkspaceLifecycle};
 use crosscut_graph_tree_sitter::TreeSitterExtractor;
 use crosscut_host::{CheckoutWalker, GitCheckoutProbe, GitSourceReader, RandomIds, SystemClock};
@@ -814,6 +817,16 @@ impl SourceReader for HeldReader {
     ) -> Result<(), ProbeError> {
         self.inner
             .tree(cx, checkout, tree, prefix, selection, visit)
+    }
+
+    fn changes(
+        &self,
+        cx: &RequestContext,
+        checkout: &Path,
+        base: &ChangeBase,
+        visit: &mut dyn FnMut(GitChange) -> std::ops::ControlFlow<()>,
+    ) -> Result<(), ChangesError> {
+        self.inner.changes(cx, checkout, base, visit)
     }
 }
 

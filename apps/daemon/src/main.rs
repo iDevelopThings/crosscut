@@ -6,6 +6,10 @@
 
 mod admission;
 #[cfg(test)]
+mod analysis_layer_tests;
+#[cfg(test)]
+mod analysis_scale_tests;
+#[cfg(test)]
 mod corpus_tests;
 #[cfg(test)]
 mod edge_tests;
@@ -290,7 +294,12 @@ fn main() -> ExitCode {
             },
             IndexerOptions::default(),
         );
-        let graph = Arc::new(StoredGraph::new(store.clone(), provenance(), &plugins));
+        let graph = Arc::new(StoredGraph::new(
+            store.clone(),
+            store.clone(),
+            provenance(),
+            &plugins,
+        ));
         // Workers start at the first semantic call that needs one.
         let semantic = Semantic::new(
             SemanticParts {
@@ -321,7 +330,8 @@ fn main() -> ExitCode {
                 RegistryOptions::default(),
             )
             .with_indexer(indexer.clone())
-            .with_graph(graph)
+            .with_graph(graph.clone())
+            .with_analysis(graph)
             .with_semantic(semantic.clone())
             .with_edits(edits),
         );

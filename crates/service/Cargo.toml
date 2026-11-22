@@ -11,4 +11,6 @@ futures-executor = "0.3.34"
 gix-glob = "0.29.1"
 gix-ignore = "0.24.1"
 hex = "0.4.3"
+imara-diff = { version = "0.2.0", default-features = false }
+petgraph = { version = "0.8.3", default-features = false, features = ["graphmap", "std"] }
 tokio = { version = "1.54.1", features = ["macros", "rt", "sync", "time"] }

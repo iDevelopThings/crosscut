@@ -6,6 +6,11 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
+use crosscut_contracts::analysis::{
+    AnalysisQueries, Architecture, ArchitectureQuery, ChangeBase, ChangeImpact, ChangeKind,
+    ChangedFileSummary, ChangedSymbol, EntryPoint, FanOrder, FanQuery, ImpactCaller, ImpactQuery,
+    Package, PackageDependency, Ranked, UnreferencedQuery,
+};
 use crosscut_contracts::capability::{Availability, CapabilitySet, Operation};
 use crosscut_contracts::edit::{
     EditOperations, EditOutcome, EditPlanId, JournalOperation, JournalRecord, JournalState,
@@ -446,6 +451,185 @@ fn trace_answer() -> Answer<Vec<Vec<Edge>>> {
     }
 }
 
+/// `render` modified and `blit` removed, with a caller of each, one a dangling site.
+fn impact_answer() -> Answer<ChangeImpact> {
+    let render = symbol(
+        "src/widget.toy",
+        &["Widget"],
+        "render",
+        SymbolKind::Method,
+        160,
+    );
+    let main = symbol("src/main.toy", &[], "main", SymbolKind::Function, 10);
+    let site = |at: u32, length: u32| SourceLocation {
+        path: WorkspacePath::new("src/main.toy").unwrap(),
+        range: ByteRange::new(at, at + length).unwrap(),
+    };
+    let call = |to: EdgeTarget, candidates: u32, at: u32| Edge {
+        from: Some(main.clone()),
+        to,
+        kind: EdgeKind::Calls,
+        confidence: Confidence::Inferred,
+        candidates,
+        site: site(at, 6),
+    };
+    let changed =
+        |change: ChangeKind, name: &str, containers: Vec<String>, lines: LineSpan| ChangedSymbol {
+            change,
+            path: render.handle.path.clone(),
+            name: name.into(),
+            containers,
+            kind: SymbolKind::Method,
+            language: LanguageId("toy".into()),
+            lines,
+            symbol: None,
+        };
+    Answer {
+        revision: revision(),
+        provenance: toy_provenance(),
+        coverage: Coverage::Complete,
+        value: ChangeImpact {
+            files: vec![ChangedFileSummary {
+                path: render.handle.path.clone(),
+                change: ChangeKind::Modified,
+                language: Some(LanguageId("toy".into())),
+                outside_definitions: true,
+            }],
+            symbols: vec![
+                ChangedSymbol {
+                    symbol: Some(render.clone()),
+                    ..changed(
+                        ChangeKind::Modified,
+                        "render",
+                        vec!["Widget".into()],
+                        render.body_lines,
+                    )
+                },
+                changed(
+                    ChangeKind::Removed,
+                    "blit",
+                    Vec::new(),
+                    LineSpan {
+                        first: 30,
+                        last: 31,
+                    },
+                ),
+            ],
+            callers: vec![
+                ImpactCaller {
+                    of: 0,
+                    depth: 1,
+                    edge: call(EdgeTarget::Symbol(render.clone()), 1, 30),
+                },
+                ImpactCaller {
+                    of: 1,
+                    depth: 1,
+                    edge: call(EdgeTarget::Unresolved("blit".into()), 0, 44),
+                },
+            ],
+        },
+    }
+}
+
+fn ranked(symbol: Symbol, fan_in: u32, fan_out: u32) -> Ranked {
+    Ranked {
+        symbol,
+        fan_in,
+        sole_fan_in: fan_in - 1,
+        fan_out,
+    }
+}
+
+/// Two packages depending on each other, one entry point of two, cut by the package bound.
+fn architecture_answer() -> Answer<Architecture> {
+    let main = symbol("app/main.toy", &[], "main", SymbolKind::Function, 10);
+    let draw = symbol("lib/canvas.toy", &[], "draw", SymbolKind::Function, 40);
+    let package = |root: &str, manifest: Option<&str>, files: u32| Package {
+        language: LanguageId("toy".into()),
+        root: root.into(),
+        manifest: manifest.map(|m| WorkspacePath::new(m).unwrap()),
+        files,
+        definitions: files * 3,
+    };
+    let dependency = |from: u32, to: u32, path: &str| PackageDependency {
+        from,
+        to,
+        references: 2 + from,
+        example: SourceLocation {
+            path: WorkspacePath::new(path).unwrap(),
+            range: ByteRange::new(30, 34).unwrap(),
+        },
+    };
+    Answer {
+        revision: revision(),
+        provenance: toy_provenance(),
+        coverage: Coverage::Partial(vec![CoverageGap {
+            reason: GapReason::LimitReached,
+            path: None,
+            detail: "2 of 3 packages are listed".into(),
+        }]),
+        value: Architecture {
+            packages: vec![
+                package("lib", Some("lib/lib.toyproj"), 4),
+                package("app", None, 1),
+            ],
+            packages_total: 3,
+            dependencies: vec![
+                dependency(1, 0, "app/main.toy"),
+                dependency(0, 1, "lib/canvas.toy"),
+            ],
+            cycles: vec![vec![0, 1]],
+            entry_points: vec![EntryPoint {
+                symbol: main,
+                role: "program".into(),
+            }],
+            entry_points_total: 2,
+            most_connected: vec![ranked(draw, 3, 1)],
+        },
+    }
+}
+
+fn fan_answer() -> Answer<Vec<Ranked>> {
+    Answer {
+        revision: revision(),
+        provenance: toy_provenance(),
+        coverage: Coverage::Complete,
+        value: vec![
+            ranked(
+                symbol("lib/canvas.toy", &[], "draw", SymbolKind::Function, 40),
+                3,
+                1,
+            ),
+            ranked(
+                symbol("app/main.toy", &[], "main", SymbolKind::Function, 10),
+                1,
+                2,
+            ),
+        ],
+    }
+}
+
+fn unreferenced_answer() -> Answer<Page<Symbol>> {
+    Answer {
+        revision: revision(),
+        provenance: toy_provenance(),
+        coverage: Coverage::Complete,
+        value: Page {
+            items: vec![symbol(
+                "lib/old.toy",
+                &[],
+                "spare",
+                SymbolKind::Function,
+                20,
+            )],
+            next: Some(Cursor {
+                revision: revision(),
+                token: "unref.0a0b.0.1".into(),
+            }),
+        },
+    }
+}
+
 fn handle_text(symbol: &Symbol) -> String {
     WireSymbol::from(symbol).handle
 }
@@ -760,6 +944,13 @@ fn apply_outcome() -> EditOutcome {
     }
 }
 
+fn unreferenced_cursor_text() -> String {
+    format!(
+        "{}.1763600000000.unref.0a0b.0.1",
+        WorkspaceIdStr(WorkspaceId(WS))
+    )
+}
+
 fn cursor_text() -> String {
     format!("{}.1763600000000.0a0b", WorkspaceIdStr(WorkspaceId(WS)))
 }
@@ -1055,6 +1246,44 @@ fn lifecycle_request_fixtures() {
         },
     );
     check(
+        "graph_change_impact.request",
+        &ChangeImpactRequest {
+            workspace_id: WorkspaceId(WS).into(),
+            base: WireChangeBase::Commit,
+            commit: Some("HEAD~1".into()),
+            depth: Some(2),
+            max_callers: Some(10),
+        },
+    );
+    check(
+        "graph_architecture.request",
+        &ArchitectureRequest {
+            workspace_id: WorkspaceId(WS).into(),
+            max_packages: Some(2),
+            max_entry_points: Some(1),
+            max_symbols: Some(1),
+        },
+    );
+    check(
+        "graph_fan.request",
+        &FanRequest {
+            workspace_id: WorkspaceId(WS).into(),
+            by: WireFanOrder::FanIn,
+            kinds: vec![WireSymbolKind("function".into())],
+            limit: Some(2),
+        },
+    );
+    check(
+        "graph_unreferenced.request",
+        &UnreferencedRequest {
+            workspace_id: WorkspaceId(WS).into(),
+            kinds: vec![WireSymbolKind("function".into())],
+            under: Some("lib".into()),
+            limit: Some(1),
+            cursor: Some(unreferenced_cursor_text()),
+        },
+    );
+    check(
         "semantic_definition.request",
         &DefinitionRequest {
             workspace_id: WorkspaceId(WS).into(),
@@ -1204,6 +1433,19 @@ fn lifecycle_response_fixtures_map_from_domain_values() {
     check(
         "graph_trace_paths.response",
         &TracePathsResponse::from(&trace_answer()),
+    );
+    check(
+        "graph_change_impact.response",
+        &ChangeImpactResponse::from(&impact_answer()),
+    );
+    check(
+        "graph_architecture.response",
+        &ArchitectureResponse::from(&architecture_answer()),
+    );
+    check("graph_fan.response", &FanResponse::from(&fan_answer()));
+    check(
+        "graph_unreferenced.response",
+        &UnreferencedResponse::from(&unreferenced_answer()),
     );
     check(
         "semantic_definition.response",
@@ -1926,6 +2168,10 @@ fn the_checked_in_wire_schema_is_current_and_lists_every_operation() {
             METHOD_INDEX_COVERAGE,
             METHOD_NEIGHBORS,
             METHOD_TRACE_PATHS,
+            METHOD_CHANGE_IMPACT,
+            METHOD_ARCHITECTURE,
+            METHOD_FAN,
+            METHOD_UNREFERENCED,
             METHOD_DEFINITION,
             METHOD_REFERENCES,
             METHOD_DIAGNOSTICS,
@@ -2356,6 +2602,38 @@ fn every_fixture_validates_against_its_generated_schema() {
             serde_json::to_value(schema_for!(TracePathsResponse)).unwrap(),
         ),
         (
+            "graph_change_impact.request",
+            serde_json::to_value(schema_for!(ChangeImpactRequest)).unwrap(),
+        ),
+        (
+            "graph_change_impact.response",
+            serde_json::to_value(schema_for!(ChangeImpactResponse)).unwrap(),
+        ),
+        (
+            "graph_architecture.request",
+            serde_json::to_value(schema_for!(ArchitectureRequest)).unwrap(),
+        ),
+        (
+            "graph_architecture.response",
+            serde_json::to_value(schema_for!(ArchitectureResponse)).unwrap(),
+        ),
+        (
+            "graph_fan.request",
+            serde_json::to_value(schema_for!(FanRequest)).unwrap(),
+        ),
+        (
+            "graph_fan.response",
+            serde_json::to_value(schema_for!(FanResponse)).unwrap(),
+        ),
+        (
+            "graph_unreferenced.request",
+            serde_json::to_value(schema_for!(UnreferencedRequest)).unwrap(),
+        ),
+        (
+            "graph_unreferenced.response",
+            serde_json::to_value(schema_for!(UnreferencedResponse)).unwrap(),
+        ),
+        (
             "semantic_definition.request",
             serde_json::to_value(schema_for!(DefinitionRequest)).unwrap(),
         ),
@@ -2620,6 +2898,10 @@ struct Fake {
     searches: Mutex<Vec<(WorkspaceId, SymbolQuery)>>,
     neighbors: Mutex<Vec<(WorkspaceId, NeighborQuery)>>,
     traces: Mutex<Vec<(WorkspaceId, TraceQuery)>>,
+    impacts: Mutex<Vec<(WorkspaceId, ImpactQuery)>>,
+    architectures: Mutex<Vec<(WorkspaceId, ArchitectureQuery)>>,
+    fans: Mutex<Vec<(WorkspaceId, FanQuery)>>,
+    unreferenced: Mutex<Vec<(WorkspaceId, UnreferencedQuery)>>,
     /// Workspace, path and page of each `file_outline`.
     outlines: Mutex<Vec<(WorkspaceId, WorkspacePath, PageRequest)>>,
     /// Workspace, directory and page of each `coverage`.
@@ -2787,6 +3069,54 @@ impl StructuralQueries for Fake {
             .unwrap()
             .push((workspace, under, gaps));
         self.describe(workspace).map(|_| coverage_answer())
+    }
+}
+
+/// The analyses are proven through dispatch on the daemon's real parts by the scenarios;
+/// this stand-in only completes the operations a transport dispatches to.
+impl AnalysisQueries for Fake {
+    fn change_impact(
+        &self,
+        _: &RequestContext,
+        workspace: WorkspaceId,
+        query: ImpactQuery,
+    ) -> GraphResult<ChangeImpact> {
+        self.describe(workspace)?;
+        self.impacts.lock().unwrap().push((workspace, query));
+        Ok(impact_answer())
+    }
+
+    fn architecture(
+        &self,
+        _: &RequestContext,
+        workspace: WorkspaceId,
+        query: ArchitectureQuery,
+    ) -> GraphResult<Architecture> {
+        self.describe(workspace)?;
+        self.architectures.lock().unwrap().push((workspace, query));
+        Ok(architecture_answer())
+    }
+
+    fn fan(
+        &self,
+        _: &RequestContext,
+        workspace: WorkspaceId,
+        query: FanQuery,
+    ) -> GraphResult<Vec<Ranked>> {
+        self.describe(workspace)?;
+        self.fans.lock().unwrap().push((workspace, query));
+        Ok(fan_answer())
+    }
+
+    fn unreferenced(
+        &self,
+        _: &RequestContext,
+        workspace: WorkspaceId,
+        query: UnreferencedQuery,
+    ) -> GraphResult<Page<Symbol>> {
+        self.describe(workspace)?;
+        self.unreferenced.lock().unwrap().push((workspace, query));
+        Ok(unreferenced_answer())
     }
 }
 
@@ -3337,6 +3667,206 @@ fn a_malformed_outline_or_coverage_is_refused_before_it_reaches_the_operation() 
 /// A neighbors call and a trace reach the operations as the queries they spell, handles
 /// decoded to the symbols they name, and their answers come back as the fixtures hold them.
 /// Defaults apply, and a malformed handle or bound is refused before the operation.
+#[test]
+fn dispatch_runs_each_graph_analysis_with_every_parameter_and_its_defaults() {
+    let operations = Fake::default();
+    let cx = RequestContext::interactive();
+    let workspace = WorkspaceIdStr(WorkspaceId(WS));
+    let call =
+        |method: &str, params: Value| dispatch(&operations, &cx, ConnectionId(1), method, params);
+
+    let response = call(
+        METHOD_CHANGE_IMPACT,
+        json!({
+            "workspace_id": workspace,
+            "base": "commit",
+            "commit": "main",
+            "depth": 4,
+            "max_callers": 7,
+        }),
+    )
+    .unwrap();
+    assert_eq!(
+        response,
+        serde_json::to_value(ChangeImpactResponse::from(&impact_answer())).unwrap()
+    );
+    assert_eq!(response["callers"][1]["edge"]["candidates"], json!(0));
+    call(METHOD_CHANGE_IMPACT, json!({"workspace_id": workspace})).unwrap();
+    call(
+        METHOD_CHANGE_IMPACT,
+        json!({"workspace_id": workspace, "base": "staged"}),
+    )
+    .unwrap();
+    for wrong in [
+        json!({"workspace_id": workspace, "base": "commit"}),
+        json!({"workspace_id": workspace, "base": "commit", "commit": ""}),
+        json!({"workspace_id": workspace, "commit": "main"}),
+        json!({"workspace_id": workspace, "depth": 5}),
+        json!({"workspace_id": workspace, "depth": 0}),
+        json!({"workspace_id": workspace, "max_callers": 1025}),
+    ] {
+        let error = call(METHOD_CHANGE_IMPACT, wrong.clone()).unwrap_err();
+        assert!(
+            matches!(error.data, ErrorData::InvalidArgument(_)),
+            "{wrong}: {error:?}"
+        );
+    }
+    let impact = |base: ChangeBase, depth: u32, max_callers: u32| {
+        (
+            WorkspaceId(WS),
+            ImpactQuery {
+                base,
+                depth,
+                max_callers,
+            },
+        )
+    };
+    assert_eq!(
+        *operations.impacts.lock().unwrap(),
+        vec![
+            impact(ChangeBase::Commit("main".into()), 4, 7),
+            impact(
+                ChangeBase::Unstaged,
+                DEFAULT_IMPACT_DEPTH,
+                DEFAULT_IMPACT_CALLERS
+            ),
+            impact(
+                ChangeBase::Staged,
+                DEFAULT_IMPACT_DEPTH,
+                DEFAULT_IMPACT_CALLERS
+            ),
+        ]
+    );
+
+    let response = call(
+        METHOD_ARCHITECTURE,
+        json!({
+            "workspace_id": workspace,
+            "max_packages": 2,
+            "max_entry_points": 1,
+            "max_symbols": 3,
+        }),
+    )
+    .unwrap();
+    assert_eq!(
+        response,
+        serde_json::to_value(ArchitectureResponse::from(&architecture_answer())).unwrap()
+    );
+    call(METHOD_ARCHITECTURE, json!({"workspace_id": workspace})).unwrap();
+    assert_eq!(
+        *operations.architectures.lock().unwrap(),
+        vec![
+            (
+                WorkspaceId(WS),
+                ArchitectureQuery {
+                    max_packages: 2,
+                    max_entry_points: 1,
+                    max_symbols: 3,
+                }
+            ),
+            (
+                WorkspaceId(WS),
+                ArchitectureQuery {
+                    max_packages: DEFAULT_ARCHITECTURE_PACKAGES,
+                    max_entry_points: DEFAULT_ARCHITECTURE_ENTRY_POINTS,
+                    max_symbols: DEFAULT_ARCHITECTURE_SYMBOLS,
+                }
+            ),
+        ]
+    );
+
+    let response = call(
+        METHOD_FAN,
+        json!({
+            "workspace_id": workspace,
+            "by": "fan_out",
+            "kinds": ["function", "method"],
+            "limit": 2,
+        }),
+    )
+    .unwrap();
+    assert_eq!(
+        response,
+        serde_json::to_value(FanResponse::from(&fan_answer())).unwrap()
+    );
+    call(
+        METHOD_FAN,
+        json!({"workspace_id": workspace, "by": "fan_in"}),
+    )
+    .unwrap();
+    call(METHOD_FAN, json!({"workspace_id": workspace})).unwrap();
+    let fan = |order: FanOrder, kinds: Vec<SymbolKind>, limit: u32| {
+        (
+            WorkspaceId(WS),
+            FanQuery {
+                order,
+                kinds,
+                limit,
+            },
+        )
+    };
+    assert_eq!(
+        *operations.fans.lock().unwrap(),
+        vec![
+            fan(
+                FanOrder::Out,
+                vec![SymbolKind::Function, SymbolKind::Method],
+                2
+            ),
+            fan(FanOrder::In, Vec::new(), DEFAULT_FAN_LIMIT),
+            fan(FanOrder::Total, Vec::new(), DEFAULT_FAN_LIMIT),
+        ]
+    );
+
+    let response = call(
+        METHOD_UNREFERENCED,
+        json!({
+            "workspace_id": workspace,
+            "kinds": ["function"],
+            "under": "lib",
+            "limit": 1,
+            "cursor": unreferenced_cursor_text(),
+        }),
+    )
+    .unwrap();
+    assert_eq!(
+        response,
+        serde_json::to_value(UnreferencedResponse::from(&unreferenced_answer())).unwrap()
+    );
+    assert_eq!(response["next_cursor"], json!(unreferenced_cursor_text()));
+    call(METHOD_UNREFERENCED, json!({"workspace_id": workspace})).unwrap();
+    assert_eq!(
+        *operations.unreferenced.lock().unwrap(),
+        vec![
+            (
+                WorkspaceId(WS),
+                UnreferencedQuery {
+                    kinds: vec![SymbolKind::Function],
+                    under: Some(WorkspacePath::new("lib").unwrap()),
+                    page: PageRequest {
+                        limit: 1,
+                        after: Some(Cursor {
+                            revision: revision(),
+                            token: "unref.0a0b.0.1".into(),
+                        }),
+                    },
+                }
+            ),
+            (
+                WorkspaceId(WS),
+                UnreferencedQuery {
+                    kinds: Vec::new(),
+                    under: None,
+                    page: PageRequest {
+                        limit: DEFAULT_UNREFERENCED_LIMIT,
+                        after: None,
+                    },
+                }
+            ),
+        ]
+    );
+}
+
 #[test]
 fn dispatch_runs_neighbors_and_a_trace_with_every_parameter() {
     let operations = Fake::default();
@@ -3942,6 +4472,10 @@ fn the_operation_list_and_dispatch_name_the_same_methods() {
             METHOD_INDEX_COVERAGE,
             METHOD_NEIGHBORS,
             METHOD_TRACE_PATHS,
+            METHOD_CHANGE_IMPACT,
+            METHOD_ARCHITECTURE,
+            METHOD_FAN,
+            METHOD_UNREFERENCED,
             METHOD_DEFINITION,
             METHOD_REFERENCES,
             METHOD_DIAGNOSTICS,
@@ -4028,6 +4562,26 @@ fn every_listed_operation_names_its_scope_and_malformed_params_name_none() {
         (
             METHOD_TRACE_PATHS,
             json!({"workspace_id": workspace, "from": "h", "to": "h"}),
+            CallScope::Workspace(WorkspaceId(0xa1)),
+        ),
+        (
+            METHOD_CHANGE_IMPACT,
+            json!({"workspace_id": workspace, "base": "commit", "commit": "main"}),
+            CallScope::Workspace(WorkspaceId(0xa1)),
+        ),
+        (
+            METHOD_ARCHITECTURE,
+            json!({"workspace_id": workspace}),
+            CallScope::Workspace(WorkspaceId(0xa1)),
+        ),
+        (
+            METHOD_FAN,
+            json!({"workspace_id": workspace, "by": "fan_in"}),
+            CallScope::Workspace(WorkspaceId(0xa1)),
+        ),
+        (
+            METHOD_UNREFERENCED,
+            json!({"workspace_id": workspace, "kinds": ["function"]}),
             CallScope::Workspace(WorkspaceId(0xa1)),
         ),
         (

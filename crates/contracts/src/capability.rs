@@ -8,6 +8,10 @@ pub enum Operation {
     GraphNeighbors,
     TracePaths,
     IndexCoverage,
+    ChangeImpact,
+    Architecture,
+    Fan,
+    Unreferenced,
     Definition,
     References,
     Diagnostics,
@@ -18,12 +22,16 @@ pub enum Operation {
 }
 
 impl Operation {
-    pub const ALL: [Operation; 12] = [
+    pub const ALL: [Operation; 16] = [
         Operation::SearchSymbols,
         Operation::FileOutline,
         Operation::GraphNeighbors,
         Operation::TracePaths,
         Operation::IndexCoverage,
+        Operation::ChangeImpact,
+        Operation::Architecture,
+        Operation::Fan,
+        Operation::Unreferenced,
         Operation::Definition,
         Operation::References,
         Operation::Diagnostics,

@@ -1,0 +1,7 @@
+{
+  "base": "commit",
+  "commit": "HEAD~1",
+  "depth": 2,
+  "max_callers": 10,
+  "workspace_id": "ws_00000000000000000000000000002222"
+}

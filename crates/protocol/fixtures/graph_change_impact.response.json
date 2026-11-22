@@ -1,0 +1,168 @@
+{
+  "callers": [
+    {
+      "depth": 1,
+      "edge": {
+        "candidates": 1,
+        "confidence": "candidate",
+        "from": {
+          "body": {
+            "end": 50,
+            "start": 4
+          },
+          "body_lines": {
+            "first": 2,
+            "last": 4
+          },
+          "handle": "ws_00000000000000000000000000002222.1763600000000.10.14.12.src/main.toymain",
+          "kind": "function",
+          "language": "toy",
+          "line": 2,
+          "name": "main",
+          "name_range": {
+            "end": 14,
+            "start": 10
+          },
+          "path": "src/main.toy",
+          "qualified_name": "main"
+        },
+        "kind": "calls",
+        "name": "render",
+        "site": {
+          "path": "src/main.toy",
+          "range": {
+            "end": 36,
+            "start": 30
+          }
+        },
+        "to": {
+          "body": {
+            "end": 200,
+            "start": 154
+          },
+          "body_lines": {
+            "first": 17,
+            "last": 19
+          },
+          "handle": "ws_00000000000000000000000000002222.1763600000000.160.166.14.src/widget.toyWidget.render",
+          "kind": "method",
+          "language": "toy",
+          "line": 17,
+          "name": "render",
+          "name_range": {
+            "end": 166,
+            "start": 160
+          },
+          "path": "src/widget.toy",
+          "qualified_name": "Widget.render"
+        }
+      },
+      "of": 0
+    },
+    {
+      "depth": 1,
+      "edge": {
+        "candidates": 0,
+        "confidence": "candidate",
+        "from": {
+          "body": {
+            "end": 50,
+            "start": 4
+          },
+          "body_lines": {
+            "first": 2,
+            "last": 4
+          },
+          "handle": "ws_00000000000000000000000000002222.1763600000000.10.14.12.src/main.toymain",
+          "kind": "function",
+          "language": "toy",
+          "line": 2,
+          "name": "main",
+          "name_range": {
+            "end": 14,
+            "start": 10
+          },
+          "path": "src/main.toy",
+          "qualified_name": "main"
+        },
+        "kind": "calls",
+        "name": "blit",
+        "site": {
+          "path": "src/main.toy",
+          "range": {
+            "end": 50,
+            "start": 44
+          }
+        }
+      },
+      "of": 1
+    }
+  ],
+  "coverage": {
+    "complete": true,
+    "gaps": []
+  },
+  "files": [
+    {
+      "change": "modified",
+      "language": "toy",
+      "outside_definitions": true,
+      "path": "src/widget.toy"
+    }
+  ],
+  "provenance": {
+    "provider": "tree-sitter",
+    "version": "0.1.0"
+  },
+  "revision": {
+    "sequence": "1763600000000",
+    "workspace_id": "ws_00000000000000000000000000002222"
+  },
+  "symbols": [
+    {
+      "change": "modified",
+      "kind": "method",
+      "language": "toy",
+      "lines": {
+        "first": 17,
+        "last": 19
+      },
+      "name": "render",
+      "path": "src/widget.toy",
+      "qualified_name": "Widget.render",
+      "symbol": {
+        "body": {
+          "end": 200,
+          "start": 154
+        },
+        "body_lines": {
+          "first": 17,
+          "last": 19
+        },
+        "handle": "ws_00000000000000000000000000002222.1763600000000.160.166.14.src/widget.toyWidget.render",
+        "kind": "method",
+        "language": "toy",
+        "line": 17,
+        "name": "render",
+        "name_range": {
+          "end": 166,
+          "start": 160
+        },
+        "path": "src/widget.toy",
+        "qualified_name": "Widget.render"
+      }
+    },
+    {
+      "change": "removed",
+      "kind": "method",
+      "language": "toy",
+      "lines": {
+        "first": 31,
+        "last": 32
+      },
+      "name": "blit",
+      "path": "src/widget.toy",
+      "qualified_name": "blit"
+    }
+  ]
+}

@@ -4,6 +4,7 @@ use std::ops::ControlFlow;
 use std::path::Path;
 use std::sync::Arc;
 
+use crate::analysis::ChangeBase;
 use crate::host::ProbeError;
 use crate::plugin::{LanguageId, LanguagePlugin};
 use crate::resource::RequestContext;
@@ -203,6 +204,36 @@ pub struct TreeFile {
     pub bytes: Vec<u8>,
 }
 
+/// One file Git sees changed against a base ([`SourceReader::changes`]), with the base's
+/// bytes as a checkout writes them.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct GitChange {
+    /// Relative to the checkout.
+    pub path: WorkspacePath,
+    /// The base's bytes; `None` when the base lacks the file.
+    pub before: Option<Vec<u8>>,
+    pub after: GitSide,
+}
+
+/// The changed side of a [`GitChange`].
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum GitSide {
+    /// The working file, which the workspace's revision holds.
+    Worktree,
+    /// Git's index holds these bytes, as a checkout writes them.
+    Index(Vec<u8>),
+    /// The file is gone from the changed side.
+    Removed,
+}
+
+/// Why [`SourceReader::changes`] listed nothing.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum ChangesError {
+    /// Git names no commit by the base's text, or the checkout has no commit yet.
+    UnknownBase(String),
+    Probe(ProbeError),
+}
+
 pub enum TreeEvent {
     File(TreeFile),
     /// A file of the tree that could not be converted, or whose name cannot be a
@@ -242,4 +273,20 @@ pub trait SourceReader: Send + Sync {
         selection: Selection<'_>,
         visit: &mut dyn FnMut(TreeEvent) -> ControlFlow<()>,
     ) -> Result<(), ProbeError>;
+
+    /// Visits each file of the checkout at `checkout` that differs from `base`, in path
+    /// order, as `git status` sees it: against the index for [`ChangeBase::Unstaged`] (an
+    /// untracked file has no `before`), the index against `HEAD` for [`ChangeBase::Staged`],
+    /// and the working files against the commit's tree for [`ChangeBase::Commit`]. Renames
+    /// are a removal and an addition. Files of submodules and nested repositories are not
+    /// visited. The base's bytes, and the index's, are converted by Git's filters as a
+    /// checkout writes them, so they compare with a working file's. Checks the request before
+    /// each file; stops when `visit` breaks.
+    fn changes(
+        &self,
+        cx: &RequestContext,
+        checkout: &Path,
+        base: &ChangeBase,
+        visit: &mut dyn FnMut(GitChange) -> ControlFlow<()>,
+    ) -> Result<(), ChangesError>;
 }

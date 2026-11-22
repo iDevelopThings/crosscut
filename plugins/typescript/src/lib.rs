@@ -10,8 +10,9 @@ pub mod server;
 
 use std::path::PathBuf;
 
+use crosscut_contracts::analysis::{ArchitectureRules, EntryPointRule};
 use crosscut_contracts::capability::{Availability, CapabilitySet, Operation};
-use crosscut_contracts::graph::{GrammarEntry, StructuralRules};
+use crosscut_contracts::graph::{GrammarEntry, StructuralRules, SymbolKind};
 use crosscut_contracts::plugin::{LanguageId, LanguagePlugin, WalkExclusion};
 use crosscut_contracts::project::ProjectDiscovery;
 use crosscut_contracts::semantic::SemanticBackend;
@@ -121,6 +122,24 @@ impl LanguagePlugin for TypeScriptPlugin {
     /// Only the shared `server` block (ADR 0004 §2).
     fn check_settings(&self, table: &SettingValue) -> Vec<SettingsProblem> {
         crosscut_lsp::settings::check_table(table, &[], &|_, _| None)
+    }
+
+    fn architecture(&self) -> ArchitectureRules {
+        ArchitectureRules {
+            package_manifests: vec!["package.json".into()],
+            // Modules import one another by directory, so each is a package of its own; a
+            // manifest names the package of its own directory.
+            package_per_directory: true,
+            entry_points: vec![EntryPointRule {
+                kind: Some(SymbolKind::Function),
+                name: "main".into(),
+                file: None,
+                nested: false,
+                role: "program".into(),
+            }],
+            // A variable or constant read by its bare name is not captured.
+            unseen_kinds: vec![SymbolKind::Variable, SymbolKind::Constant],
+        }
     }
 
     fn projects(&self) -> Option<&dyn ProjectDiscovery> {

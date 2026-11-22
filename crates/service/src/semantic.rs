@@ -2169,7 +2169,7 @@ fn position(
     })
 }
 
-fn snapshot_error(error: SnapshotError) -> DomainError {
+pub(crate) fn snapshot_error(error: SnapshotError) -> DomainError {
     match error {
         SnapshotError::Interrupted(why) => why.into(),
         SnapshotError::Store(error) => error.into(),

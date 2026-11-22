@@ -1888,6 +1888,10 @@ impl LanguagePlugin for Toy {
     fn check_settings(&self, _: &SettingValue) -> Vec<SettingsProblem> {
         Vec::new()
     }
+    fn architecture(&self) -> crosscut_contracts::analysis::ArchitectureRules {
+        crosscut_contracts::analysis::ArchitectureRules::default()
+    }
+
     fn projects(&self) -> Option<&dyn ProjectDiscovery> {
         None
     }
@@ -1910,9 +1914,9 @@ fn an_unknown_toy_language_appears_in_status_with_its_capabilities() {
     let ids: Vec<_> = languages.iter().map(|l| l.id.0.as_str()).collect();
     assert_eq!(ids, ["toy", "toy2"]);
     assert_eq!(languages[0].display_name, "toy language");
-    // Symbol search, outlines, coverage, neighbors and traces are answered from the index, so the service, not
-    // the plugin, says whether they are available: here, composed without one, they are not,
-    // though the plugin claims an outline.
+    // Symbol search, outlines, coverage, neighbors, traces and the graph analyses are answered
+    // from the index, so the service, not the plugin, says whether they are available: here,
+    // composed without one, they are not, though the plugin claims an outline.
     assert_eq!(
         Toy::capabilities().get(Operation::FileOutline),
         Availability::Available
@@ -1924,6 +1928,10 @@ fn an_unknown_toy_language_appears_in_status_with_its_capabilities() {
         Operation::IndexCoverage,
         Operation::GraphNeighbors,
         Operation::TracePaths,
+        Operation::ChangeImpact,
+        Operation::Architecture,
+        Operation::Fan,
+        Operation::Unreferenced,
     ] {
         expected.set(
             operation,
