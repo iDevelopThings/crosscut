@@ -102,7 +102,7 @@ fn facts(rng: &mut Rng) -> FileFacts {
     }
 }
 
-fn profile() -> ExtractionProfile {
+pub(crate) fn profile() -> ExtractionProfile {
     ExtractionProfile {
         language: LanguageId("go".into()),
         dialect: "go".into(),
@@ -112,7 +112,7 @@ fn profile() -> ExtractionProfile {
     }
 }
 
-fn content(n: u32) -> ContentId {
+pub(crate) fn content(n: u32) -> ContentId {
     let mut bytes = [0xa5; 32];
     bytes[..4].copy_from_slice(&n.to_be_bytes());
     ContentId(bytes)
@@ -127,7 +127,7 @@ fn entry(file: u32, content_of: u32) -> FileEntry {
     }
 }
 
-fn cx() -> RequestContext {
+pub(crate) fn cx() -> RequestContext {
     RequestContext::interactive()
 }
 
@@ -141,7 +141,7 @@ fn store_facts(store: &SqliteStore, rng: &mut Rng, entries: &[FileEntry]) {
     }
 }
 
-fn index(store: &SqliteStore, target: IndexTarget) {
+pub(crate) fn index(store: &SqliteStore, target: IndexTarget) {
     let mut after = None;
     loop {
         after = store.index_names(&cx(), target, after).unwrap().next;
@@ -151,7 +151,7 @@ fn index(store: &SqliteStore, target: IndexTarget) {
     }
 }
 
-fn register(store: &SqliteStore, id: u128) {
+pub(crate) fn register(store: &SqliteStore, id: u128) {
     let identity = RootIdentity {
         volume_serial: 1,
         file_id: id,
@@ -184,7 +184,7 @@ fn register(store: &SqliteStore, id: u128) {
         .unwrap();
 }
 
-fn publish(store: &SqliteStore, workspace: u128, sequence: u64, overlay: Overlay) {
+pub(crate) fn publish(store: &SqliteStore, workspace: u128, sequence: u64, overlay: Overlay) {
     store
         .publish(
             &cx(),
@@ -207,7 +207,7 @@ fn committed() -> u64 {
     meter.sample().processes[0].committed_bytes
 }
 
-fn block_on<F: std::future::Future>(future: F) -> F::Output {
+pub(crate) fn block_on<F: std::future::Future>(future: F) -> F::Output {
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()

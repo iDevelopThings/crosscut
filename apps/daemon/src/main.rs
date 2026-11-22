@@ -6,6 +6,8 @@
 
 mod admission;
 #[cfg(test)]
+mod analysis_layer_tests;
+#[cfg(test)]
 mod analysis_scale_tests;
 #[cfg(test)]
 mod corpus_tests;

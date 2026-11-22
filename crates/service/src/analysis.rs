@@ -22,8 +22,9 @@
 //! **Cost.** An anchor reads every stored fact of its view twice and keeps about 12 bytes per
 //! definition and a few per file and name; no reference is kept. A layer reads the facts of
 //! its changed files and the sites of its changed names. Each answer then walks the records,
-//! and reads the facts of the files it lists. [`KEPT_ANCHORS`] anchors and, per workspace,
-//! [`KEPT_LAYERS`] layers are kept; each is built once however many calls ask at once, and a
+//! and reads the facts of the files it lists. Per repository [`KEPT_ANCHORS`] anchors, and
+//! per workspace [`KEPT_LAYERS`] layers, are kept, up to [`KEPT_ANCHORS_TOTAL`] and
+//! [`KEPT_LAYERS_TOTAL`] in all; each is built once however many calls ask at once, and a
 //! caller cancelled while it waits leaves the build to the others.
 //!
 //! [`BATCH_LIMIT`]: crosscut_contracts::store::BATCH_LIMIT
@@ -45,7 +46,7 @@ use crosscut_contracts::graph::{
 use crosscut_contracts::plugin::LanguageId;
 use crosscut_contracts::resource::RequestContext;
 use crosscut_contracts::revision::{FileChange, FileEntry, Snapshot};
-use crosscut_contracts::scope::{WorkspaceId, WorkspaceRevision};
+use crosscut_contracts::scope::{RepositoryId, WorkspaceId, WorkspaceRevision};
 use crosscut_contracts::source::{ByteRange, ContentId, SourceLocation, WorkspacePath};
 use crosscut_contracts::store::{BaseMapKey, PAGE_LIMIT};
 
@@ -53,8 +54,12 @@ use crate::edges::{Gaps, View, answer};
 use crate::graph::{StoredGraph, foreign_cursor, token_of};
 use crate::semantic::snapshot_error;
 
-/// Bases whose anchor is kept.
+/// Bases per repository whose anchor is kept: a repository's worktrees mostly share one or
+/// two, its `HEAD`'s and an older one.
 const KEPT_ANCHORS: usize = 2;
+/// Anchors kept in all: room for the plan's target of three repositories active at once with
+/// two bases each, and a fourth.
+const KEPT_ANCHORS_TOTAL: usize = 8;
 /// Revisions per workspace whose layer is kept, so a cursor of the last revision outlives
 /// one edit.
 const KEPT_LAYERS: usize = 2;
@@ -711,24 +716,33 @@ impl<T> Shared<T> {
 /// The anchors of the last bases and the layers of the last revisions asked about.
 #[derive(Default)]
 pub(crate) struct Models {
-    anchors: Mutex<Vec<(BaseMapKey, Arc<Shared<Anchor>>)>>,
+    anchors: Mutex<Vec<(AnchorKey, Arc<Shared<Anchor>>)>>,
     layers: Mutex<Vec<(WorkspaceRevision, Arc<Shared<Model>>)>>,
 }
 
+/// An anchor's base, and the repository that asked for it (`None` for a request that names
+/// none), whose share of the kept anchors it counts against.
+type AnchorKey = (Option<RepositoryId>, BaseMapKey);
+
 impl Models {
-    fn anchor_slot(&self, base: BaseMapKey) -> Arc<Shared<Anchor>> {
+    fn anchor_slot(&self, key: AnchorKey) -> Arc<Shared<Anchor>> {
         let mut kept = self.anchors.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(at) = kept.iter().position(|(b, _)| *b == base) {
+        if let Some(at) = kept.iter().position(|(k, _)| *k == key) {
             let entry = kept.remove(at);
             let shared = entry.1.clone();
             kept.push(entry);
             return shared;
         }
-        if kept.len() >= KEPT_ANCHORS {
+        let same = |kept: &Vec<(AnchorKey, _)>| kept.iter().filter(|(k, _)| k.0 == key.0).count();
+        while same(&kept) >= KEPT_ANCHORS {
+            let oldest = kept.iter().position(|(k, _)| k.0 == key.0).unwrap();
+            kept.remove(oldest);
+        }
+        if kept.len() >= KEPT_ANCHORS_TOTAL {
             kept.remove(0);
         }
         let shared = Shared::new();
-        kept.push((base, shared.clone()));
+        kept.push((key, shared.clone()));
         shared
     }
 
@@ -775,7 +789,7 @@ impl StoredGraph {
             };
             let anchor = self
                 .models
-                .anchor_slot(base.map)
+                .anchor_slot((cx.origin, base.map))
                 .get(cx, || self.build_anchor(cx, snapshot).map(Arc::new))?;
             match self.layer(cx, snapshot, &anchor)? {
                 Some(model) => Ok(Arc::new(model)),
@@ -1214,7 +1228,9 @@ impl StoredGraph {
         let replaced: BTreeSet<&WorkspacePath> = new_reads.iter().map(|(p, _)| p).collect();
         let mut corrected = 0usize;
         let mut fan_out: HashMap<(u32, u32), i64> = HashMap::new();
-        let mut deps: HashMap<u32, Vec<Dependency>> = HashMap::new();
+        // Anchor files a correction moves a site of between packages: their dependencies are
+        // derived again, so each keeps its first site as a build from every fact would.
+        let mut rederive: BTreeSet<u32> = BTreeSet::new();
         for name in changed {
             let (language, text) = model.name_text(name).clone();
             let language_id = &model.tables.languages[language as usize];
@@ -1258,26 +1274,8 @@ impl StoredGraph {
                     let Some(from) = file.package else { continue };
                     let old_to = before.package(reach).filter(|to| *to != from && was);
                     let new_to = now.package(reach).filter(|to| *to != from && is);
-                    if old_to == new_to {
-                        continue;
-                    }
-                    let list = deps.entry(at as u32).or_insert_with(|| file.deps.to_vec());
-                    if let Some(to) = old_to {
-                        if let Some(d) = list.iter_mut().find(|d| d.to == to) {
-                            d.count -= 1;
-                        }
-                        take(&mut packaging.dependencies, (from, to), 1);
-                    }
-                    if let Some(to) = new_to {
-                        match list.iter_mut().find(|d| d.to == to) {
-                            Some(d) => d.count += 1,
-                            None => list.push(Dependency {
-                                to,
-                                count: 1,
-                                first: hit.reference.range,
-                            }),
-                        }
-                        *packaging.dependencies.entry((from, to)).or_default() += 1;
+                    if old_to != new_to {
+                        rederive.insert(at as u32);
                     }
                 }
                 match page.next {
@@ -1292,10 +1290,50 @@ impl StoredGraph {
                 .fan_out
                 .insert((at, index), (base + delta).max(0) as u32);
         }
-        for (at, mut list) in deps {
-            list.retain(|d| d.count > 0);
-            model.deps.insert(at, list.into_boxed_slice());
+        let mut facts_of: Vec<Option<Arc<FileFacts>>> = vec![None; rederive.len()];
+        let mut keys = Vec::new();
+        for (slot, at) in rederive.iter().enumerate() {
+            let file = &anchor.files[*at as usize];
+            match anchor.own_facts.get(&file.path) {
+                Some(facts) => facts_of[slot] = Some(facts.clone()),
+                None => keys.push((
+                    slot,
+                    FactKey {
+                        content: file.content,
+                        profile: anchor.tables.profiles[file.profile as usize].clone(),
+                    },
+                )),
+            }
         }
+        let wanted: Vec<FactKey> = keys.iter().map(|(_, k)| k.clone()).collect();
+        for ((slot, _), facts) in keys.iter().zip(self.facts.get_all(cx, &wanted)?) {
+            match facts {
+                Some(facts) => facts_of[*slot] = Some(facts),
+                None => return Ok(None),
+            }
+        }
+        let mut tables = model.tables.clone();
+        for (at, facts) in rederive.into_iter().zip(facts_of) {
+            let file = &anchor.files[at as usize];
+            let mut read = self.read_file(
+                &mut tables,
+                &mut model,
+                file.language,
+                &file.path,
+                facts.as_deref().unwrap_or(&FileFacts::default()),
+            );
+            let list = derive(|name| model.stats(name), file.package, &mut read);
+            if let Some(from) = file.package {
+                for dep in file.deps.iter() {
+                    take(&mut packaging.dependencies, (from, dep.to), dep.count);
+                }
+                for dep in list.iter() {
+                    *packaging.dependencies.entry((from, dep.to)).or_default() += dep.count;
+                }
+            }
+            model.deps.insert(at, list);
+        }
+        model.tables = tables;
 
         // The changed files, counted against the revision's names.
         for (path, new) in new_reads {
@@ -1715,7 +1753,48 @@ fn ranked_symbols(view: &View<'_>, ranked: Vec<Pick>) -> Result<Vec<Ranked>, Dom
 
 #[cfg(test)]
 mod tests {
-    use super::matches_pattern;
+    use std::sync::Arc;
+
+    use crosscut_contracts::scope::RepositoryId;
+    use crosscut_contracts::store::BaseMapKey;
+
+    use super::{KEPT_ANCHORS, Models, matches_pattern};
+
+    #[test]
+    fn three_repositories_keep_their_anchors_and_one_evicts_only_its_own_oldest() {
+        let models = Models::default();
+        let key =
+            |repository: u128, base: u8| (Some(RepositoryId(repository)), BaseMapKey([base; 32]));
+        let mut first = Vec::new();
+        for repository in 1..=3 {
+            for base in 0..KEPT_ANCHORS as u8 {
+                first.push((
+                    key(repository, base),
+                    models.anchor_slot(key(repository, base)),
+                ));
+            }
+        }
+        // Each is kept: asked again, the same slot.
+        for (key, slot) in &first {
+            assert!(Arc::ptr_eq(slot, &models.anchor_slot(*key)));
+        }
+        // A third base in repository 1 evicts repository 1's least recently used base only.
+        models.anchor_slot(key(1, 9));
+        let kept: Vec<_> = models
+            .anchors
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(k, _)| *k)
+            .collect();
+        let mut expected: Vec<_> = first
+            .iter()
+            .map(|(k, _)| *k)
+            .filter(|k| *k != key(1, 0))
+            .collect();
+        expected.push(key(1, 9));
+        assert_eq!(kept, expected);
+    }
 
     #[test]
     fn a_pattern_matches_runs_of_characters_at_its_stars() {
