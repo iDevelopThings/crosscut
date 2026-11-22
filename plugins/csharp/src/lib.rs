@@ -134,8 +134,7 @@ mod tests {
         let (version, commit) = GRAMMAR_VERSION
             .split_once('+')
             .expect("a version and a commit");
-        let entry =
-            format!("name = \"{GRAMMAR_CRATE}\"\nversion = \"{version}\"\nsource = \"git+");
+        let entry = format!("name = \"{GRAMMAR_CRATE}\"\nversion = \"{version}\"\nsource = \"git+");
         let lock = lock.replace("\r\n", "\n");
         let locked = lock
             .split("\n\n")
