@@ -8,6 +8,8 @@
 use std::collections::HashSet;
 use std::sync::Arc;
 
+pub use crate::reads::ReadLimits;
+
 use crosscut_contracts::BoxFuture;
 use crosscut_contracts::error::DomainError;
 use crosscut_contracts::evidence::{
@@ -63,6 +65,8 @@ pub struct StoredGraph {
     ///
     /// [`StructuralRules::implements_by_method_set`]: crosscut_contracts::graph::StructuralRules::implements_by_method_set
     pub(crate) method_sets: HashSet<LanguageId>,
+    /// How much one page of a graph read may read.
+    pub(crate) limits: ReadLimits,
 }
 
 impl StoredGraph {
@@ -87,7 +91,14 @@ impl StoredGraph {
             symbols,
             provider,
             method_sets,
+            limits: ReadLimits::default(),
         }
+    }
+
+    /// The same graph with other bounds on what one page of a graph read reads.
+    pub fn with_read_limits(mut self, limits: ReadLimits) -> Self {
+        self.limits = limits;
+        self
     }
 
     pub(crate) fn answer<T>(

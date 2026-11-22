@@ -25,6 +25,10 @@ mod outline_tests;
 mod pipe;
 mod plugins;
 #[cfg(test)]
+mod rank_scale_tests;
+#[cfg(test)]
+mod read_bounds_tests;
+#[cfg(test)]
 mod restart_tests;
 #[cfg(test)]
 mod scenario_tests;

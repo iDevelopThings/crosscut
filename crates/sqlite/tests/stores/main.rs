@@ -28,6 +28,7 @@ mod support;
 mod symbol_index;
 mod view_collection;
 mod view_store;
+mod workload;
 
 use std::sync::Arc;
 

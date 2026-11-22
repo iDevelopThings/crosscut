@@ -50,6 +50,31 @@ const PREVIEW_BEFORE: usize = 80;
 /// this many, in name order, and the answer says so.
 pub const RANKED_NAMES: usize = 256 * PAGE_LIMIT as usize;
 
+/// How much one page of a graph read may read. A page that reaches a bound ends early and
+/// continues on the next; the defaults are the constants above.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ReadLimits {
+    /// Files one page of a text search reads ([`TEXT_FILES`]).
+    pub text_files: usize,
+    /// Bytes one page of a text search reads, by the entries' sizes ([`TEXT_BYTES`]).
+    pub text_bytes: u64,
+    /// Distinct names one ranked search scores ([`RANKED_NAMES`]).
+    pub ranked_names: usize,
+    /// Names one page of a ranked search looks up ([`PAGE_LIMIT`]).
+    pub probes: usize,
+}
+
+impl Default for ReadLimits {
+    fn default() -> Self {
+        Self {
+            text_files: TEXT_FILES,
+            text_bytes: TEXT_BYTES,
+            ranked_names: RANKED_NAMES,
+            probes: PAGE_LIMIT as usize,
+        }
+    }
+}
+
 /// The first word of a text search's cursor and of a ranked search's.
 const TEXT_TOKEN: &str = "text.";
 const RANK_TOKEN: &str = "rank.";
@@ -241,7 +266,8 @@ struct Facts {
 
 impl TextPage<'_> {
     fn spent(&self) -> bool {
-        self.files >= TEXT_FILES || self.bytes >= TEXT_BYTES
+        let limits = &self.graph.limits;
+        self.files >= limits.text_files || self.bytes >= limits.text_bytes
     }
 
     /// Searches `entry` from byte `from`. `Some(offset)` when the page filled up before the
@@ -622,27 +648,33 @@ pub(crate) fn rank_symbols(
     let mut ranked: Vec<(RankKey, RankBasis)> = Vec::new();
     let mut gaps = Vec::new();
     let mut after: Option<String> = None;
+    let cap = graph.limits.ranked_names;
     let mut read = 0usize;
     loop {
-        let names = graph
-            .symbols
-            .definition_names(cx, revision, after.as_deref(), PAGE_LIMIT)?;
-        let complete = names.len() < PAGE_LIMIT as usize;
+        // One name past the cap shows whether there are more.
+        let ask = (cap + 1 - read).min(PAGE_LIMIT as usize);
+        let mut names =
+            graph
+                .symbols
+                .definition_names(cx, revision, after.as_deref(), ask as u32)?;
+        let complete = names.len() < ask;
+        let over = read + names.len() > cap;
+        names.truncate(cap - read);
         read += names.len();
         ranked.extend(names.iter().filter_map(|name| ranker.rank(name)));
         after = names.into_iter().last();
-        if complete {
-            break;
-        }
-        if read >= RANKED_NAMES {
+        if over {
             gaps.push(CoverageGap {
                 reason: GapReason::LimitReached,
                 path: None,
                 detail: format!(
-                    "the workspace defines more than {RANKED_NAMES} distinct names; only the \
-                     first {RANKED_NAMES} in name order were ranked"
+                    "the workspace defines more than {cap} distinct names; only the first \
+                     {cap} in name order were ranked"
                 ),
             });
+            break;
+        }
+        if complete {
             break;
         }
     }
@@ -666,7 +698,7 @@ pub(crate) fn rank_symbols(
     let mut next: Option<(String, Option<HitCursor>)> = None;
     for (probed, (rank, basis)) in ranked[start.min(ranked.len())..].iter().enumerate() {
         let name = &rank.3;
-        if items.len() == limit || probed == PAGE_LIMIT as usize {
+        if items.len() == limit || probed == graph.limits.probes {
             // Continue after the name before this one, which the page read whole.
             next = Some((ranked[start + probed - 1].0.3.clone(), None));
             break;

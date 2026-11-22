@@ -13,106 +13,25 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use crosscut_contracts::graph::{
-    DefinitionFact, EdgeKind, FileFacts, Reach, ReferenceFact, SymbolKind,
-};
 use crosscut_contracts::revision::{FileChange, FileEntry};
 use crosscut_contracts::scope::WorkspaceId;
-use crosscut_contracts::source::ByteRange;
 use crosscut_contracts::store::{
     BATCH_LIMIT, IndexTarget, NameMatch, Overlay, PAGE_LIMIT, Publication,
 };
 
 use crate::support::{Scratch, base_key, content, cx, path, profile, register, rev};
+use crate::workload::{Rng, facts, name};
 
 const X_FILES: u32 = 50_000;
 const Y_FILES: u32 = 5_000;
-const DEFS: u32 = 40;
-const REFS: u32 = 150;
 const WORKSPACES: u128 = 8;
 const OVERLAY: u32 = 300;
-const VOCABULARY: f64 = 50_000.0;
 /// Files per `put_many`: 300 × 190 rows stays under `FACT_ROW_LIMIT`.
 const FACTS_BATCH: usize = 300;
 const CALLS: usize = 1_000;
 /// Workspace IDs: X's are 1..=8, the background writer's is 20, Y's is 30.
 const BACKGROUND: u128 = 20;
 const Y_WORKSPACE: u128 = 30;
-
-/// A deterministic xorshift generator.
-struct Rng(u64);
-
-impl Rng {
-    fn next(&mut self) -> u64 {
-        self.0 ^= self.0 << 13;
-        self.0 ^= self.0 >> 7;
-        self.0 ^= self.0 << 17;
-        self.0
-    }
-
-    /// A rank in `0..VOCABULARY`, log-uniform, so rank 0 is about 6% of all draws.
-    fn rank(&mut self) -> u64 {
-        let u = (self.next() >> 11) as f64 / (1u64 << 53) as f64;
-        (VOCABULARY.powf(u) - 1.0) as u64
-    }
-}
-
-/// The name of rank `rank`: mixed-case letters scrambled from the rank, so prefixes spread.
-fn name(rank: u64) -> String {
-    let mut x = rank.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1;
-    let mut out = String::new();
-    for i in 0..8 {
-        let letter = b'a' + (x % 26) as u8;
-        out.push(if i == 0 && x.is_multiple_of(3) {
-            letter.to_ascii_uppercase() as char
-        } else {
-            letter as char
-        });
-        x /= 26;
-    }
-    out.push_str(&rank.to_string());
-    out
-}
-
-fn facts(rng: &mut Rng) -> FileFacts {
-    let r = |start: u32| ByteRange {
-        start,
-        end: start + 4,
-    };
-    FileFacts {
-        definitions: (0..DEFS)
-            .map(|i| DefinitionFact {
-                name: name(rng.rank()),
-                kind: if i % 4 == 0 {
-                    SymbolKind::Type
-                } else {
-                    SymbolKind::Function
-                },
-                name_range: r(i * 100),
-                body_range: ByteRange {
-                    start: i * 100,
-                    end: i * 100 + 90,
-                },
-                name_line: i * 5,
-                body_lines: crosscut_contracts::source::LineSpan {
-                    first: i * 5,
-                    last: i * 5 + 4,
-                },
-                container: None,
-            })
-            .collect(),
-        references: (0..REFS)
-            .map(|i| ReferenceFact {
-                name: name(rng.rank()),
-                kind: EdgeKind::Calls,
-                range: r(i * 20 + 5),
-                enclosing: Some(i % DEFS),
-                reach: Reach::Any,
-            })
-            .collect(),
-        error_ranges: Vec::new(),
-    }
-}
 
 /// Longest single calls, by operation.
 #[derive(Default)]
@@ -495,6 +414,18 @@ fn scale_lookups_in_one_repository_while_another_is_written() {
                 r.get(0)
             })
             .unwrap();
-        println!("  {table:<20} {rows:>12} rows");
+        // A table's pages and its indexes' (`dbstat` is compiled into the bundled SQLite).
+        let bytes: i64 = raw
+            .query_row(
+                "SELECT coalesce(sum(d.pgsize), 0) FROM dbstat AS d \
+                 JOIN sqlite_schema AS s ON s.name = d.name WHERE s.tbl_name = ?1",
+                [&table],
+                |r| r.get(0),
+            )
+            .unwrap();
+        println!(
+            "  {table:<20} {rows:>12} rows {:>9.1} MiB",
+            bytes as f64 / 1048576.0
+        );
     }
 }
