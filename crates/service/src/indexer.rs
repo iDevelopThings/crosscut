@@ -1838,6 +1838,8 @@ impl Indexer {
             return Ok(false);
         }
         let origin = tree_origin(walk.summary);
+        // Created before any entry, so a tree with no files still has a base to seal.
+        self.parts.views.extend_base(cx, key, &origin, Vec::new())?;
         let mut batch = Batch::default();
         for checkout in &walk.summary.checkouts {
             let Some(tree) = checkout.git.as_ref().and_then(|g| g.head_tree.as_ref()) else {
@@ -1910,6 +1912,8 @@ impl Indexer {
             tree: None,
             conversion: [0; 32],
         };
+        // Created before any entry, so a listing of no files still has a base to seal.
+        self.parts.views.extend_base(cx, key, &origin, Vec::new())?;
         for chunk in entries.chunks(BATCH_LIMIT) {
             self.parts
                 .views

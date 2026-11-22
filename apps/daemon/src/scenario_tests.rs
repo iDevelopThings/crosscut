@@ -149,7 +149,7 @@ impl Play<'_> {
                     git(&root, &["init", "-q"]);
                     git(&root, &["config", "core.autocrlf", "false"]);
                     git(&root, &["add", "-A"]);
-                    git(&root, &["commit", "-q", "-m", "baseline"]);
+                    git(&root, &["commit", "-q", "--allow-empty", "-m", "baseline"]);
                 }
                 (None, Some(of)) => {
                     add_worktree(&self.path(of.as_str().unwrap()), &root, name);

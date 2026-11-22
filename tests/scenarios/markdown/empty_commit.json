@@ -1,0 +1,17 @@
+{
+  "about": "A repository whose only commit holds no files (git commit --allow-empty), as a freshly initialised project has, opens and indexes: its HEAD base is built empty and sealed, so a search answers a complete empty result, and a file written afterwards is found. Reported from Lathe, where every open of such a repository failed with `base map … is not stored`.",
+  "servers": false,
+  "checkouts": {
+    "empty": {"repository": []}
+  },
+  "steps": [
+    {"open": "empty"},
+    {"call": "workspace.index", "params": {"workspace_id": "$empty"},
+     "expect": {}},
+    {"call": "graph.search_symbols", "params": {"workspace_id": "$empty", "name": "Goals"},
+     "expect": {"coverage": {"complete": true, "gaps": []}, "symbols": []}},
+    {"write": {"empty/GOALS.md": "# Goals\n"},
+     "call": "graph.search_symbols", "params": {"workspace_id": "$empty", "name": "Goals"},
+     "expect": {"coverage": {"complete": true, "gaps": []}, "symbols": [{"qualified_name": "Goals", "path": "GOALS.md"}]}}
+  ]
+}
