@@ -1,0 +1,44 @@
+{
+  "about": "A method deleted: its callee loses the call, its old handle names nothing, search no longer finds it, and its caller's call is unresolved.",
+  "steps": [
+    {
+      "neighbors": {
+        "in Shapes.cs#Demo.Circle.Square": [
+          "Demo.Circle.Area@Shapes.cs:7 -Calls-> Demo.Circle.Square@Shapes.cs:9 (1) at 7:36-7:42",
+          "Demo.Circle@Shapes.cs:3 -Contains-> Demo.Circle.Square@Shapes.cs:9 (1, resolved) at 9:19-9:25"
+        ],
+        "out Shapes.cs#Demo.Program.Total": [
+          "Demo.Program.Total@Shapes.cs:14 -Calls-> Demo.Circle.Area@Shapes.cs:7 (1) at 14:50-14:54",
+          "Demo.Program.Total@Shapes.cs:14 -Calls-> Demo.Circle@Shapes.cs:3 (1) at 14:41-14:47"
+        ],
+        "out Shapes.cs#Demo.Circle.Area": [
+          "Demo.Circle.Area@Shapes.cs:7 -Calls-> Demo.Circle.Square@Shapes.cs:9 (1) at 7:36-7:42"
+        ]
+      }
+    },
+    {
+      "edit": [
+        {
+          "path": "Shapes.cs",
+          "replace": "    public double Area() => 3.14 * Square(Radius);\n\n",
+          "with": ""
+        }
+      ],
+      "search": {
+        "Area": []
+      },
+      "neighbors": {
+        "in Shapes.cs#Demo.Circle.Square": [
+          "Demo.Circle@Shapes.cs:3 -Contains-> Demo.Circle.Square@Shapes.cs:7 (1, resolved) at 7:19-7:25"
+        ],
+        "out Shapes.cs#Demo.Program.Total": [
+          "Demo.Program.Total@Shapes.cs:12 -Calls-> ?Area (0) at 12:50-12:54",
+          "Demo.Program.Total@Shapes.cs:12 -Calls-> Demo.Circle@Shapes.cs:3 (1) at 12:41-12:47"
+        ],
+        "out Shapes.cs#Demo.Circle.Area": [
+          "error InvalidArgument"
+        ]
+      }
+    }
+  ]
+}

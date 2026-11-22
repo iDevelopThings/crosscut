@@ -1,0 +1,42 @@
+{
+  "about": "A method deleted: its callee loses the call, its old handle names nothing, search no longer finds it, and its caller's call is unresolved.",
+  "steps": [
+    {
+      "neighbors": {
+        "in shapes.go#square": [
+          "Area@shapes.go:11 -Calls-> square@shapes.go:15 (1) at 12:16-12:22"
+        ],
+        "out shapes.go#Total": [
+          "Total@shapes.go:19 -Calls-> Area@shapes.go:11 (1) at 20:22-20:26",
+          "Total@shapes.go:19 -Calls-> NewCircle@shapes.go:7 (1) at 20:9-20:18"
+        ],
+        "out shapes.go#Area": [
+          "Area@shapes.go:11 -Calls-> square@shapes.go:15 (1) at 12:16-12:22",
+          "Area@shapes.go:11 -References-> Circle@shapes.go:3 (1) at 11:10-11:16"
+        ]
+      }
+    },
+    {
+      "edit": [
+        {
+          "path": "shapes.go",
+          "replace": "func (c *Circle) Area() float64 {\n\treturn 3.14 * square(c.Radius)\n}\n\n",
+          "with": ""
+        }
+      ],
+      "search": {
+        "Area": []
+      },
+      "neighbors": {
+        "in shapes.go#square": [],
+        "out shapes.go#Total": [
+          "Total@shapes.go:15 -Calls-> ?Area (0) at 16:22-16:26",
+          "Total@shapes.go:15 -Calls-> NewCircle@shapes.go:7 (1) at 16:9-16:18"
+        ],
+        "out shapes.go#Area": [
+          "error InvalidArgument"
+        ]
+      }
+    }
+  ]
+}

@@ -1,0 +1,99 @@
+{
+  "about": "A declaration half typed mid-edit, then finished: the rest of the file keeps its definitions and edges, and the file is a parse-error gap until it parses.",
+  "steps": [
+    {
+      "coverage": [
+        "files 1 indexed 1 parse_errors 0"
+      ]
+    },
+    {
+      "edit": [
+        {
+          "path": "Shapes.cs",
+          "replace": "    static double Square",
+          "with": "    public double Perimeter(\n\n    static double Square"
+        }
+      ],
+      "outline": {
+        "Shapes.cs": [
+          "def Namespace Demo at 1:11 lines 1-17 in -",
+          "def Type Demo.Circle at 3:14 lines 3-12 in Demo",
+          "def Field Demo.Circle.Radius at 5:19 lines 5-5 in Circle",
+          "def Method Demo.Circle.Area at 7:19 lines 7-7 in Circle",
+          "def Method Demo.Circle.Perimeter at 9:19 lines 9-9 in Circle",
+          "def Method Demo.Circle.Square at 11:19 lines 11-11 in Circle",
+          "def Type Demo.Program at 14:21 lines 14-17 in Demo",
+          "def Method Demo.Program.Total at 16:26 lines 16-16 in Program",
+          "gap ParseError Shapes.cs"
+        ]
+      },
+      "neighbors": {
+        "out Shapes.cs#Demo.Circle.Area": [
+          "Demo.Circle.Area@Shapes.cs:7 -Calls-> Demo.Circle.Square@Shapes.cs:11 (1) at 7:36-7:42",
+          "gap ParseError Shapes.cs"
+        ],
+        "in Shapes.cs#Demo.Circle.Square": [
+          "Demo.Circle.Area@Shapes.cs:7 -Calls-> Demo.Circle.Square@Shapes.cs:11 (1) at 7:36-7:42",
+          "Demo.Circle@Shapes.cs:3 -Contains-> Demo.Circle.Square@Shapes.cs:11 (1, resolved) at 11:19-11:25",
+          "gap ParseError Shapes.cs"
+        ]
+      },
+      "coverage": [
+        "files 1 indexed 1 parse_errors 1",
+        "gap ParseError Shapes.cs"
+      ]
+    },
+    {
+      "edit": [
+        {
+          "path": "Shapes.cs",
+          "replace": "    public double Perimeter(\n",
+          "with": "    public double Perimeter() => 2 * Radius;\n"
+        }
+      ],
+      "outline": {
+        "Shapes.cs": [
+          "def Namespace Demo at 1:11 lines 1-17 in -",
+          "def Type Demo.Circle at 3:14 lines 3-12 in Demo",
+          "def Field Demo.Circle.Radius at 5:19 lines 5-5 in Circle",
+          "def Method Demo.Circle.Area at 7:19 lines 7-7 in Circle",
+          "def Method Demo.Circle.Perimeter at 9:19 lines 9-9 in Circle",
+          "def Method Demo.Circle.Square at 11:19 lines 11-11 in Circle",
+          "def Type Demo.Program at 14:21 lines 14-17 in Demo",
+          "def Method Demo.Program.Total at 16:26 lines 16-16 in Program"
+        ]
+      },
+      "coverage": [
+        "files 1 indexed 1 parse_errors 0"
+      ]
+    }
+  ],
+  "misses": {
+    "step 2 outline Shapes.cs": {
+      "reason": "error recovery: the half-typed declaration swallows the declarations after it until the edit is finished, so they are not defined",
+      "tree_sitter": [
+        "def Namespace Demo at 1:11 lines 1-17 in -",
+        "def Type Demo.Circle at 3:14 lines 3-12 in Demo",
+        "def Field Demo.Circle.Radius at 5:19 lines 5-5 in Circle",
+        "def Method Demo.Circle.Area at 7:19 lines 7-7 in Circle",
+        "def Method Demo.Circle.Perimeter at 9:19 lines 9-11 in Circle",
+        "def Type Demo.Program at 14:21 lines 14-17 in Demo",
+        "def Method Demo.Program.Total at 16:26 lines 16-16 in Program",
+        "gap ParseError Shapes.cs"
+      ]
+    },
+    "step 2 neighbors out Shapes.cs#Demo.Circle.Area": {
+      "reason": "error recovery: the half-typed declaration swallows the declarations after it until the edit is finished, so they are not defined",
+      "tree_sitter": [
+        "Demo.Circle.Area@Shapes.cs:7 -Calls-> ?Square (0) at 7:36-7:42",
+        "gap ParseError Shapes.cs"
+      ]
+    },
+    "step 2 neighbors in Shapes.cs#Demo.Circle.Square": {
+      "reason": "error recovery: the half-typed declaration swallows the declarations after it until the edit is finished, so they are not defined",
+      "tree_sitter": [
+        "error NoDefinition"
+      ]
+    }
+  }
+}

@@ -1,0 +1,57 @@
+{
+  "about": "An extension method called as an instance method and as a static method, beside an unrelated instance method of the same name.",
+  "steps": [
+    {
+      "neighbors": {
+        "out Text.cs#Demo.Use.Greet": [
+          "Demo.Use.Greet@Text.cs:15 -Calls-> Demo.Text.Shout@Text.cs:5 (1) at 15:53-15:58"
+        ],
+        "out Text.cs#Demo.Use.Plain": [
+          "Demo.Use.Plain@Text.cs:17 -Calls-> Demo.Text.Shout@Text.cs:5 (1) at 17:53-17:58",
+          "Demo.Use.Plain@Text.cs:17 -References-> Demo.Text@Text.cs:3 (1) at 17:48-17:52"
+        ],
+        "in Text.cs#Demo.Text.Shout": [
+          "Demo.Text@Text.cs:3 -Contains-> Demo.Text.Shout@Text.cs:5 (1, resolved) at 5:26-5:31",
+          "Demo.Use.Greet@Text.cs:15 -Calls-> Demo.Text.Shout@Text.cs:5 (1) at 15:53-15:58",
+          "Demo.Use.Plain@Text.cs:17 -Calls-> Demo.Text.Shout@Text.cs:5 (1) at 17:53-17:58"
+        ],
+        "in Text.cs#Demo.Bell.Shout": [
+          "Demo.Bell@Text.cs:8 -Contains-> Demo.Bell.Shout@Text.cs:10 (1, resolved) at 10:19-10:24"
+        ]
+      }
+    }
+  ],
+  "misses": {
+    "step 1 neighbors out Text.cs#Demo.Use.Greet": {
+      "reason": "name match only: an extension method call also gives every same-named instance method as a candidate",
+      "tree_sitter": [
+        "Demo.Use.Greet@Text.cs:15 -Calls-> Demo.Bell.Shout@Text.cs:10 (2) at 15:53-15:58",
+        "Demo.Use.Greet@Text.cs:15 -Calls-> Demo.Text.Shout@Text.cs:5 (2) at 15:53-15:58"
+      ]
+    },
+    "step 1 neighbors out Text.cs#Demo.Use.Plain": {
+      "reason": "name match only: a static call qualified by its class also gives every same-named method as a candidate",
+      "tree_sitter": [
+        "Demo.Use.Plain@Text.cs:17 -Calls-> Demo.Bell.Shout@Text.cs:10 (2) at 17:53-17:58",
+        "Demo.Use.Plain@Text.cs:17 -Calls-> Demo.Text.Shout@Text.cs:5 (2) at 17:53-17:58",
+        "Demo.Use.Plain@Text.cs:17 -References-> Demo.Text@Text.cs:3 (1) at 17:48-17:52"
+      ]
+    },
+    "step 1 neighbors in Text.cs#Demo.Text.Shout": {
+      "reason": "name match only: an extension method call also gives every same-named instance method as a candidate",
+      "tree_sitter": [
+        "Demo.Text@Text.cs:3 -Contains-> Demo.Text.Shout@Text.cs:5 (1, resolved) at 5:26-5:31",
+        "Demo.Use.Greet@Text.cs:15 -Calls-> Demo.Text.Shout@Text.cs:5 (2) at 15:53-15:58",
+        "Demo.Use.Plain@Text.cs:17 -Calls-> Demo.Text.Shout@Text.cs:5 (2) at 17:53-17:58"
+      ]
+    },
+    "step 1 neighbors in Text.cs#Demo.Bell.Shout": {
+      "reason": "name match only: an extension method call also gives every same-named instance method as a candidate",
+      "tree_sitter": [
+        "Demo.Bell@Text.cs:8 -Contains-> Demo.Bell.Shout@Text.cs:10 (1, resolved) at 10:19-10:24",
+        "Demo.Use.Greet@Text.cs:15 -Calls-> Demo.Bell.Shout@Text.cs:10 (2) at 15:53-15:58",
+        "Demo.Use.Plain@Text.cs:17 -Calls-> Demo.Bell.Shout@Text.cs:10 (2) at 17:53-17:58"
+      ]
+    }
+  }
+}

@@ -1,0 +1,44 @@
+{
+  "about": "Two classes with a run method; a call through a Printer receiver is Printer.run alone.",
+  "steps": [
+    {
+      "neighbors": {
+        "out run.ts#go": [
+          "go@run.ts:9 -Calls-> Printer.run@run.ts:2 (1) at 10:11-10:14",
+          "go@run.ts:9 -References-> Printer@run.ts:1 (1) at 9:29-9:36"
+        ],
+        "in run.ts#Printer.run": [
+          "Printer@run.ts:1 -Contains-> Printer.run@run.ts:2 (1, resolved) at 2:3-2:6",
+          "go@run.ts:9 -Calls-> Printer.run@run.ts:2 (1) at 10:11-10:14"
+        ],
+        "in run.ts#Runner.run": [
+          "Runner@run.ts:5 -Contains-> Runner.run@run.ts:6 (1, resolved) at 6:3-6:6"
+        ]
+      }
+    }
+  ],
+  "misses": {
+    "step 1 neighbors out run.ts#go": {
+      "reason": "name match only: the receiver's type is not used, so every same-named method is a candidate where the compiler resolves one",
+      "tree_sitter": [
+        "go@run.ts:9 -Calls-> Printer.run@run.ts:2 (2) at 10:11-10:14",
+        "go@run.ts:9 -Calls-> Runner.run@run.ts:6 (2) at 10:11-10:14",
+        "go@run.ts:9 -References-> Printer@run.ts:1 (1) at 9:29-9:36"
+      ]
+    },
+    "step 1 neighbors in run.ts#Printer.run": {
+      "reason": "name match only: the receiver's type is not used, so every same-named method is a candidate where the compiler resolves one",
+      "tree_sitter": [
+        "Printer@run.ts:1 -Contains-> Printer.run@run.ts:2 (1, resolved) at 2:3-2:6",
+        "go@run.ts:9 -Calls-> Printer.run@run.ts:2 (2) at 10:11-10:14"
+      ]
+    },
+    "step 1 neighbors in run.ts#Runner.run": {
+      "reason": "name match only: the receiver's type is not used, so every same-named method is a candidate where the compiler resolves one",
+      "tree_sitter": [
+        "Runner@run.ts:5 -Contains-> Runner.run@run.ts:6 (1, resolved) at 6:3-6:6",
+        "go@run.ts:9 -Calls-> Runner.run@run.ts:6 (2) at 10:11-10:14"
+      ]
+    }
+  }
+}

@@ -6,6 +6,8 @@
 
 mod admission;
 #[cfg(test)]
+mod corpus_tests;
+#[cfg(test)]
 mod edge_tests;
 mod extractor;
 #[cfg(test)]

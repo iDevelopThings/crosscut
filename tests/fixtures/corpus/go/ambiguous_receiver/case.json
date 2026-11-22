@@ -1,0 +1,39 @@
+{
+  "about": "Two types with a Run method; a call through a *Printer receiver is Printer's Run alone.",
+  "steps": [
+    {
+      "neighbors": {
+        "out run.go#Go": [
+          "Go@run.go:11 -Calls-> Run@run.go:5 (1) at 12:10-12:13",
+          "Go@run.go:11 -References-> Printer@run.go:3 (1) at 11:18-11:25"
+        ],
+        "in run.go#Run@5": [
+          "Go@run.go:11 -Calls-> Run@run.go:5 (1) at 12:10-12:13"
+        ],
+        "in run.go#Run@9": []
+      }
+    }
+  ],
+  "misses": {
+    "step 1 neighbors out run.go#Go": {
+      "reason": "name match only: the receiver's type is not used, so every same-named method is a candidate where the compiler resolves one",
+      "tree_sitter": [
+        "Go@run.go:11 -Calls-> Run@run.go:5 (2) at 12:10-12:13",
+        "Go@run.go:11 -Calls-> Run@run.go:9 (2) at 12:10-12:13",
+        "Go@run.go:11 -References-> Printer@run.go:3 (1) at 11:18-11:25"
+      ]
+    },
+    "step 1 neighbors in run.go#Run@5": {
+      "reason": "name match only: the receiver's type is not used, so every same-named method is a candidate where the compiler resolves one",
+      "tree_sitter": [
+        "Go@run.go:11 -Calls-> Run@run.go:5 (2) at 12:10-12:13"
+      ]
+    },
+    "step 1 neighbors in run.go#Run@9": {
+      "reason": "name match only: the receiver's type is not used, so every same-named method is a candidate where the compiler resolves one",
+      "tree_sitter": [
+        "Go@run.go:11 -Calls-> Run@run.go:9 (2) at 12:10-12:13"
+      ]
+    }
+  }
+}

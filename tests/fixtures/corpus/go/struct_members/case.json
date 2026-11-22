@@ -1,0 +1,79 @@
+{
+  "about": "A struct's field and method reached through a value and through a pointer.",
+  "steps": [
+    {
+      "outline": {
+        "vec.go": [
+          "def Module demo at 1:9 lines 1-1 in -",
+          "def Type Vec at 3:6 lines 3-5 in -",
+          "def Field Vec.X at 4:2 lines 4-4 in Vec",
+          "def Method Vec.Length at 7:14 lines 7-7 in Vec",
+          "def Function ByValue at 9:6 lines 9-11 in -",
+          "def Function ByPointer at 13:6 lines 13-15 in -"
+        ]
+      },
+      "neighbors": {
+        "out vec.go#ByValue": [
+          "ByValue@vec.go:9 -Calls-> Length@vec.go:7 (1) at 10:11-10:17",
+          "ByValue@vec.go:9 -References-> Vec.X@vec.go:4 (1) at 10:24-10:25",
+          "ByValue@vec.go:9 -References-> Vec@vec.go:3 (1) at 9:16-9:19"
+        ],
+        "out vec.go#ByPointer": [
+          "ByPointer@vec.go:13 -References-> Vec.X@vec.go:4 (1) at 14:4-14:5",
+          "ByPointer@vec.go:13 -References-> Vec@vec.go:3 (1) at 13:19-13:22"
+        ],
+        "out vec.go#Length": [
+          "Length@vec.go:7 -References-> Vec.X@vec.go:4 (1) at 7:42-7:43",
+          "Length@vec.go:7 -References-> Vec@vec.go:3 (1) at 7:9-7:12"
+        ],
+        "in vec.go#Vec.X": [
+          "ByPointer@vec.go:13 -References-> Vec.X@vec.go:4 (1) at 14:4-14:5",
+          "ByValue@vec.go:9 -References-> Vec.X@vec.go:4 (1) at 10:24-10:25",
+          "Length@vec.go:7 -References-> Vec.X@vec.go:4 (1) at 7:42-7:43",
+          "Vec@vec.go:3 -Contains-> Vec.X@vec.go:4 (1, resolved) at 4:2-4:3"
+        ],
+        "in vec.go#Length": [
+          "ByValue@vec.go:9 -Calls-> Length@vec.go:7 (1) at 10:11-10:17"
+        ]
+      }
+    }
+  ],
+  "misses": {
+    "step 1 outline vec.go": {
+      "reason": "a Go method is not contained in its receiver type, so its qualified name lacks the type and two types' methods share one name",
+      "tree_sitter": [
+        "def Module demo at 1:9 lines 1-1 in -",
+        "def Type Vec at 3:6 lines 3-5 in -",
+        "def Field Vec.X at 4:2 lines 4-4 in Vec",
+        "def Method Length at 7:14 lines 7-7 in -",
+        "def Function ByValue at 9:6 lines 9-11 in -",
+        "def Function ByPointer at 13:6 lines 13-15 in -"
+      ]
+    },
+    "step 1 neighbors out vec.go#ByValue": {
+      "reason": "no field references: a field read or written through a value, a pointer, ref, in or this is not a reference",
+      "tree_sitter": [
+        "ByValue@vec.go:9 -Calls-> Length@vec.go:7 (1) at 10:11-10:17",
+        "ByValue@vec.go:9 -References-> Vec@vec.go:3 (1) at 9:16-9:19"
+      ]
+    },
+    "step 1 neighbors out vec.go#ByPointer": {
+      "reason": "no field references: a field read or written through a value, a pointer, ref, in or this is not a reference",
+      "tree_sitter": [
+        "ByPointer@vec.go:13 -References-> Vec@vec.go:3 (1) at 13:19-13:22"
+      ]
+    },
+    "step 1 neighbors out vec.go#Length": {
+      "reason": "no field references: a field read or written through a value, a pointer, ref, in or this is not a reference",
+      "tree_sitter": [
+        "Length@vec.go:7 -References-> Vec@vec.go:3 (1) at 7:9-7:12"
+      ]
+    },
+    "step 1 neighbors in vec.go#Vec.X": {
+      "reason": "no field references: a field read or written through a value, a pointer, ref, in or this is not a reference",
+      "tree_sitter": [
+        "Vec@vec.go:3 -Contains-> Vec.X@vec.go:4 (1, resolved) at 4:2-4:3"
+      ]
+    }
+  }
+}
