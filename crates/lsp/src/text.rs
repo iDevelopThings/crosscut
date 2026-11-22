@@ -142,8 +142,8 @@ mod tests {
         assert!(Text::new(&[0xff, 0xfe]).is_none());
     }
 
-    /// gopls counts the mark of a file it reads as a character, so a server that does is
-    /// sent the mark, and its first line's positions, and only those, count it.
+    /// A server that counts the mark of a file it reads as a character is sent the mark, and
+    /// its first line's positions, and only those, count it.
     #[test]
     fn a_server_that_counts_the_mark_is_sent_it_and_counts_it_on_the_first_line_only() {
         let bytes = "\u{feff}é x\nb".as_bytes();
