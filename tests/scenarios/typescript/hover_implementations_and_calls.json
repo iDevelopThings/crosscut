@@ -1,0 +1,556 @@
+{
+  "about": "Milestone 5's language-server answers for TypeScript, through typescript-language-server: hover gives a function's signature and its JSDoc; implementations of an interface and of its method are the classes and methods implementing them; the call hierarchy gives the exact callers of add, a module's top level among them, and the callees of total. Worktree b, in its own process, adds an unstaged implementer that calls total, and its answers include it while a's do not.",
+  "checkouts": {
+    "a": {
+      "repository": [
+        "typescript-project/baseline"
+      ],
+      "files": {
+        "src/shapes.ts": [
+          "import { add } from \"./math\";\n",
+          "\n",
+          "/** A shape with an area. */\n",
+          "export interface Shape {\n",
+          "  /** The shape's area. */\n",
+          "  area(): number;\n",
+          "}\n",
+          "\n",
+          "export class Circle implements Shape {\n",
+          "  constructor(readonly radius: number) {}\n",
+          "  area(): number {\n",
+          "    return 3 * this.radius * this.radius;\n",
+          "  }\n",
+          "}\n",
+          "\n",
+          "export class Square implements Shape {\n",
+          "  constructor(readonly side: number) {}\n",
+          "  area(): number {\n",
+          "    return add(this.side * this.side, 0);\n",
+          "  }\n",
+          "}\n",
+          "\n",
+          "/** Sums the areas of shapes. */\n",
+          "export function total(shapes: Shape[]): number {\n",
+          "  let sum = 0;\n",
+          "  for (const shape of shapes) {\n",
+          "    sum += shape.area();\n",
+          "  }\n",
+          "  return add(sum, 0);\n",
+          "}\n"
+        ]
+      },
+      "copy": [
+        [
+          "typescript-project/node_modules",
+          "node_modules"
+        ]
+      ]
+    },
+    "b": {
+      "worktree_of": "a",
+      "files": {
+        "src/triangle.ts": [
+          "import { Shape, total } from \"./shapes\";\n",
+          "\n",
+          "export class Triangle implements Shape {\n",
+          "  area(): number {\n",
+          "    return total([]);\n",
+          "  }\n",
+          "}\n"
+        ]
+      },
+      "copy": [
+        [
+          "typescript-project/node_modules",
+          "node_modules"
+        ]
+      ]
+    }
+  },
+  "steps": [
+    {
+      "open": "a"
+    },
+    {
+      "open": "b"
+    },
+    {
+      "about": "A function's signature and its JSDoc, about the name asked.",
+      "call": "semantic.hover",
+      "params": {
+        "workspace_id": "$a",
+        "path": "src/shapes.ts",
+        "line": 24,
+        "column": 17
+      },
+      "expect": {
+        "revision": {
+          "workspace_id": "$a"
+        },
+        "coverage": {
+          "complete": true
+        },
+        "hover": {
+          "signature": {
+            "$contains": "function total(shapes: Shape[]): number"
+          },
+          "documentation": {
+            "$contains": "Sums the areas of shapes."
+          },
+          "range": {
+            "kind": "workspace",
+            "path": "src/shapes.ts",
+            "span": {
+              "start": {
+                "line": 24,
+                "column": 17
+              },
+              "end": {
+                "line": 24,
+                "column": 22
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "about": "A blank line names nothing: no hover, and complete.",
+      "call": "semantic.hover",
+      "params": {
+        "workspace_id": "$a",
+        "path": "src/shapes.ts",
+        "line": 2,
+        "column": 1
+      },
+      "expect": {
+        "coverage": {
+          "complete": true
+        },
+        "hover": null
+      }
+    },
+    {
+      "about": "The classes implementing an interface.",
+      "call": "semantic.implementations",
+      "params": {
+        "workspace_id": "$a",
+        "path": "src/shapes.ts",
+        "line": 4,
+        "column": 18
+      },
+      "expect": {
+        "coverage": {
+          "complete": true
+        },
+        "implementations": [
+          {
+            "kind": "workspace",
+            "path": "src/shapes.ts",
+            "lines": {
+              "first": 9
+            }
+          },
+          {
+            "kind": "workspace",
+            "path": "src/shapes.ts",
+            "lines": {
+              "first": 16
+            }
+          }
+        ]
+      }
+    },
+    {
+      "about": "The methods implementing an interface method.",
+      "call": "semantic.implementations",
+      "params": {
+        "workspace_id": "$a",
+        "path": "src/shapes.ts",
+        "line": 6,
+        "column": 3
+      },
+      "expect": {
+        "coverage": {
+          "complete": true
+        },
+        "implementations": [
+          {
+            "kind": "workspace",
+            "path": "src/shapes.ts",
+            "lines": {
+              "first": 11
+            }
+          },
+          {
+            "kind": "workspace",
+            "path": "src/shapes.ts",
+            "lines": {
+              "first": 18
+            }
+          }
+        ]
+      }
+    },
+    {
+      "about": "In b, the unstaged Triangle implements Shape too.",
+      "call": "semantic.implementations",
+      "params": {
+        "workspace_id": "$b",
+        "path": "src/shapes.ts",
+        "line": 4,
+        "column": 18
+      },
+      "expect": {
+        "revision": {
+          "workspace_id": "$b"
+        },
+        "coverage": {
+          "complete": true
+        },
+        "implementations": [
+          {
+            "kind": "workspace",
+            "path": "src/shapes.ts",
+            "lines": {
+              "first": 9
+            }
+          },
+          {
+            "kind": "workspace",
+            "path": "src/shapes.ts",
+            "lines": {
+              "first": 16
+            }
+          },
+          {
+            "kind": "workspace",
+            "path": "src/triangle.ts",
+            "lines": {
+              "first": 3
+            }
+          }
+        ]
+      }
+    },
+    {
+      "about": "add's callers: the top level of main.ts, Square's area and total, each with its call site.",
+      "call": "semantic.call_hierarchy",
+      "params": {
+        "workspace_id": "$a",
+        "path": "src/math.ts",
+        "line": 1,
+        "column": 17,
+        "direction": "incoming"
+      },
+      "expect": {
+        "coverage": {
+          "complete": true
+        },
+        "item": {
+          "name": "add",
+          "kind": "function",
+          "location": {
+            "kind": "workspace",
+            "path": "src/math.ts",
+            "lines": {
+              "first": 1
+            },
+            "span": {
+              "start": {
+                "line": 1,
+                "column": 17
+              }
+            }
+          }
+        },
+        "calls": {
+          "$unordered": [
+            {
+              "item": {
+                "name": "main.ts",
+                "kind": "module",
+                "location": {
+                  "kind": "workspace",
+                  "path": "src/main.ts",
+                  "lines": {
+                    "first": 1
+                  },
+                  "span": {
+                    "start": {
+                      "line": 1,
+                      "column": 1
+                    }
+                  }
+                }
+              },
+              "sites": [
+                {
+                  "kind": "workspace",
+                  "path": "src/main.ts",
+                  "lines": {
+                    "first": 5
+                  },
+                  "span": {
+                    "start": {
+                      "line": 5,
+                      "column": 30
+                    }
+                  }
+                }
+              ]
+            },
+            {
+              "item": {
+                "name": "area",
+                "kind": "method",
+                "location": {
+                  "kind": "workspace",
+                  "path": "src/shapes.ts",
+                  "lines": {
+                    "first": 18
+                  },
+                  "span": {
+                    "start": {
+                      "line": 18,
+                      "column": 3
+                    }
+                  }
+                }
+              },
+              "sites": [
+                {
+                  "kind": "workspace",
+                  "path": "src/shapes.ts",
+                  "lines": {
+                    "first": 19
+                  },
+                  "span": {
+                    "start": {
+                      "line": 19,
+                      "column": 12
+                    }
+                  }
+                }
+              ]
+            },
+            {
+              "item": {
+                "name": "total",
+                "kind": "function",
+                "location": {
+                  "kind": "workspace",
+                  "path": "src/shapes.ts",
+                  "lines": {
+                    "first": 24
+                  },
+                  "span": {
+                    "start": {
+                      "line": 24,
+                      "column": 17
+                    }
+                  }
+                }
+              },
+              "sites": [
+                {
+                  "kind": "workspace",
+                  "path": "src/shapes.ts",
+                  "lines": {
+                    "first": 29
+                  },
+                  "span": {
+                    "start": {
+                      "line": 29,
+                      "column": 10
+                    }
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "about": "total's callees: the interface method it calls through, and add.",
+      "call": "semantic.call_hierarchy",
+      "params": {
+        "workspace_id": "$a",
+        "path": "src/shapes.ts",
+        "line": 24,
+        "column": 17,
+        "direction": "outgoing"
+      },
+      "expect": {
+        "coverage": {
+          "complete": true
+        },
+        "item": {
+          "name": "total",
+          "kind": "function",
+          "location": {
+            "kind": "workspace",
+            "path": "src/shapes.ts",
+            "lines": {
+              "first": 24
+            },
+            "span": {
+              "start": {
+                "line": 24,
+                "column": 17
+              }
+            }
+          }
+        },
+        "calls": {
+          "$unordered": [
+            {
+              "item": {
+                "name": "area",
+                "kind": "method",
+                "location": {
+                  "kind": "workspace",
+                  "path": "src/shapes.ts",
+                  "lines": {
+                    "first": 6
+                  },
+                  "span": {
+                    "start": {
+                      "line": 6,
+                      "column": 3
+                    }
+                  }
+                }
+              },
+              "sites": [
+                {
+                  "kind": "workspace",
+                  "path": "src/shapes.ts",
+                  "lines": {
+                    "first": 27
+                  },
+                  "span": {
+                    "start": {
+                      "line": 27,
+                      "column": 12
+                    }
+                  }
+                }
+              ]
+            },
+            {
+              "item": {
+                "name": "add",
+                "kind": "function",
+                "location": {
+                  "kind": "workspace",
+                  "path": "src/math.ts",
+                  "lines": {
+                    "first": 1
+                  },
+                  "span": {
+                    "start": {
+                      "line": 1,
+                      "column": 17
+                    }
+                  }
+                }
+              },
+              "sites": [
+                {
+                  "kind": "workspace",
+                  "path": "src/shapes.ts",
+                  "lines": {
+                    "first": 29
+                  },
+                  "span": {
+                    "start": {
+                      "line": 29,
+                      "column": 10
+                    }
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "about": "Nothing calls total in a: the item and no calls, complete.",
+      "call": "semantic.call_hierarchy",
+      "params": {
+        "workspace_id": "$a",
+        "path": "src/shapes.ts",
+        "line": 24,
+        "column": 17,
+        "direction": "incoming"
+      },
+      "expect": {
+        "coverage": {
+          "complete": true
+        },
+        "item": {
+          "name": "total"
+        },
+        "calls": []
+      }
+    },
+    {
+      "about": "In b, the unstaged Triangle's area calls total.",
+      "call": "semantic.call_hierarchy",
+      "params": {
+        "workspace_id": "$b",
+        "path": "src/shapes.ts",
+        "line": 24,
+        "column": 17,
+        "direction": "incoming"
+      },
+      "expect": {
+        "revision": {
+          "workspace_id": "$b"
+        },
+        "coverage": {
+          "complete": true
+        },
+        "calls": [
+          {
+            "item": {
+              "name": "area",
+              "kind": "method",
+              "location": {
+                "kind": "workspace",
+                "path": "src/triangle.ts",
+                "lines": {
+                  "first": 4
+                },
+                "span": {
+                  "start": {
+                    "line": 4,
+                    "column": 3
+                  }
+                }
+              }
+            },
+            "sites": [
+              {
+                "kind": "workspace",
+                "path": "src/triangle.ts",
+                "lines": {
+                  "first": 5
+                },
+                "span": {
+                  "start": {
+                    "line": 5,
+                    "column": 12
+                  }
+                }
+              }
+            ]
+          }
+        ]
+      }
+    }
+  ]
+}

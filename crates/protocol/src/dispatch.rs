@@ -22,8 +22,10 @@ use crate::message::{
     StatusRequest, StatusResponse,
 };
 use crate::semantic::{
-    DefinitionRequest, DefinitionResponse, DiagnosticsRequest, DiagnosticsResponse,
-    GeneratedTextRequest, GeneratedTextResponse, ReferencesRequest, ReferencesResponse,
+    CallHierarchyRequest, CallHierarchyResponse, DefinitionRequest, DefinitionResponse,
+    DiagnosticsRequest, DiagnosticsResponse, GeneratedTextRequest, GeneratedTextResponse,
+    HoverRequest, HoverResponse, ImplementationsRequest, ImplementationsResponse,
+    ReferencesRequest, ReferencesResponse,
 };
 use crate::structural::{
     FileOutlineRequest, FileOutlineResponse, IndexCoverageRequest, IndexCoverageResponse,
@@ -47,6 +49,9 @@ pub const METHOD_DEFINITION: &str = "semantic.definition";
 pub const METHOD_REFERENCES: &str = "semantic.references";
 pub const METHOD_DIAGNOSTICS: &str = "semantic.diagnostics";
 pub const METHOD_GENERATED_TEXT: &str = "semantic.generated_text";
+pub const METHOD_HOVER: &str = "semantic.hover";
+pub const METHOD_IMPLEMENTATIONS: &str = "semantic.implementations";
+pub const METHOD_CALL_HIERARCHY: &str = "semantic.call_hierarchy";
 pub const METHOD_PREPARE_RENAME: &str = "semantic.prepare_rename";
 pub const METHOD_APPLY_EDIT: &str = "edit.apply";
 
@@ -67,6 +72,9 @@ pub fn reads_only(method: &str) -> bool {
             | METHOD_REFERENCES
             | METHOD_DIAGNOSTICS
             | METHOD_GENERATED_TEXT
+            | METHOD_HOVER
+            | METHOD_IMPLEMENTATIONS
+            | METHOD_CALL_HIERARCHY
             | METHOD_PREPARE_RENAME
     )
 }
@@ -186,6 +194,33 @@ pub fn visit_operations(visitor: &mut impl OperationVisitor) {
          the workspace has moved past that revision the call answers revision_expired; ask \
          the locating query again.",
     );
+    visitor.operation::<HoverRequest, HoverResponse>(
+        METHOD_HOVER,
+        "What the language's compiler-backed provider says about the symbol at a position: \
+         its declaration, type or signature as `signature`, and its documentation as markdown, \
+         with the range it is about. Name the position as semantic.definition does. The answer \
+         reflects every edit made before the call; no hover, complete, means the provider has \
+         nothing to say there.",
+    );
+    visitor.operation::<ImplementationsRequest, ImplementationsResponse>(
+        METHOD_IMPLEMENTATIONS,
+        "Find the implementations of the interface, abstract or virtual member, or type, at a \
+         position, resolved by the language's compiler-backed provider for this workspace: the \
+         types that implement an interface and the members that implement or override a \
+         member. Name the position as semantic.definition does. Exact, unlike the graph's \
+         candidate implements edges; a project the search did not reach is a gap. Page with \
+         next_cursor while the revision holds.",
+    );
+    visitor.operation::<CallHierarchyRequest, CallHierarchyResponse>(
+        METHOD_CALL_HIERARCHY,
+        "List the exact calls into (incoming: its callers) or out of (outgoing: its callees) \
+         the function at a position, one level deep, as the language's compiler-backed \
+         provider resolves them for this workspace: each call names the function at its other \
+         end, where it is declared, and the call sites. graph.neighbors gives the index's \
+         candidate calls edges instead, quickly and without a provider. Name the position as \
+         semantic.definition does; ask again at a call's item location to go a level on. Page \
+         with next_cursor while the revision holds.",
+    );
     visitor.operation::<PrepareRenameRequest, PrepareRenameResponse>(
         METHOD_PREPARE_RENAME,
         "Preview renaming the symbol at a position, as the language's compiler-backed \
@@ -258,6 +293,15 @@ pub fn scope_of(method: &str, params: &Value) -> Option<CallScope> {
         METHOD_DIAGNOSTICS => DiagnosticsRequest::deserialize(params)
             .ok()
             .map(|request| CallScope::Workspace(request.workspace_id.0)),
+        METHOD_HOVER => HoverRequest::deserialize(params)
+            .ok()
+            .map(|r| CallScope::Workspace(r.workspace_id.0)),
+        METHOD_IMPLEMENTATIONS => ImplementationsRequest::deserialize(params)
+            .ok()
+            .map(|r| CallScope::Workspace(r.workspace_id.0)),
+        METHOD_CALL_HIERARCHY => CallHierarchyRequest::deserialize(params)
+            .ok()
+            .map(|r| CallScope::Workspace(r.workspace_id.0)),
         METHOD_GENERATED_TEXT => GeneratedTextRequest::deserialize(params)
             .ok()
             .map(|request| CallScope::Workspace(request.workspace_id.0)),
@@ -392,6 +436,24 @@ pub fn dispatch(
             let query = request.query()?;
             let answer = operations.generated_text(cx, request.workspace_id.0, query)?;
             encode(&GeneratedTextResponse::from(&answer))
+        }
+        METHOD_HOVER => {
+            let request: HoverRequest = parse(params)?;
+            let query = request.query()?;
+            let answer = operations.hover(cx, request.workspace_id.0, query)?;
+            encode(&HoverResponse::from(&answer))
+        }
+        METHOD_IMPLEMENTATIONS => {
+            let request: ImplementationsRequest = parse(params)?;
+            let query = request.query()?;
+            let answer = operations.implementations(cx, request.workspace_id.0, query)?;
+            encode(&ImplementationsResponse::from(&answer))
+        }
+        METHOD_CALL_HIERARCHY => {
+            let request: CallHierarchyRequest = parse(params)?;
+            let query = request.query()?;
+            let answer = operations.call_hierarchy(cx, request.workspace_id.0, query)?;
+            encode(&CallHierarchyResponse::from(&answer))
         }
         METHOD_PREPARE_RENAME => {
             let request: PrepareRenameRequest = parse(params)?;

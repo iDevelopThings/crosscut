@@ -20,6 +20,7 @@ use crate::BoxFuture;
 use crate::edit::FileOperation;
 use crate::error::DomainError;
 use crate::evidence::{Answer, Page, PageRequest, ProviderInfo};
+use crate::graph::SymbolKind;
 use crate::host::BaseCheckout;
 use crate::plugin::LanguageId;
 use crate::project::{InputFingerprint, ProjectCandidate};
@@ -347,6 +348,56 @@ pub struct DiagnosticReport {
     pub diagnostics: Page<Diagnostic>,
 }
 
+/// What a backend says about the symbol at a position: its declaration or type, and its
+/// documentation. Servers write one markdown text; the leading fenced code blocks are the
+/// signature and the rest the documentation, so neither depends on which server answered.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Hover {
+    /// The symbol's declaration, type or signature, as the backend writes it, without fences.
+    pub signature: Option<String>,
+    /// The rest of the backend's text, as markdown.
+    pub documentation: Option<String>,
+    /// The source the text is about, in the file asked, when the backend names it.
+    pub range: Option<ResolvedLocation>,
+}
+
+/// Which calls of a function a call hierarchy lists.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub enum CallDirection {
+    /// The functions that call it, each with the places in it that do.
+    Incoming,
+    /// The functions it calls, each with the places in it that do.
+    Outgoing,
+}
+
+/// A function, method or other callable in a call hierarchy.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct CallItem {
+    pub name: String,
+    pub kind: SymbolKind,
+    /// What the backend adds to the name, such as its container or signature.
+    pub detail: Option<String>,
+    /// Its name where it is declared: a position to ask about it again.
+    pub location: ResolvedLocation,
+}
+
+/// One edge of a call hierarchy: the function at its other end and where the calls are.
+/// For incoming calls the sites are in `item`, the caller; for outgoing ones they are in
+/// the function asked about.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Call {
+    pub item: CallItem,
+    pub sites: Vec<ResolvedLocation>,
+}
+
+/// The function at a position and one page of its calls in one direction. No item and no
+/// calls, complete, means nothing callable is there.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct CallHierarchy {
+    pub item: Option<CallItem>,
+    pub calls: Page<Call>,
+}
+
 /// The edits a rename would make. The edit service turns this into a bound plan.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct RenamePreview {
@@ -440,6 +491,35 @@ pub trait SemanticWorker: Send + Sync {
         new_name: String,
     ) -> BoxFuture<'a, SemanticResult<RenamePreview>>;
 
+    /// What the backend says about the symbol at `at`, or `None` when it says nothing.
+    fn hover<'a>(
+        &'a self,
+        cx: &'a RequestContext,
+        view: ViewId,
+        at: SourcePosition,
+    ) -> BoxFuture<'a, SemanticResult<Option<Hover>>>;
+
+    /// The implementations of the interface, abstract or virtual member or type at `at`, as
+    /// the backend resolves them.
+    fn implementations<'a>(
+        &'a self,
+        cx: &'a RequestContext,
+        view: ViewId,
+        at: SourcePosition,
+        page: PageRequest,
+    ) -> BoxFuture<'a, SemanticResult<Page<ResolvedLocation>>>;
+
+    /// The function at `at` and its calls in `direction`, one level deep, as the backend
+    /// resolves them.
+    fn call_hierarchy<'a>(
+        &'a self,
+        cx: &'a RequestContext,
+        view: ViewId,
+        at: SourcePosition,
+        direction: CallDirection,
+        page: PageRequest,
+    ) -> BoxFuture<'a, SemanticResult<CallHierarchy>>;
+
     /// The text of a generated document at `revision`, which must be the view's current
     /// revision: a view that has moved on fails with [`DomainError::RevisionExpired`], as a
     /// cursor does, so a range from one revision is never read against another's text. A
@@ -505,6 +585,32 @@ pub struct DiagnosticsQuery {
     pub page: PageRequest,
 }
 
+/// What the backend says about the symbol at a position.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct HoverQuery {
+    pub path: WorkspacePath,
+    pub at: QueryPosition,
+}
+
+/// The implementations of the symbol at a position, a page at a time.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ImplementationsQuery {
+    pub path: WorkspacePath,
+    pub at: QueryPosition,
+    /// As in [`ReferencesQuery::page`].
+    pub page: PageRequest,
+}
+
+/// The calls into or out of the function at a position, a page at a time.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct CallHierarchyQuery {
+    pub path: WorkspacePath,
+    pub at: QueryPosition,
+    pub direction: CallDirection,
+    /// As in [`ReferencesQuery::page`].
+    pub page: PageRequest,
+}
+
 /// The text of a generated document an answer located, at that answer's revision.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct GeneratedTextQuery {
@@ -546,6 +652,37 @@ pub struct AnsweredDiagnostics {
     pub diagnostics: Page<AnsweredDiagnostic>,
 }
 
+/// A hover as transports see it, its range located as [`AnsweredLocation`] is.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AnsweredHover {
+    pub signature: Option<String>,
+    pub documentation: Option<String>,
+    pub range: Option<AnsweredLocation>,
+}
+
+/// A call hierarchy's function as transports see it.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AnsweredCallItem {
+    pub name: String,
+    pub kind: SymbolKind,
+    pub detail: Option<String>,
+    pub location: AnsweredLocation,
+}
+
+/// A call as transports see it.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AnsweredCall {
+    pub item: AnsweredCallItem,
+    pub sites: Vec<AnsweredLocation>,
+}
+
+/// A call hierarchy as transports see it.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AnsweredCallHierarchy {
+    pub item: Option<AnsweredCallItem>,
+    pub calls: Page<AnsweredCall>,
+}
+
 /// The compiler-backed operations as transports see them. The service routes each to the
 /// worker of the view that holds the file: it validates the workspace before any work, then
 /// settles freshness as a symbol search's first page does (ADR 0006 §1), so the answer
@@ -575,6 +712,28 @@ pub trait SemanticQueries: Send + Sync {
         workspace: WorkspaceId,
         query: DiagnosticsQuery,
     ) -> SemanticResult<AnsweredDiagnostics>;
+
+    /// `None` when the backend says nothing about the position.
+    fn hover(
+        &self,
+        cx: &RequestContext,
+        workspace: WorkspaceId,
+        query: HoverQuery,
+    ) -> SemanticResult<Option<AnsweredHover>>;
+
+    fn implementations(
+        &self,
+        cx: &RequestContext,
+        workspace: WorkspaceId,
+        query: ImplementationsQuery,
+    ) -> SemanticResult<Page<AnsweredLocation>>;
+
+    fn call_hierarchy(
+        &self,
+        cx: &RequestContext,
+        workspace: WorkspaceId,
+        query: CallHierarchyQuery,
+    ) -> SemanticResult<AnsweredCallHierarchy>;
 
     /// The text of a generated document at the revision named; see [`GeneratedTextQuery`].
     fn generated_text(

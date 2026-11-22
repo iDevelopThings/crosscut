@@ -67,6 +67,21 @@
           "available": false,
           "operation": "prepare_rename",
           "reason": "toy backend not installed"
+        },
+        {
+          "available": false,
+          "operation": "hover",
+          "reason": "toy backend not installed"
+        },
+        {
+          "available": false,
+          "operation": "implementations",
+          "reason": "toy backend not installed"
+        },
+        {
+          "available": false,
+          "operation": "call_hierarchy",
+          "reason": "toy backend not installed"
         }
       ],
       "display_name": "Toy",

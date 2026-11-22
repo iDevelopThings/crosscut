@@ -43,8 +43,9 @@ use crosscut_contracts::scope::{
     RepositoryId, RepositoryKind, RootIdentity, Timestamp, WorkspaceId, WorkspaceRevision,
 };
 use crosscut_contracts::semantic::{
-    AnsweredDiagnostics, AnsweredLocation, DefinitionQuery, DiagnosticsQuery, GeneratedTextQuery,
-    ReferencesQuery, SemanticQueries, SemanticResult,
+    AnsweredCallHierarchy, AnsweredDiagnostics, AnsweredHover, AnsweredLocation,
+    CallHierarchyQuery, DefinitionQuery, DiagnosticsQuery, GeneratedTextQuery, HoverQuery,
+    ImplementationsQuery, ReferencesQuery, SemanticQueries, SemanticResult,
 };
 use crosscut_contracts::source::WorkspacePath;
 use crosscut_contracts::store::{
@@ -1567,6 +1568,36 @@ impl SemanticQueries for Registry {
     ) -> SemanticResult<AnsweredDiagnostics> {
         let (semantic, record) = self.semantic_call(cx, workspace, Operation::Diagnostics)?;
         semantic.diagnostics(cx, record, query)
+    }
+
+    fn hover(
+        &self,
+        cx: &RequestContext,
+        workspace: WorkspaceId,
+        query: HoverQuery,
+    ) -> SemanticResult<Option<AnsweredHover>> {
+        let (semantic, record) = self.semantic_call(cx, workspace, Operation::Hover)?;
+        semantic.hover(cx, record, query)
+    }
+
+    fn implementations(
+        &self,
+        cx: &RequestContext,
+        workspace: WorkspaceId,
+        query: ImplementationsQuery,
+    ) -> SemanticResult<Page<AnsweredLocation>> {
+        let (semantic, record) = self.semantic_call(cx, workspace, Operation::Implementations)?;
+        semantic.implementations(cx, record, query)
+    }
+
+    fn call_hierarchy(
+        &self,
+        cx: &RequestContext,
+        workspace: WorkspaceId,
+        query: CallHierarchyQuery,
+    ) -> SemanticResult<AnsweredCallHierarchy> {
+        let (semantic, record) = self.semantic_call(cx, workspace, Operation::CallHierarchy)?;
+        semantic.call_hierarchy(cx, record, query)
     }
 
     fn generated_text(

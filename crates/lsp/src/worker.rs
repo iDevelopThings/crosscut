@@ -27,9 +27,9 @@ use crosscut_contracts::resource::{
 use crosscut_contracts::revision::{FileChange, RevisionDelta, Snapshot, SnapshotError};
 use crosscut_contracts::scope::WorkspaceRevision;
 use crosscut_contracts::semantic::{
-    Diagnostic, DiagnosticReport, DiagnosticScope, GeneratedDocument, PathMap, Readiness,
-    RenamePreview, ResolvedFile, ResolvedLocation, SemanticResult, SemanticWorker, ViewId,
-    ViewSource, ViewSpec, WorkerPolicy,
+    Call, CallDirection, CallHierarchy, CallItem, Diagnostic, DiagnosticReport, DiagnosticScope,
+    GeneratedDocument, Hover, PathMap, Readiness, RenamePreview, ResolvedFile, ResolvedLocation,
+    SemanticResult, SemanticWorker, ViewId, ViewSource, ViewSpec, WorkerPolicy,
 };
 use crosscut_contracts::source::{SourcePosition, WorkspacePath};
 use crosscut_contracts::store::BATCH_LIMIT;
@@ -39,6 +39,7 @@ use tokio::runtime::RuntimeFlavor;
 use tokio::sync::watch;
 
 use crate::jsonrpc::{CallError, Connection, interruption};
+use crate::markup::{hover_parts, symbol_kind};
 use crate::session::{Published, Session, SessionState};
 use crate::settings::ServerBlock;
 use crate::text::Text;
@@ -1311,6 +1312,116 @@ impl LspWorker {
         }
     }
 
+    /// The answer `compute` gives on the view's current state, shared by identical calls on
+    /// it, computed again on the newer state when a sync replaced it meanwhile, and shaped by
+    /// `shape` from the page's start.
+    async fn shared_answer<T, R, Fut>(
+        &self,
+        view: &Arc<View>,
+        key: u64,
+        page: Option<&PageRequest>,
+        compute: impl Fn(Arc<ViewState>) -> Fut,
+        shape: impl Fn(&View, &ViewState, &T, usize) -> R,
+    ) -> SemanticResult<R>
+    where
+        T: Send + Sync + 'static,
+        Fut: Future<Output = Result<Computed<T>, DomainError>>,
+    {
+        let mut state = view.current();
+        let mut attempt = 0;
+        loop {
+            let start = match page {
+                Some(page) => start_of(view, &state, key, page)?,
+                None => 0,
+            };
+            let found = match shared(view, &state, key, compute(state.clone())).await {
+                Ok(found) => found,
+                Err(error) => match retry(view, &state, &error, &mut attempt) {
+                    Some(next) => {
+                        state = next;
+                        continue;
+                    }
+                    None => return Err(error),
+                },
+            };
+            let mut gaps = found.gaps.clone();
+            if let Some(next) = moved(view, &state, &mut attempt, &mut gaps) {
+                state = next;
+                continue;
+            }
+            let value = shape(view, &state, &found.value, start);
+            return Ok(self.answer(view, &state, gaps, value));
+        }
+    }
+
+    async fn hover_of(
+        &self,
+        cx: &RequestContext,
+        id: ViewId,
+        at: SourcePosition,
+    ) -> SemanticResult<Option<Hover>> {
+        let view = self.view(id)?;
+        let _raised = view.proc.raise(cx);
+        let key = call_key(&("hover", &at.path, at.offset));
+        let (view_ref, at_ref) = (&view, &at);
+        self.shared_answer(
+            &view,
+            key,
+            None,
+            |state| async move { find_hover(cx, view_ref, &state, at_ref).await },
+            |_, _, found: &Option<Hover>, _| found.clone(),
+        )
+        .await
+    }
+
+    async fn implementations_of(
+        &self,
+        cx: &RequestContext,
+        id: ViewId,
+        at: SourcePosition,
+        page: PageRequest,
+    ) -> SemanticResult<Page<ResolvedLocation>> {
+        let view = self.view(id)?;
+        let _raised = view.proc.raise(cx);
+        let key = call_key(&("implementation", &at.path, at.offset));
+        let (view_ref, at_ref) = (&view, &at);
+        self.shared_answer(
+            &view,
+            key,
+            Some(&page),
+            |state| async move { find_implementations(cx, view_ref, &state, at_ref).await },
+            |view, state, found: &Vec<ResolvedLocation>, start| {
+                paged(view, state, key, found, start, page.limit)
+            },
+        )
+        .await
+    }
+
+    async fn calls_of(
+        &self,
+        cx: &RequestContext,
+        id: ViewId,
+        at: SourcePosition,
+        direction: CallDirection,
+        page: PageRequest,
+    ) -> SemanticResult<CallHierarchy> {
+        let view = self.view(id)?;
+        let _raised = view.proc.raise(cx);
+        let key = call_key(&("callHierarchy", &at.path, at.offset, direction));
+        let (view_ref, at_ref) = (&view, &at);
+        self.shared_answer(
+            &view,
+            key,
+            Some(&page),
+            |state| async move { find_calls(cx, view_ref, &state, at_ref, direction).await },
+            |view, state, found: &(Option<CallItem>, Vec<Call>), start| CallHierarchy {
+                item: found.0.clone(),
+                calls: paged(view, state, key, &found.1, start, page.limit),
+            },
+        )
+        .await
+    }
+
     async fn rename_of(
         &self,
         cx: &RequestContext,
@@ -1456,6 +1567,237 @@ async fn find_rename(
         coverage,
         true,
     ))
+}
+
+/// Refuses an operation the server did not say it answers, before anything is sent.
+fn offered(
+    view: &View,
+    operation: Operation,
+    provider: &str,
+    method: &str,
+) -> Result<(), DomainError> {
+    if view.session.offers(provider, method) {
+        return Ok(());
+    }
+    Err(DomainError::Unavailable {
+        operation,
+        reason: format!("{} does not offer {method}", view.session.server_info.0),
+    })
+}
+
+async fn find_hover(
+    cx: &RequestContext,
+    view: &View,
+    state: &Arc<ViewState>,
+    at: &SourcePosition,
+) -> Result<Computed<Option<Hover>>, DomainError> {
+    offered(
+        view,
+        Operation::Hover,
+        "hoverProvider",
+        "textDocument/hover",
+    )?;
+    let before = view.session.mark();
+    let (text, position) = blocking(|| view.position(cx, state, at))?;
+    let _open = view.hold(state, &at.path, &text, false)?;
+    let uri = view.session.uri(&at.path);
+    let (result, coverage) = view
+        .call(
+            cx,
+            Operation::Hover,
+            "textDocument/hover",
+            json!({"textDocument": {"uri": uri}, "position": position}),
+        )
+        .await?;
+    let (signature, documentation) = hover_parts(result.get("contents").unwrap_or(&Value::Null));
+    let said = signature.is_some() || documentation.is_some();
+    let mut gaps = Vec::new();
+    let range = match result.get("range") {
+        Some(range) if said => blocking(|| {
+            view.locate_each(
+                cx,
+                state,
+                &[(uri.as_str(), range)],
+                &HashMap::new(),
+                &mut gaps,
+            )
+        })?
+        .pop()
+        .flatten(),
+        _ => None,
+    };
+    let hover = said.then_some(Hover {
+        signature,
+        documentation,
+        range,
+    });
+    let volatile = !gaps.is_empty();
+    gaps.extend(coverage);
+    Ok(computed(view, &before, hover, gaps, volatile))
+}
+
+async fn find_implementations(
+    cx: &RequestContext,
+    view: &View,
+    state: &Arc<ViewState>,
+    at: &SourcePosition,
+) -> Result<Computed<Vec<ResolvedLocation>>, DomainError> {
+    offered(
+        view,
+        Operation::Implementations,
+        "implementationProvider",
+        "textDocument/implementation",
+    )?;
+    let before = view.session.mark();
+    let (text, position) = blocking(|| view.position(cx, state, at))?;
+    let _open = view.hold(state, &at.path, &text, false)?;
+    let (result, coverage) = view
+        .call(
+            cx,
+            Operation::Implementations,
+            "textDocument/implementation",
+            json!({"textDocument": {"uri": view.session.uri(&at.path)}, "position": position}),
+        )
+        .await?;
+    located(cx, view, state, &before, &result, coverage).await
+}
+
+/// The function at `at`, prepared by the server, and its calls in `direction`, each call's
+/// sites in order. A server that prepares several functions at one position answers for the
+/// first, with a gap naming how many it prepared.
+async fn find_calls(
+    cx: &RequestContext,
+    view: &View,
+    state: &Arc<ViewState>,
+    at: &SourcePosition,
+    direction: CallDirection,
+) -> Result<Computed<(Option<CallItem>, Vec<Call>)>, DomainError> {
+    let operation = Operation::CallHierarchy;
+    offered(
+        view,
+        operation,
+        "callHierarchyProvider",
+        "textDocument/prepareCallHierarchy",
+    )?;
+    let before = view.session.mark();
+    let (text, position) = blocking(|| view.position(cx, state, at))?;
+    let _open = view.hold(state, &at.path, &text, false)?;
+    let (prepared, mut coverage) = view
+        .call(
+            cx,
+            operation,
+            "textDocument/prepareCallHierarchy",
+            json!({"textDocument": {"uri": view.session.uri(&at.path)}, "position": position}),
+        )
+        .await?;
+    let prepared = match prepared {
+        Value::Array(items) => items,
+        Value::Null => Vec::new(),
+        single => vec![single],
+    };
+    let Some(item) = prepared.first() else {
+        return Ok(computed(view, &before, (None, Vec::new()), coverage, false));
+    };
+    if prepared.len() > 1 {
+        coverage.push(CoverageGap {
+            reason: GapReason::Other,
+            path: Some(at.path.clone()),
+            detail: format!(
+                "the server found {} functions at this position; these are the calls of the first, {}",
+                prepared.len(),
+                item.get("name").and_then(Value::as_str).unwrap_or_default()
+            ),
+        });
+    }
+    let (method, other) = match direction {
+        CallDirection::Incoming => ("callHierarchy/incomingCalls", "from"),
+        CallDirection::Outgoing => ("callHierarchy/outgoingCalls", "to"),
+    };
+    let (answer, more) = view
+        .call(cx, operation, method, json!({"item": item}))
+        .await?;
+    coverage.extend(more);
+    let calls: Vec<&Value> = answer.as_array().into_iter().flatten().collect();
+    let sites_of = |call: &Value| -> Vec<Value> {
+        call.get("fromRanges")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default()
+    };
+    // Every place in one list, so each file is read once: the function's name, then each
+    // call's other end and its sites, which are in the caller.
+    let name_of = |item: &Value| {
+        (
+            item.get("uri")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_owned(),
+            item.get("selectionRange").cloned().unwrap_or(Value::Null),
+        )
+    };
+    let mut places = vec![name_of(item)];
+    for call in &calls {
+        let end = name_of(call.get(other).unwrap_or(&Value::Null));
+        let caller = match direction {
+            CallDirection::Incoming => end.0.clone(),
+            CallDirection::Outgoing => places[0].0.clone(),
+        };
+        places.push(end);
+        places.extend(
+            sites_of(call)
+                .into_iter()
+                .map(|range| (caller.clone(), range)),
+        );
+    }
+    let listed = Value::Array(
+        places
+            .iter()
+            .map(|(uri, range)| json!({"uri": uri, "range": range}))
+            .collect(),
+    );
+    let mut gaps = Vec::new();
+    let generated = generated_documents(cx, view, state, &listed, &mut gaps).await?;
+    let items: Vec<(&str, &Value)> = places
+        .iter()
+        .map(|(uri, range)| (uri.as_str(), range))
+        .collect();
+    let mut located =
+        blocking(|| view.locate_each(cx, state, &items, &generated, &mut gaps))?.into_iter();
+    let call_item = |value: &Value, location: Option<ResolvedLocation>| {
+        location.map(|location| CallItem {
+            name: value
+                .get("name")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_owned(),
+            kind: symbol_kind(value.get("kind").and_then(Value::as_u64)),
+            detail: value
+                .get("detail")
+                .and_then(Value::as_str)
+                .filter(|detail| !detail.is_empty())
+                .map(str::to_owned),
+            location,
+        })
+    };
+    let asked = call_item(item, located.next().flatten());
+    let mut found = Vec::new();
+    for call in &calls {
+        let end = call_item(
+            call.get(other).unwrap_or(&Value::Null),
+            located.next().flatten(),
+        );
+        let count = sites_of(call).len();
+        let mut sites: Vec<ResolvedLocation> = located.by_ref().take(count).flatten().collect();
+        sites.sort_by(location_order);
+        sites.dedup();
+        if let Some(item) = end {
+            found.push(Call { item, sites });
+        }
+    }
+    found.sort_by(|a, b| location_order(&a.item.location, &b.item.location));
+    let volatile = !gaps.is_empty();
+    gaps.extend(coverage);
+    Ok(computed(view, &before, (asked, found), gaps, volatile))
 }
 
 /// The locations of a definition or references result, with the gaps the server reported
@@ -2056,6 +2398,36 @@ impl SemanticWorker for LspWorker {
         new_name: String,
     ) -> BoxFuture<'a, SemanticResult<RenamePreview>> {
         Box::pin(self.rename_of(cx, view, at, new_name))
+    }
+
+    fn hover<'a>(
+        &'a self,
+        cx: &'a RequestContext,
+        view: ViewId,
+        at: SourcePosition,
+    ) -> BoxFuture<'a, SemanticResult<Option<Hover>>> {
+        Box::pin(self.hover_of(cx, view, at))
+    }
+
+    fn implementations<'a>(
+        &'a self,
+        cx: &'a RequestContext,
+        view: ViewId,
+        at: SourcePosition,
+        page: PageRequest,
+    ) -> BoxFuture<'a, SemanticResult<Page<ResolvedLocation>>> {
+        Box::pin(self.implementations_of(cx, view, at, page))
+    }
+
+    fn call_hierarchy<'a>(
+        &'a self,
+        cx: &'a RequestContext,
+        view: ViewId,
+        at: SourcePosition,
+        direction: CallDirection,
+        page: PageRequest,
+    ) -> BoxFuture<'a, SemanticResult<CallHierarchy>> {
+        Box::pin(self.calls_of(cx, view, at, direction, page))
     }
 
     /// Checks the revision first, so a stale range is refused whatever the server offers,

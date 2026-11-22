@@ -26,9 +26,11 @@ use crosscut_contracts::project::ProjectCandidate;
 use crosscut_contracts::resource::{Interruption, RequestContext, Share};
 use crosscut_contracts::scope::*;
 use crosscut_contracts::semantic::{
-    AnsweredDiagnostic, AnsweredDiagnostics, AnsweredLocation, DefinitionQuery, DiagnosticScope,
-    DiagnosticsQuery, GeneratedDocument, GeneratedTextQuery, QueryPosition, ReferencesQuery,
-    ResolvedFile, SemanticQueries, SemanticResult, Severity,
+    AnsweredCall, AnsweredCallHierarchy, AnsweredCallItem, AnsweredDiagnostic, AnsweredDiagnostics,
+    AnsweredHover, AnsweredLocation, CallDirection, CallHierarchyQuery, DefinitionQuery,
+    DiagnosticScope, DiagnosticsQuery, GeneratedDocument, GeneratedTextQuery, HoverQuery,
+    ImplementationsQuery, QueryPosition, ReferencesQuery, ResolvedFile, SemanticQueries,
+    SemanticResult, Severity,
 };
 use crosscut_contracts::source::{
     ByteRange, CharPosition, CharSpan, ContentId, LineSpan, SourceLocation, WorkspacePath,
@@ -471,6 +473,52 @@ fn references_answer() -> Answer<Page<AnsweredLocation>> {
     }
 }
 
+/// A hover with a signature, documentation and the range it is about.
+fn hover_answer() -> Answer<Option<AnsweredHover>> {
+    let definitions = definition_answer();
+    Answer {
+        revision: definitions.revision,
+        provenance: definitions.provenance,
+        coverage: Coverage::Complete,
+        value: Some(AnsweredHover {
+            signature: Some("int Widget.Size".into()),
+            documentation: Some("The widget's size.".into()),
+            range: definitions.value.into_iter().next(),
+        }),
+    }
+}
+
+/// A function's outgoing calls: one callee outside the workspace with two sites, a page of
+/// one with a cursor for more.
+fn call_hierarchy_answer() -> Answer<AnsweredCallHierarchy> {
+    let mut locations = definition_answer().value.into_iter();
+    let (asked, external) = (locations.next().unwrap(), locations.next().unwrap());
+    let item = |name: &str, kind, location| AnsweredCallItem {
+        name: name.into(),
+        kind,
+        detail: Some("Widget".into()),
+        location,
+    };
+    Answer {
+        revision: revision(),
+        provenance: definition_answer().provenance,
+        coverage: Coverage::Complete,
+        value: AnsweredCallHierarchy {
+            item: Some(item("Grow", SymbolKind::Method, asked.clone())),
+            calls: Page {
+                items: vec![AnsweredCall {
+                    item: item("Clamp", SymbolKind::Function, external),
+                    sites: vec![asked.clone(), asked],
+                }],
+                next: Some(Cursor {
+                    revision: revision(),
+                    token: "0a0b".into(),
+                }),
+            },
+        },
+    }
+}
+
 /// A file's diagnostics: an error with a code in the workspace and a warning without one in
 /// a generated document.
 fn diagnostics_answer() -> Answer<AnsweredDiagnostics> {
@@ -756,23 +804,29 @@ fn lifecycle_request_fixtures() {
         "semantic_definition.request",
         &DefinitionRequest {
             workspace_id: WorkspaceId(WS).into(),
-            path: "src/main.toy".into(),
-            line: Some(4),
-            column: Some(9),
-            offset: None,
+            at: WireFilePosition {
+                path: "src/main.toy".into(),
+                line: Some(4),
+                column: Some(9),
+                offset: None,
+            },
         },
     );
     check(
         "semantic_references.request",
         &ReferencesRequest {
             workspace_id: WorkspaceId(WS).into(),
-            path: "src/main.toy".into(),
-            line: None,
-            column: None,
-            offset: Some(120),
+            at: WireFilePosition {
+                path: "src/main.toy".into(),
+                line: None,
+                column: None,
+                offset: Some(120),
+            },
             include_declaration: Some(false),
-            limit: Some(3),
-            cursor: Some(cursor_text()),
+            page: WirePageRequest {
+                limit: Some(3),
+                cursor: Some(cursor_text()),
+            },
         },
     );
     check(
@@ -781,8 +835,10 @@ fn lifecycle_request_fixtures() {
             workspace_id: WorkspaceId(WS).into(),
             path: "src/widget.toy".into(),
             scope: WireDiagnosticsScope::Project,
-            limit: None,
-            cursor: None,
+            page: WirePageRequest {
+                limit: None,
+                cursor: None,
+            },
         },
     );
     check(
@@ -797,13 +853,60 @@ fn lifecycle_request_fixtures() {
         },
     );
     check(
+        "semantic_hover.request",
+        &HoverRequest {
+            workspace_id: WorkspaceId(WS).into(),
+            at: WireFilePosition {
+                path: "src/main.toy".into(),
+                line: Some(4),
+                column: Some(9),
+                offset: None,
+            },
+        },
+    );
+    check(
+        "semantic_implementations.request",
+        &ImplementationsRequest {
+            workspace_id: WorkspaceId(WS).into(),
+            at: WireFilePosition {
+                path: "src/main.toy".into(),
+                line: None,
+                column: None,
+                offset: Some(120),
+            },
+            page: WirePageRequest {
+                limit: Some(3),
+                cursor: Some(cursor_text()),
+            },
+        },
+    );
+    check(
+        "semantic_call_hierarchy.request",
+        &CallHierarchyRequest {
+            workspace_id: WorkspaceId(WS).into(),
+            at: WireFilePosition {
+                path: "src/main.toy".into(),
+                line: Some(4),
+                column: None,
+                offset: None,
+            },
+            direction: WireCallDirection::Outgoing,
+            page: WirePageRequest {
+                limit: Some(1),
+                cursor: None,
+            },
+        },
+    );
+    check(
         "semantic_prepare_rename.request",
         &PrepareRenameRequest {
             workspace_id: WorkspaceId(WS).into(),
-            path: "src/widget.toy".into(),
-            line: Some(1),
-            column: Some(13),
-            offset: None,
+            at: WireFilePosition {
+                path: "src/widget.toy".into(),
+                line: Some(1),
+                column: Some(13),
+                offset: None,
+            },
             new_name: "Extent".into(),
         },
     );
@@ -863,6 +966,18 @@ fn lifecycle_response_fixtures_map_from_domain_values() {
     check(
         "semantic_generated_text.response",
         &GeneratedTextResponse::from(&generated_text_answer()),
+    );
+    check(
+        "semantic_hover.response",
+        &HoverResponse::from(&hover_answer()),
+    );
+    check(
+        "semantic_implementations.response",
+        &ImplementationsResponse::from(&references_answer()),
+    );
+    check(
+        "semantic_call_hierarchy.response",
+        &CallHierarchyResponse::from(&call_hierarchy_answer()),
     );
     check(
         "semantic_prepare_rename.response",
@@ -1521,6 +1636,9 @@ fn the_checked_in_wire_schema_is_current_and_lists_every_operation() {
             METHOD_REFERENCES,
             METHOD_DIAGNOSTICS,
             METHOD_GENERATED_TEXT,
+            METHOD_HOVER,
+            METHOD_IMPLEMENTATIONS,
+            METHOD_CALL_HIERARCHY,
             METHOD_PREPARE_RENAME,
             METHOD_APPLY_EDIT,
         ]
@@ -1976,6 +2094,30 @@ fn every_fixture_validates_against_its_generated_schema() {
             serde_json::to_value(schema_for!(GeneratedTextResponse)).unwrap(),
         ),
         (
+            "semantic_hover.request",
+            serde_json::to_value(schema_for!(HoverRequest)).unwrap(),
+        ),
+        (
+            "semantic_hover.response",
+            serde_json::to_value(schema_for!(HoverResponse)).unwrap(),
+        ),
+        (
+            "semantic_implementations.request",
+            serde_json::to_value(schema_for!(ImplementationsRequest)).unwrap(),
+        ),
+        (
+            "semantic_implementations.response",
+            serde_json::to_value(schema_for!(ImplementationsResponse)).unwrap(),
+        ),
+        (
+            "semantic_call_hierarchy.request",
+            serde_json::to_value(schema_for!(CallHierarchyRequest)).unwrap(),
+        ),
+        (
+            "semantic_call_hierarchy.response",
+            serde_json::to_value(schema_for!(CallHierarchyResponse)).unwrap(),
+        ),
+        (
             "semantic_prepare_rename.request",
             serde_json::to_value(schema_for!(PrepareRenameRequest)).unwrap(),
         ),
@@ -2127,6 +2269,9 @@ struct Fake {
     references: Mutex<Vec<(WorkspaceId, ReferencesQuery)>>,
     diagnostics: Mutex<Vec<(WorkspaceId, DiagnosticsQuery)>>,
     generated: Mutex<Vec<(WorkspaceId, GeneratedTextQuery)>>,
+    hovers: Mutex<Vec<(WorkspaceId, HoverQuery)>>,
+    implementations: Mutex<Vec<(WorkspaceId, ImplementationsQuery)>>,
+    calls_asked: Mutex<Vec<(WorkspaceId, CallHierarchyQuery)>>,
     renames: Mutex<Vec<(WorkspaceId, RenameQuery)>>,
     applies: Mutex<Vec<(WorkspaceId, EditPlanId)>>,
 }
@@ -2182,6 +2327,39 @@ impl SemanticQueries for Fake {
     ) -> SemanticResult<AnsweredDiagnostics> {
         self.diagnostics.lock().unwrap().push((workspace, query));
         self.describe(workspace).map(|_| diagnostics_answer())
+    }
+
+    fn hover(
+        &self,
+        _: &RequestContext,
+        workspace: WorkspaceId,
+        query: HoverQuery,
+    ) -> SemanticResult<Option<AnsweredHover>> {
+        self.hovers.lock().unwrap().push((workspace, query));
+        self.describe(workspace).map(|_| hover_answer())
+    }
+
+    fn implementations(
+        &self,
+        _: &RequestContext,
+        workspace: WorkspaceId,
+        query: ImplementationsQuery,
+    ) -> SemanticResult<Page<AnsweredLocation>> {
+        self.implementations
+            .lock()
+            .unwrap()
+            .push((workspace, query));
+        self.describe(workspace).map(|_| references_answer())
+    }
+
+    fn call_hierarchy(
+        &self,
+        _: &RequestContext,
+        workspace: WorkspaceId,
+        query: CallHierarchyQuery,
+    ) -> SemanticResult<AnsweredCallHierarchy> {
+        self.calls_asked.lock().unwrap().push((workspace, query));
+        self.describe(workspace).map(|_| call_hierarchy_answer())
     }
 
     fn generated_text(
@@ -3282,6 +3460,9 @@ fn the_operation_list_and_dispatch_name_the_same_methods() {
             METHOD_REFERENCES,
             METHOD_DIAGNOSTICS,
             METHOD_GENERATED_TEXT,
+            METHOD_HOVER,
+            METHOD_IMPLEMENTATIONS,
+            METHOD_CALL_HIERARCHY,
             METHOD_PREPARE_RENAME,
             METHOD_APPLY_EDIT,
         ]
@@ -3386,6 +3567,21 @@ fn every_listed_operation_names_its_scope_and_malformed_params_name_none() {
             CallScope::Workspace(WorkspaceId(0xa1)),
         ),
         (
+            METHOD_HOVER,
+            json!({"workspace_id": workspace, "path": "a.toy", "line": 1}),
+            CallScope::Workspace(WorkspaceId(0xa1)),
+        ),
+        (
+            METHOD_IMPLEMENTATIONS,
+            json!({"workspace_id": workspace, "path": "a.toy", "offset": 0}),
+            CallScope::Workspace(WorkspaceId(0xa1)),
+        ),
+        (
+            METHOD_CALL_HIERARCHY,
+            json!({"workspace_id": workspace, "path": "a.toy", "line": 1, "direction": "outgoing"}),
+            CallScope::Workspace(WorkspaceId(0xa1)),
+        ),
+        (
             METHOD_PREPARE_RENAME,
             json!({"workspace_id": workspace, "path": "a.toy", "line": 1, "new_name": "B"}),
             CallScope::Workspace(WorkspaceId(0xa1)),
@@ -3435,4 +3631,74 @@ fn dispatch_does_not_expose_connection_or_maintenance_calls() {
         );
     }
     assert!(lifecycle.transport_calls.lock().unwrap().is_empty());
+}
+
+/// Hover, implementations and call hierarchy reach their operations with every field and
+/// answer as their fixtures; a call hierarchy without a direction reaches nothing.
+#[test]
+fn dispatch_runs_hover_implementations_and_call_hierarchy() {
+    let operations = Fake::default();
+    let cx = RequestContext::interactive();
+    let workspace = WorkspaceIdStr(WorkspaceId(WS));
+    let call =
+        |method: &str, params: Value| dispatch(&operations, &cx, ConnectionId(1), method, params);
+    let response = call(
+        METHOD_HOVER,
+        json!({"workspace_id": workspace, "path": "src/main.toy", "line": 4, "column": 9}),
+    )
+    .unwrap();
+    assert_eq!(
+        response,
+        serde_json::to_value(HoverResponse::from(&hover_answer())).unwrap()
+    );
+    assert_eq!(
+        operations.hovers.lock().unwrap()[0],
+        (
+            WorkspaceId(WS),
+            HoverQuery {
+                path: WorkspacePath::new("src/main.toy").unwrap(),
+                at: QueryPosition::Line { line: 3, column: 8 },
+            }
+        )
+    );
+    call(
+        METHOD_IMPLEMENTATIONS,
+        json!({"workspace_id": workspace, "path": "src/main.toy", "offset": 7,
+            "limit": 3, "cursor": cursor_text()}),
+    )
+    .unwrap();
+    let asked = operations.implementations.lock().unwrap()[0].1.clone();
+    assert_eq!(
+        (
+            asked.at,
+            asked.page.limit,
+            asked.page.after.map(|c| c.token)
+        ),
+        (QueryPosition::Offset(7), 3, Some("0a0b".to_owned()))
+    );
+    let response = call(
+        METHOD_CALL_HIERARCHY,
+        json!({"workspace_id": workspace, "path": "src/main.toy", "line": 4,
+            "direction": "incoming"}),
+    )
+    .unwrap();
+    assert_eq!(
+        response,
+        serde_json::to_value(CallHierarchyResponse::from(&call_hierarchy_answer())).unwrap()
+    );
+    let asked = operations.calls_asked.lock().unwrap()[0].1.clone();
+    assert_eq!(
+        (asked.direction, asked.page.limit),
+        (CallDirection::Incoming, 100)
+    );
+    let error = call(
+        METHOD_CALL_HIERARCHY,
+        json!({"workspace_id": workspace, "path": "src/main.toy", "line": 4}),
+    )
+    .unwrap_err();
+    assert!(
+        matches!(error.data, ErrorData::InvalidArgument(_)),
+        "{error:?}"
+    );
+    assert_eq!(operations.calls_asked.lock().unwrap().len(), 1);
 }

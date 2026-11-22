@@ -35,11 +35,14 @@ const EXTENSIONS: &[&str] = &[".cs"];
 const TREES: &[&str] = &["bin", "obj"];
 
 /// What [`CSharpPlugin`] answers through its worker.
-const SEMANTIC_OPERATIONS: [Operation; 4] = [
+const SEMANTIC_OPERATIONS: [Operation; 7] = [
     Operation::Definition,
     Operation::References,
     Operation::Diagnostics,
     Operation::PrepareRename,
+    Operation::Hover,
+    Operation::Implementations,
+    Operation::CallHierarchy,
 ];
 
 /// Registered by the daemon.
@@ -76,7 +79,7 @@ impl LanguagePlugin for CSharpPlugin {
     /// a location one of them returned.
     fn capabilities(&self) -> CapabilitySet {
         let mut set = CapabilitySet::all_unavailable(
-            "the service routes only definition, references, diagnostics and rename to the C# backend",
+            "the service routes only the language-server answers to the C# backend",
         );
         for operation in SEMANTIC_OPERATIONS {
             set.set(operation, Availability::Available);
@@ -242,7 +245,7 @@ mod tests {
     }
 
     #[test]
-    fn it_recognizes_its_files_and_offers_definition_references_and_diagnostics() {
+    fn it_recognizes_its_files_and_offers_the_language_server_answers() {
         let plugin = plugin();
         let own = WorkspacePath::new(&format!("src/File{}", EXTENSIONS[0].to_uppercase())).unwrap();
         assert!(plugin.recognizes(&own));

@@ -28,6 +28,7 @@
 //!   recognizes it, because some servers start loading only when a document opens.
 
 mod jsonrpc;
+mod markup;
 mod session;
 pub mod settings;
 mod text;

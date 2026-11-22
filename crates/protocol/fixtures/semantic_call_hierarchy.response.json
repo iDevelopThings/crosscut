@@ -1,0 +1,106 @@
+{
+  "calls": [
+    {
+      "item": {
+        "detail": "Widget",
+        "kind": "function",
+        "location": {
+          "kind": "external",
+          "path": "C:\\sdk\\toy\\core.toy",
+          "range": {
+            "end": 9,
+            "start": 4
+          }
+        },
+        "name": "Clamp"
+      },
+      "sites": [
+        {
+          "kind": "workspace",
+          "lines": {
+            "first": 13,
+            "last": 13
+          },
+          "path": "src/widget.toy",
+          "range": {
+            "end": 126,
+            "start": 120
+          },
+          "span": {
+            "end": {
+              "column": 14,
+              "line": 13
+            },
+            "start": {
+              "column": 8,
+              "line": 13
+            }
+          }
+        },
+        {
+          "kind": "workspace",
+          "lines": {
+            "first": 13,
+            "last": 13
+          },
+          "path": "src/widget.toy",
+          "range": {
+            "end": 126,
+            "start": 120
+          },
+          "span": {
+            "end": {
+              "column": 14,
+              "line": 13
+            },
+            "start": {
+              "column": 8,
+              "line": 13
+            }
+          }
+        }
+      ]
+    }
+  ],
+  "coverage": {
+    "complete": true,
+    "gaps": []
+  },
+  "item": {
+    "detail": "Widget",
+    "kind": "method",
+    "location": {
+      "kind": "workspace",
+      "lines": {
+        "first": 13,
+        "last": 13
+      },
+      "path": "src/widget.toy",
+      "range": {
+        "end": 126,
+        "start": 120
+      },
+      "span": {
+        "end": {
+          "column": 14,
+          "line": 13
+        },
+        "start": {
+          "column": 8,
+          "line": 13
+        }
+      }
+    },
+    "name": "Grow"
+  },
+  "next_cursor": "ws_00000000000000000000000000002222.1763600000000.0a0b",
+  "project_id": "ctx_00000000000000000000000000000051",
+  "provenance": {
+    "provider": "toy-server",
+    "version": "2.0"
+  },
+  "revision": {
+    "sequence": "1763600000000",
+    "workspace_id": "ws_00000000000000000000000000002222"
+  }
+}

@@ -1,0 +1,655 @@
+{
+  "about": "Milestone 5's language-server answers for Go, through gopls on one shared base: hover gives a symbol's signature and documentation, or nothing where there is no symbol; implementations of an interface type and of its method are exact and paged; the call hierarchy gives the exact callers and callees of a function, with their call sites. Worktree b adds an unstaged implementer that also calls Total, and its answers include it while a's do not.",
+  "checkouts": {
+    "a": {
+      "repository": [
+        "go-module/baseline"
+      ],
+      "files": {
+        "shapes/shape.go": [
+          "package shapes\n",
+          "\n",
+          "// Shape has an area.\n",
+          "type Shape interface {\n",
+          "\t// Area is the shape's area.\n",
+          "\tArea() float64\n",
+          "}\n",
+          "\n",
+          "// Circle is a circle.\n",
+          "type Circle struct{ R float64 }\n",
+          "\n",
+          "// Area is the circle's area.\n",
+          "func (c Circle) Area() float64 { return 3 * c.R * c.R }\n",
+          "\n",
+          "// Total sums the areas of shapes.\n",
+          "func Total(shapes ...Shape) float64 {\n",
+          "\tsum := 0.0\n",
+          "\tfor _, s := range shapes {\n",
+          "\t\tsum += s.Area()\n",
+          "\t}\n",
+          "\treturn sum + /* 😀 */ Scale(Unit(), 1)\n",
+          "}\n"
+        ]
+      }
+    },
+    "b": {
+      "worktree_of": "a",
+      "files": {
+        "shapes/triangle.go": [
+          "package shapes\n",
+          "\n",
+          "// Triangle is a triangle.\n",
+          "type Triangle struct{ B, H float64 }\n",
+          "\n",
+          "// Area is the triangle's area.\n",
+          "func (t Triangle) Area() float64 { return Total() + t.B*t.H/2 }\n"
+        ]
+      }
+    }
+  },
+  "steps": [
+    {
+      "open": "a"
+    },
+    {
+      "open": "b"
+    },
+    {
+      "about": "A call in another package: the callee's signature and documentation, about the name asked.",
+      "call": "semantic.hover",
+      "params": {
+        "workspace_id": "$a",
+        "path": "app/main.go",
+        "line": 14,
+        "column": 31
+      },
+      "expect": {
+        "revision": {
+          "workspace_id": "$a"
+        },
+        "coverage": {
+          "complete": true
+        },
+        "hover": {
+          "signature": {
+            "$contains": "func shapes.Scale(s shapes.Square, k float64) float64"
+          },
+          "documentation": {
+            "$contains": "Scale multiplies a square's area."
+          },
+          "range": {
+            "kind": "workspace",
+            "path": "app/main.go",
+            "span": {
+              "start": {
+                "line": 14,
+                "column": 31
+              },
+              "end": {
+                "line": 14,
+                "column": 36
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "about": "A name after a non-BMP character on its line: columns count characters, not UTF-16 units or bytes.",
+      "call": "semantic.hover",
+      "params": {
+        "workspace_id": "$a",
+        "path": "shapes/shape.go",
+        "line": 21,
+        "column": 23
+      },
+      "expect": {
+        "coverage": {
+          "complete": true
+        },
+        "hover": {
+          "signature": {
+            "$contains": "k float64) float64"
+          },
+          "documentation": {
+            "$contains": "Scale multiplies a square's area."
+          },
+          "range": {
+            "kind": "workspace",
+            "path": "shapes/shape.go",
+            "span": {
+              "start": {
+                "line": 21,
+                "column": 23
+              },
+              "end": {
+                "line": 21,
+                "column": 28
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "about": "A blank line names nothing: no hover, and complete.",
+      "call": "semantic.hover",
+      "params": {
+        "workspace_id": "$a",
+        "path": "shapes/shape.go",
+        "line": 2,
+        "column": 1
+      },
+      "expect": {
+        "coverage": {
+          "complete": true
+        },
+        "hover": null
+      }
+    },
+    {
+      "about": "The types implementing an interface, from their declarations.",
+      "call": "semantic.implementations",
+      "params": {
+        "workspace_id": "$a",
+        "path": "shapes/shape.go",
+        "line": 4,
+        "column": 6
+      },
+      "expect": {
+        "coverage": {
+          "complete": true
+        },
+        "implementations": [
+          {
+            "kind": "workspace",
+            "path": "shapes/shape.go",
+            "lines": {
+              "first": 10
+            },
+            "span": {
+              "start": {
+                "line": 10,
+                "column": 6
+              }
+            }
+          },
+          {
+            "kind": "workspace",
+            "path": "shapes/shapes.go",
+            "lines": {
+              "first": 7
+            },
+            "span": {
+              "start": {
+                "line": 7,
+                "column": 6
+              }
+            }
+          }
+        ],
+        "next_cursor": null
+      }
+    },
+    {
+      "about": "The methods implementing an interface method.",
+      "call": "semantic.implementations",
+      "params": {
+        "workspace_id": "$a",
+        "path": "shapes/shape.go",
+        "line": 6,
+        "column": 2
+      },
+      "expect": {
+        "coverage": {
+          "complete": true
+        },
+        "implementations": [
+          {
+            "kind": "workspace",
+            "path": "shapes/shape.go",
+            "lines": {
+              "first": 13
+            },
+            "span": {
+              "start": {
+                "line": 13,
+                "column": 17
+              }
+            }
+          },
+          {
+            "kind": "workspace",
+            "path": "shapes/shapes.go",
+            "lines": {
+              "first": 10
+            },
+            "span": {
+              "start": {
+                "line": 10,
+                "column": 17
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "about": "In b, the unstaged Triangle implements Shape too: a page of two, then the rest.",
+      "call": "semantic.implementations",
+      "params": {
+        "workspace_id": "$b",
+        "path": "shapes/shape.go",
+        "line": 4,
+        "column": 6,
+        "limit": 2
+      },
+      "expect": {
+        "revision": {
+          "workspace_id": "$b"
+        },
+        "coverage": {
+          "complete": true
+        },
+        "implementations": [
+          {
+            "kind": "workspace",
+            "path": "shapes/shape.go",
+            "lines": {
+              "first": 10
+            },
+            "span": {
+              "start": {
+                "line": 10,
+                "column": 6
+              }
+            }
+          },
+          {
+            "kind": "workspace",
+            "path": "shapes/shapes.go",
+            "lines": {
+              "first": 7
+            },
+            "span": {
+              "start": {
+                "line": 7,
+                "column": 6
+              }
+            }
+          }
+        ],
+        "next_cursor": "$any"
+      },
+      "capture": {
+        "more": "/next_cursor"
+      }
+    },
+    {
+      "about": "The cursor continues the same query.",
+      "call": "semantic.implementations",
+      "params": {
+        "workspace_id": "$b",
+        "path": "shapes/shape.go",
+        "line": 4,
+        "column": 6,
+        "limit": 2,
+        "cursor": "$more"
+      },
+      "expect": {
+        "implementations": [
+          {
+            "kind": "workspace",
+            "path": "shapes/triangle.go",
+            "lines": {
+              "first": 4
+            },
+            "span": {
+              "start": {
+                "line": 4,
+                "column": 6
+              }
+            }
+          }
+        ],
+        "next_cursor": null
+      }
+    },
+    {
+      "about": "Scale's callers: main in the other package and Total, each with its call site.",
+      "call": "semantic.call_hierarchy",
+      "params": {
+        "workspace_id": "$a",
+        "path": "shapes/shapes.go",
+        "line": 13,
+        "column": 6,
+        "direction": "incoming"
+      },
+      "expect": {
+        "coverage": {
+          "complete": true
+        },
+        "item": {
+          "name": "Scale",
+          "kind": "function",
+          "location": {
+            "kind": "workspace",
+            "path": "shapes/shapes.go",
+            "lines": {
+              "first": 13
+            },
+            "span": {
+              "start": {
+                "line": 13,
+                "column": 6
+              }
+            }
+          }
+        },
+        "calls": {
+          "$unordered": [
+            {
+              "item": {
+                "name": "main",
+                "kind": "function",
+                "location": {
+                  "kind": "workspace",
+                  "path": "app/main.go",
+                  "lines": {
+                    "first": 13
+                  },
+                  "span": {
+                    "start": {
+                      "line": 13,
+                      "column": 6
+                    }
+                  }
+                }
+              },
+              "sites": [
+                {
+                  "kind": "workspace",
+                  "path": "app/main.go",
+                  "lines": {
+                    "first": 14
+                  },
+                  "span": {
+                    "start": {
+                      "line": 14,
+                      "column": 31
+                    }
+                  }
+                }
+              ]
+            },
+            {
+              "item": {
+                "name": "Total",
+                "kind": "function",
+                "location": {
+                  "kind": "workspace",
+                  "path": "shapes/shape.go",
+                  "lines": {
+                    "first": 16
+                  },
+                  "span": {
+                    "start": {
+                      "line": 16,
+                      "column": 6
+                    }
+                  }
+                }
+              },
+              "sites": [
+                {
+                  "kind": "workspace",
+                  "path": "shapes/shape.go",
+                  "lines": {
+                    "first": 21
+                  },
+                  "span": {
+                    "start": {
+                      "line": 21,
+                      "column": 23
+                    }
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "about": "Total's callees: the interface method it calls through, Scale and Unit.",
+      "call": "semantic.call_hierarchy",
+      "params": {
+        "workspace_id": "$a",
+        "path": "shapes/shape.go",
+        "line": 16,
+        "column": 6,
+        "direction": "outgoing"
+      },
+      "expect": {
+        "coverage": {
+          "complete": true
+        },
+        "item": {
+          "name": "Total",
+          "kind": "function",
+          "location": {
+            "kind": "workspace",
+            "path": "shapes/shape.go",
+            "lines": {
+              "first": 16
+            },
+            "span": {
+              "start": {
+                "line": 16,
+                "column": 6
+              }
+            }
+          }
+        },
+        "calls": {
+          "$unordered": [
+            {
+              "item": {
+                "name": "Area",
+                "kind": "function",
+                "location": {
+                  "kind": "workspace",
+                  "path": "shapes/shape.go",
+                  "lines": {
+                    "first": 6
+                  },
+                  "span": {
+                    "start": {
+                      "line": 6,
+                      "column": 2
+                    }
+                  }
+                }
+              },
+              "sites": [
+                {
+                  "kind": "workspace",
+                  "path": "shapes/shape.go",
+                  "lines": {
+                    "first": 19
+                  },
+                  "span": {
+                    "start": {
+                      "line": 19,
+                      "column": 12
+                    }
+                  }
+                }
+              ]
+            },
+            {
+              "item": {
+                "name": "Scale",
+                "kind": "function",
+                "location": {
+                  "kind": "workspace",
+                  "path": "shapes/shapes.go",
+                  "lines": {
+                    "first": 13
+                  },
+                  "span": {
+                    "start": {
+                      "line": 13,
+                      "column": 6
+                    }
+                  }
+                }
+              },
+              "sites": [
+                {
+                  "kind": "workspace",
+                  "path": "shapes/shape.go",
+                  "lines": {
+                    "first": 21
+                  },
+                  "span": {
+                    "start": {
+                      "line": 21,
+                      "column": 23
+                    }
+                  }
+                }
+              ]
+            },
+            {
+              "item": {
+                "name": "Unit",
+                "kind": "function",
+                "location": {
+                  "kind": "workspace",
+                  "path": "shapes/shapes.go",
+                  "lines": {
+                    "first": 4
+                  },
+                  "span": {
+                    "start": {
+                      "line": 4,
+                      "column": 6
+                    }
+                  }
+                }
+              },
+              "sites": [
+                {
+                  "kind": "workspace",
+                  "path": "shapes/shape.go",
+                  "lines": {
+                    "first": 21
+                  },
+                  "span": {
+                    "start": {
+                      "line": 21,
+                      "column": 29
+                    }
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "about": "Nothing calls Total in a: the item and no calls, complete.",
+      "call": "semantic.call_hierarchy",
+      "params": {
+        "workspace_id": "$a",
+        "path": "shapes/shape.go",
+        "line": 16,
+        "column": 6,
+        "direction": "incoming"
+      },
+      "expect": {
+        "coverage": {
+          "complete": true
+        },
+        "item": {
+          "name": "Total"
+        },
+        "calls": []
+      }
+    },
+    {
+      "about": "In b, the unstaged Triangle.Area calls Total.",
+      "call": "semantic.call_hierarchy",
+      "params": {
+        "workspace_id": "$b",
+        "path": "shapes/shape.go",
+        "line": 16,
+        "column": 6,
+        "direction": "incoming"
+      },
+      "expect": {
+        "revision": {
+          "workspace_id": "$b"
+        },
+        "coverage": {
+          "complete": true
+        },
+        "calls": [
+          {
+            "item": {
+              "name": "Area",
+              "kind": "function",
+              "location": {
+                "kind": "workspace",
+                "path": "shapes/triangle.go",
+                "lines": {
+                  "first": 7
+                },
+                "span": {
+                  "start": {
+                    "line": 7,
+                    "column": 19
+                  }
+                }
+              }
+            },
+            "sites": [
+              {
+                "kind": "workspace",
+                "path": "shapes/triangle.go",
+                "lines": {
+                  "first": 7
+                },
+                "span": {
+                  "start": {
+                    "line": 7,
+                    "column": 43
+                  }
+                }
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "about": "gopls refuses a position on no identifier rather than answering nothing: a typed refusal with its reason, not an empty answer.",
+      "call": "semantic.call_hierarchy",
+      "params": {
+        "workspace_id": "$a",
+        "path": "shapes/shape.go",
+        "line": 2,
+        "column": 1,
+        "direction": "outgoing"
+      },
+      "error": {
+        "code": "invalid_argument",
+        "detail": {
+          "$contains": "identifier not found"
+        }
+      }
+    }
+  ]
+}

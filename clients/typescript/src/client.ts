@@ -27,10 +27,16 @@ import {
   type IndexCoverageRequest,
   type IndexCoverageResponse,
   type DefinitionResponse,
+  type CallHierarchyRequest,
+  type CallHierarchyResponse,
   type DiagnosticsRequest,
   type DiagnosticsResponse,
   type GeneratedTextRequest,
   type GeneratedTextResponse,
+  type HoverRequest,
+  type HoverResponse,
+  type ImplementationsRequest,
+  type ImplementationsResponse,
   type IndexResponse,
   type Method,
   type NeighborsRequest,
@@ -572,6 +578,31 @@ export class CrosscutConnection implements AsyncDisposable {
    */
   generatedText(request: GeneratedTextRequest, options?: CallOptions): Promise<GeneratedTextResponse> {
     return this.call("semantic.generated_text", request, options);
+  }
+
+  /**
+   * What the provider says about the symbol at a position (`semantic.hover`): its
+   * `signature` and its `documentation` as markdown. No `hover`, complete, means nothing there.
+   */
+  hover(request: HoverRequest, options?: CallOptions): Promise<HoverResponse> {
+    return this.call("semantic.hover", request, options);
+  }
+
+  /**
+   * The implementations of the interface, abstract or virtual member or type at a position
+   * (`semantic.implementations`), a page at a time.
+   */
+  implementations(request: ImplementationsRequest, options?: CallOptions): Promise<ImplementationsResponse> {
+    return this.call("semantic.implementations", request, options);
+  }
+
+  /**
+   * The function at a position and its exact calls in `direction`, one level deep
+   * (`semantic.call_hierarchy`), a page at a time. Ask again at a call's `item.location` to go
+   * a level on.
+   */
+  callHierarchy(request: CallHierarchyRequest, options?: CallOptions): Promise<CallHierarchyResponse> {
+    return this.call("semantic.call_hierarchy", request, options);
   }
 
   /**
