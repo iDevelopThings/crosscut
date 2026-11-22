@@ -625,7 +625,8 @@ try {
                         "$cli CLI registers, searches and asks a definition in two divergent worktrees at once on one connection, and a reviewer of B shares its worker",
                         "$cli CLI registers, searches and asks a definition in a C# and a Go repository on one connection, each answered from its own workspace",
                         "$cli CLI asks a definition in the Go and the TypeScript fixture on one connection, each answered by its own language server",
-                        "$cli CLI previews and applies a C# and a Go rename through the real Crosscut bridge, and its next search sees each new name")) {
+                        "$cli CLI previews and applies a C# and a Go rename through the real Crosscut bridge, and its next search sees each new name",
+                        "$cli CLI asks a Go definition and rename after non-ASCII text and a byte-order mark, answered in characters")) {
                     if (@($passed -ceq $case).Count -ne 1) { throw "Missing passing harness case: $case" }
                 }
             }

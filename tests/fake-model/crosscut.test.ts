@@ -902,3 +902,97 @@ for (const provider of ["claude", "codex"] as const satisfies readonly Provider[
         }
     }, 300_000);
 }
+
+// Milestone 4's Unicode positions through the real bridge: a Go declaration on the first line
+// of a file with a byte-order mark, after a combining mark and a surrogate pair, in CRLF, and
+// a use of it after the same text in another file. gopls counts the mark of a file it reads;
+// the answer must not.
+const NON_ASCII = "/* é\u{1F600} */";
+const UNICODE_DECL = `﻿package uni; ${NON_ASCII} func Target() int { return 1 }\r\n`;
+const UNICODE_USE = `package uni\r\n\r\nvar _ = ${NON_ASCII} Target() + ${NON_ASCII} Target()\r\n`;
+
+/** Where the `nth` `needle` of `text` is: its byte offset, and its 1-based line and character
+ * column (code points, the byte-order mark not counted), worked out apart from Crosscut. */
+function located(text: string, needle: string, nth = 0): {byte: number; line: number; column: number} {
+    let at = -1;
+    for (let n = 0; n <= nth; n++) at = text.indexOf(needle, at + 1);
+    if (at < 0) throw new Error(`no ${needle}`);
+    const before = text.slice(0, at);
+    const lineStart = before.lastIndexOf("\n") + 1;
+    const marked = lineStart === 0 && text.startsWith("﻿") ? 1 : 0;
+    return {
+        byte: Buffer.byteLength(before, "utf8"),
+        line: before.split("\n").length,
+        column: Array.from(before.slice(lineStart)).length - marked + 1,
+    };
+}
+
+for (const provider of ["claude", "codex"] as const satisfies readonly Provider[]) {
+    test(`${provider} CLI asks a Go definition and rename after non-ASCII text and a byte-order mark, answered in characters`, async () => {
+        expect(existsSync(bridge)).toBe(true);
+        const scratch = await realpath(await mkdtemp(join(tmpdir(), `crosscut-unicode-${provider}-`)));
+        const go = join(scratch, "go");
+        const home = join(scratch, "home");
+        const env = {CROSSCUT_HOME: home, CROSSCUT_IDLE_EXIT_SECS: "60"};
+        await cp(join(goFixture, "baseline"), go, {recursive: true});
+        await Bun.write(join(go, "uni/decl.go"), UNICODE_DECL);
+        await Bun.write(join(go, "uni/use.go"), UNICODE_USE);
+        git(go, "init", "-q");
+        git(go, "config", "core.autocrlf", "false");
+        git(go, "add", "-A");
+        git(go, "commit", "-q", "-m", "baseline");
+        const declared = located(UNICODE_DECL, "Target");
+        const second = located(UNICODE_USE, "Target", 1);
+        const direct = new CrosscutClient({name: "harness", stateDir: home, crosscut: bridge});
+        const connection = await direct.connect();
+        let model: ReturnType<typeof startFakeModel> | undefined;
+        try {
+            const id = (await connection.open(go)).workspace_id;
+            const use = {path: "uni/use.go", line: second.line, column: second.column + 1};
+            await settle(connection, id, use, go);
+            model = startFakeModel({unicode: [
+                together(definition(id, use.path, use.line, use.column),
+                    prepareRename(id, "uni/decl.go", declared.line, declared.column, "Größe")),
+                {text: "Unicode answered."},
+            ]});
+            const final = await runSession({provider, model, script: "unicode", serverName: "crosscut",
+                tools: ["semantic_definition", "semantic_prepare_rename"], server: {command: bridge, args: ["mcp"], env}});
+            expect(model.errors).toEqual([]);
+            const calls = model.calls.filter(call => call.provider === provider && call.script === "unicode");
+            expect(calls.map(call => call.turn)).toEqual([0, 1]);
+            const [defined, prepared] = results(calls[1]);
+            const at = (file: string, where: {byte: number; line: number; column: number}) => ({
+                kind: "workspace", path: file,
+                range: {start: where.byte, end: where.byte + "Target".length},
+                lines: {first: where.line, last: where.line},
+                span: {start: {line: where.line, column: where.column},
+                    end: {line: where.line, column: where.column + "Target".length}},
+            });
+
+            expect(defined.name).toBe("mcp__crosscut__semantic_definition");
+            if (provider === "claude") expect(defined.error).toBe(false);
+            const answer = answerOf<Definition>(defined, "definitions");
+            expect(answer.coverage).toEqual({complete: true, gaps: []});
+            expect(answer.definitions).toEqual([at("uni/decl.go", declared)]);
+
+            expect(prepared.name).toBe("mcp__crosscut__semantic_prepare_rename");
+            if (provider === "claude") expect(prepared.error).toBe(false);
+            const preview = answerOf<Preview & {files: {path: string; edits: Record<string, unknown>[]}[]}>(prepared, "plan_id");
+            expect(preview.coverage).toEqual({complete: true, gaps: []});
+            const edits = preview.files.flatMap(file => file.edits.map(edit =>
+                ({kind: "workspace", path: file.path, range: edit.range, lines: edit.lines, span: edit.span})))
+                .sort((a, b) => a.path.localeCompare(b.path) || (a.range as {start: number}).start - (b.range as {start: number}).start);
+            expect(edits).toEqual([
+                at("uni/decl.go", declared),
+                at("uni/use.go", located(UNICODE_USE, "Target", 0)),
+                at("uni/use.go", second),
+            ]);
+            expect(final).toBe("Unicode answered.");
+        } finally {
+            await model?.stop();
+            await connection.close();
+            Bun.spawnSync([bridge, "daemon", "stop"], {env: {...process.env, ...env}});
+            await rm(scratch, {recursive: true, force: true, maxRetries: 6, retryDelay: 150});
+        }
+    }, 300_000);
+}
