@@ -152,7 +152,7 @@ The watch's events for those writes may arrive after the pass captured the files
   - "A cursor lasts until the next pass that publishes".
 
   "A pass costs in proportion to the view" narrows: path passes do not walk, and full passes still do.
-- **Warming a new worktree.** A coordinator warms a worktree before its first query by calling `workspace.open`, which starts its pass. Opening its semantic views ahead of a query is a management ability the client gains with the semantic service ([plan, the client's management surface](../../plan.md#the-clients-management-surface)).
+- **Warming a new worktree.** A coordinator warms a worktree before its first query by calling `workspace.open`, which starts its pass. Opening its semantic views ahead of a query is a management ability the client gains with the semantic service ([plan, milestone 5's Management](../../plan.md#5-delivery-order-and-acceptance-gates)).
 
 ## Acceptance
 

@@ -6,7 +6,7 @@ Support Claude Code CLI/Desktop and Codex CLI/Desktop. The initial language plug
 
 ## Handoff
 
-**State.** Branch `milestone-1`. Milestone 1 is checked. In milestone 2, the transport, the direct client, the language-server worker, the index walk, Tree-sitter extraction, the indexer, `graph.search_symbols`, the maintenance scheduler and the walk half of project configuration are shipped, and gate A passed: the C# backend is a worker that forks one base solution per worktree ([Gate A](#gate-a)). Opening a workspace indexes and watches it under its `crosscut.toml`, symbol search reads the index and reflects every edit made before the call ([Read your own writes](#read-your-own-writes)), the daemon keeps the store collected, semantic calls route to workers ([Semantic routing](#semantic-routing)), and the C# plugin answers definition, references, diagnostics and generated text through the C# worker on a prepared base checkout, accepted on GameEngine ([C# plugin](#c-plugin)). Calls are admitted machine-wide by repository, and the isolation cases pass on small fixtures ([Transport and fairness](#transport-and-fairness)). The milestone 2 gate passes for Claude and Codex on divergent worktrees and on two repositories. Milestone 2 is done. In milestone 3 the initial graph operations, the recorded corpus and the navigation replay are done ([Graph operations](#graph-operations), [Graph corpus and replay](#graph-corpus-and-replay)). Milestone 3 is done: Tree-sitter stays the graph provider after one focused revision ([Graph corpus and replay](#graph-corpus-and-replay)). In milestone 4, the first item is done: C#, Go and TypeScript answer definition, references, diagnostics and rename preview and apply through the daemon ([Go and TypeScript plugins](#go-and-typescript-plugins), [Edit service](#edit-service)). The second item is done too: restart, cancellation, stale diagnostics, configuration-only edits, Unicode positions and edit recovery ([Restart, positions and configuration](#restart-positions-and-configuration)). **Next:** milestone 4's eight-client benchmark ([section 5](#5-delivery-order-and-acceptance-gates)). Entry-point acceptance for the CLIs and Desktop apps, and the coordinator's own workload, belong to the coordinator, not this repository. Gates B and C ran ([Gate B](#gate-b), [Gate C](#gate-c)).
+**State.** Branch `milestone-1`. Milestone 1 is checked. In milestone 2, the transport, the direct client, the language-server worker, the index walk, Tree-sitter extraction, the indexer, `graph.search_symbols`, the maintenance scheduler and the walk half of project configuration are shipped, and gate A passed: the C# backend is a worker that forks one base solution per worktree ([Gate A](#gate-a)). Opening a workspace indexes and watches it under its `crosscut.toml`, symbol search reads the index and reflects every edit made before the call ([Read your own writes](#read-your-own-writes)), the daemon keeps the store collected, semantic calls route to workers ([Semantic routing](#semantic-routing)), and the C# plugin answers definition, references, diagnostics and generated text through the C# worker on a prepared base checkout, accepted on GameEngine ([C# plugin](#c-plugin)). Calls are admitted machine-wide by repository, and the isolation cases pass on small fixtures ([Transport and fairness](#transport-and-fairness)). The milestone 2 gate passes for Claude and Codex on divergent worktrees and on two repositories. Milestone 2 is done. In milestone 3 the initial graph operations, the recorded corpus and the navigation replay are done ([Graph operations](#graph-operations), [Graph corpus and replay](#graph-corpus-and-replay)). Milestone 3 is done: Tree-sitter stays the graph provider after one focused revision ([Graph corpus and replay](#graph-corpus-and-replay)). In milestone 4, the first item is done: C#, Go and TypeScript answer definition, references, diagnostics and rename preview and apply through the daemon ([Go and TypeScript plugins](#go-and-typescript-plugins), [Edit service](#edit-service)). The second item is done too: restart, cancellation, stale diagnostics, configuration-only edits, Unicode positions and edit recovery ([Restart, positions and configuration](#restart-positions-and-configuration)). **Next:** milestone 5's four groups, in parallel, then milestone 4's eight-client benchmark ([section 5](#5-delivery-order-and-acceptance-gates)). Entry-point acceptance for the CLIs and Desktop apps, and the coordinator's own workload, belong to the coordinator, not this repository. Gates B and C ran ([Gate B](#gate-b), [Gate C](#gate-c)).
 
 Read [AGENTS.md](AGENTS.md), [the review checklist](docs/review.md) and ADRs [0001](docs/decisions/0001-service-boundaries.md), [0002](docs/decisions/0002-identity-transport-and-backends.md), [0003](docs/decisions/0003-semantic-workers.md), [0004](docs/decisions/0004-project-configuration.md), [0005](docs/decisions/0005-csharp-worker.md) and [0006](docs/decisions/0006-read-your-own-writes.md). Open work is every `- [ ]` line in this file: deliverables in section 5, the rest under [Follow-ups](#follow-ups).
 
@@ -345,7 +345,7 @@ Milestone 3's provider decision: **Tree-sitter stays the graph provider**, and t
   - GameEngine, by hand on a disposable clone with its `crosscut.toml` committed (both ignored tests in `shipped_tests.rs`): `a_gameengine_base_prepared_from_its_crosscut_toml_loads_without_errors` loads 68 projects with exactly gate A's four warnings and no declaration errors, `ISPC` unset. `gameengine_acceptance_through_the_daemon` (595 s) gives references and diagnostics on `OperationException.InvalidParams` equal to a dedicated `roslyn-language-server` on the same base (408, 409 and 408 references in the base and two edited worktrees, one making every `throw` in `Kiln.Editor` an error); `HueCry.Game.csproj` as `NotSearched` for `StableId`; `FixedList4.g.cs` readable at its revision; a definition of a method added just before the call; a `.csproj` edit served by the dedicated server; two trees over 1,024 files apart on two workers, 2.2 GiB committed together; the BuildHost in the worker's measured tree while it loads.
 - **Not proven:**
   - The oracle runs behind the same `LspWorker` overlay sync, so a bug there shows on both sides. Diagnostics are compared as distinct sets without hints, since the dedicated server reports each IDE diagnostic twice.
-  - "Within the budget" and "under GameEngine" in `daemon.usage`: no memory budget exists and usage has no per-repository attribution (Follow-ups, The client's management surface).
+  - "Within the budget" and "under GameEngine" in `daemon.usage`: no memory budget exists and usage has no per-repository attribution (milestone 5, Management).
 
 ### Go and TypeScript plugins
 
@@ -484,22 +484,6 @@ This section is for work that is not a deliverable in [section 5](#5-delivery-or
 - [ ] `crates/lsp`, TypeScript plugin **Workspace folder per view.** A package whose `node_modules` is not at the checkout root cannot be described. Test: a nested package resolves its own TypeScript.
 - [ ] `crates/lsp` **Project diagnostics in pull mode cover open documents only,** because `workspace/diagnostic` is unused. Test: a file with no open document is included or reported as a gap.
 - [ ] bridge, client **Both clients trust whoever owns the pipe name.** Another local user who creates the name first gets the traffic. Check the server's process owner with `GetNamedPipeServerProcessId` before daily use. Test: a pipe created under another account is refused.
-
-### The client's management surface
-
-Every management ability is a direct-mode method on `CrosscutClient` with typed results, never a file or process the coordinator inspects. Each lands with its owner's work, tested through the real daemon from the client.
-
-- [ ] Workspaces and their attachments by connection and client name, and releasing one for the user (the lifecycle, with `workspace.list`).
-- [ ] Open connections with their client names (the daemon).
-- [ ] Running and reporting maintenance, including retired workspaces awaiting draining (the scheduler).
-- [ ] Index progress and coverage per workspace (the indexer).
-- [ ] The memory budget and its grants, and each helper's `ProcessSpec` label in the usage report (`resource`, `crates/host`).
-- [ ] Language-server and worker state per view, with a restart (the semantic service).
-- [ ] Opening a workspace's semantic views ahead of its first query, so a coordinator's agent-start hook can warm a new worktree (the semantic service).
-- [ ] The log's location and a bounded tail (the daemon).
-- [ ] Configuration currently read from the environment, such as the idle period and budget (the daemon).
-- [ ] State-change notifications, so the coordinator need not poll (the transport).
-- [ ] Replacing a daemon of another protocol version after a refusal (the client).
 
 ### Unscheduled
 
@@ -669,7 +653,7 @@ Each milestone's deliverables are a checklist. Tick an item in the change that d
   - [x] The extensions in `LspWorker` ([Language-server worker](#language-server-worker)).
   - [x] The worker in `plugins/csharp/worker` ([ADR 0005 §1–8](docs/decisions/0005-csharp-worker.md#decision)), built in Release and tested by `scripts/check.ps1`, which now requires the .NET SDK; its wire contract is in [its README](plugins/csharp/worker/README.md). Its 19 xUnit tests start the built worker and speak LSP to it over TCP, on copies of the overload fixture, and `scripts/check.ps1` requires each by name. They cover: two sessions on one process answering definition from their own forks; added, deleted and restored files; `.editorconfig` and `.globalconfig` edits, creation and deletion per session; a suppressor and the host analyzers; coverage before its response, with `not_searched`, load failures and changes that could not be applied as gaps; generated locations and their text; `crosscut/failed`; messages before the load; a request answered while slow ones are in flight; warming (every project, at most four at once, none started during a request); UTF-16 positions and clamping; linked files. Each scheduling and warming test was red under its mutation. **Not proven:** the worker through `LspWorker` and the daemon (the extensions and plugin steps); GameEngine scale; a closed connection ending the session's handlers, which no test covers.
   - [x] The C# plugin: `place` and its sharing key, `SemanticInputs`, the `build`, `restore` and `inputs` settings and the prepare steps, and the two servers. Tests: an overlay editing each fixed input kind, or a file matching `inputs`, is placed on its own checkout and one editing `.editorconfig` is not; a GameEngine base prepared from its `crosscut.toml` (which also caps the worker's threads and GC through `[languages.csharp.server] environment`, as its cclsp configuration did) loads with no declaration errors ([C# plugin](#c-plugin)).
-  - [x] C# acceptance on GameEngine, through the daemon: references and diagnostics equal a dedicated server's on `OperationException.InvalidParams` in the base and in two edited worktrees, one breaking a dependent project; references of a symbol a sample uses name the sample's project as `NotSearched`; a generated location's text is readable at its revision; a definition on a method added to a worktree just before the call resolves to it ([ADR 0006](docs/decisions/0006-read-your-own-writes.md)); a `.csproj` edit goes to the dedicated server; worktrees on two trees get two processes within the budget; the worker's tree, BuildHost included, appears in `daemon.usage` under GameEngine ([C# plugin](#c-plugin); the budget and the per-repository attribution are open under The client's management surface).
+  - [x] C# acceptance on GameEngine, through the daemon: references and diagnostics equal a dedicated server's on `OperationException.InvalidParams` in the base and in two edited worktrees, one breaking a dependent project; references of a symbol a sample uses name the sample's project as `NotSearched`; a generated location's text is readable at its revision; a definition on a method added to a worktree just before the call resolves to it ([ADR 0006](docs/decisions/0006-read-your-own-writes.md)); a `.csproj` edit goes to the dedicated server; worktrees on two trees get two processes within the budget; the worker's tree, BuildHost included, appears in `daemon.usage` under GameEngine ([C# plugin](#c-plugin); the budget and the per-repository attribution are open under milestone 5's Management).
 - [x] **Same connection, divergent worktrees.** Keep a C# caller byte-identical in A and B. Add an unstaged overload only in B. Concurrent queries through one MCP connection resolve differently. A reviewer attaching to B sees B’s result and creates no additional worker.
 - [x] **Different sessions, different repositories.** Run GameEngine and Tracker concurrently with a lead and subagents in each. Give fixtures in both repositories the same symbol name and relative file path. Interleave searches, diagnostics, and rename previews. Each answer contains only evidence from its requested workspace. Applying a GameEngine edit plan with a Tracker ID fails before any write. Searches, definitions and diagnostics are covered on small repositories ([Transport and fairness](#transport-and-fairness)); rename previews interleaved across two repositories, and a plan presented with the other repository's workspace refused before any write, in `tests/scenarios/csharp/rename_in_each_worktree.json` ([Edit service](#edit-service)).
 - [x] **Independent lifetimes.** Disconnect the GameEngine lead during shared work. Its reviewer and the Tracker session continue. Delete and recreate a worktree at the same path and verify that old handles cannot access the replacement.
@@ -691,7 +675,40 @@ Keep Tree-sitter if it passes the correctness fixtures, yields the expected navi
 - [x] Provider restart, stale diagnostics, configuration-only edits, Unicode positions, cancellation, and edit recovery ([Restart, positions and configuration](#restart-positions-and-configuration)).
 - [ ] The eight-client benchmark.
 
-Broader architecture and impact analysis can then build on the typed graph edges. Add general graph queries when recorded agent tasks show which questions the existing operations cannot answer. Keep future LSP actions behind the existing capability and edit contracts.
+**Milestone 5 — What agents ask after definition and references.** Each operation is a new entry in the operation list, through dispatch, MCP and the direct client, with its coverage and revision like every answer, and proven by scenarios ([AGENTS.md](AGENTS.md#write-tests-as-scenarios)). The four groups have different owners and can be built in parallel; the shared operation list, wire schema, MCP catalog and client types are merged by the lead. General graph queries wait until recorded agent tasks show which questions these cannot answer. Code actions come after, behind the edit contracts, once the edit service creates, deletes and renames files.
+
+Graph reads (the graph store and index):
+
+- [ ] A symbol's source by handle: its declaration's text at the workspace's revision, with its range, so an agent reads one symbol instead of its file.
+- [ ] Text and regex search scoped to a workspace: the view's own files, unstaged edits and ignore rules included, each match with the symbol it falls in, paged and bounded.
+- [ ] Ranked symbol search: a name that is not exact or a prefix (a substring, camel-case parts, a misspelling) returns the closest symbols first, with the ranking's basis stated.
+
+Graph analysis (Git and the graph):
+
+- [ ] Change impact: a workspace's changes against a base (unstaged, staged, or a commit or branch) as the symbols they touch and their callers to a bounded depth, each marked candidate or resolved.
+- [ ] Architecture overview: a workspace's packages or projects, entry points, the most-connected symbols and dependency cycles between packages, bounded.
+- [ ] Unreferenced symbols and fan-in and fan-out: symbols nothing in the workspace refers to, and those with the most callers or callees, with what the answer cannot see (reflection, other repositories) stated as coverage.
+
+Language-server answers (the semantic service and plugins):
+
+- [ ] Hover: a symbol's type, signature and documentation at a position.
+- [ ] Implementations: the exact implementers of an interface, abstract or virtual member.
+- [ ] Call hierarchy: the exact incoming and outgoing calls of a function, beside the graph's candidate `calls` edges.
+
+Management, the direct client's surface. Every management ability is a direct-mode method on `CrosscutClient` with typed results, never a file or process the coordinator inspects. Each lands with its owner's work, tested through the real daemon from the client.
+
+- [ ] Workspaces and their attachments by connection and client name, and releasing one for the user (the lifecycle, with `workspace.list`).
+- [ ] Open connections with their client names (the daemon).
+- [ ] Running and reporting maintenance, including retired workspaces awaiting draining (the scheduler).
+- [ ] Index progress and coverage per workspace (the indexer).
+- [ ] The memory budget and its grants, and each helper's `ProcessSpec` label in the usage report (`resource`, `crates/host`).
+- [ ] Language-server and worker state per view, with a restart (the semantic service).
+- [ ] Opening a workspace's semantic views ahead of its first query, so a coordinator's agent-start hook can warm a new worktree (the semantic service).
+- [ ] The log's location and a bounded tail (the daemon).
+- [ ] Configuration currently read from the environment, such as the idle period and budget (the daemon).
+- [ ] State-change notifications, so the coordinator need not poll (the transport).
+- [ ] Replacing a daemon of another protocol version after a refusal (the client).
+
 
 ## 6. Repository instructions and verification
 
