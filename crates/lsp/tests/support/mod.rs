@@ -515,6 +515,9 @@ pub struct Toy {
     pub needs_modules: bool,
     /// Asks `toy/moves` whether a rename moves a file, answered `{"from", "to"}` or null.
     pub asks_moves: bool,
+    /// Refuses a new name with a space or a dot, or one with a `/` for a rename that moves a
+    /// file.
+    pub checks_names: bool,
 }
 
 impl Toy {
@@ -530,6 +533,7 @@ impl Toy {
             extensions: Extensions::default(),
             needs_modules: false,
             asks_moves: false,
+            checks_names: false,
         }
     }
 
@@ -626,6 +630,13 @@ impl LspServer for Toy {
             from: PathBuf::from(answer.get("from")?.as_str()?),
             to: PathBuf::from(answer.get("to")?.as_str()?).join(new_name),
         })
+    }
+    fn check_new_name(&self, name: &str, moves: Option<&MovedFile>) -> Result<(), String> {
+        let bad: &[char] = if moves.is_some() { &['/'] } else { &[' ', '.'] };
+        if self.checks_names && name.contains(bad) {
+            return Err(format!("{name:?} is not a toy name"));
+        }
+        Ok(())
     }
     fn missing_from_checkout(&self, view: &ViewContext<'_>) -> Vec<CoverageGap> {
         if !self.needs_modules || view.paths.server_root().join("toy_modules").is_dir() {

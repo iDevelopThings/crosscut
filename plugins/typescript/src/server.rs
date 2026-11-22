@@ -55,6 +55,26 @@ fn protocol_diagnostic(item: &Value) -> Option<Value> {
     }))
 }
 
+/// Why `name` cannot be a new name: an identifier's, or a module file's when `module`.
+fn new_name_problem(name: &str, module: bool) -> Option<String> {
+    if module {
+        return if name.is_empty() || name.contains(['/', '\\']) {
+            Some(format!("{name:?} is not a file name for the module"))
+        } else {
+            None
+        };
+    }
+    let mut chars = name.chars();
+    let start = chars
+        .next()
+        .is_some_and(|c| c == '$' || c == '_' || unicode_ident::is_xid_start(c));
+    if start && chars.all(|c| c == '$' || unicode_ident::is_xid_continue(c)) {
+        None
+    } else {
+        Some(format!("{name:?} is not a JavaScript identifier"))
+    }
+}
+
 /// The file a tsserver `rename` response, or its body, says the rename moves.
 fn moved_file(answer: &Value, new_name: &str) -> Option<MovedFile> {
     let info = answer.get("body").unwrap_or(answer).get("info")?;
@@ -188,6 +208,13 @@ impl LspServer for TypeScriptLanguageServer {
         })
     }
 
+    /// typescript-language-server renames to any name, so this checks it: an identifier
+    /// (Unicode `XID_Start` or `$` or `_`, then `XID_Continue` or `$`), or, for a rename that
+    /// moves a module's file, a file name. Reserved words are left to the compiler.
+    fn check_new_name(&self, name: &str, moves: Option<&MovedFile>) -> Result<(), String> {
+        new_name_problem(name, moves.is_some()).map_or(Ok(()), Err)
+    }
+
     /// The moved file keeps its extension unless the new name gives one, as editors do.
     fn file_moved_by_rename(&self, answer: &Value, new_name: &str) -> Option<MovedFile> {
         moved_file(answer, new_name)
@@ -262,6 +289,22 @@ impl LspServer for TypeScriptLanguageServer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_new_name_is_an_identifier_or_for_a_moved_module_a_file_name() {
+        for name in ["sum", "_x", "$el", "été", "名前", "a1$_", "x\u{200c}y"] {
+            assert_eq!(new_name_problem(name, false), None, "{name}");
+        }
+        for name in ["", "not a name", "1st", "a-b", "a.b", "\u{200c}y"] {
+            assert!(new_name_problem(name, false).is_some(), "{name:?}");
+        }
+        for name in ["calc", "calc.mts", "my-module"] {
+            assert_eq!(new_name_problem(name, true), None, "{name}");
+        }
+        for name in ["", "../calc", "lib/calc", "lib\\calc"] {
+            assert!(new_name_problem(name, true).is_some(), "{name:?}");
+        }
+    }
 
     #[test]
     fn a_tsserver_rename_of_a_module_moves_its_file_keeping_the_extension() {

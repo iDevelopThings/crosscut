@@ -732,8 +732,9 @@ fn a_go_rename_across_packages_applies_in_each_worktree_and_never_touches_the_ba
 /// Milestone 4's first item and ADR 0007 for TypeScript: `add` is renamed across files in
 /// two worktrees, each a process of its own on its own checkout. Each plan follows its own
 /// bytes, the changed worktree's including the added `src/extra.ts`; applying writes that
-/// worktree alone, and the call's revision and the next search hold the new name. A rename
-/// at an import path, which tsserver makes by moving the module's file, is unavailable.
+/// worktree alone, and the call's revision and the next search hold the new name. A new name
+/// that is not an identifier is `invalid_argument` with nothing written, and a rename at an
+/// import path, which tsserver makes by moving the module's file, is unavailable.
 #[test]
 fn a_typescript_rename_across_files_applies_in_each_worktree_from_its_own_bytes() {
     for_each_root("rename-typescript-project", |scratch| {
@@ -750,6 +751,34 @@ fn a_typescript_rename_across_files_applies_in_each_worktree_from_its_own_bytes(
         // At the declaration: from an import, tsserver renames only the local binding.
         let declared_a = position_of(&main, "src/math.ts", "function add", 9);
         let declared_b = position_of(&changed, "src/math.ts", "function add", 9);
+        // typescript-language-server would rename to any text; a name that is not an
+        // identifier is refused before it is asked, and nothing is written.
+        let before_a: Vec<Vec<u8>> = ["src/main.ts", "src/math.ts"]
+            .iter()
+            .map(|file| std::fs::read(main.join(file)).unwrap())
+            .collect();
+        let refused = world.registry.prepare_rename(
+            &cx(),
+            a,
+            RenameQuery {
+                path: path("src/math.ts"),
+                at: QueryPosition::Line {
+                    line: declared_a.0,
+                    column: declared_a.1,
+                },
+                new_name: "not a name".into(),
+            },
+        );
+        assert!(
+            matches!(&refused, Err(DomainError::InvalidArgument(why)) if why.contains("identifier")),
+            "{refused:?}"
+        );
+        let after_a: Vec<Vec<u8>> = ["src/main.ts", "src/math.ts"]
+            .iter()
+            .map(|file| std::fs::read(main.join(file)).unwrap())
+            .collect();
+        assert_eq!(after_a, before_a, "nothing written");
+        assert!(staged(&main).is_empty());
         let plan_a = prepare(&world, a, "src/math.ts", declared_a, "sum");
         let plan_b = prepare(&world, b, "src/math.ts", declared_b, "sum");
         for (plan, workspace) in [(&plan_a, a), (&plan_b, b)] {

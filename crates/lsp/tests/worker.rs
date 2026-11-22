@@ -1467,6 +1467,71 @@ async fn a_rename_becomes_file_operations_bound_to_the_revisions_content() {
     );
 }
 
+/// A server that renames to any name is guarded by its plugin's check, asked once the worker
+/// knows whether the rename moves a file and before the rename is sent: a refused name is
+/// `invalid_argument` and never reaches the server, and a file's new name is checked as one.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_name_the_plugin_refuses_is_invalid_argument_and_never_sent() {
+    let root = TempDir::new("names");
+    let text = "import m";
+    files(&root, &[("a.toy", text), ("m.toy", "x")]);
+    let (a, m) = (root.0.join("a.toy"), root.0.join("m.toy"));
+    let renamed = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let seen = renamed.clone();
+    let (from, dir) = (m.clone(), root.0.clone());
+    let fake = Fake::new(move |_, method, params| match method {
+        "toy/moves" => match params["position"]["character"].as_u64() {
+            Some(7) => {
+                Reply::Result(json!({"from": from.to_string_lossy(), "to": dir.to_string_lossy()}))
+            }
+            _ => Reply::Result(Value::Null),
+        },
+        "textDocument/rename" => {
+            seen.lock().unwrap().push(params["newName"].clone());
+            Reply::Result(json!({"changes": {
+                file_uri(&a): [{"range": range(0, 7, 0, 8), "newText": params["newName"]}],
+            }}))
+        }
+        _ => Reply::Error(-32601, "unscripted".into()),
+    });
+    let rig = rig(
+        &fake,
+        Toy {
+            asks_moves: true,
+            checks_names: true,
+            ..Toy::per_view()
+        },
+    );
+    let view = open_own(
+        &rig,
+        &root,
+        FakeSnapshot::new(1, &root.0, &[("a.toy", text), ("m.toy", "x")]),
+        None,
+    )
+    .await;
+    for (offset, name) in [(0, "n o"), (0, "n.toy"), (7, "lib/n")] {
+        let refused = rig
+            .worker
+            .prepare_rename(&cx(), view, at("a.toy", offset), name.into())
+            .await;
+        assert!(
+            matches!(&refused, Err(DomainError::InvalidArgument(why)) if why.contains(name)),
+            "{name}: {refused:?}"
+        );
+    }
+    let moved = rig
+        .worker
+        .prepare_rename(&cx(), view, at("a.toy", 7), "n.toy".into())
+        .await
+        .unwrap();
+    assert_eq!(moved.value.operations.len(), 2, "{moved:?}");
+    assert_eq!(
+        *renamed.lock().unwrap(),
+        [json!("n.toy")],
+        "only the accepted name is sent"
+    );
+}
+
 /// A server whose rename answer leaves out the file it moves (ADR 0007 §2): the plugin's
 /// request names the move, asked at the rename's position, and the operations carry it
 /// beside the text edits. A rename that moves nothing has the text edits alone.

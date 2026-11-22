@@ -61,6 +61,7 @@ try {
     $required.Add('a_server_that_exits_stops_the_worker_with_its_exit_code_and_stderr', 0)
     $required.Add('a_rename_becomes_file_operations_bound_to_the_revisions_content', 0)
     $required.Add('a_file_a_rename_moves_that_the_answer_leaves_out_joins_its_operations', 0)
+    $required.Add('a_new_name_the_plugin_refuses_is_invalid_argument_and_never_sent', 0)
     $required.Add('reference_pages_continue_only_with_a_cursor_from_the_same_call_and_revision', 0)
     $required.Add('identical_requests_share_one_server_call_and_requests_on_a_file_share_one_document', 0)
     $required.Add('a_sync_that_cannot_read_its_revision_changes_nothing_and_can_be_retried', 0)
@@ -297,6 +298,7 @@ try {
     $required.Add('shipped_servers_tests::a_go_rename_across_packages_applies_in_each_worktree_and_never_touches_the_base', 0)
     $required.Add('shipped_servers_tests::a_typescript_rename_across_files_applies_in_each_worktree_from_its_own_bytes', 0)
     $required.Add('server::tests::a_tsserver_rename_of_a_module_moves_its_file_keeping_the_extension', 0)
+    $required.Add('server::tests::a_new_name_is_an_identifier_or_for_a_moved_module_a_file_name', 0)
     # Milestone 2's cross-repository isolation cases through the pipe (apps/daemon/src/isolation_tests.rs).
     # The edit service (ADR 0007): rename preview and apply through the daemon's real parts,
     # its journal, and the splice that keeps encoding and line endings.

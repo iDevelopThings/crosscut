@@ -290,6 +290,14 @@ pub trait LspServer: Send + Sync {
         None
     }
 
+    /// Whether `name` may be a rename's new name, checked before the rename is sent, for a
+    /// server that accepts any name and would answer edits that write invalid code. `moves` is
+    /// the file the rename moves, if any, whose new name it then is. An `Err` is the caller's
+    /// argument, refused with its reason. The default accepts every name.
+    fn check_new_name(&self, _name: &str, _moves: Option<&MovedFile>) -> Result<(), String> {
+        Ok(())
+    }
+
     fn deleted_file(&self) -> DeletedFile;
 
     /// The LSP language identifier the server takes this file as a document with, or `None`

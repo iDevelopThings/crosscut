@@ -1414,6 +1414,9 @@ async fn find_rename(
         coverage.extend(gaps);
         moved = server.file_moved_by_rename(&answer, new_name);
     }
+    server
+        .check_new_name(new_name, moved.as_ref())
+        .map_err(DomainError::InvalidArgument)?;
     let (mut edit, gaps) = view
         .call(
             cx,
