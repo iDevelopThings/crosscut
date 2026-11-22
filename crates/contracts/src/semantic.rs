@@ -27,7 +27,7 @@ use crate::resource::{ProcessHost, RequestContext};
 use crate::revision::{RevisionDelta, Snapshot, TreeId};
 use crate::scope::{ProjectContextId, RepositoryId, WorkspaceId, WorkspaceRevision};
 use crate::settings::SettingValue;
-use crate::source::{ByteRange, LineSpan, SourcePosition, WorkspacePath};
+use crate::source::{ByteRange, CharSpan, LineSpan, SourcePosition, WorkspacePath};
 
 /// One workspace interpreted in one project context.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -470,9 +470,8 @@ pub trait SemanticWorker: Send + Sync {
 pub enum QueryPosition {
     /// A byte offset, as symbol search reports a name's range.
     Offset(u32),
-    /// A zero-based line, as [`LineIndex`](crate::source::LineIndex) counts lines, and a
-    /// zero-based column in Unicode scalar values within it. A column past the end of the
-    /// line is its end.
+    /// A zero-based line and column as [`CharPosition`](crate::source::CharPosition) counts
+    /// them. A column past the end of the line is its end.
     Line { line: u32, column: u32 },
 }
 
@@ -520,13 +519,15 @@ pub struct GeneratedTextQuery {
 }
 
 /// A location in a semantic answer as transports see it: a backend's location with the lines
-/// it spans, when the service could read the file at the answer's revision. A file outside
-/// the workspace or a generated document has none.
+/// it spans and where it starts and ends in characters, when the service could read the file
+/// at the answer's revision. A file outside the workspace or a generated document has
+/// neither.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct AnsweredLocation {
     pub file: ResolvedFile,
     pub range: ByteRange,
     pub lines: Option<LineSpan>,
+    pub span: Option<CharSpan>,
 }
 
 /// A diagnostic as transports see it, located as [`AnsweredLocation`] is.

@@ -8,7 +8,7 @@ use crosscut_contracts::graph::{
     SymbolKind, SymbolQuery, TraceQuery,
 };
 use crosscut_contracts::scope::WorkspaceRevision;
-use crosscut_contracts::source::{ByteRange, WorkspacePath};
+use crosscut_contracts::source::{ByteRange, CharPosition, CharSpan, WorkspacePath};
 use crosscut_contracts::store::NameMatch;
 use std::borrow::Cow;
 
@@ -103,6 +103,37 @@ pub struct WireLines {
     pub first: u32,
     #[schemars(range(min = 1))]
     pub last: u32,
+}
+
+/// A line and a column, both numbered from 1. The column counts characters (Unicode scalar
+/// values), as a request's `column` does: a surrogate pair or a combining mark is one, and a
+/// leading byte-order mark is none.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct WirePoint {
+    #[schemars(range(min = 1))]
+    pub line: u32,
+    #[schemars(range(min = 1))]
+    pub column: u32,
+}
+
+/// Where a range starts and where it ends, the end being the position just after its last
+/// character.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct WireSpan {
+    pub start: WirePoint,
+    pub end: WirePoint,
+}
+
+/// The wire form of a [`CharSpan`].
+pub(crate) fn span(span: CharSpan) -> WireSpan {
+    let point = |at: CharPosition| WirePoint {
+        line: at.line.saturating_add(1),
+        column: at.column.saturating_add(1),
+    };
+    WireSpan {
+        start: point(span.start),
+        end: point(span.end),
+    }
 }
 
 /// A half-open range of bytes in a file.

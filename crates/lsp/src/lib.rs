@@ -108,6 +108,18 @@ pub struct Launch {
     pub threads: Option<u32>,
 }
 
+/// How a server reads a file's leading byte-order mark, which decides what the first line's
+/// positions count and what a document is sent as.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ByteOrderMark {
+    /// Not part of the text, for a server that drops it when it reads a file: documents are
+    /// sent without it, and the first line's columns start after it.
+    Stripped,
+    /// A character of the first line, for a server that maps positions over a file's bytes
+    /// as it reads them: documents are sent with it, and the first line's columns count it.
+    Counted,
+}
+
 /// How a listening server is reached. Named pipes are not offered: a synchronous pipe handle
 /// serializes reads and writes, so a client would need overlapped I/O, and no server needs it.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -235,6 +247,11 @@ pub trait LspServer: Send + Sync {
     /// The encoding the client asks for. A server that cannot negotiate uses UTF-16, so a
     /// plugin returns `Utf8` only for a server that accepts it.
     fn position_encoding(&self) -> PositionEncoding;
+
+    /// How the server reads a file's leading byte-order mark.
+    fn byte_order_mark(&self) -> ByteOrderMark {
+        ByteOrderMark::Stripped
+    }
 
     /// The `initializationOptions` of a view's session.
     fn initialization_options(&self, view: &ViewContext<'_>) -> Value;

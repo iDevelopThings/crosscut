@@ -25,6 +25,8 @@ mod outline_tests;
 mod pipe;
 mod plugins;
 #[cfg(test)]
+mod positions_and_configuration_tests;
+#[cfg(test)]
 mod restart_tests;
 #[cfg(test)]
 mod search_tests;

@@ -16,6 +16,16 @@
           "range": {
             "end": 44,
             "start": 40
+          },
+          "span": {
+            "end": {
+              "column": 9,
+              "line": 3
+            },
+            "start": {
+              "column": 5,
+              "line": 3
+            }
           }
         }
       ],
@@ -33,6 +43,16 @@
           "range": {
             "end": 16,
             "start": 12
+          },
+          "span": {
+            "end": {
+              "column": 17,
+              "line": 1
+            },
+            "start": {
+              "column": 13,
+              "line": 1
+            }
           }
         },
         {
@@ -45,6 +65,16 @@
           "range": {
             "end": 94,
             "start": 90
+          },
+          "span": {
+            "end": {
+              "column": 13,
+              "line": 7
+            },
+            "start": {
+              "column": 9,
+              "line": 7
+            }
           }
         }
       ],

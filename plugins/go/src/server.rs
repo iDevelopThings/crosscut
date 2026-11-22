@@ -12,8 +12,8 @@ use crosscut_contracts::plugin::LanguageId;
 use crosscut_contracts::semantic::WorkerPolicy;
 use crosscut_contracts::source::{PositionEncoding, WorkspacePath};
 use crosscut_lsp::{
-    Arg, ArgPart, DeletedFile, Diagnostics, Extensions, Launch, Listen, LspServer, Notification,
-    Program, ReadyWhen, Request, Sessions, ViewContext, file_uri,
+    Arg, ArgPart, ByteOrderMark, DeletedFile, Diagnostics, Extensions, Launch, Listen, LspServer,
+    Notification, Program, ReadyWhen, Request, Sessions, ViewContext, file_uri,
 };
 use serde_json::{Value, json};
 
@@ -69,6 +69,11 @@ impl LspServer for Gopls {
     fn position_encoding(&self) -> PositionEncoding {
         // gopls negotiates nothing else.
         PositionEncoding::Utf16
+    }
+
+    fn byte_order_mark(&self) -> ByteOrderMark {
+        // gopls maps positions over a file's bytes as it reads them, mark included.
+        ByteOrderMark::Counted
     }
 
     fn initialization_options(&self, _: &ViewContext<'_>) -> Value {
