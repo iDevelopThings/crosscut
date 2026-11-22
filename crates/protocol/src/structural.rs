@@ -605,8 +605,8 @@ pub struct WireEdge {
     /// The definition the site is inside; absent at file level, outside every definition.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub from: Option<WireSymbol>,
-    /// The definition referred to; absent when the workspace defines no `name` in the
-    /// referring file's language.
+    /// The definition referred to; absent when the workspace defines no `name` in a
+    /// language the referring file's references name.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub to: Option<WireSymbol>,
     /// The name the site refers to.

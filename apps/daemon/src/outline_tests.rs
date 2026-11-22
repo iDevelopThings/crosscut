@@ -58,7 +58,7 @@ fn checkout(to: &Path) -> (PathBuf, Vec<Source>) {
         }
     }
     sources.sort_by(|a, b| a.relative.cmp(&b.relative));
-    std::fs::write(to.join("README.md"), "no plugin owns this\n").unwrap();
+    std::fs::write(to.join("NOTES.txt"), "no plugin owns this\n").unwrap();
     git(to, &["init", "-q"]);
     git(to, &["config", "core.autocrlf", "false"]);
     git(to, &["add", "-A"]);
@@ -152,12 +152,12 @@ fn an_outline_lists_each_files_declarations_and_a_file_that_does_not_parse_is_a_
         }
 
         // A file no rules index has no outline to give, and says so.
-        let readme = outline(&harness, a, "README.md", page(10, None)).unwrap();
-        assert!(readme.value.items.is_empty());
-        let Coverage::Partial(gaps) = &readme.coverage else {
-            panic!("{:?}", readme.coverage);
+        let notes = outline(&harness, a, "NOTES.txt", page(10, None)).unwrap();
+        assert!(notes.value.items.is_empty());
+        let Coverage::Partial(gaps) = &notes.coverage else {
+            panic!("{:?}", notes.coverage);
         };
-        assert_eq!(gaps[0].path, Some(path("README.md")));
+        assert_eq!(gaps[0].path, Some(path("NOTES.txt")));
         // A path the revision does not hold is refused, not answered as an empty file.
         assert!(matches!(
             outline(&harness, a, "src/none", page(10, None)).unwrap_err(),

@@ -3974,7 +3974,7 @@
               "type": "null"
             }
           ],
-          "description": "The definition referred to; absent when the workspace defines no `name` in the\nreferring file's language."
+          "description": "The definition referred to; absent when the workspace defines no `name` in a\nlanguage the referring file's references name."
         }
       },
       "required": [

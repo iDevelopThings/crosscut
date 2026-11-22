@@ -396,8 +396,9 @@ pub enum EdgeTarget {
 /// One relationship between two symbols, found at `site`.
 ///
 /// A [`Confidence::Inferred`] edge was matched by name alone: `to` is one of `candidates`
-/// definitions of the referenced name in the view, in the referring file's language, and
-/// each of them is its own edge from the same site. Only `candidates == 1` names one
+/// definitions of the referenced name in the view, in a language the referring file's
+/// references name ([`StructuralRules::references_any_language`]), and each of them is its
+/// own edge from the same site. Only `candidates == 1` names one
 /// definition, and even then a compiler may disagree. A [`Confidence::Resolved`] edge is a
 /// fact of the parse itself, such as a definition containing another.
 #[derive(Clone, Debug, Eq, PartialEq)]
