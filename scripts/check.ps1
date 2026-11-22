@@ -318,6 +318,8 @@ try {
     $required.Add('scenario_tests::typescript_scenarios', 0)
     $required.Add('scenario_tests::csharp_scenarios', 0)
     $required.Add('scenario_tests::mixed_scenarios', 0)
+    # Markdown beside Go: headings as sections, code names as references in any language.
+    $required.Add('scenario_tests::markdown_scenarios', 0)
     $required.Add('scenario_tests::a_pattern_matches_what_it_describes_and_names_where_it_does_not', 0)
     $required.Add('source::tests::character_columns_skip_a_byte_order_mark_and_count_scalar_values', 0)
     $required.Add('text::tests::a_server_that_counts_the_mark_is_sent_it_and_counts_it_on_the_first_line_only', 0)
@@ -332,6 +334,8 @@ try {
     $required.Add('isolation_tests::a_worktree_recreated_at_its_path_refuses_the_old_workspaces_handle_cursors_and_revision', 0)
     $required.Add('tests::the_reported_go_grammar_version_is_the_locked_one', 0)
     $required.Add('tests::the_reported_typescript_grammar_version_is_the_locked_one', 0)
+    $required.Add('tests::the_reported_markdown_grammar_version_is_the_locked_one', 0)
+    $required.Add('tests::it_recognizes_markdown_files_and_has_no_backend', 0)
     $required.Add('a_conflicted_file_is_listed', 0)
     $required.Add('nested_checkouts_are_walked_under_their_own_rules_and_another_worktree_is_not_entered', 0)
     $required.Add('a_plain_directory_lists_everything_and_walks_a_repository_inside_it', 0)

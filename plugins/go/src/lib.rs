@@ -92,7 +92,9 @@ impl LanguagePlugin for GoPlugin {
             grammar_version: GRAMMAR_VERSION.to_owned(),
             tags_query: TAGS_QUERY.to_owned(),
             rules_version: RULES_VERSION,
+            injections: Vec::new(),
             implements_by_method_set: true,
+            references_any_language: false,
         }]
     }
 

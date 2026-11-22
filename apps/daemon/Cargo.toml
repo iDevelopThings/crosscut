@@ -11,6 +11,7 @@ crosscut-graph-tree-sitter = { path = "../../crates/graph-tree-sitter" }
 crosscut-host = { path = "../../crates/host" }
 crosscut-lang-csharp = { path = "../../plugins/csharp" }
 crosscut-lang-go = { path = "../../plugins/go" }
+crosscut-lang-markdown = { path = "../../plugins/markdown" }
 crosscut-lang-typescript = { path = "../../plugins/typescript" }
 crosscut-mcp = { path = "../../crates/mcp" }
 crosscut-protocol = { path = "../../crates/protocol" }

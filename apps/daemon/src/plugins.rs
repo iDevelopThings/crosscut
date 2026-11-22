@@ -10,6 +10,7 @@ pub fn with_logs(logs: PathBuf) -> Vec<Arc<dyn LanguagePlugin>> {
     vec![
         Arc::new(crosscut_lang_csharp::CSharpPlugin::new(logs.clone())),
         Arc::new(crosscut_lang_go::GoPlugin::new(logs.clone())),
+        Arc::new(crosscut_lang_markdown::MarkdownPlugin),
         Arc::new(crosscut_lang_typescript::TypeScriptPlugin::new(logs)),
     ]
 }

@@ -95,7 +95,9 @@ impl LanguagePlugin for TypeScriptPlugin {
                 grammar_version: GRAMMAR_VERSION.to_owned(),
                 tags_query: TAGS_QUERY.to_owned(),
                 rules_version: RULES_VERSION,
+                injections: Vec::new(),
                 implements_by_method_set: false,
+                references_any_language: false,
             },
             StructuralRules {
                 dialect: "tsx".to_owned(),
@@ -107,7 +109,9 @@ impl LanguagePlugin for TypeScriptPlugin {
 {JSX_QUERY}"
                 ),
                 rules_version: RULES_VERSION,
+                injections: Vec::new(),
                 implements_by_method_set: false,
+                references_any_language: false,
             },
         ]
     }

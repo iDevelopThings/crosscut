@@ -24,6 +24,7 @@ use crosscut_contracts::semantic::{CheckoutChoice, Placement, ViewSpec};
 use crosscut_contracts::settings::SettingValue;
 use crosscut_lang_csharp::CSharpPlugin;
 use crosscut_lang_go::GoPlugin;
+use crosscut_lang_markdown::MarkdownPlugin;
 use crosscut_lang_typescript::TypeScriptPlugin;
 use crosscut_protocol::{WorkspaceIdStr, dispatch};
 use crosscut_service::edit::STAGED_EXTENSION;
@@ -836,7 +837,7 @@ fn csharp_scenarios() {
     });
 }
 
-/// One daemon holding all three plugins, as the real one does, for checkouts of several
+/// One daemon holding every plugin, as the real one does, for checkouts of several
 /// languages. The C# plugin is the recorded one, so `placement` observes its views; the others
 /// are observed through `semantic.workers`.
 #[test]
@@ -848,7 +849,23 @@ fn mixed_scenarios() {
                 vec![
                     Arc::new(GoPlugin::new(state.join("logs"))),
                     Arc::new(TypeScriptPlugin::new(state.join("logs"))),
+                    Arc::new(MarkdownPlugin),
                 ],
+                state,
+                servers,
+            )
+        });
+    });
+}
+
+/// Markdown beside the code it names: the Markdown plugin, recorded, and the Go plugin.
+#[test]
+fn markdown_scenarios() {
+    on_one_root("scenarios-markdown", |scratch| {
+        play_all("markdown", scratch, |state, servers| {
+            with_plugins(
+                Arc::new(MarkdownPlugin),
+                vec![Arc::new(GoPlugin::new(state.join("logs")))],
                 state,
                 servers,
             )

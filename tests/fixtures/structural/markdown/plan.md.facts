@@ -1,0 +1,13 @@
+def Other("heading") Plan at 1:3 lines 1-34 in -
+def Other("heading") Correction causes at 5:4 lines 5-21 in Plan
+def Other("heading") The `Area` rule at 12:5 lines 12-21 in Correction causes
+def Other("heading") Notes at 22:4 lines 22-25 in Plan
+def Other("heading") Notes at 26:4 lines 26-34 in Plan
+def Other("heading") Größe at 35:3 lines 35-37 in -
+ref References Greet at 3:15 in Plan
+ref References Greet at 7:14 in Correction causes
+ref References Symbol at 7:52 in Correction causes
+ref References Shape at 10:4 in Correction causes
+ref References Area at 12:10 in The `Area` rule
+ref References Name at 16:17 in The `Area` rule
+ref References Ünïcode at 28:16 in Notes

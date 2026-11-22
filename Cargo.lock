@@ -243,6 +243,7 @@ version = "0.1.0"
 dependencies = [
  "crosscut-contracts",
  "imara-diff",
+ "regex",
  "tree-sitter",
  "tree-sitter-language",
 ]
@@ -290,6 +291,14 @@ dependencies = [
  "serde_json",
  "tokio",
  "tree-sitter-go",
+]
+
+[[package]]
+name = "crosscut-lang-markdown"
+version = "0.1.0"
+dependencies = [
+ "crosscut-contracts",
+ "tree-sitter-md",
 ]
 
 [[package]]
@@ -373,6 +382,7 @@ dependencies = [
  "crosscut-host",
  "crosscut-lang-csharp",
  "crosscut-lang-go",
+ "crosscut-lang-markdown",
  "crosscut-lang-typescript",
  "crosscut-lsp",
  "crosscut-mcp",
@@ -2516,6 +2526,16 @@ name = "tree-sitter-language"
 version = "0.1.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d0af592be68c579aa78a16846bd19422978c3c52e438523d45ff5d1bff1f9d4a"
+
+[[package]]
+name = "tree-sitter-md"
+version = "0.5.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8ed661bfe3c264961425f77cd89ad2998bf5d629e71ce8bab1e5d7e940d6246e"
+dependencies = [
+ "cc",
+ "tree-sitter-language",
+]
 
 [[package]]
 name = "tree-sitter-typescript"

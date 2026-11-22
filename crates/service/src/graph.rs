@@ -76,6 +76,12 @@ pub struct StoredGraph {
     ///
     /// [`StructuralRules::implements_by_method_set`]: crosscut_contracts::graph::StructuralRules::implements_by_method_set
     pub(crate) method_sets: HashSet<LanguageId>,
+    /// The languages whose references name definitions of any language
+    /// ([`StructuralRules::references_any_language`]), and every language with rules, in order.
+    ///
+    /// [`StructuralRules::references_any_language`]: crosscut_contracts::graph::StructuralRules::references_any_language
+    pub(crate) any_language: HashSet<LanguageId>,
+    pub(crate) languages: Vec<LanguageId>,
     /// How much one page of a graph read may read.
     pub(crate) limits: ReadLimits,
 }
@@ -99,6 +105,23 @@ impl StoredGraph {
             })
             .map(|plugin| plugin.id())
             .collect();
+        let any_language = plugins
+            .iter()
+            .filter(|plugin| {
+                plugin
+                    .structural_rules()
+                    .iter()
+                    .any(|rules| rules.references_any_language)
+            })
+            .map(|plugin| plugin.id())
+            .collect();
+        let mut languages: Vec<LanguageId> = plugins
+            .iter()
+            .filter(|plugin| !plugin.structural_rules().is_empty())
+            .map(|plugin| plugin.id())
+            .collect();
+        languages.sort();
+        languages.dedup();
         let architecture = plugins
             .iter()
             .map(|plugin| (plugin.id(), plugin.architecture()))
@@ -110,6 +133,8 @@ impl StoredGraph {
             models: Models::default(),
             provider,
             method_sets,
+            any_language,
+            languages,
             limits: ReadLimits::default(),
         }
     }

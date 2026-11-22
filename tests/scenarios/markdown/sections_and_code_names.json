@@ -1,0 +1,149 @@
+{
+  "about": "Milestone 6's Markdown group: a doc beside the Go module of tests/fixtures/go-module. Headings are `heading` symbols whose containers are the headings above them, so `docs/PLAN.md#Plan.Correction causes` is found by graph.search_symbols, outlined by graph.file_outline and read by graph.symbol_source as its section (the heading through the end of its section). Code names in backticks are references to the symbols of any language, by the last part of a dotted name: graph.neighbors links a section to the Go symbols it names as candidates, never resolved, and a Go symbol's incoming edges include the sections that name it. The analyses count them: fan-in includes the doc's sites, unreferenced leaves headings out, and change impact lists the sections naming a changed symbol. An unstaged edit to a heading in worktree b is answered from b alone.",
+  "servers": false,
+  "checkouts": {
+    "a": {
+      "repository": ["go-module/baseline"],
+      "files": {
+        "docs/PLAN.md": [
+          "# Plan\n",
+          "\n",
+          "The command calls `shapes.Scale` on a unit.\n",
+          "\n",
+          "## Correction causes\n",
+          "\n",
+          "A wrong `Square.Area()` changes `Scale`; `go test ./...` names nothing.\n",
+          "\n",
+          "### Details\n",
+          "\n",
+          "Only prose here.\n",
+          "\n",
+          "## Notes\n",
+          "\n",
+          "Nothing named.\n"
+        ],
+        "docs/LATER.md": "# Later\n\nAdd `Helper`, and drop `Unit`.\n"
+      }
+    },
+    "b": {"worktree_of": "a"}
+  },
+  "steps": [
+    {"open": "a"},
+    {"open": "b"},
+    {"about": "A heading by its name: its qualified name is its heading path, its body its section.",
+     "call": "graph.search_symbols", "params": {"workspace_id": "$a", "name": "Correction causes"},
+     "expect": {
+       "coverage": {"complete": true, "gaps": []},
+       "symbols": [{
+         "name": "Correction causes", "qualified_name": "Plan.Correction causes", "kind": "heading",
+         "language": "markdown", "path": "docs/PLAN.md", "line": 5,
+         "name_range": {"start": 56, "end": 73}, "body": {"start": 53, "end": 179},
+         "body_lines": {"first": 5, "last": 12}
+       }]
+     },
+     "capture": {"causes": "/symbols/0/handle"}},
+    {"about": "Only headings, by kind.",
+     "call": "graph.search_symbols", "params": {"workspace_id": "$a", "name": "Scale", "kinds": ["heading"]},
+     "expect": {"symbols": []}},
+    {"about": "The doc's outline: each heading inside the one above it.",
+     "call": "graph.file_outline", "params": {"workspace_id": "$a", "path": "docs/PLAN.md"},
+     "expect": {
+       "coverage": {"complete": true, "gaps": []},
+       "symbols": [
+         {"qualified_name": "Plan", "kind": "heading", "line": 1, "body": {"start": 0, "end": 204}},
+         {"qualified_name": "Plan.Correction causes", "kind": "heading", "line": 5},
+         {"qualified_name": "Plan.Correction causes.Details", "kind": "heading", "line": 9, "body": {"start": 148, "end": 179}},
+         {"qualified_name": "Plan.Notes", "kind": "heading", "line": 13, "body": {"start": 179, "end": 204}}
+       ],
+       "next_cursor": null
+     }},
+    {"about": "A section's source: the heading through the end of its section, its subsections included.",
+     "call": "graph.symbol_source", "params": {"workspace_id": "$a", "symbol": "$causes"},
+     "expect": {
+       "coverage": {"complete": true, "gaps": []},
+       "symbol": {"qualified_name": "Plan.Correction causes"},
+       "text": "## Correction causes\n\nA wrong `Square.Area()` changes `Scale`; `go test ./...` names nothing.\n\n### Details\n\nOnly prose here.\n\n"
+     }},
+    {"about": "A section's outgoing edges: its subsection, resolved, and the Go symbols its code names name, candidates; `go test ./...` names nothing.",
+     "call": "graph.neighbors", "params": {"workspace_id": "$a", "symbol": "$causes", "direction": "outgoing"},
+     "expect": {
+       "coverage": {"complete": true, "gaps": []},
+       "edges": {"$unordered": [
+         {"kind": "contains", "confidence": "resolved", "to": {"qualified_name": "Plan.Correction causes.Details"}},
+         {"kind": "references", "confidence": "candidate", "candidates": 1, "name": "Area",
+          "to": {"qualified_name": "Square.Area", "language": "go", "path": "shapes/shapes.go"},
+          "site": {"path": "docs/PLAN.md", "range": {"start": 91, "end": 95}}},
+         {"kind": "references", "confidence": "candidate", "candidates": 1, "name": "Scale",
+          "to": {"qualified_name": "Scale", "language": "go"},
+          "site": {"path": "docs/PLAN.md", "range": {"start": 108, "end": 113}}}
+       ]}
+     }},
+    {"call": "graph.search_symbols", "params": {"workspace_id": "$a", "name": "Scale"},
+     "expect": {"symbols": [{"qualified_name": "Scale", "language": "go"}]},
+     "capture": {"scale": "/symbols/0/handle"}},
+    {"about": "A Go symbol's incoming edges include the sections that name it.",
+     "call": "graph.neighbors", "params": {"workspace_id": "$a", "symbol": "$scale", "direction": "incoming"},
+     "expect": {
+       "edges": {"$unordered": [
+         {"kind": "calls", "confidence": "candidate", "from": {"name": "main", "language": "go"}},
+         {"kind": "references", "confidence": "candidate", "candidates": 1,
+          "from": {"qualified_name": "Plan", "kind": "heading"},
+          "site": {"path": "docs/PLAN.md", "range": {"start": 34, "end": 39}}},
+         {"kind": "references", "confidence": "candidate", "candidates": 1,
+          "from": {"qualified_name": "Plan.Correction causes", "kind": "heading"},
+          "site": {"path": "docs/PLAN.md", "range": {"start": 108, "end": 113}}}
+       ]}
+     }},
+    {"about": "Fan-in counts the doc's sites.",
+     "call": "graph.fan", "params": {"workspace_id": "$a", "by": "fan_in", "limit": 50},
+     "expect": {"symbols": {"$select": {"symbol": {"qualified_name": "Scale"}}, "$are": [{"fan_in": 3}]}}},
+    {"about": "A heading nobody names is not dead code: the five headings and the Go variable are left out and counted.",
+     "call": "graph.unreferenced", "params": {"workspace_id": "$a"},
+     "expect": {
+       "symbols": [],
+       "coverage": {"complete": false, "gaps": {"$select": {"detail": {"$starts": "left out"}}, "$are": [
+         {"reason": "other", "detail": {"$starts": "left out, as run without a caller in the workspace: 1 entry points"}},
+         {"reason": "other", "detail": {"$starts": "left out: 6 definitions of kinds"}}
+       ]}}
+     }},
+    {"about": "An unstaged heading edit in b: b answers with its own heading, a with its own.",
+     "replace": [{"path": "b/docs/PLAN.md", "replace": "## Correction causes", "with": "## Correction reasons"}],
+     "call": "graph.search_symbols", "params": {"workspace_id": "$b", "name": "Correction reasons"},
+     "expect": {"symbols": [{"qualified_name": "Plan.Correction reasons", "path": "docs/PLAN.md",
+                             "name_range": {"start": 56, "end": 74}, "body": {"start": 53, "end": 180}}]}},
+    {"call": "graph.search_symbols", "params": {"workspace_id": "$b", "name": "Correction causes"},
+     "expect": {"symbols": []}},
+    {"call": "graph.search_symbols", "params": {"workspace_id": "$a", "name": "Correction causes"},
+     "expect": {"symbols": [{"qualified_name": "Plan.Correction causes"}]}},
+    {"call": "graph.file_outline", "params": {"workspace_id": "$b", "path": "docs/PLAN.md"},
+     "expect": {"symbols": [
+       {"qualified_name": "Plan"},
+       {"qualified_name": "Plan.Correction reasons"},
+       {"qualified_name": "Plan.Correction reasons.Details"},
+       {"qualified_name": "Plan.Notes"}
+     ]}},
+    {"about": "A section's fan-out counts the code names the view defines: in a, `Unit` alone.",
+     "call": "graph.fan", "params": {"workspace_id": "$a", "by": "fan_out", "limit": 50},
+     "expect": {"symbols": {"$select": {"symbol": {"qualified_name": "Later"}}, "$are": [{"fan_out": 1}]}}},
+    {"about": "In b an untracked file defines `Helper`, which the unchanged LATER.md names: the doc's site is corrected in b's model alone.",
+     "write": {"b/shapes/helper.go": "package shapes\n\nfunc Helper() {}\n"},
+     "call": "graph.fan", "params": {"workspace_id": "$b", "by": "fan_out", "limit": 50},
+     "expect": {"symbols": {"$select": {"symbol": {"qualified_name": "Later"}}, "$are": [{"fan_out": 2}]}}},
+    {"call": "graph.fan", "params": {"workspace_id": "$a", "by": "fan_out", "limit": 50},
+     "expect": {"symbols": {"$select": {"symbol": {"qualified_name": "Later"}}, "$are": [{"fan_out": 1}]}}},
+    {"about": "A changed Go symbol's impact lists the sections naming it, in b's own headings, and a removed one's leaves the doc's site dangling.",
+     "replace": [{"path": "b/shapes/shapes.go", "replace": "return s.Area() * k }", "with": "return s.Area() * k * 1 }"},
+                 {"path": "b/shapes/shapes.go", "replace": "func Unit() Square { return Square{Side: 1} }\n", "with": ""}],
+     "call": "graph.change_impact", "params": {"workspace_id": "$b"},
+     "expect": {
+       "symbols": {"$select": {"language": "go", "kind": "function"}, "$are": [{"change": "modified", "qualified_name": "Scale"}, {"change": "removed", "qualified_name": "Unit"}, {"change": "added", "qualified_name": "Helper"}]},
+       "callers": {"$select": {"edge": {"from": {"kind": "heading"}}}, "$are": [
+         {"depth": 1, "edge": {"confidence": "candidate", "from": {"qualified_name": "Plan"}, "to": {"name": "Scale"}}},
+         {"depth": 1, "edge": {"confidence": "candidate", "from": {"qualified_name": "Plan.Correction reasons"}, "to": {"name": "Scale"}}},
+         {"depth": 1, "edge": {"candidates": 1, "name": "Helper", "from": {"qualified_name": "Later"}, "to": {"path": "shapes/helper.go"}}},
+         {"depth": 1, "edge": {"candidates": 0, "name": "Unit", "from": {"qualified_name": "Later"}, "to": null,
+                               "site": {"path": "docs/LATER.md", "range": {"start": 33, "end": 37}}}}
+       ]}
+     }}
+  ]
+}

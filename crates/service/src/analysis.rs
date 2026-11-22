@@ -72,7 +72,8 @@ const CORRECTION_LIMIT: usize = 16 * PAGE_LIMIT as usize;
 const UNREFERENCED_TOKEN: &str = "unref.";
 
 /// What every answer built on the model says it cannot see.
-const UNSEEN: &str = "references are matched by name within one language, so a use through \
+const UNSEEN: &str = "references are matched by name within one language, or in every \
+                      language from a language whose references name any, so a use through \
                       reflection, dynamic dispatch, code generation or text, or from another \
                       repository, is not counted";
 
@@ -563,26 +564,50 @@ impl StoredGraph {
                 }
             }
         }
-        let sites = facts
-            .references
-            .iter()
-            .filter(|reference| {
-                counted(
-                    reference.kind,
-                    reference
-                        .enclosing
-                        .map(|i| &facts.definitions[i as usize].kind),
-                )
-            })
-            .map(|reference| {
-                (
-                    namer.id(language, &reference.name),
-                    reference.reach,
-                    reference.enclosing,
-                    reference.range,
-                )
-            })
-            .collect();
+        let counted_references = facts.references.iter().filter(|reference| {
+            counted(
+                reference.kind,
+                reference
+                    .enclosing
+                    .map(|i| &facts.definitions[i as usize].kind),
+            )
+        });
+        let sites = if !self
+            .any_language
+            .contains(&tables.languages[language as usize])
+        {
+            counted_references
+                .map(|reference| {
+                    (
+                        namer.id(language, &reference.name),
+                        reference.reach,
+                        reference.enclosing,
+                        reference.range,
+                    )
+                })
+                .collect()
+        } else {
+            // A site of a language whose references name any language counts towards the
+            // name in each language with rules, as its edges' candidates are found in each.
+            // Only such a file pays for it; a code-only view reads as it did.
+            let named: Vec<u16> = self
+                .languages
+                .iter()
+                .map(|other| intern(&mut tables.languages, other) as u16)
+                .collect();
+            let mut sites = Vec::new();
+            for reference in counted_references {
+                for &each in &named {
+                    sites.push((
+                        namer.id(each, &reference.name),
+                        reference.reach,
+                        reference.enclosing,
+                        reference.range,
+                    ));
+                }
+            }
+            sites
+        };
         Read { defs, sites }
     }
 }
@@ -1252,7 +1277,9 @@ impl StoredGraph {
                     return Ok(None);
                 }
                 for hit in &page.hits {
-                    if hit.language != *language_id || replaced.contains(&hit.path) {
+                    let names =
+                        hit.language == *language_id || self.any_language.contains(&hit.language);
+                    if !names || replaced.contains(&hit.path) {
                         continue;
                     }
                     let Some(at) = anchor.find(&hit.path) else {

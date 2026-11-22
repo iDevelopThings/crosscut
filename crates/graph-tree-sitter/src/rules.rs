@@ -2,7 +2,8 @@
 //! of the query means.
 
 use crosscut_contracts::graph::{EdgeKind, GrammarEntry, Reach, StructuralRules, SymbolKind};
-use tree_sitter::{Language, Parser, Query};
+use regex::bytes::Regex;
+use tree_sitter::{Language, Parser, Query, QueryPredicateArg};
 
 /// What one capture of a tags query stands for.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -19,25 +20,63 @@ pub(crate) struct Compiled {
     pub(crate) query: Query,
     /// By capture index.
     pub(crate) roles: Vec<Role>,
+    /// By pattern index: the `#name!` regex narrowing the pattern's `@name`, if any.
+    pub(crate) names: Vec<Option<Regex>>,
+    /// The grammars for nodes of a kind this one leaves unparsed, by that kind.
+    pub(crate) injections: Vec<(String, Compiled)>,
 }
 
 /// Compiles `rules`, or says why they cannot be used.
 pub(crate) fn compile(rules: &StructuralRules) -> Result<Compiled, String> {
-    let language = language(rules.grammar);
+    let mut compiled = compile_query(rules.grammar, &rules.tags_query)?;
+    for injection in &rules.injections {
+        let inner = compile_query(injection.grammar, &injection.tags_query)
+            .map_err(|reason| format!("the injection for `{}`: {reason}", injection.node))?;
+        compiled.injections.push((injection.node.clone(), inner));
+    }
+    Ok(compiled)
+}
+
+fn compile_query(grammar: GrammarEntry, tags_query: &str) -> Result<Compiled, String> {
+    let language = language(grammar);
     // The parser refuses a grammar generated for an ABI this build cannot read.
     Parser::new()
         .set_language(&language)
         .map_err(|error| format!("the grammar cannot be loaded: {error}"))?;
-    let query = Query::new(&language, &rules.tags_query)
+    let query = Query::new(&language, tags_query)
         .map_err(|error| format!("the tags query does not compile: {error}"))?;
     let roles = query
         .capture_names()
         .iter()
         .map(|name| role(name).ok_or_else(|| format!("unknown capture @{name}")))
         .collect::<Result<Vec<_>, _>>()?;
+    let mut names = Vec::with_capacity(query.pattern_count());
     for pattern in 0..query.pattern_count() {
-        let unsupported = query
-            .general_predicates(pattern)
+        let mut name = None;
+        let mut others = Vec::new();
+        for predicate in query.general_predicates(pattern) {
+            match (&*predicate.operator, &*predicate.args) {
+                (
+                    "name!",
+                    [
+                        QueryPredicateArg::Capture(capture),
+                        QueryPredicateArg::String(regex),
+                    ],
+                ) if roles[*capture as usize] == Role::Name && name.is_none() => {
+                    name = Some(Regex::new(regex).map_err(|error| {
+                        format!("pattern {pattern}: the #name! regex does not compile: {error}")
+                    })?);
+                }
+                ("name!", _) => {
+                    return Err(format!(
+                        "pattern {pattern}: #name! takes @name and one regex, once"
+                    ));
+                }
+                _ => others.push(predicate),
+            }
+        }
+        names.push(name);
+        let unsupported = others
             .iter()
             .map(|predicate| format!("#{}", predicate.operator))
             .chain(
@@ -63,6 +102,8 @@ pub(crate) fn compile(rules: &StructuralRules) -> Result<Compiled, String> {
         language,
         query,
         roles,
+        names,
+        injections: Vec::new(),
     })
 }
 

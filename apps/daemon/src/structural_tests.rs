@@ -235,6 +235,21 @@ fn every_shipped_dialect_compiles_and_every_fixture_yields_its_recorded_facts() 
     assert!(mismatches.is_empty(), "{}", mismatches.join("\n"));
 }
 
+/// A dialect's query and each injection's, as one text; a dialect without injections is its
+/// query alone.
+fn queries(rule: &crosscut_contracts::graph::StructuralRules) -> String {
+    let mut text = rule.tags_query.clone();
+    for injection in &rule.injections {
+        write!(
+            text,
+            "\n;; injection {}\n{}",
+            injection.node, injection.tags_query
+        )
+        .unwrap();
+    }
+    text
+}
+
 /// Facts are stored under the rules version, so a query that changes without it would serve
 /// the old query's facts as the new one's. Blessing records a new hash only with a new version.
 #[test]
@@ -250,7 +265,7 @@ fn every_dialect_pins_its_rules_version_to_its_query() {
             let expected = format!(
                 "rules_version {}\nquery {}\n",
                 rule.rules_version,
-                blake3::hash(rule.tags_query.replace("\r\n", "\n").as_bytes())
+                blake3::hash(queries(&rule).replace("\r\n", "\n").as_bytes())
             );
             let recorded = recorded.replace("\r\n", "\n");
             if recorded == expected {
