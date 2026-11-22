@@ -181,8 +181,16 @@ impl LanguagePlugin for ToyLanguage {
             .any(|ext| path.as_str().ends_with(ext))
     }
     fn capabilities(&self) -> CapabilitySet {
-        let mut set = CapabilitySet::all_unavailable("the toy server answers definition only");
-        set.set(Operation::Definition, Availability::Available);
+        let mut set = CapabilitySet::all_unavailable(
+            "the toy server answers definition, references and diagnostics only",
+        );
+        for operation in [
+            Operation::Definition,
+            Operation::References,
+            Operation::Diagnostics,
+        ] {
+            set.set(operation, Availability::Available);
+        }
         set
     }
     fn structural_rules(&self) -> Vec<StructuralRules> {

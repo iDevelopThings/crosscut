@@ -42,9 +42,9 @@ use crate::jsonrpc::{CallError, Connection, interruption};
 use crate::session::{Published, Session, SessionState};
 use crate::settings::ServerBlock;
 use crate::text::Text;
-use crate::uri::{GENERATED, GeneratedUri};
+use crate::uri::{GENERATED, GeneratedUri, file_uri};
 use crate::view::{DocAction, Lookup, Shared, Started, View, ViewState, location_items};
-use crate::{ArgPart, DeletedFile, Diagnostics, Listen, LspServer, Program, Sessions};
+use crate::{ArgPart, DeletedFile, Diagnostics, Listen, LspServer, MovedFile, Program, Sessions};
 
 /// How a worker runs its processes. The daemon supplies these.
 #[derive(Clone, Debug)]
@@ -1320,16 +1320,17 @@ impl LspWorker {
         let mut state = view.current();
         let mut attempt = 0;
         loop {
-            let found = match find_rename(cx, &view, &state, &at, &new_name).await {
-                Ok(found) => found,
-                Err(error) => match retry(&view, &state, &error, &mut attempt) {
-                    Some(next) => {
-                        state = next;
-                        continue;
-                    }
-                    None => return Err(error),
-                },
-            };
+            let found =
+                match find_rename(cx, self.server.as_ref(), &view, &state, &at, &new_name).await {
+                    Ok(found) => found,
+                    Err(error) => match retry(&view, &state, &error, &mut attempt) {
+                        Some(next) => {
+                            state = next;
+                            continue;
+                        }
+                        None => return Err(error),
+                    },
+                };
             let mut gaps = found.gaps;
             if let Some(next) = moved(&view, &state, &mut attempt, &mut gaps) {
                 state = next;
@@ -1387,6 +1388,7 @@ async fn find_references(
 
 async fn find_rename(
     cx: &RequestContext,
+    server: &dyn LspServer,
     view: &View,
     state: &Arc<ViewState>,
     at: &SourcePosition,
@@ -1395,7 +1397,24 @@ async fn find_rename(
     let before = view.session.mark();
     let (text, position) = blocking(|| view.position(cx, state, at))?;
     let _open = view.hold(state, &at.path, &text, false)?;
-    let (edit, coverage) = view
+    // A file the rename moves that the server's answer leaves out.
+    let mut moved = None;
+    let mut coverage = Vec::new();
+    let asked =
+        server.file_moved_by_rename_request(&view.session.state.context(), &at.path, &position);
+    if let Some(request) = asked {
+        let (answer, gaps) = view
+            .call(
+                cx,
+                Operation::PrepareRename,
+                &request.method,
+                request.params,
+            )
+            .await?;
+        coverage.extend(gaps);
+        moved = server.file_moved_by_rename(&answer, new_name);
+    }
+    let (mut edit, gaps) = view
         .call(
             cx,
             Operation::PrepareRename,
@@ -1407,10 +1426,21 @@ async fn find_rename(
             }),
         )
         .await?;
+    coverage.extend(gaps);
     if edit.is_null() {
         return Err(DomainError::InvalidArgument(
             "the server found nothing to rename at that position".into(),
         ));
+    }
+    if let Some(MovedFile { from, to }) = moved {
+        let rename = json!({"kind": "rename", "oldUri": file_uri(&from), "newUri": file_uri(&to)});
+        match edit
+            .get_mut("documentChanges")
+            .and_then(Value::as_array_mut)
+        {
+            Some(changes) => changes.push(rename),
+            None => edit["documentChanges"] = json!([rename]),
+        }
     }
     let operations = blocking(|| view.operations(cx, state, &edit))?;
     Ok(computed(

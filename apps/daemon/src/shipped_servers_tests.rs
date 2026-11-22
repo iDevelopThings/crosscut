@@ -16,6 +16,9 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
+use crosscut_contracts::capability::Operation;
+use crosscut_contracts::edit::{EditOperations, RenameQuery};
+use crosscut_contracts::error::DomainError;
 use crosscut_contracts::evidence::{Answer, Coverage, CoverageGap, PageRequest};
 use crosscut_contracts::scope::WorkspaceId;
 use crosscut_contracts::semantic::{
@@ -25,6 +28,7 @@ use crosscut_contracts::semantic::{
 use crosscut_lang_go::GoPlugin;
 use crosscut_lang_typescript::TypeScriptPlugin;
 
+use crate::edit_tests::{apply, files_of, prepare, previewed, search, staged};
 use crate::indexing_tests::git_scratch::{Scratch, add_worktree, for_each_root, git};
 use crate::indexing_tests::{cx, path};
 use crate::shipped_tests::{World, settled, write};
@@ -575,6 +579,261 @@ fn a_typescript_view_reads_its_own_json_and_reports_packages_its_checkout_lacks(
             gap_details(&diagnostics.coverage)
                 .iter()
                 .any(|gap| gap.detail.contains("greet"))
+        );
+    });
+}
+
+/// Every file named `name` beneath `root` that is not beneath one of `outside`.
+fn copies_of(root: &Path, name: &str, outside: &[&Path]) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    let mut pending = vec![root.to_path_buf()];
+    while let Some(dir) = pending.pop() {
+        if outside.iter().any(|skip| dir.starts_with(skip)) {
+            continue;
+        }
+        for entry in std::fs::read_dir(&dir).unwrap() {
+            let entry = entry.unwrap();
+            if entry.file_type().unwrap().is_dir() {
+                pending.push(entry.path());
+            } else if entry.path().ends_with(name) {
+                found.push(entry.path());
+            }
+        }
+    }
+    found
+}
+
+/// Milestone 4's first item and ADR 0007 for Go: `Scale` is renamed across packages in two
+/// worktrees that are sessions on one shared base checkout. Each plan names its worktree's
+/// files and bytes, including `app/report.go`, which only the changed worktree has; applying
+/// writes that worktree alone, never the base, and the call's revision and the next search
+/// hold the new name. A name gopls refuses is `invalid_argument`.
+#[test]
+fn a_go_rename_across_packages_applies_in_each_worktree_and_never_touches_the_base() {
+    for_each_root("rename-go-module", |scratch| {
+        let world = go_world(scratch);
+        let (main, changed) = repository_and_changed_worktree(scratch, "go-module");
+        let a = world.open(&main);
+        let b = world.open(&changed);
+        let scale_a = position_of(&main, "shapes/shapes.go", "func Scale", 5);
+        let scale_b = position_of(&changed, "shapes/shapes.go", "func Scale", 5);
+        world.references_at(a, "shapes/shapes.go", scale_a);
+        world.references_at(b, "shapes/shapes.go", scale_b);
+
+        let refused = world.registry.prepare_rename(
+            &cx(),
+            a,
+            RenameQuery {
+                path: path("shapes/shapes.go"),
+                at: QueryPosition::Line {
+                    line: scale_a.0,
+                    column: scale_a.1,
+                },
+                new_name: "not a name".into(),
+            },
+        );
+        assert!(
+            matches!(refused, Err(DomainError::InvalidArgument(_))),
+            "{refused:?}"
+        );
+
+        let plan_a = prepare(&world, a, "shapes/shapes.go", scale_a, "Multiply");
+        let plan_b = prepare(&world, b, "shapes/shapes.go", scale_b, "Multiply");
+        for (plan, workspace) in [(&plan_a, a), (&plan_b, b)] {
+            assert_eq!(plan.coverage, Coverage::Complete, "{plan:?}");
+            assert_eq!(plan.revision.workspace_id, workspace);
+            assert!(
+                matches!(
+                    world.placed(workspace).1.checkout,
+                    CheckoutChoice::SharedBase(_)
+                ),
+                "the view reads the shared base"
+            );
+        }
+        // gopls renames the doc comment's mention too.
+        let scale = |n: usize| vec!["Scale".to_owned(); n];
+        assert_eq!(
+            previewed(&plan_a),
+            [
+                ("app/main.go".into(), scale(1)),
+                ("shapes/shapes.go".into(), scale(2)),
+            ]
+        );
+        assert_eq!(
+            previewed(&plan_b),
+            [
+                ("app/main.go".into(), scale(1)),
+                ("app/report.go".into(), scale(1)),
+                ("shapes/shapes.go".into(), scale(2)),
+            ]
+        );
+
+        let before_b = std::fs::read_to_string(changed.join("shapes/shapes.go")).unwrap();
+        let applied = apply(&world, a, plan_a.value.plan).unwrap();
+        assert_eq!(
+            applied.applied,
+            [path("app/main.go"), path("shapes/shapes.go")]
+        );
+        let revision = applied.revision.expect("the call's revision");
+        let found = search(&world, a, "Multiply");
+        assert_eq!(
+            found.revision, revision,
+            "answered from the call's revision"
+        );
+        assert_eq!(files_of(&found), ["shapes/shapes.go"]);
+        assert!(files_of(&search(&world, a, "Scale")).is_empty());
+        let main_go = std::fs::read_to_string(main.join("app/main.go")).unwrap();
+        assert!(
+            main_go.contains("shapes.Multiply(shapes.Unit(), 2)"),
+            "{main_go}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(changed.join("shapes/shapes.go")).unwrap(),
+            before_b,
+            "B is untouched"
+        );
+
+        let applied = apply(&world, b, plan_b.value.plan).unwrap();
+        assert_eq!(
+            applied.applied,
+            [
+                path("app/main.go"),
+                path("app/report.go"),
+                path("shapes/shapes.go")
+            ]
+        );
+        let found = search(&world, b, "Multiply");
+        assert_eq!(Some(found.revision), applied.revision);
+        assert_eq!(files_of(&found), ["shapes/shapes.go"]);
+        let report = std::fs::read_to_string(changed.join("app/report.go")).unwrap();
+        assert!(
+            report.contains("shapes.Multiply(shapes.Square{Side: 3}, 1)"),
+            "{report}"
+        );
+
+        // The base checkout is the one copy of the module outside the two worktrees, and it
+        // still holds the old name.
+        let bases = copies_of(&scratch.path, "shapes.go", &[&main, &changed]);
+        assert!(!bases.is_empty(), "no base checkout found");
+        for base in bases {
+            let text = std::fs::read_to_string(&base).unwrap();
+            assert!(
+                text.contains("func Scale") && !text.contains("Multiply"),
+                "{base:?}"
+            );
+        }
+        assert!(staged(&main).is_empty() && staged(&changed).is_empty());
+        // Both views are now on edited bytes, and gopls answers from them.
+        let diagnostics = world.diagnostics_of(b, "app/report.go");
+        assert_eq!(messages(&diagnostics.value), Vec::<String>::new());
+    });
+}
+
+/// Milestone 4's first item and ADR 0007 for TypeScript: `add` is renamed across files in
+/// two worktrees, each a process of its own on its own checkout. Each plan follows its own
+/// bytes, the changed worktree's including the added `src/extra.ts`; applying writes that
+/// worktree alone, and the call's revision and the next search hold the new name. A rename
+/// at an import path, which tsserver makes by moving the module's file, is unavailable.
+#[test]
+fn a_typescript_rename_across_files_applies_in_each_worktree_from_its_own_bytes() {
+    for_each_root("rename-typescript-project", |scratch| {
+        let world = typescript_world(scratch);
+        let (main, changed) = repository_and_changed_worktree(scratch, "typescript-project");
+        install(&main);
+        install(&changed);
+        let a = world.open(&main);
+        let b = world.open(&changed);
+        let add = position_of(&main, "src/main.ts", "add(data", 0);
+        world.definition_at(a, "src/main.ts", add);
+        world.definition_at(b, "src/main.ts", add);
+
+        // At the declaration: from an import, tsserver renames only the local binding.
+        let declared_a = position_of(&main, "src/math.ts", "function add", 9);
+        let declared_b = position_of(&changed, "src/math.ts", "function add", 9);
+        let plan_a = prepare(&world, a, "src/math.ts", declared_a, "sum");
+        let plan_b = prepare(&world, b, "src/math.ts", declared_b, "sum");
+        for (plan, workspace) in [(&plan_a, a), (&plan_b, b)] {
+            assert_eq!(plan.coverage, Coverage::Complete, "{plan:?}");
+            assert_eq!(plan.revision.workspace_id, workspace);
+        }
+        let add_ = |n: usize| vec!["add".to_owned(); n];
+        assert_eq!(
+            previewed(&plan_a),
+            [
+                ("src/main.ts".into(), add_(2)),
+                ("src/math.ts".into(), add_(1)),
+            ]
+        );
+        assert_eq!(
+            previewed(&plan_b),
+            [
+                ("src/extra.ts".into(), add_(2)),
+                ("src/main.ts".into(), add_(2)),
+                ("src/math.ts".into(), add_(1)),
+            ]
+        );
+
+        let before_b = std::fs::read(changed.join("src/math.ts")).unwrap();
+        let applied = apply(&world, a, plan_a.value.plan).unwrap();
+        assert_eq!(applied.applied, [path("src/main.ts"), path("src/math.ts")]);
+        let revision = applied.revision.expect("the call's revision");
+        let found = search(&world, a, "sum");
+        assert_eq!(
+            found.revision, revision,
+            "answered from the call's revision"
+        );
+        assert_eq!(files_of(&found), ["src/math.ts"]);
+        assert!(files_of(&search(&world, a, "add")).is_empty());
+        assert_eq!(
+            std::fs::read_to_string(main.join("src/main.ts")).unwrap(),
+            std::fs::read_to_string(fixture("typescript-project").join("baseline/src/main.ts"))
+                .unwrap()
+                .replace("add", "sum")
+        );
+        assert_eq!(
+            std::fs::read(changed.join("src/math.ts")).unwrap(),
+            before_b
+        );
+
+        let applied = apply(&world, b, plan_b.value.plan).unwrap();
+        assert_eq!(
+            applied.applied,
+            [
+                path("src/extra.ts"),
+                path("src/main.ts"),
+                path("src/math.ts")
+            ]
+        );
+        let found = search(&world, b, "sum");
+        assert_eq!(Some(found.revision), applied.revision);
+        assert_eq!(files_of(&found), ["src/math.ts"]);
+        assert!(staged(&main).is_empty() && staged(&changed).is_empty());
+        let diagnostics = world.diagnostics_of(b, "src/extra.ts");
+        assert_eq!(messages(&diagnostics.value), Vec::<String>::new());
+
+        // At an import path tsserver renames the module by moving its file, which
+        // typescript-language-server's answer leaves out; the plan names the move, and moving
+        // files is not yet applied (ADR 0007 §2), so the rename is unavailable.
+        let import = position_of(&main, "src/main.ts", "./math", 2);
+        let moved = world.registry.prepare_rename(
+            &cx(),
+            a,
+            RenameQuery {
+                path: path("src/main.ts"),
+                at: QueryPosition::Line {
+                    line: import.0,
+                    column: import.1,
+                },
+                new_name: "calc".into(),
+            },
+        );
+        assert!(
+            matches!(
+                &moved,
+                Err(DomainError::Unavailable { operation: Operation::PrepareRename, reason })
+                    if reason.contains("src/math.ts") && reason.contains("src/calc.ts")
+            ),
+            "{moved:?}"
         );
     });
 }

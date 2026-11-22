@@ -60,6 +60,7 @@ try {
     $required.Add('an_own_checkout_view_sends_watched_file_events_for_the_registered_patterns', 0)
     $required.Add('a_server_that_exits_stops_the_worker_with_its_exit_code_and_stderr', 0)
     $required.Add('a_rename_becomes_file_operations_bound_to_the_revisions_content', 0)
+    $required.Add('a_file_a_rename_moves_that_the_answer_leaves_out_joins_its_operations', 0)
     $required.Add('reference_pages_continue_only_with_a_cursor_from_the_same_call_and_revision', 0)
     $required.Add('identical_requests_share_one_server_call_and_requests_on_a_file_share_one_document', 0)
     $required.Add('a_sync_that_cannot_read_its_revision_changes_nothing_and_can_be_retried', 0)
@@ -282,8 +283,8 @@ try {
     # The Go and TypeScript plugins (ADR 0003 §2): discovery, placement, their servers'
     # diagnostics, and their routing over the daemon's real parts with gopls and
     # typescript-language-server (apps/daemon/src/shipped_servers_tests.rs).
-    $required.Add('tests::it_recognizes_go_files_and_offers_definition_references_and_diagnostics', 0)
-    $required.Add('tests::it_recognizes_typescript_files_and_offers_definition_references_and_diagnostics', 0)
+    $required.Add('tests::it_recognizes_go_files_and_offers_definition_references_diagnostics_and_rename', 0)
+    $required.Add('tests::it_recognizes_typescript_files_and_offers_definition_references_diagnostics_and_rename', 0)
     $required.Add('discovery::tests::embed_directives_give_each_pattern_quoted_or_not_without_its_all_prefix', 0)
     $required.Add('discovery::tests::an_embed_pattern_is_anchored_at_its_files_directory', 0)
     $required.Add('discovery::tests::project_files_manifests_and_lockfiles_are_inputs_and_sources_are_not', 0)
@@ -293,6 +294,9 @@ try {
     $required.Add('shipped_servers_tests::an_edited_go_mod_or_embedded_file_moves_a_go_view_to_its_own_checkout_in_the_same_daemon', 0)
     $required.Add('shipped_servers_tests::the_typescript_fixture_answers_each_worktree_from_its_own_process_and_checkout', 0)
     $required.Add('shipped_servers_tests::a_typescript_view_reads_its_own_json_and_reports_packages_its_checkout_lacks', 0)
+    $required.Add('shipped_servers_tests::a_go_rename_across_packages_applies_in_each_worktree_and_never_touches_the_base', 0)
+    $required.Add('shipped_servers_tests::a_typescript_rename_across_files_applies_in_each_worktree_from_its_own_bytes', 0)
+    $required.Add('server::tests::a_tsserver_rename_of_a_module_moves_its_file_keeping_the_extension', 0)
     # Milestone 2's cross-repository isolation cases through the pipe (apps/daemon/src/isolation_tests.rs).
     # The edit service (ADR 0007): rename preview and apply through the daemon's real parts,
     # its journal, and the splice that keeps encoding and line endings.
@@ -608,7 +612,7 @@ try {
                         "$cli CLI registers, searches and asks a definition in two divergent worktrees at once on one connection, and a reviewer of B shares its worker",
                         "$cli CLI registers, searches and asks a definition in a C# and a Go repository on one connection, each answered from its own workspace",
                         "$cli CLI asks a definition in the Go and the TypeScript fixture on one connection, each answered by its own language server",
-                        "$cli CLI previews and applies a C# rename through the real Crosscut bridge, and its next search sees the new name")) {
+                        "$cli CLI previews and applies a C# and a Go rename through the real Crosscut bridge, and its next search sees each new name")) {
                     if (@($passed -ceq $case).Count -ne 1) { throw "Missing passing harness case: $case" }
                 }
             }

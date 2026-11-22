@@ -761,14 +761,14 @@ function prepareRename(workspace_id: string, path: string, line: number, column:
     };
 }
 
-/** `edit_apply` of the plan the model's previous `semantic_prepare_rename` returned. */
+/** `edit_apply` of the plan the model's latest `semantic_prepare_rename` returned. */
 function applyPrepared(workspace_id: string): Step {
     const step: Step = {
         call: {name: "mcp__crosscut__edit_apply", input: {workspace_id}},
         codex: {namespace: "mcp__crosscut", name: "edit_apply", input: {workspace_id}},
     };
     step.before = call => {
-        const prepared = results(call).find(result => result.name === "mcp__crosscut__semantic_prepare_rename");
+        const prepared = results(call).filter(result => result.name === "mcp__crosscut__semantic_prepare_rename").at(-1);
         const plan_id = prepared && answerOf<{plan_id?: string}>(prepared, "plan_id").plan_id;
         if (!plan_id) throw new Error("no plan_id in the prepare result");
         step.call!.input = {workspace_id, plan_id};
@@ -781,21 +781,29 @@ type Preview = {revision: {workspace_id: string; sequence: string}; coverage: {c
     plan_id: string; files: {path: string; edits: {lines: {first: number}; old_text: string; new_text: string}[]}[]};
 
 for (const provider of ["claude", "codex"] as const satisfies readonly Provider[]) {
-    test(`${provider} CLI previews and applies a C# rename through the real Crosscut bridge, and its next search sees the new name`, async () => {
+    test(`${provider} CLI previews and applies a C# and a Go rename through the real Crosscut bridge, and its next search sees each new name`, async () => {
         expect(existsSync(bridge)).toBe(true);
         expect(existsSync(resolve(bridge, "../csharp-worker", WORKER))).toBe(true);
         const scratch = await realpath(await mkdtemp(join(tmpdir(), `crosscut-rename-${provider}-`)));
         const repo = join(scratch, "repo");
+        const go = join(scratch, "go");
         const home = join(scratch, "home");
         const env = {CROSSCUT_HOME: home, CROSSCUT_IDLE_EXIT_SECS: "60"};
         await cp(join(overload, "baseline"), repo, {recursive: true,
             filter: source => !/[\/](bin|obj)$/.test(source)});
-        git(repo, "init", "-q");
-        git(repo, "config", "core.autocrlf", "false");
-        git(repo, "add", "-A");
-        git(repo, "commit", "-q", "-m", "baseline");
+        await cp(join(goFixture, "baseline"), go, {recursive: true});
+        for (const root of [repo, go]) {
+            git(root, "init", "-q");
+            git(root, "config", "core.autocrlf", "false");
+            git(root, "add", "-A");
+            git(root, "commit", "-q", "-m", "baseline");
+        }
         const before = {caller: await readFile(join(repo, "Caller.cs"), "utf8"),
-            overloads: await readFile(join(repo, "Overloads.cs"), "utf8")};
+            overloads: await readFile(join(repo, "Overloads.cs"), "utf8"),
+            main: await readFile(join(go, "app/main.go"), "utf8"),
+            shapes: await readFile(join(go, "shapes/shapes.go"), "utf8")};
+        // `Scale` where `shapes/shapes.go` declares it: a rename across both packages.
+        const scale = {path: "shapes/shapes.go", ...await positionOf(join(go, "shapes/shapes.go"), "func Scale", 5)};
         // The direct client registers the repository and waits for the worker's first complete
         // answer, so the CLI session is not spent loading the solution.
         const direct = new CrosscutClient({name: "harness", stateDir: home, crosscut: bridge});
@@ -809,10 +817,15 @@ for (const provider of ["claude", "codex"] as const satisfies readonly Provider[
                 if (tries > 240) throw new Error(`no complete definition in ${repo}: ${JSON.stringify(answer)}`);
                 await Bun.sleep(250);
             }
+            const goWorkspace = (await connection.open(go)).workspace_id;
+            await settle(connection, goWorkspace, scale, go);
             model = startFakeModel({rename: [
                 prepareRename(workspace, PICK.path, PICK.line, PICK.column, "Choose"),
                 applyPrepared(workspace),
                 search(workspace, "Choose"),
+                prepareRename(goWorkspace, scale.path, scale.line, scale.column, "Multiply"),
+                applyPrepared(goWorkspace),
+                search(goWorkspace, "Multiply"),
                 {text: "Renamed."},
             ]});
             const final = await runSession({provider, model, script: "rename", serverName: "crosscut",
@@ -820,8 +833,8 @@ for (const provider of ["claude", "codex"] as const satisfies readonly Provider[
                 server: {command: bridge, args: ["mcp"], env}});
             expect(model.errors).toEqual([]);
             const calls = model.calls.filter(call => call.provider === provider && call.script === "rename");
-            expect(calls.map(call => call.turn)).toEqual([0, 1, 2, 3]);
-            const [prepared, applied, searched] = results(calls[3]);
+            expect(calls.map(call => call.turn)).toEqual([0, 1, 2, 3, 4, 5, 6]);
+            const [prepared, applied, searched, preparedGo, appliedGo, searchedGo] = results(calls[6]);
 
             // The preview: both files, `Pick` replaced at the call and the `long` overload, and
             // a plan bound to this workspace. Nothing written yet.
@@ -857,6 +870,29 @@ for (const provider of ["claude", "codex"] as const satisfies readonly Provider[
             expect(found.revision).toEqual(outcome.revision);
             expect(found.coverage).toEqual({complete: true, gaps: []});
             expect(found.symbols.map(symbol => symbol.path)).toEqual(["Overloads.cs"]);
+
+            // The Go rename, answered by gopls: `Scale` in both packages and the doc comment,
+            // applied from the Go plan, and searched in that workspace's new revision.
+            expect(preparedGo.name).toBe("mcp__crosscut__semantic_prepare_rename");
+            if (provider === "claude") expect(preparedGo.error).toBe(false);
+            const previewGo = answerOf<Preview & {provenance: {provider: string}}>(preparedGo, "plan_id");
+            expect(previewGo.revision.workspace_id).toBe(goWorkspace);
+            expect(previewGo.provenance.provider).toBe("gopls");
+            expect(previewGo.coverage).toEqual({complete: true, gaps: []});
+            expect(previewGo.files.map(file => [file.path, file.edits.map(edit => [edit.old_text, edit.new_text])]))
+                .toEqual([["app/main.go", [["Scale", "Multiply"]]],
+                    ["shapes/shapes.go", [["Scale", "Multiply"], ["Scale", "Multiply"]]]]);
+            expect(appliedGo.input).toEqual({workspace_id: goWorkspace, plan_id: previewGo.plan_id});
+            if (provider === "claude") expect(appliedGo.error).toBe(false);
+            const outcomeGo = answerOf<{applied: string[]; revision?: {workspace_id: string}}>(appliedGo, "applied");
+            expect(outcomeGo.applied).toEqual(["app/main.go", "shapes/shapes.go"]);
+            expect(outcomeGo.revision?.workspace_id).toBe(goWorkspace);
+            expect(await readFile(join(go, "app/main.go"), "utf8")).toBe(before.main.replace("Scale", "Multiply"));
+            expect(await readFile(join(go, "shapes/shapes.go"), "utf8")).toBe(before.shapes.replaceAll("Scale", "Multiply"));
+            if (provider === "claude") expect(searchedGo.error).toBe(false);
+            const foundGo = answerOf<{revision: unknown; symbols: {path: string}[]}>(searchedGo, "symbols");
+            expect(foundGo.revision).toEqual(outcomeGo.revision);
+            expect(foundGo.symbols.map(symbol => symbol.path)).toEqual(["shapes/shapes.go"]);
             expect(final).toBe("Renamed.");
         } finally {
             await model?.stop();

@@ -38,7 +38,7 @@ fn serial() -> std::sync::MutexGuard<'static, ()> {
 
 /// Prepares the rename at `line`, `column` (zero-based) of `file`, retried while the worker
 /// loads.
-fn prepare(
+pub(crate) fn prepare(
     world: &World,
     workspace: WorkspaceId,
     file: &str,
@@ -68,7 +68,7 @@ fn prepare(
     }
 }
 
-fn apply(
+pub(crate) fn apply(
     world: &World,
     workspace: WorkspaceId,
     plan: EditPlanId,
@@ -76,7 +76,7 @@ fn apply(
     world.registry.apply_edit(&cx(), workspace, plan)
 }
 
-fn search(world: &World, workspace: WorkspaceId, name: &str) -> Answer<Page<Symbol>> {
+pub(crate) fn search(world: &World, workspace: WorkspaceId, name: &str) -> Answer<Page<Symbol>> {
     world
         .registry
         .search_symbols(
@@ -95,7 +95,7 @@ fn search(world: &World, workspace: WorkspaceId, name: &str) -> Answer<Page<Symb
         .unwrap()
 }
 
-fn files_of(answer: &Answer<Page<Symbol>>) -> Vec<String> {
+pub(crate) fn files_of(answer: &Answer<Page<Symbol>>) -> Vec<String> {
     answer
         .value
         .items
@@ -104,7 +104,7 @@ fn files_of(answer: &Answer<Page<Symbol>>) -> Vec<String> {
         .collect()
 }
 
-fn previewed(answer: &Answer<PreparedEdit>) -> Vec<(String, Vec<String>)> {
+pub(crate) fn previewed(answer: &Answer<PreparedEdit>) -> Vec<(String, Vec<String>)> {
     answer
         .value
         .files
@@ -126,7 +126,7 @@ fn read(root: &Path, file: &str) -> Vec<u8> {
 }
 
 /// Every staged replacement beneath `root`.
-fn staged(root: &Path) -> Vec<PathBuf> {
+pub(crate) fn staged(root: &Path) -> Vec<PathBuf> {
     let mut found = Vec::new();
     let mut pending = vec![root.to_path_buf()];
     while let Some(dir) = pending.pop() {

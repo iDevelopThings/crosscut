@@ -186,8 +186,9 @@ fn bundle() -> PathBuf {
 }
 
 impl World {
-    /// Every file the daemon keeps goes beneath `state`. Base checkouts are in `b`: a short
-    /// name, since a native build beneath one is held to `cmd`'s 8191-character line.
+    /// Every file the daemon keeps goes beneath `state`. Base checkouts are in `_b`: a short
+    /// name, since a native build beneath one is held to `cmd`'s 8191-character line, and
+    /// not one a test gives a worktree beside it, or the bases would be inside that worktree.
     pub(crate) fn new(state: &Path, starts_servers: bool) -> Self {
         Self::with_plugins(state, starts_servers, Vec::new())
     }
@@ -275,7 +276,7 @@ impl World {
         let host: Arc<dyn ProcessHost> = Arc::new(JobProcessHost::bundled_from(bundle()));
         let bases = Arc::new(
             BaseCheckoutStore::open(
-                state.join("b"),
+                state.join("_b"),
                 host.clone(),
                 plugins.clone(),
                 runtime.handle().clone(),

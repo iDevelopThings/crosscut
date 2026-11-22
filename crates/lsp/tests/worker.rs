@@ -8,6 +8,7 @@ mod support;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use crosscut_contracts::capability::Operation;
 use crosscut_contracts::edit::{FileOperation, TextEdit};
 use crosscut_contracts::error::DomainError;
 use crosscut_contracts::evidence::{Coverage, Cursor, GapReason, PageRequest};
@@ -1366,6 +1367,11 @@ async fn a_rename_becomes_file_operations_bound_to_the_revisions_content() {
                 {"textDocument": {"uri": file_uri(&b), "version": null}, "edits": [{"range": range(0, 0, 0, 3), "newText": "moved"}]},
                 {"kind": "rename", "oldUri": file_uri(&b), "newUri": file_uri(&b.with_file_name("c.toy"))},
             ]})),
+            ("textDocument/rename", Some("not a name")) => {
+                Reply::Error(0, "invalid identifier to rename".into())
+            }
+            ("textDocument/rename", Some("invalid")) => Reply::Error(-32602, "no".into()),
+            ("textDocument/rename", Some("crash")) => Reply::Error(-32603, "panic".into()),
             ("textDocument/rename", _) => Reply::Result(json!({"changes": {
                 file_uri(&outside): [{"range": range(0, 0, 0, 1), "newText": "x"}],
             }})),
@@ -1432,6 +1438,112 @@ async fn a_rename_becomes_file_operations_bound_to_the_revisions_content() {
     assert!(
         matches!(refused, Err(DomainError::InvalidArgument(_))),
         "{refused:?}"
+    );
+    // A server refusing the name is the caller's argument, whatever code it refuses with; a
+    // failure inside the server is not.
+    for name in ["not a name", "invalid"] {
+        let refused = rig
+            .worker
+            .prepare_rename(&cx(), view, at("a.toy", 4), name.into())
+            .await;
+        assert!(
+            matches!(refused, Err(DomainError::InvalidArgument(_))),
+            "{name}: {refused:?}"
+        );
+    }
+    let failed = rig
+        .worker
+        .prepare_rename(&cx(), view, at("a.toy", 4), "crash".into())
+        .await;
+    assert!(
+        matches!(
+            failed,
+            Err(DomainError::Unavailable {
+                operation: Operation::PrepareRename,
+                ..
+            })
+        ),
+        "{failed:?}"
+    );
+}
+
+/// A server whose rename answer leaves out the file it moves (ADR 0007 §2): the plugin's
+/// request names the move, asked at the rename's position, and the operations carry it
+/// beside the text edits. A rename that moves nothing has the text edits alone.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_a_rename_moves_that_the_answer_leaves_out_joins_its_operations() {
+    let root = TempDir::new("moves");
+    let text = "import m";
+    files(&root, &[("a.toy", text), ("m.toy", "x")]);
+    let (a, m) = (root.0.join("a.toy"), root.0.join("m.toy"));
+    let asked = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let seen = asked.clone();
+    let (from, dir) = (m.clone(), root.0.clone());
+    let fake = Fake::new(move |_, method, params| match method {
+        "toy/moves" => {
+            seen.lock().unwrap().push(params["position"].clone());
+            match params["position"]["character"].as_u64() {
+                Some(7) => Reply::Result(
+                    json!({"from": from.to_string_lossy(), "to": dir.to_string_lossy()}),
+                ),
+                _ => Reply::Result(Value::Null),
+            }
+        }
+        "textDocument/rename" => Reply::Result(json!({"changes": {
+            file_uri(&a): [{"range": range(0, 7, 0, 8), "newText": params["newName"]}],
+        }})),
+        _ => Reply::Error(-32601, "unscripted".into()),
+    });
+    let rig = rig(
+        &fake,
+        Toy {
+            asks_moves: true,
+            ..Toy::per_view()
+        },
+    );
+    let view = open_own(
+        &rig,
+        &root,
+        FakeSnapshot::new(1, &root.0, &[("a.toy", text), ("m.toy", "x")]),
+        None,
+    )
+    .await;
+    let modify = |new_text: &str| FileOperation::Modify {
+        path: wp("a.toy"),
+        expected: content(text.as_bytes()),
+        edits: vec![TextEdit {
+            range: ByteRange::new(7, 8).unwrap(),
+            new_text: new_text.into(),
+        }],
+    };
+    let preview = rig
+        .worker
+        .prepare_rename(&cx(), view, at("a.toy", 7), "n.toy".into())
+        .await
+        .unwrap();
+    assert_eq!(
+        preview.value.operations,
+        vec![
+            modify("n.toy"),
+            FileOperation::Rename {
+                from: wp("m.toy"),
+                to: wp("n.toy"),
+                expected: content(b"x"),
+            },
+        ]
+    );
+    let preview = rig
+        .worker
+        .prepare_rename(&cx(), view, at("a.toy", 0), "n".into())
+        .await
+        .unwrap();
+    assert_eq!(preview.value.operations, vec![modify("n")]);
+    assert_eq!(
+        *asked.lock().unwrap(),
+        [
+            json!({"line": 0, "character": 7}),
+            json!({"line": 0, "character": 0})
+        ]
     );
 }
 

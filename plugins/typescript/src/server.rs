@@ -5,6 +5,7 @@
 //! view adds or deletes. Workspaces on TypeScript 7 or later get `tsc --lsp` instead; that server
 //! negotiates UTF-8 and is described separately when it lands.
 
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use crosscut_contracts::evidence::{CoverageGap, GapReason};
@@ -12,8 +13,8 @@ use crosscut_contracts::plugin::LanguageId;
 use crosscut_contracts::semantic::WorkerPolicy;
 use crosscut_contracts::source::{PositionEncoding, WorkspacePath};
 use crosscut_lsp::{
-    Arg, DeletedFile, Diagnostics, Extensions, Launch, LspServer, Notification, Program, ReadyWhen,
-    Request, Sessions, ViewContext,
+    Arg, DeletedFile, Diagnostics, Extensions, Launch, LspServer, MovedFile, Notification, Program,
+    ReadyWhen, Request, Sessions, ViewContext,
 };
 use serde_json::{Value, json};
 
@@ -52,6 +53,23 @@ fn protocol_diagnostic(item: &Value) -> Option<Value> {
         "source": item.get("source").cloned().unwrap_or_else(|| json!("ts")),
         "message": item.get("text").cloned().unwrap_or_else(|| json!("")),
     }))
+}
+
+/// The file a tsserver `rename` response, or its body, says the rename moves.
+fn moved_file(answer: &Value, new_name: &str) -> Option<MovedFile> {
+    let info = answer.get("body").unwrap_or(answer).get("info")?;
+    if info.get("canRename").and_then(Value::as_bool) != Some(true) {
+        return None;
+    }
+    let from = PathBuf::from(info.get("fileToRename")?.as_str()?);
+    let mut name = new_name.to_owned();
+    if Path::new(new_name).extension().is_none()
+        && let Some(extension) = from.extension()
+    {
+        name = format!("{name}.{}", extension.to_string_lossy());
+    }
+    let to = from.parent()?.join(name);
+    Some(MovedFile { from, to })
 }
 
 impl LspServer for TypeScriptLanguageServer {
@@ -144,6 +162,37 @@ impl LspServer for TypeScriptLanguageServer {
             .collect()
     }
 
+    /// tsserver renames a module at its import path by moving the file (`fileToRename`), which
+    /// typescript-language-server's answer leaves out: it answers only the import paths'
+    /// text. tsserver's own `rename` names it.
+    fn file_moved_by_rename_request(
+        &self,
+        view: &ViewContext<'_>,
+        file: &WorkspacePath,
+        position: &Value,
+    ) -> Option<Request> {
+        let path = view
+            .paths
+            .server_path(file)
+            .to_string_lossy()
+            .replace('\\', "/");
+        // tsserver counts lines and offsets from 1, the protocol from 0.
+        let line = position.get("line")?.as_u64()? + 1;
+        let offset = position.get("character")?.as_u64()? + 1;
+        Some(Request {
+            method: "workspace/executeCommand".into(),
+            params: json!({
+                "command": "typescript.tsserverRequest",
+                "arguments": ["rename", { "file": path, "line": line, "offset": offset }],
+            }),
+        })
+    }
+
+    /// The moved file keeps its extension unless the new name gives one, as editors do.
+    fn file_moved_by_rename(&self, answer: &Value, new_name: &str) -> Option<MovedFile> {
+        moved_file(answer, new_name)
+    }
+
     /// Packages the checkout's `package.json` declares that its `node_modules` lacks: each
     /// view reads its own checkout's, and tsserver reports a missing one only as an error in
     /// the files that import it.
@@ -213,6 +262,32 @@ impl LspServer for TypeScriptLanguageServer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_tsserver_rename_of_a_module_moves_its_file_keeping_the_extension() {
+        let module = json!({"body": {"info": {
+            "canRename": true,
+            "fileToRename": "C:/repo/src/math.ts",
+            "triggerSpan": {"start": 1, "length": 4},
+        }, "locs": []}});
+        let moved = |answer: &Value, name: &str| moved_file(answer, name).map(|m| (m.from, m.to));
+        assert_eq!(
+            moved(&module, "calc"),
+            Some((
+                PathBuf::from("C:/repo/src/math.ts"),
+                PathBuf::from("C:/repo/src/calc.ts")
+            ))
+        );
+        assert_eq!(
+            moved(&module, "calc.mts").map(|(_, to)| to),
+            Some(PathBuf::from("C:/repo/src/calc.mts"))
+        );
+        // A symbol's rename moves nothing, and a refused one is not a move.
+        let symbol = json!({"info": {"canRename": true, "kind": "function"}});
+        assert_eq!(moved(&symbol, "sum"), None);
+        let refused = json!({"info": {"canRename": false, "fileToRename": "C:/repo/a.ts"}});
+        assert_eq!(moved(&refused, "b"), None);
+    }
 
     #[test]
     fn the_typescript_language_server_description_is_consistent() {
