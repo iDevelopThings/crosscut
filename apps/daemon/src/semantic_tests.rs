@@ -1460,6 +1460,27 @@ fn references_and_diagnostics_answer_each_worktree_from_its_own_bytes_as_they_st
         assert_eq!(in_a.revision.workspace_id, a);
         assert_eq!(in_a.coverage, Coverage::Complete, "{in_a:?}");
         assert_eq!(first_lines(&in_a.value.items), [0, 1]);
+        let uses = world
+            .registry
+            .references(
+                &cx(),
+                a,
+                ReferencesQuery {
+                    path: path("p1/main.toy"),
+                    at: QueryPosition::Line { line: 1, column: 5 },
+                    include_declaration: false,
+                    page: PageRequest {
+                        limit: 10,
+                        after: None,
+                    },
+                },
+            )
+            .unwrap();
+        assert_eq!(
+            first_lines(&uses.value.items),
+            [1],
+            "without the declaration"
+        );
         assert!(in_a.value.next.is_none());
         let first = world.references(b, "p1/main.toy", 1, 3, None).unwrap();
         assert_eq!(first.revision.workspace_id, b);
@@ -1500,6 +1521,37 @@ fn references_and_diagnostics_answer_each_worktree_from_its_own_bytes_as_they_st
         assert_eq!(found[0].severity, Severity::Error);
         assert_eq!(found[0].code.as_deref(), Some("T1"));
         assert_eq!(found[0].location.lines.map(|l| l.first), Some(3));
+        // The project's: what the server reports for the documents it has, and says so.
+        let project = world
+            .registry
+            .diagnostics(
+                &cx(),
+                b,
+                DiagnosticsQuery {
+                    path: path("p1/main.toy"),
+                    whole_project: true,
+                    page: PageRequest {
+                        limit: 100,
+                        after: None,
+                    },
+                },
+            )
+            .unwrap();
+        assert_eq!(project.value.analyzed, DiagnosticScope::Project);
+        assert!(
+            matches!(&project.coverage, Coverage::Partial(gaps) if gaps.iter().any(|g| g.reason == crosscut_contracts::evidence::GapReason::Other)),
+            "{project:?}"
+        );
+        assert_eq!(
+            project
+                .value
+                .diagnostics
+                .items
+                .iter()
+                .map(|d| (&d.location.file, d.location.lines.map(|l| l.first)))
+                .collect::<Vec<_>>(),
+            [(&ResolvedFile::Workspace(path("p1/main.toy")), Some(3))]
+        );
 
         // The workspace moves on: the cursor's revision is gone.
         std::fs::write(

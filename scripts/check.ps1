@@ -250,7 +250,7 @@ try {
     $required.Add('tests::the_settings_table_takes_a_solution_builds_restores_inputs_and_the_server_block', 0)
     # The C# plugin (ADR 0005 §2-4): placement and sharing keys, prepare steps, its two servers,
     # and its routing over the daemon's real parts (apps/daemon/src/shipped_tests.rs).
-    $required.Add('tests::it_recognizes_its_files_and_offers_definition_alone', 0)
+    $required.Add('tests::it_recognizes_its_files_and_offers_definition_references_and_diagnostics', 0)
     $required.Add('backend::tests::views_share_a_process_only_when_their_table_agrees_on_what_acts_on_it', 0)
     $required.Add('backend::tests::a_fork_key_starts_the_csharp_worker_and_an_own_key_the_dedicated_server', 0)
     $required.Add('backend::tests::the_base_restores_its_solution_then_builds_and_restores_each_entry_expanding_patterns', 0)
