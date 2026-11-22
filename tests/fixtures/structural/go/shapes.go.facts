@@ -10,7 +10,7 @@ def Type Circle at 23:6 lines 23-27 in -
 def Field Radius at 26:2 lines 26-26 in Circle
 def Type Radius at 29:6 lines 29-29 in -
 def Function NewCircle at 31:6 lines 31-35 in -
-def Method Area at 37:18 lines 37-39 in -
+def Method Area at 37:18 lines 37-39 in Circle
 def Function register at 41:6 lines 41-44 in -
 ref Imports fmt at 4:3 in -
 ref Imports math at 5:5 in -

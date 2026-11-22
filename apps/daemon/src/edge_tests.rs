@@ -437,42 +437,10 @@ fn a_trace_lists_one_gap_per_bound_with_how_much_it_cut() {
     for_each_root("edges-trace-gaps", |scratch| {
         let harness = Harness::new(scratch);
         let root = checkout(&scratch.join("a"));
-        let mut text = String::from(
-            "package shapes
-
-func leaf() {}
-
-func goal() {}
-
-",
-        );
-        text.push_str(
-            "func start() {
-	var x T0
-	x.m1()
-	x.m2()
-	x.m3()
-	goal()
-}
-",
-        );
-        for t in 0..10 {
-            text.push_str(&format!(
-                "
-type T{t} struct{{}}
-"
-            ));
-            for m in 1..=3 {
-                text.push_str(&format!(
-                    "
-func (T{t}) m{m}() {{ leaf() }}
-"
-                ));
-            }
-        }
-        std::fs::write(root.join("go/crowded.go"), text).unwrap();
+        write(&root, "crowded");
         let ws = harness.open(&root);
-        let [start, goal] = ["start", "goal"].map(|name| find(&harness, ws, "go/crowded.go", name));
+        let path = case(&["crowded", "path"]);
+        let [start, goal] = ["start", "goal"].map(|name| find(&harness, ws, &path, name));
         let found = trace(&harness, ws, &start, &goal, 1, 8).unwrap();
         assert_eq!(found.value.len(), 1);
         let Coverage::Partial(gaps) = &found.coverage else {
