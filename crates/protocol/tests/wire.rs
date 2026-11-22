@@ -804,23 +804,29 @@ fn lifecycle_request_fixtures() {
         "semantic_definition.request",
         &DefinitionRequest {
             workspace_id: WorkspaceId(WS).into(),
-            path: "src/main.toy".into(),
-            line: Some(4),
-            column: Some(9),
-            offset: None,
+            at: WireFilePosition {
+                path: "src/main.toy".into(),
+                line: Some(4),
+                column: Some(9),
+                offset: None,
+            },
         },
     );
     check(
         "semantic_references.request",
         &ReferencesRequest {
             workspace_id: WorkspaceId(WS).into(),
-            path: "src/main.toy".into(),
-            line: None,
-            column: None,
-            offset: Some(120),
+            at: WireFilePosition {
+                path: "src/main.toy".into(),
+                line: None,
+                column: None,
+                offset: Some(120),
+            },
             include_declaration: Some(false),
-            limit: Some(3),
-            cursor: Some(cursor_text()),
+            page: WirePageRequest {
+                limit: Some(3),
+                cursor: Some(cursor_text()),
+            },
         },
     );
     check(
@@ -829,8 +835,10 @@ fn lifecycle_request_fixtures() {
             workspace_id: WorkspaceId(WS).into(),
             path: "src/widget.toy".into(),
             scope: WireDiagnosticsScope::Project,
-            limit: None,
-            cursor: None,
+            page: WirePageRequest {
+                limit: None,
+                cursor: None,
+            },
         },
     );
     check(
@@ -848,45 +856,57 @@ fn lifecycle_request_fixtures() {
         "semantic_hover.request",
         &HoverRequest {
             workspace_id: WorkspaceId(WS).into(),
-            path: "src/main.toy".into(),
-            line: Some(4),
-            column: Some(9),
-            offset: None,
+            at: WireFilePosition {
+                path: "src/main.toy".into(),
+                line: Some(4),
+                column: Some(9),
+                offset: None,
+            },
         },
     );
     check(
         "semantic_implementations.request",
         &ImplementationsRequest {
             workspace_id: WorkspaceId(WS).into(),
-            path: "src/main.toy".into(),
-            line: None,
-            column: None,
-            offset: Some(120),
-            limit: Some(3),
-            cursor: Some(cursor_text()),
+            at: WireFilePosition {
+                path: "src/main.toy".into(),
+                line: None,
+                column: None,
+                offset: Some(120),
+            },
+            page: WirePageRequest {
+                limit: Some(3),
+                cursor: Some(cursor_text()),
+            },
         },
     );
     check(
         "semantic_call_hierarchy.request",
         &CallHierarchyRequest {
             workspace_id: WorkspaceId(WS).into(),
-            path: "src/main.toy".into(),
-            line: Some(4),
-            column: None,
-            offset: None,
+            at: WireFilePosition {
+                path: "src/main.toy".into(),
+                line: Some(4),
+                column: None,
+                offset: None,
+            },
             direction: WireCallDirection::Outgoing,
-            limit: Some(1),
-            cursor: None,
+            page: WirePageRequest {
+                limit: Some(1),
+                cursor: None,
+            },
         },
     );
     check(
         "semantic_prepare_rename.request",
         &PrepareRenameRequest {
             workspace_id: WorkspaceId(WS).into(),
-            path: "src/widget.toy".into(),
-            line: Some(1),
-            column: Some(13),
-            offset: None,
+            at: WireFilePosition {
+                path: "src/widget.toy".into(),
+                line: Some(1),
+                column: Some(13),
+                offset: None,
+            },
             new_name: "Extent".into(),
         },
     );

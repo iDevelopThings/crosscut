@@ -16,8 +16,8 @@ use crosscut_contracts::resource::{CpuClass, RequestContext};
 use crosscut_contracts::revision::{FileChange, RevisionDelta, Snapshot, TreeId};
 use crosscut_contracts::scope::{WorkspaceId, WorkspaceRevision};
 use crosscut_contracts::semantic::{
-    CallDirection, DiagnosticScope, GeneratedDocument, Readiness, ResolvedFile, SemanticWorker,
-    Severity, ViewId, ViewSource,
+    CallDirection, DiagnosticScope, GeneratedDocument, Readiness, ResolvedFile, ResolvedLocation,
+    SemanticWorker, Severity, ViewId, ViewSource,
 };
 use crosscut_contracts::settings::SettingValue;
 use crosscut_contracts::source::{ByteRange, SourcePosition};
@@ -3142,4 +3142,140 @@ async fn an_operation_the_server_does_not_offer_is_unavailable_and_never_sent() 
         .unwrap();
     assert_eq!(found.value.items.len(), 1);
     assert_eq!(found.value.items[0].range, ByteRange::new(5, 7).unwrap());
+}
+
+/// A server that declares a provider and then answers its method with method-not-found lacks
+/// it after all: that is `unavailable`, not a refused position.
+#[tokio::test]
+async fn a_declared_method_the_server_then_lacks_is_unavailable() {
+    let root = TempDir::new("lacks");
+    files(&root, &[("a.toy", "call me")]);
+    let fake = Fake::new(|_, _, _| Reply::Error(-32601, "no such method".into()));
+    *fake.initialize.lock().unwrap() =
+        json!({"capabilities": {"renameProvider": true, "hoverProvider": true}});
+    let rig = rig(&fake, Toy::per_view());
+    let view = open_own(
+        &rig,
+        &root,
+        FakeSnapshot::new(1, &root.0, &[("a.toy", "call me")]),
+        None,
+    )
+    .await;
+    let renamed = rig
+        .worker
+        .prepare_rename(&cx(), view, at("a.toy", 0), "n".into())
+        .await;
+    assert!(
+        matches!(
+            &renamed,
+            Err(DomainError::Unavailable {
+                operation: Operation::PrepareRename,
+                ..
+            })
+        ),
+        "{renamed:?}"
+    );
+    let hover = rig.worker.hover(&cx(), view, at("a.toy", 0)).await;
+    assert!(
+        matches!(
+            &hover,
+            Err(DomainError::Unavailable {
+                operation: Operation::Hover,
+                ..
+            })
+        ),
+        "{hover:?}"
+    );
+    let server = fake.session(0);
+    assert!(
+        server
+            .methods()
+            .iter()
+            .any(|sent| sent == "textDocument/rename")
+    );
+    assert!(
+        server
+            .methods()
+            .iter()
+            .any(|sent| sent == "textDocument/hover")
+    );
+}
+
+/// One server answer, located in one pass: a call whose other end cannot be located is left
+/// out with its sites, the next call keeps its own, and a call's sites come de-duplicated in
+/// order. Several functions prepared at one position answer for the first, with a gap.
+#[tokio::test]
+async fn calls_stay_aligned_when_one_end_cannot_be_located() {
+    let root = TempDir::new("calls");
+    let text = "main b c x";
+    files(&root, &[("a.toy", text)]);
+    let a = root.0.join("a.toy");
+    let uri = file_uri(&a);
+    let fake = Fake::new(move |_, method, _| {
+        let item = |name: &str, uri: &str, start: u32, end: u32| {
+            json!({"name": name, "kind": 12, "uri": uri,
+                "range": range(0, start, 0, end), "selectionRange": range(0, start, 0, end)})
+        };
+        match method {
+            "textDocument/prepareCallHierarchy" => {
+                Reply::Result(json!(
+                    [item("main", &uri, 0, 4), item("other", &uri, 0, 4),]
+                ))
+            }
+            "callHierarchy/outgoingCalls" => Reply::Result(json!([
+                {"to": item("far", "untitled:far", 0, 1), "fromRanges": [range(0, 9, 0, 10)]},
+                {"to": item("c", &uri, 7, 8),
+                    "fromRanges": [range(0, 7, 0, 8), range(0, 5, 0, 6), range(0, 7, 0, 8)]},
+            ])),
+            _ => Reply::Error(-32601, "unscripted".into()),
+        }
+    });
+    *fake.initialize.lock().unwrap() = json!({"capabilities": {"callHierarchyProvider": true}});
+    let rig = rig(&fake, Toy::per_view());
+    let view = open_own(
+        &rig,
+        &root,
+        FakeSnapshot::new(1, &root.0, &[("a.toy", text)]),
+        None,
+    )
+    .await;
+    let answer = rig
+        .worker
+        .call_hierarchy(&cx(), view, at("a.toy", 0), CallDirection::Outgoing, all())
+        .await
+        .unwrap();
+    let span = |location: &ResolvedLocation| (location.range.start, location.range.end);
+    let asked = answer.value.item.as_ref().expect("the prepared function");
+    assert_eq!(
+        (asked.name.as_str(), span(&asked.location)),
+        ("main", (0, 4))
+    );
+    let calls: Vec<_> = answer
+        .value
+        .calls
+        .items
+        .iter()
+        .map(|call| {
+            (
+                call.item.name.as_str(),
+                span(&call.item.location),
+                call.sites.iter().map(span).collect::<Vec<_>>(),
+            )
+        })
+        .collect();
+    assert_eq!(calls, [("c", (7, 8), vec![(5, 6), (7, 8)])]);
+    let Coverage::Partial(gaps) = &answer.coverage else {
+        panic!("{:?}", answer.coverage)
+    };
+    let details: Vec<&str> = gaps.iter().map(|gap| gap.detail.as_str()).collect();
+    assert!(
+        details
+            .iter()
+            .any(|detail| detail.contains("found 2 functions") && detail.contains("main")),
+        "{details:?}"
+    );
+    assert!(
+        details.iter().any(|detail| detail.contains("untitled:far")),
+        "{details:?}"
+    );
 }

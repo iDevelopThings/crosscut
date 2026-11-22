@@ -101,7 +101,7 @@
       "description": "`semantic.call_hierarchy`: the position as `semantic.definition` names it.",
       "properties": {
         "column": {
-          "description": "The character within `line`, numbered from 1 and counted as a location's `span`\ncounts them; 1 when absent.",
+          "description": "The character within `line`, numbered from 1 and counted as a location's `span`\ncounts them; 1 when absent. A column past the end of the line is its end.",
           "format": "uint32",
           "minimum": 1,
           "type": [
@@ -120,7 +120,7 @@
           "$ref": "#/$defs/WireCallDirection"
         },
         "limit": {
-          "description": "Most calls in the page, 1 to 1024; 100 when absent.",
+          "description": "Most entries in the page, 1 to 1024; 100 when absent.",
           "format": "uint32",
           "minimum": 0,
           "type": [
@@ -138,7 +138,7 @@
           ]
         },
         "offset": {
-          "description": "A byte offset in the file, instead of `line`.",
+          "description": "A byte offset in the file, such as a symbol's `name_range.start`, instead of `line`.",
           "format": "uint32",
           "minimum": 0,
           "type": [
@@ -429,7 +429,7 @@
           ]
         },
         "limit": {
-          "description": "Most diagnostics in the page, 1 to 1024; 100 when absent.",
+          "description": "Most entries in the page, 1 to 1024; 100 when absent.",
           "format": "uint32",
           "minimum": 0,
           "type": [
@@ -1259,7 +1259,7 @@
       "description": "`semantic.hover`: the position as `semantic.definition` names it.",
       "properties": {
         "column": {
-          "description": "The character within `line`, numbered from 1 and counted as a location's `span`\ncounts them; 1 when absent.",
+          "description": "The character within `line`, numbered from 1 and counted as a location's `span`\ncounts them; 1 when absent. A column past the end of the line is its end.",
           "format": "uint32",
           "minimum": 1,
           "type": [
@@ -1277,7 +1277,7 @@
           ]
         },
         "offset": {
-          "description": "A byte offset in the file, instead of `line`.",
+          "description": "A byte offset in the file, such as a symbol's `name_range.start`, instead of `line`.",
           "format": "uint32",
           "minimum": 0,
           "type": [
@@ -1345,7 +1345,7 @@
       "description": "`semantic.implementations`: the position as `semantic.definition` names it.",
       "properties": {
         "column": {
-          "description": "The character within `line`, numbered from 1 and counted as a location's `span`\ncounts them; 1 when absent.",
+          "description": "The character within `line`, numbered from 1 and counted as a location's `span`\ncounts them; 1 when absent. A column past the end of the line is its end.",
           "format": "uint32",
           "minimum": 1,
           "type": [
@@ -1361,7 +1361,7 @@
           ]
         },
         "limit": {
-          "description": "Most locations in the page, 1 to 1024; 100 when absent.",
+          "description": "Most entries in the page, 1 to 1024; 100 when absent.",
           "format": "uint32",
           "minimum": 0,
           "type": [
@@ -1379,7 +1379,7 @@
           ]
         },
         "offset": {
-          "description": "A byte offset in the file, instead of `line`.",
+          "description": "A byte offset in the file, such as a symbol's `name_range.start`, instead of `line`.",
           "format": "uint32",
           "minimum": 0,
           "type": [
@@ -1869,7 +1869,7 @@
       "description": "`semantic.prepare_rename`: the position as `semantic.definition` names it, and the new\nname.",
       "properties": {
         "column": {
-          "description": "The character within `line`, numbered from 1 and counted as a location's `span`\ncounts them; 1 when absent.",
+          "description": "The character within `line`, numbered from 1 and counted as a location's `span`\ncounts them; 1 when absent. A column past the end of the line is its end.",
           "format": "uint32",
           "minimum": 1,
           "type": [
@@ -1891,7 +1891,7 @@
           "type": "string"
         },
         "offset": {
-          "description": "A byte offset in the file, instead of `line`.",
+          "description": "A byte offset in the file, such as a symbol's `name_range.start`, instead of `line`.",
           "format": "uint32",
           "minimum": 0,
           "type": [
@@ -2026,7 +2026,7 @@
       "description": "`semantic.references`: the position as `semantic.definition` names it.",
       "properties": {
         "column": {
-          "description": "The character within `line`, numbered from 1 and counted as a location's `span`\ncounts them; 1 when absent.",
+          "description": "The character within `line`, numbered from 1 and counted as a location's `span`\ncounts them; 1 when absent. A column past the end of the line is its end.",
           "format": "uint32",
           "minimum": 1,
           "type": [
@@ -2049,7 +2049,7 @@
           ]
         },
         "limit": {
-          "description": "Most locations in the page, 1 to 1024; 100 when absent.",
+          "description": "Most entries in the page, 1 to 1024; 100 when absent.",
           "format": "uint32",
           "minimum": 0,
           "type": [
@@ -2067,7 +2067,7 @@
           ]
         },
         "offset": {
-          "description": "A byte offset in the file, instead of `line`.",
+          "description": "A byte offset in the file, such as a symbol's `name_range.start`, instead of `line`.",
           "format": "uint32",
           "minimum": 0,
           "type": [

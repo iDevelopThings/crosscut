@@ -32,11 +32,11 @@
           "public static class Report\n",
           "{\n",
           "    /// <summary>Sums the areas of <paramref name=\"shapes\"/>.</summary>\n",
-          "    public static double Total(IShape[] shapes)\n",
+          "    /* 😀 */ public static double Total(IShape[] shapes)\n",
           "    {\n",
           "        var sum = 0.0;\n",
           "        foreach (var shape in shapes)\n",
-          "            sum += shape.Area();\n",
+          "            sum += /* 😀 */ shape.Area();\n",
           "        return sum + Overloads.Pick(1).Length;\n",
           "    }\n",
           "}\n"
@@ -61,13 +61,13 @@
       "open": "b"
     },
     {
-      "about": "A method's declaration and its documentation summary, about the name asked.",
+      "about": "A method's declaration and its documentation summary, about the name asked, after a non-BMP character on its line: columns count characters, not UTF-16 units or bytes.",
       "call": "semantic.hover",
       "params": {
         "workspace_id": "$a",
         "path": "Shapes.cs",
         "line": 26,
-        "column": 26
+        "column": 34
       },
       "expect": {
         "revision": {
@@ -85,11 +85,11 @@
             "span": {
               "start": {
                 "line": 26,
-                "column": 26
+                "column": 34
               },
               "end": {
                 "line": 26,
-                "column": 31
+                "column": 39
               }
             }
           }
@@ -250,7 +250,7 @@
             "workspace_id": "$a",
             "path": "Shapes.cs",
             "line": 26,
-            "column": 26,
+            "column": 34,
             "direction": "outgoing"
           },
           "expect": {
@@ -272,7 +272,7 @@
                 "span": {
                   "start": {
                     "line": 26,
-                    "column": 26
+                    "column": 34
                   }
                 }
               }
@@ -307,7 +307,7 @@
                       "span": {
                         "start": {
                           "line": 30,
-                          "column": 26
+                          "column": 34
                         }
                       }
                     }
@@ -357,7 +357,7 @@
             "workspace_id": "$b",
             "path": "Shapes.cs",
             "line": 26,
-            "column": 26,
+            "column": 34,
             "direction": "outgoing"
           },
           "expect": {
@@ -397,7 +397,7 @@
                       "span": {
                         "start": {
                           "line": 30,
-                          "column": 26
+                          "column": 34
                         }
                       }
                     }
@@ -512,7 +512,7 @@
                   "span": {
                     "start": {
                       "line": 26,
-                      "column": 26
+                      "column": 34
                     }
                   }
                 }

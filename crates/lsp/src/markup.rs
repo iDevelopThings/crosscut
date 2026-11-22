@@ -2,7 +2,9 @@
 //! conventions rather than any one server's.
 
 use crosscut_contracts::graph::SymbolKind;
+use pulldown_cmark::{CodeBlockKind, Event, Parser, Tag};
 use serde_json::Value;
+use std::ops::Range;
 
 /// A hover's `contents` as a signature and documentation. Every shape the protocol allows is
 /// read as markdown: a `MarkupContent`, a `MarkedString` (a markdown string or a `{language,
@@ -44,60 +46,53 @@ fn marked(item: &Value) -> String {
 }
 
 fn split(markdown: &str) -> (Option<String>, Option<String>) {
-    let lines: Vec<&str> = markdown.lines().collect();
-    let mut at = 0;
-    let mut blocks = Vec::new();
-    loop {
-        while at < lines.len() && (lines[at].trim().is_empty() || rule(lines[at])) {
-            at += 1;
+    // The document's top-level blocks, each with its source range.
+    let mut blocks: Vec<(Option<String>, bool, Range<usize>)> = Vec::new();
+    let mut depth = 0usize;
+    for (event, range) in Parser::new(markdown).into_offset_iter() {
+        match event {
+            Event::Start(tag) => {
+                if depth == 0 {
+                    let fenced = matches!(tag, Tag::CodeBlock(CodeBlockKind::Fenced(_)));
+                    blocks.push((fenced.then(String::new), false, range));
+                }
+                depth += 1;
+            }
+            Event::End(_) => depth -= 1,
+            Event::Text(text) if depth == 1 => {
+                if let Some((Some(code), _, _)) = blocks.last_mut() {
+                    code.push_str(&text);
+                }
+            }
+            Event::Rule if depth == 0 => blocks.push((None, true, range)),
+            _ if depth == 0 => blocks.push((None, false, range)),
+            _ => {}
         }
-        let Some(fence) = lines.get(at).and_then(|line| opening(line)) else {
-            break;
-        };
-        let start = at + 1;
-        let mut end = start;
-        while end < lines.len() && !lines[end].trim_start().starts_with(fence) {
-            end += 1;
+    }
+    let mut signature = Vec::new();
+    let mut rest = blocks.iter().skip_while(|(code, rule, _)| match code {
+        Some(code) => {
+            let code = code.trim_end();
+            if !code.is_empty() {
+                signature.push(code.to_owned());
+            }
+            true
         }
-        blocks.push(lines[start..end.min(lines.len())].join("\n"));
-        at = end + 1;
-    }
-    let mut rest: Vec<&str> = lines.get(at..).unwrap_or_default().to_vec();
-    while rest
-        .first()
-        .is_some_and(|line| line.trim().is_empty() || rule(line))
-    {
-        rest.remove(0);
-    }
-    while rest
-        .last()
-        .is_some_and(|line| line.trim().is_empty() || rule(line))
-    {
-        rest.pop();
-    }
-    let signature = blocks
-        .iter()
-        .map(|block| block.trim_end())
-        .filter(|block| !block.is_empty())
-        .collect::<Vec<_>>()
-        .join("\n");
-    (non_empty(&signature), non_empty(rest.join("\n").trim()))
-}
-
-/// The fence a line opens a code block with, if it does.
-fn opening(line: &str) -> Option<&'static str> {
-    let line = line.trim_start();
-    ["```", "~~~"]
-        .into_iter()
-        .find(|fence| line.starts_with(fence))
-}
-
-fn rule(line: &str) -> bool {
-    let line = line.trim();
-    line.len() >= 3
-        && ['-', '*', '_']
+        None => *rule,
+    });
+    // The documentation runs from the first other block to the last one that is not a rule.
+    let documentation = rest.next().map(|(_, _, from)| {
+        let to = blocks
             .iter()
-            .any(|&mark| line.chars().all(|c| c == mark))
+            .rev()
+            .find(|(_, rule, _)| !rule)
+            .map_or(from.end, |(_, _, last)| last.end);
+        markdown[from.start..to].trim()
+    });
+    (
+        non_empty(&signature.join("\n")),
+        documentation.and_then(non_empty),
+    )
 }
 
 fn non_empty(text: &str) -> Option<String> {
@@ -168,8 +163,21 @@ mod tests {
             (None, Some("int x".to_owned()))
         );
         assert_eq!(
-            hover_parts(&json!("Prose.\n```c\nint x;\n```")),
-            (None, Some("Prose.\n```c\nint x;\n```".to_owned()))
+            hover_parts(&json!("Prose.\n```toy\nint x;\n```")),
+            (None, Some("Prose.\n```toy\nint x;\n```".to_owned()))
+        );
+        // A four-backtick fence holds a line that starts with three; an indented fence is an
+        // indented code block, which is prose.
+        assert_eq!(
+            hover_parts(&json!("````toy\nlet s = \"\n```\n\";\n````\nAfter.")),
+            (
+                Some("let s = \"\n```\n\";".to_owned()),
+                Some("After.".to_owned())
+            )
+        );
+        assert_eq!(
+            hover_parts(&json!("    ```toy\n    int x\n\nAfter.")),
+            (None, Some("```toy\n    int x\n\nAfter.".to_owned()))
         );
     }
 }

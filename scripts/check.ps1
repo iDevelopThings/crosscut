@@ -64,6 +64,8 @@ try {
     $required.Add('a_file_a_rename_moves_that_the_answer_leaves_out_joins_its_operations', 0)
     $required.Add('a_new_name_the_plugin_refuses_is_invalid_argument_and_never_sent', 0)
     $required.Add('an_operation_the_server_does_not_offer_is_unavailable_and_never_sent', 0)
+    $required.Add('a_declared_method_the_server_then_lacks_is_unavailable', 0)
+    $required.Add('calls_stay_aligned_when_one_end_cannot_be_located', 0)
     $required.Add('markup::tests::leading_code_blocks_are_the_signature_and_the_rest_the_documentation', 0)
     $required.Add('reference_pages_continue_only_with_a_cursor_from_the_same_call_and_revision', 0)
     $required.Add('identical_requests_share_one_server_call_and_requests_on_a_file_share_one_document', 0)

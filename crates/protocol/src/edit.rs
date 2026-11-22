@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::WireError;
 use crate::id::{ContextIdStr, EditPlanIdStr, WireWorkspaceRevision, WorkspaceIdStr};
-use crate::semantic::{position, workspace_path};
+use crate::semantic::WireFilePosition;
 use crate::structural::{
     WireCoverage, WireLines, WireProvenance, WireRange, WireSpan, coverage, range, span,
 };
@@ -20,20 +20,8 @@ use crate::structural::{
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct PrepareRenameRequest {
     pub workspace_id: WorkspaceIdStr,
-    /// Forward-slash path relative to the workspace root.
-    pub path: String,
-    /// The line, numbered from 1.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(range(min = 1))]
-    pub line: Option<u32>,
-    /// The character within `line`, numbered from 1 and counted as a location's `span`
-    /// counts them; 1 when absent.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(range(min = 1))]
-    pub column: Option<u32>,
-    /// A byte offset in the file, instead of `line`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub offset: Option<u32>,
+    #[serde(flatten)]
+    pub at: WireFilePosition,
     /// The symbol's new name.
     pub new_name: String,
 }
@@ -125,8 +113,8 @@ impl PrepareRenameRequest {
             return Err(WireError::invalid_params("new_name is empty"));
         }
         Ok(RenameQuery {
-            path: workspace_path("path", &self.path)?,
-            at: position(self.offset, self.line, self.column)?,
+            path: self.at.path()?,
+            at: self.at.position()?,
             new_name: self.new_name.clone(),
         })
     }

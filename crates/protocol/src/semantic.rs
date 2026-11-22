@@ -22,11 +22,9 @@ use crate::structural::{
 /// Locations or diagnostics per page when a request names no limit.
 pub const DEFAULT_SEMANTIC_LIMIT: u32 = 100;
 
-/// `semantic.definition`: name the position by `offset`, or by `line` and optionally
-/// `column`, not both.
+/// A position in a file: by `offset`, or by `line` and optionally `column`, not both.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
-pub struct DefinitionRequest {
-    pub workspace_id: WorkspaceIdStr,
+pub struct WireFilePosition {
     /// Forward-slash path relative to the workspace root.
     pub path: String,
     /// The line, numbered from 1.
@@ -41,6 +39,27 @@ pub struct DefinitionRequest {
     /// A byte offset in the file, such as a symbol's `name_range.start`, instead of `line`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub offset: Option<u32>,
+}
+
+/// One page of a query's answer.
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct WirePageRequest {
+    /// Most entries in the page, 1 to 1024; 100 when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u32>,
+    /// `next_cursor` of the previous page of the same query, valid while the workspace
+    /// stays at its revision.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<String>,
+}
+
+/// `semantic.definition`: name the position by `offset`, or by `line` and optionally
+/// `column`, not both.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct DefinitionRequest {
+    pub workspace_id: WorkspaceIdStr,
+    #[serde(flatten)]
+    pub at: WireFilePosition,
 }
 
 /// Where a definition, a reference or a diagnostic is.
@@ -96,30 +115,13 @@ pub struct DefinitionResponse {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct ReferencesRequest {
     pub workspace_id: WorkspaceIdStr,
-    /// Forward-slash path relative to the workspace root.
-    pub path: String,
-    /// The line, numbered from 1.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(range(min = 1))]
-    pub line: Option<u32>,
-    /// The character within `line`, numbered from 1 and counted as a location's `span`
-    /// counts them; 1 when absent.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(range(min = 1))]
-    pub column: Option<u32>,
-    /// A byte offset in the file, instead of `line`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub offset: Option<u32>,
+    #[serde(flatten)]
+    pub at: WireFilePosition,
     /// Whether the symbol's own declarations are listed too; true when absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub include_declaration: Option<bool>,
-    /// Most locations in the page, 1 to 1024; 100 when absent.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub limit: Option<u32>,
-    /// `next_cursor` of the previous page of the same query, valid while the workspace
-    /// stays at its revision.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub cursor: Option<String>,
+    #[serde(flatten)]
+    pub page: WirePageRequest,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -159,13 +161,8 @@ pub struct DiagnosticsRequest {
     /// `file` when absent.
     #[serde(default)]
     pub scope: WireDiagnosticsScope,
-    /// Most diagnostics in the page, 1 to 1024; 100 when absent.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub limit: Option<u32>,
-    /// `next_cursor` of the previous page of the same query, valid while the workspace
-    /// stays at its revision.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub cursor: Option<String>,
+    #[serde(flatten)]
+    pub page: WirePageRequest,
 }
 
 /// What was analyzed. An empty answer for open files only does not show a project clean.
@@ -243,20 +240,8 @@ pub struct GeneratedTextResponse {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct HoverRequest {
     pub workspace_id: WorkspaceIdStr,
-    /// Forward-slash path relative to the workspace root.
-    pub path: String,
-    /// The line, numbered from 1.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(range(min = 1))]
-    pub line: Option<u32>,
-    /// The character within `line`, numbered from 1 and counted as a location's `span`
-    /// counts them; 1 when absent.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(range(min = 1))]
-    pub column: Option<u32>,
-    /// A byte offset in the file, instead of `line`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub offset: Option<u32>,
+    #[serde(flatten)]
+    pub at: WireFilePosition,
 }
 
 /// What the provider says about a symbol.
@@ -292,27 +277,10 @@ pub struct HoverResponse {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct ImplementationsRequest {
     pub workspace_id: WorkspaceIdStr,
-    /// Forward-slash path relative to the workspace root.
-    pub path: String,
-    /// The line, numbered from 1.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(range(min = 1))]
-    pub line: Option<u32>,
-    /// The character within `line`, numbered from 1 and counted as a location's `span`
-    /// counts them; 1 when absent.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(range(min = 1))]
-    pub column: Option<u32>,
-    /// A byte offset in the file, instead of `line`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub offset: Option<u32>,
-    /// Most locations in the page, 1 to 1024; 100 when absent.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub limit: Option<u32>,
-    /// `next_cursor` of the previous page of the same query, valid while the workspace
-    /// stays at its revision.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub cursor: Option<String>,
+    #[serde(flatten)]
+    pub at: WireFilePosition,
+    #[serde(flatten)]
+    pub page: WirePageRequest,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -346,28 +314,11 @@ pub enum WireCallDirection {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct CallHierarchyRequest {
     pub workspace_id: WorkspaceIdStr,
-    /// Forward-slash path relative to the workspace root.
-    pub path: String,
-    /// The line, numbered from 1.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(range(min = 1))]
-    pub line: Option<u32>,
-    /// The character within `line`, numbered from 1 and counted as a location's `span`
-    /// counts them; 1 when absent.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(range(min = 1))]
-    pub column: Option<u32>,
-    /// A byte offset in the file, instead of `line`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub offset: Option<u32>,
+    #[serde(flatten)]
+    pub at: WireFilePosition,
     pub direction: WireCallDirection,
-    /// Most calls in the page, 1 to 1024; 100 when absent.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub limit: Option<u32>,
-    /// `next_cursor` of the previous page of the same query, valid while the workspace
-    /// stays at its revision.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub cursor: Option<String>,
+    #[serde(flatten)]
+    pub page: WirePageRequest,
 }
 
 /// A function in a call hierarchy.
@@ -414,8 +365,30 @@ pub(crate) fn workspace_path(name: &str, text: &str) -> Result<WorkspacePath, Wi
     WorkspacePath::new(text).map_err(|e| WireError::invalid_params(format!("{name}: {e:?}")))
 }
 
-/// A position named by `offset`, or by `line` and optionally `column`, not both.
-pub(crate) fn position(
+impl WireFilePosition {
+    pub(crate) fn path(&self) -> Result<WorkspacePath, WireError> {
+        workspace_path("path", &self.path)
+    }
+
+    pub(crate) fn position(&self) -> Result<QueryPosition, WireError> {
+        position(self.offset, self.line, self.column)
+    }
+}
+
+impl WirePageRequest {
+    pub(crate) fn request(&self) -> Result<PageRequest, WireError> {
+        let limit = self.limit.unwrap_or(DEFAULT_SEMANTIC_LIMIT);
+        if !(1..=crosscut_contracts::store::PAGE_LIMIT).contains(&limit) {
+            return Err(WireError::invalid_params("limit must be from 1 to 1024"));
+        }
+        Ok(PageRequest {
+            limit,
+            after: self.cursor.as_deref().map(decode_cursor).transpose()?,
+        })
+    }
+}
+
+fn position(
     offset: Option<u32>,
     line: Option<u32>,
     column: Option<u32>,
@@ -443,23 +416,12 @@ pub(crate) fn position(
     }
 }
 
-fn page(limit: Option<u32>, cursor: Option<&String>) -> Result<PageRequest, WireError> {
-    let limit = limit.unwrap_or(DEFAULT_SEMANTIC_LIMIT);
-    if !(1..=crosscut_contracts::store::PAGE_LIMIT).contains(&limit) {
-        return Err(WireError::invalid_params("limit must be from 1 to 1024"));
-    }
-    Ok(PageRequest {
-        limit,
-        after: cursor.map(|cursor| decode_cursor(cursor)).transpose()?,
-    })
-}
-
 impl DefinitionRequest {
     /// The domain query, after checking every field.
     pub fn query(&self) -> Result<DefinitionQuery, WireError> {
         Ok(DefinitionQuery {
-            path: workspace_path("path", &self.path)?,
-            at: position(self.offset, self.line, self.column)?,
+            path: self.at.path()?,
+            at: self.at.position()?,
         })
     }
 }
@@ -468,10 +430,10 @@ impl ReferencesRequest {
     /// The domain query, after checking every field.
     pub fn query(&self) -> Result<ReferencesQuery, WireError> {
         Ok(ReferencesQuery {
-            path: workspace_path("path", &self.path)?,
-            at: position(self.offset, self.line, self.column)?,
+            path: self.at.path()?,
+            at: self.at.position()?,
             include_declaration: self.include_declaration.unwrap_or(true),
-            page: page(self.limit, self.cursor.as_ref())?,
+            page: self.page.request()?,
         })
     }
 }
@@ -482,7 +444,7 @@ impl DiagnosticsRequest {
         Ok(DiagnosticsQuery {
             path: workspace_path("path", &self.path)?,
             whole_project: self.scope == WireDiagnosticsScope::Project,
-            page: page(self.limit, self.cursor.as_ref())?,
+            page: self.page.request()?,
         })
     }
 }
@@ -491,8 +453,8 @@ impl HoverRequest {
     /// The domain query, after checking every field.
     pub fn query(&self) -> Result<HoverQuery, WireError> {
         Ok(HoverQuery {
-            path: workspace_path("path", &self.path)?,
-            at: position(self.offset, self.line, self.column)?,
+            path: self.at.path()?,
+            at: self.at.position()?,
         })
     }
 }
@@ -501,9 +463,9 @@ impl ImplementationsRequest {
     /// The domain query, after checking every field.
     pub fn query(&self) -> Result<ImplementationsQuery, WireError> {
         Ok(ImplementationsQuery {
-            path: workspace_path("path", &self.path)?,
-            at: position(self.offset, self.line, self.column)?,
-            page: page(self.limit, self.cursor.as_ref())?,
+            path: self.at.path()?,
+            at: self.at.position()?,
+            page: self.page.request()?,
         })
     }
 }
@@ -512,13 +474,13 @@ impl CallHierarchyRequest {
     /// The domain query, after checking every field.
     pub fn query(&self) -> Result<CallHierarchyQuery, WireError> {
         Ok(CallHierarchyQuery {
-            path: workspace_path("path", &self.path)?,
-            at: position(self.offset, self.line, self.column)?,
+            path: self.at.path()?,
+            at: self.at.position()?,
             direction: match self.direction {
                 WireCallDirection::Incoming => CallDirection::Incoming,
                 WireCallDirection::Outgoing => CallDirection::Outgoing,
             },
-            page: page(self.limit, self.cursor.as_ref())?,
+            page: self.page.request()?,
         })
     }
 }

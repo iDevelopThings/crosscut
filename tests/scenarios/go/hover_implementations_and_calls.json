@@ -27,7 +27,7 @@
           "\tfor _, s := range shapes {\n",
           "\t\tsum += s.Area()\n",
           "\t}\n",
-          "\treturn sum + Scale(Unit(), 1)\n",
+          "\treturn sum + /* 😀 */ Scale(Unit(), 1)\n",
           "}\n"
         ]
       }
@@ -88,6 +88,43 @@
               "end": {
                 "line": 14,
                 "column": 36
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "about": "A name after a non-BMP character on its line: columns count characters, not UTF-16 units or bytes.",
+      "call": "semantic.hover",
+      "params": {
+        "workspace_id": "$a",
+        "path": "shapes/shape.go",
+        "line": 21,
+        "column": 23
+      },
+      "expect": {
+        "coverage": {
+          "complete": true
+        },
+        "hover": {
+          "signature": {
+            "$contains": "k float64) float64"
+          },
+          "documentation": {
+            "$contains": "Scale multiplies a square's area."
+          },
+          "range": {
+            "kind": "workspace",
+            "path": "shapes/shape.go",
+            "span": {
+              "start": {
+                "line": 21,
+                "column": 23
+              },
+              "end": {
+                "line": 21,
+                "column": 28
               }
             }
           }
@@ -373,7 +410,7 @@
                   "span": {
                     "start": {
                       "line": 21,
-                      "column": 15
+                      "column": 23
                     }
                   }
                 }
@@ -478,7 +515,7 @@
                   "span": {
                     "start": {
                       "line": 21,
-                      "column": 15
+                      "column": 23
                     }
                   }
                 }
@@ -512,7 +549,7 @@
                   "span": {
                     "start": {
                       "line": 21,
-                      "column": 21
+                      "column": 29
                     }
                   }
                 }
