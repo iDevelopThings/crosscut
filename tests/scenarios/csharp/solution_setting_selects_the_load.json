@@ -1,0 +1,231 @@
+{
+  "about": "The plan's follow-up \"A plugin's settings reach no view yet\": through the daemon, each checkout's solution selects the solution its view loads, and a changed table gives the view another input fingerprint than an unchanged one; a solution the checkout lacks is refused with the setting named.",
+  "servers": false,
+  "checkouts": {
+    "a": {
+      "repository": [],
+      "files": {
+        "App.sln": [
+          "<!-- input -->\n"
+        ],
+        "App.slnx": [
+          "<!-- input -->\n"
+        ],
+        "App.slnf": [
+          "<!-- input -->\n"
+        ],
+        "src/App/App.csproj": [
+          "<!-- input -->\n"
+        ],
+        "src/Shared/Shared.shproj": [
+          "<!-- input -->\n"
+        ],
+        "src/Shared/Shared.projitems": [
+          "<!-- input -->\n"
+        ],
+        "Directory.Build.props": [
+          "<!-- input -->\n"
+        ],
+        "Directory.Build.targets": [
+          "<!-- input -->\n"
+        ],
+        "src/App/App.ruleset": [
+          "<!-- input -->\n"
+        ],
+        "Directory.Build.rsp": [
+          "<!-- input -->\n"
+        ],
+        "global.json": [
+          "<!-- input -->\n"
+        ],
+        "NuGet.Config": [
+          "<!-- input -->\n"
+        ],
+        "src/App/packages.lock.json": [
+          "<!-- input -->\n"
+        ],
+        "crosscut.toml": [
+          "[languages.csharp]\n",
+          "solution = \"App.slnx\"\n",
+          "inputs = [\"**/project.kiln.json\"]\n"
+        ],
+        "samples/One/project.kiln.json": [
+          "{}\n"
+        ],
+        "src/App/.editorconfig": [
+          "root = true\n"
+        ],
+        "src/App/Program.cs": [
+          "class Program {}\n"
+        ],
+        "README.md": [
+          "readme\n"
+        ]
+      }
+    },
+    "built": {
+      "worktree_of": "a",
+      "files": {
+        "crosscut.toml": [
+          "[languages.csharp]\n",
+          "solution = \"App.slnx\"\n",
+          "inputs = [\"**/project.kiln.json\"]\n",
+          "build = [\"App.slnx\"]\n"
+        ]
+      }
+    },
+    "other": {
+      "worktree_of": "a",
+      "files": {
+        "crosscut.toml": [
+          "[languages.csharp]\n",
+          "solution = \"App.sln\"\n",
+          "inputs = [\"**/project.kiln.json\"]\n"
+        ]
+      }
+    },
+    "same": {
+      "worktree_of": "a"
+    },
+    "missing": {
+      "worktree_of": "a",
+      "files": {
+        "crosscut.toml": [
+          "[languages.csharp]\n",
+          "solution = \"Gone.slnx\"\n"
+        ]
+      }
+    }
+  },
+  "steps": [
+    {
+      "open": "a"
+    },
+    {
+      "about": "Placed, then refused by the test double that starts no server.",
+      "call": "semantic.definition",
+      "params": {
+        "workspace_id": "$a",
+        "path": "src/App/Program.cs",
+        "line": 1,
+        "column": 7
+      },
+      "error": {
+        "code": "unavailable",
+        "reason": {
+          "$contains": "starts no server"
+        }
+      }
+    },
+    {
+      "placement": {
+        "of": "a",
+        "anchor": "App.slnx"
+      }
+    },
+    {
+      "about": "A table that differs only in what the base builds: the same solution and input files, on the shared base, under another key and fingerprint.",
+      "open": "built"
+    },
+    {
+      "about": "Placed, then refused by the test double that starts no server.",
+      "call": "semantic.definition",
+      "params": {
+        "workspace_id": "$built",
+        "path": "src/App/Program.cs",
+        "line": 1,
+        "column": 7
+      },
+      "error": {
+        "code": "unavailable",
+        "reason": {
+          "$contains": "starts no server"
+        }
+      }
+    },
+    {
+      "placement": {
+        "of": "built",
+        "anchor": "App.slnx",
+        "shared": true,
+        "key_not_as": "a",
+        "inputs_not_as": "a"
+      }
+    },
+    {
+      "open": "other"
+    },
+    {
+      "about": "Placed, then refused by the test double that starts no server.",
+      "call": "semantic.definition",
+      "params": {
+        "workspace_id": "$other",
+        "path": "src/App/Program.cs",
+        "line": 1,
+        "column": 7
+      },
+      "error": {
+        "code": "unavailable",
+        "reason": {
+          "$contains": "starts no server"
+        }
+      }
+    },
+    {
+      "placement": {
+        "of": "other",
+        "anchor": "App.sln",
+        "key_not_as": "a",
+        "inputs_not_as": "a",
+        "settings": {
+          "solution": "App.sln"
+        }
+      }
+    },
+    {
+      "about": "The same file read again: an equal table and inputs give an equal fingerprint.",
+      "open": "same"
+    },
+    {
+      "about": "Placed, then refused by the test double that starts no server.",
+      "call": "semantic.definition",
+      "params": {
+        "workspace_id": "$same",
+        "path": "src/App/Program.cs",
+        "line": 1,
+        "column": 7
+      },
+      "error": {
+        "code": "unavailable",
+        "reason": {
+          "$contains": "starts no server"
+        }
+      }
+    },
+    {
+      "placement": {
+        "of": "same",
+        "inputs_as": "a"
+      }
+    },
+    {
+      "open": "missing"
+    },
+    {
+      "about": "A solution the checkout lacks is refused with the setting named.",
+      "call": "semantic.definition",
+      "params": {
+        "workspace_id": "$missing",
+        "path": "src/App/Program.cs",
+        "line": 1,
+        "column": 7
+      },
+      "error": {
+        "code": "invalid_argument",
+        "detail": {
+          "$contains": "solution names Gone.slnx"
+        }
+      }
+    }
+  ]
+}

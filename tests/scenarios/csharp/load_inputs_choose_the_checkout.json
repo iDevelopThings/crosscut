@@ -1,0 +1,995 @@
+{
+  "about": "ADR 0005 \u00a73 and the plan's C# plugin step: an overlay that edits, adds or deletes a file of any fixed input kind, or a file the table's inputs match, places the view on its own checkout under a key of its own, a process per own view; one that edits only .editorconfig, a source, an added source, a README or crosscut.toml outside [languages.csharp] (a walk section and a comment, which ADR 0004 \u00a73 keeps out of the fingerprint) stays on the shared base, under the primary checkout's key and fingerprint. Each view loads the solution its checkout's crosscut.toml names, not the first discovery would choose (App.sln).",
+  "servers": false,
+  "checkouts": {
+    "main": {
+      "repository": [],
+      "files": {
+        "App.sln": [
+          "<!-- input -->\n"
+        ],
+        "App.slnx": [
+          "<!-- input -->\n"
+        ],
+        "App.slnf": [
+          "<!-- input -->\n"
+        ],
+        "src/App/App.csproj": [
+          "<!-- input -->\n"
+        ],
+        "src/Shared/Shared.shproj": [
+          "<!-- input -->\n"
+        ],
+        "src/Shared/Shared.projitems": [
+          "<!-- input -->\n"
+        ],
+        "Directory.Build.props": [
+          "<!-- input -->\n"
+        ],
+        "Directory.Build.targets": [
+          "<!-- input -->\n"
+        ],
+        "src/App/App.ruleset": [
+          "<!-- input -->\n"
+        ],
+        "Directory.Build.rsp": [
+          "<!-- input -->\n"
+        ],
+        "global.json": [
+          "<!-- input -->\n"
+        ],
+        "NuGet.Config": [
+          "<!-- input -->\n"
+        ],
+        "src/App/packages.lock.json": [
+          "<!-- input -->\n"
+        ],
+        "crosscut.toml": [
+          "[languages.csharp]\n",
+          "solution = \"App.slnx\"\n",
+          "inputs = [\"**/project.kiln.json\"]\n"
+        ],
+        "samples/One/project.kiln.json": [
+          "{}\n"
+        ],
+        "src/App/.editorconfig": [
+          "root = true\n"
+        ],
+        "src/App/Program.cs": [
+          "class Program {}\n"
+        ],
+        "README.md": [
+          "readme\n"
+        ]
+      }
+    },
+    "wt00": {
+      "worktree_of": "main",
+      "files": {
+        "App.sln": [
+          "<!-- input -->\n",
+          "# edited\n"
+        ]
+      }
+    },
+    "wt01": {
+      "worktree_of": "main",
+      "files": {
+        "App.slnx": [
+          "<!-- input -->\n",
+          "# edited\n"
+        ]
+      }
+    },
+    "wt02": {
+      "worktree_of": "main",
+      "files": {
+        "App.slnf": [
+          "<!-- input -->\n",
+          "# edited\n"
+        ]
+      }
+    },
+    "wt03": {
+      "worktree_of": "main",
+      "files": {
+        "src/App/App.csproj": [
+          "<!-- input -->\n",
+          "# edited\n"
+        ]
+      }
+    },
+    "wt04": {
+      "worktree_of": "main",
+      "files": {
+        "src/Shared/Shared.shproj": [
+          "<!-- input -->\n",
+          "# edited\n"
+        ]
+      }
+    },
+    "wt05": {
+      "worktree_of": "main",
+      "files": {
+        "src/Shared/Shared.projitems": [
+          "<!-- input -->\n",
+          "# edited\n"
+        ]
+      }
+    },
+    "wt06": {
+      "worktree_of": "main",
+      "files": {
+        "Directory.Build.props": [
+          "<!-- input -->\n",
+          "# edited\n"
+        ]
+      }
+    },
+    "wt07": {
+      "worktree_of": "main",
+      "files": {
+        "Directory.Build.targets": [
+          "<!-- input -->\n",
+          "# edited\n"
+        ]
+      }
+    },
+    "wt08": {
+      "worktree_of": "main",
+      "files": {
+        "src/App/App.ruleset": [
+          "<!-- input -->\n",
+          "# edited\n"
+        ]
+      }
+    },
+    "wt09": {
+      "worktree_of": "main",
+      "files": {
+        "Directory.Build.rsp": [
+          "<!-- input -->\n",
+          "# edited\n"
+        ]
+      }
+    },
+    "wt10": {
+      "worktree_of": "main",
+      "files": {
+        "global.json": [
+          "<!-- input -->\n",
+          "# edited\n"
+        ]
+      }
+    },
+    "wt11": {
+      "worktree_of": "main",
+      "files": {
+        "NuGet.Config": [
+          "<!-- input -->\n",
+          "# edited\n"
+        ]
+      }
+    },
+    "wt12": {
+      "worktree_of": "main",
+      "files": {
+        "src/App/packages.lock.json": [
+          "<!-- input -->\n",
+          "# edited\n"
+        ]
+      }
+    },
+    "wt13": {
+      "worktree_of": "main",
+      "files": {
+        "samples/One/project.kiln.json": [
+          "{\"x\": 1}\n"
+        ]
+      }
+    },
+    "wt14": {
+      "worktree_of": "main"
+    },
+    "wt15": {
+      "worktree_of": "main",
+      "files": {
+        "src/App/Extra.targets": [
+          "<Project />\n"
+        ]
+      }
+    },
+    "wt16": {
+      "worktree_of": "main",
+      "files": {
+        "src/App/.editorconfig": [
+          "root = true\n",
+          "[*]\n",
+          "x = 1\n"
+        ]
+      }
+    },
+    "wt17": {
+      "worktree_of": "main",
+      "files": {
+        "src/App/Program.cs": [
+          "class Program { int x; }\n"
+        ],
+        "src/App/Added.cs": [
+          "class Added {}\n"
+        ]
+      }
+    },
+    "wt18": {
+      "worktree_of": "main",
+      "files": {
+        "README.md": [
+          "changed\n"
+        ]
+      }
+    },
+    "wt19": {
+      "worktree_of": "main",
+      "files": {
+        "crosscut.toml": [
+          "# kept out\n",
+          "[languages.csharp]\n",
+          "solution = \"App.slnx\"\n",
+          "inputs = [\"**/project.kiln.json\"]\n",
+          "[walk]\n",
+          "exclude = [\"docs/\"]\n"
+        ]
+      }
+    }
+  },
+  "steps": [
+    {
+      "open": "main"
+    },
+    {
+      "about": "Placed, then refused by the test double that starts no server.",
+      "call": "semantic.definition",
+      "params": {
+        "workspace_id": "$main",
+        "path": "src/App/Program.cs",
+        "line": 1,
+        "column": 7
+      },
+      "error": {
+        "code": "unavailable",
+        "reason": {
+          "$contains": "starts no server"
+        }
+      }
+    },
+    {
+      "placement": {
+        "of": "main",
+        "shared": true,
+        "anchor": "App.slnx"
+      }
+    },
+    {
+      "about": "edit App.sln",
+      "open": "wt00"
+    },
+    {
+      "about": "Placed, then refused by the test double that starts no server.",
+      "call": "semantic.definition",
+      "params": {
+        "workspace_id": "$wt00",
+        "path": "src/App/Program.cs",
+        "line": 1,
+        "column": 7
+      },
+      "error": {
+        "code": "unavailable",
+        "reason": {
+          "$contains": "starts no server"
+        }
+      }
+    },
+    {
+      "placement": {
+        "of": "wt00",
+        "anchor": "App.slnx",
+        "shared": false,
+        "key_not_as": [
+          "main"
+        ]
+      }
+    },
+    {
+      "about": "edit App.slnx",
+      "open": "wt01"
+    },
+    {
+      "about": "Placed, then refused by the test double that starts no server.",
+      "call": "semantic.definition",
+      "params": {
+        "workspace_id": "$wt01",
+        "path": "src/App/Program.cs",
+        "line": 1,
+        "column": 7
+      },
+      "error": {
+        "code": "unavailable",
+        "reason": {
+          "$contains": "starts no server"
+        }
+      }
+    },
+    {
+      "placement": {
+        "of": "wt01",
+        "anchor": "App.slnx",
+        "shared": false,
+        "key_not_as": [
+          "main",
+          "wt00"
+        ]
+      }
+    },
+    {
+      "about": "edit App.slnf",
+      "open": "wt02"
+    },
+    {
+      "about": "Placed, then refused by the test double that starts no server.",
+      "call": "semantic.definition",
+      "params": {
+        "workspace_id": "$wt02",
+        "path": "src/App/Program.cs",
+        "line": 1,
+        "column": 7
+      },
+      "error": {
+        "code": "unavailable",
+        "reason": {
+          "$contains": "starts no server"
+        }
+      }
+    },
+    {
+      "placement": {
+        "of": "wt02",
+        "anchor": "App.slnx",
+        "shared": false,
+        "key_not_as": [
+          "main",
+          "wt00",
+          "wt01"
+        ]
+      }
+    },
+    {
+      "about": "edit src/App/App.csproj",
+      "open": "wt03"
+    },
+    {
+      "about": "Placed, then refused by the test double that starts no server.",
+      "call": "semantic.definition",
+      "params": {
+        "workspace_id": "$wt03",
+        "path": "src/App/Program.cs",
+        "line": 1,
+        "column": 7
+      },
+      "error": {
+        "code": "unavailable",
+        "reason": {
+          "$contains": "starts no server"
+        }
+      }
+    },
+    {
+      "placement": {
+        "of": "wt03",
+        "anchor": "App.slnx",
+        "shared": false,
+        "key_not_as": [
+          "main",
+          "wt00",
+          "wt01",
+          "wt02"
+        ]
+      }
+    },
+    {
+      "about": "edit src/Shared/Shared.shproj",
+      "open": "wt04"
+    },
+    {
+      "about": "Placed, then refused by the test double that starts no server.",
+      "call": "semantic.definition",
+      "params": {
+        "workspace_id": "$wt04",
+        "path": "src/App/Program.cs",
+        "line": 1,
+        "column": 7
+      },
+      "error": {
+        "code": "unavailable",
+        "reason": {
+          "$contains": "starts no server"
+        }
+      }
+    },
+    {
+      "placement": {
+        "of": "wt04",
+        "anchor": "App.slnx",
+        "shared": false,
+        "key_not_as": [
+          "main",
+          "wt00",
+          "wt01",
+          "wt02",
+          "wt03"
+        ]
+      }
+    },
+    {
+      "about": "edit src/Shared/Shared.projitems",
+      "open": "wt05"
+    },
+    {
+      "about": "Placed, then refused by the test double that starts no server.",
+      "call": "semantic.definition",
+      "params": {
+        "workspace_id": "$wt05",
+        "path": "src/App/Program.cs",
+        "line": 1,
+        "column": 7
+      },
+      "error": {
+        "code": "unavailable",
+        "reason": {
+          "$contains": "starts no server"
+        }
+      }
+    },
+    {
+      "placement": {
+        "of": "wt05",
+        "anchor": "App.slnx",
+        "shared": false,
+        "key_not_as": [
+          "main",
+          "wt00",
+          "wt01",
+          "wt02",
+          "wt03",
+          "wt04"
+        ]
+      }
+    },
+    {
+      "about": "edit Directory.Build.props",
+      "open": "wt06"
+    },
+    {
+      "about": "Placed, then refused by the test double that starts no server.",
+      "call": "semantic.definition",
+      "params": {
+        "workspace_id": "$wt06",
+        "path": "src/App/Program.cs",
+        "line": 1,
+        "column": 7
+      },
+      "error": {
+        "code": "unavailable",
+        "reason": {
+          "$contains": "starts no server"
+        }
+      }
+    },
+    {
+      "placement": {
+        "of": "wt06",
+        "anchor": "App.slnx",
+        "shared": false,
+        "key_not_as": [
+          "main",
+          "wt00",
+          "wt01",
+          "wt02",
+          "wt03",
+          "wt04",
+          "wt05"
+        ]
+      }
+    },
+    {
+      "about": "edit Directory.Build.targets",
+      "open": "wt07"
+    },
+    {
+      "about": "Placed, then refused by the test double that starts no server.",
+      "call": "semantic.definition",
+      "params": {
+        "workspace_id": "$wt07",
+        "path": "src/App/Program.cs",
+        "line": 1,
+        "column": 7
+      },
+      "error": {
+        "code": "unavailable",
+        "reason": {
+          "$contains": "starts no server"
+        }
+      }
+    },
+    {
+      "placement": {
+        "of": "wt07",
+        "anchor": "App.slnx",
+        "shared": false,
+        "key_not_as": [
+          "main",
+          "wt00",
+          "wt01",
+          "wt02",
+          "wt03",
+          "wt04",
+          "wt05",
+          "wt06"
+        ]
+      }
+    },
+    {
+      "about": "edit src/App/App.ruleset",
+      "open": "wt08"
+    },
+    {
+      "about": "Placed, then refused by the test double that starts no server.",
+      "call": "semantic.definition",
+      "params": {
+        "workspace_id": "$wt08",
+        "path": "src/App/Program.cs",
+        "line": 1,
+        "column": 7
+      },
+      "error": {
+        "code": "unavailable",
+        "reason": {
+          "$contains": "starts no server"
+        }
+      }
+    },
+    {
+      "placement": {
+        "of": "wt08",
+        "anchor": "App.slnx",
+        "shared": false,
+        "key_not_as": [
+          "main",
+          "wt00",
+          "wt01",
+          "wt02",
+          "wt03",
+          "wt04",
+          "wt05",
+          "wt06",
+          "wt07"
+        ]
+      }
+    },
+    {
+      "about": "edit Directory.Build.rsp",
+      "open": "wt09"
+    },
+    {
+      "about": "Placed, then refused by the test double that starts no server.",
+      "call": "semantic.definition",
+      "params": {
+        "workspace_id": "$wt09",
+        "path": "src/App/Program.cs",
+        "line": 1,
+        "column": 7
+      },
+      "error": {
+        "code": "unavailable",
+        "reason": {
+          "$contains": "starts no server"
+        }
+      }
+    },
+    {
+      "placement": {
+        "of": "wt09",
+        "anchor": "App.slnx",
+        "shared": false,
+        "key_not_as": [
+          "main",
+          "wt00",
+          "wt01",
+          "wt02",
+          "wt03",
+          "wt04",
+          "wt05",
+          "wt06",
+          "wt07",
+          "wt08"
+        ]
+      }
+    },
+    {
+      "about": "edit global.json",
+      "open": "wt10"
+    },
+    {
+      "about": "Placed, then refused by the test double that starts no server.",
+      "call": "semantic.definition",
+      "params": {
+        "workspace_id": "$wt10",
+        "path": "src/App/Program.cs",
+        "line": 1,
+        "column": 7
+      },
+      "error": {
+        "code": "unavailable",
+        "reason": {
+          "$contains": "starts no server"
+        }
+      }
+    },
+    {
+      "placement": {
+        "of": "wt10",
+        "anchor": "App.slnx",
+        "shared": false,
+        "key_not_as": [
+          "main",
+          "wt00",
+          "wt01",
+          "wt02",
+          "wt03",
+          "wt04",
+          "wt05",
+          "wt06",
+          "wt07",
+          "wt08",
+          "wt09"
+        ]
+      }
+    },
+    {
+      "about": "edit NuGet.Config",
+      "open": "wt11"
+    },
+    {
+      "about": "Placed, then refused by the test double that starts no server.",
+      "call": "semantic.definition",
+      "params": {
+        "workspace_id": "$wt11",
+        "path": "src/App/Program.cs",
+        "line": 1,
+        "column": 7
+      },
+      "error": {
+        "code": "unavailable",
+        "reason": {
+          "$contains": "starts no server"
+        }
+      }
+    },
+    {
+      "placement": {
+        "of": "wt11",
+        "anchor": "App.slnx",
+        "shared": false,
+        "key_not_as": [
+          "main",
+          "wt00",
+          "wt01",
+          "wt02",
+          "wt03",
+          "wt04",
+          "wt05",
+          "wt06",
+          "wt07",
+          "wt08",
+          "wt09",
+          "wt10"
+        ]
+      }
+    },
+    {
+      "about": "edit src/App/packages.lock.json",
+      "open": "wt12"
+    },
+    {
+      "about": "Placed, then refused by the test double that starts no server.",
+      "call": "semantic.definition",
+      "params": {
+        "workspace_id": "$wt12",
+        "path": "src/App/Program.cs",
+        "line": 1,
+        "column": 7
+      },
+      "error": {
+        "code": "unavailable",
+        "reason": {
+          "$contains": "starts no server"
+        }
+      }
+    },
+    {
+      "placement": {
+        "of": "wt12",
+        "anchor": "App.slnx",
+        "shared": false,
+        "key_not_as": [
+          "main",
+          "wt00",
+          "wt01",
+          "wt02",
+          "wt03",
+          "wt04",
+          "wt05",
+          "wt06",
+          "wt07",
+          "wt08",
+          "wt09",
+          "wt10",
+          "wt11"
+        ]
+      }
+    },
+    {
+      "about": "edit a file inputs matches",
+      "open": "wt13"
+    },
+    {
+      "about": "Placed, then refused by the test double that starts no server.",
+      "call": "semantic.definition",
+      "params": {
+        "workspace_id": "$wt13",
+        "path": "src/App/Program.cs",
+        "line": 1,
+        "column": 7
+      },
+      "error": {
+        "code": "unavailable",
+        "reason": {
+          "$contains": "starts no server"
+        }
+      }
+    },
+    {
+      "placement": {
+        "of": "wt13",
+        "anchor": "App.slnx",
+        "shared": false,
+        "key_not_as": [
+          "main",
+          "wt00",
+          "wt01",
+          "wt02",
+          "wt03",
+          "wt04",
+          "wt05",
+          "wt06",
+          "wt07",
+          "wt08",
+          "wt09",
+          "wt10",
+          "wt11",
+          "wt12"
+        ]
+      }
+    },
+    {
+      "about": "delete Directory.Build.props",
+      "delete": [
+        "wt14/Directory.Build.props"
+      ]
+    },
+    {
+      "about": "delete Directory.Build.props",
+      "open": "wt14"
+    },
+    {
+      "about": "Placed, then refused by the test double that starts no server.",
+      "call": "semantic.definition",
+      "params": {
+        "workspace_id": "$wt14",
+        "path": "src/App/Program.cs",
+        "line": 1,
+        "column": 7
+      },
+      "error": {
+        "code": "unavailable",
+        "reason": {
+          "$contains": "starts no server"
+        }
+      }
+    },
+    {
+      "placement": {
+        "of": "wt14",
+        "anchor": "App.slnx",
+        "shared": false,
+        "key_not_as": [
+          "main",
+          "wt00",
+          "wt01",
+          "wt02",
+          "wt03",
+          "wt04",
+          "wt05",
+          "wt06",
+          "wt07",
+          "wt08",
+          "wt09",
+          "wt10",
+          "wt11",
+          "wt12",
+          "wt13"
+        ]
+      }
+    },
+    {
+      "about": "add a targets file",
+      "open": "wt15"
+    },
+    {
+      "about": "Placed, then refused by the test double that starts no server.",
+      "call": "semantic.definition",
+      "params": {
+        "workspace_id": "$wt15",
+        "path": "src/App/Program.cs",
+        "line": 1,
+        "column": 7
+      },
+      "error": {
+        "code": "unavailable",
+        "reason": {
+          "$contains": "starts no server"
+        }
+      }
+    },
+    {
+      "placement": {
+        "of": "wt15",
+        "anchor": "App.slnx",
+        "shared": false,
+        "key_not_as": [
+          "main",
+          "wt00",
+          "wt01",
+          "wt02",
+          "wt03",
+          "wt04",
+          "wt05",
+          "wt06",
+          "wt07",
+          "wt08",
+          "wt09",
+          "wt10",
+          "wt11",
+          "wt12",
+          "wt13",
+          "wt14"
+        ]
+      }
+    },
+    {
+      "about": "edit .editorconfig",
+      "open": "wt16"
+    },
+    {
+      "about": "Placed, then refused by the test double that starts no server.",
+      "call": "semantic.definition",
+      "params": {
+        "workspace_id": "$wt16",
+        "path": "src/App/Program.cs",
+        "line": 1,
+        "column": 7
+      },
+      "error": {
+        "code": "unavailable",
+        "reason": {
+          "$contains": "starts no server"
+        }
+      }
+    },
+    {
+      "placement": {
+        "of": "wt16",
+        "anchor": "App.slnx",
+        "shared": true,
+        "key_as": "main",
+        "inputs_as": "main"
+      }
+    },
+    {
+      "about": "edit a source and add one",
+      "open": "wt17"
+    },
+    {
+      "about": "Placed, then refused by the test double that starts no server.",
+      "call": "semantic.definition",
+      "params": {
+        "workspace_id": "$wt17",
+        "path": "src/App/Program.cs",
+        "line": 1,
+        "column": 7
+      },
+      "error": {
+        "code": "unavailable",
+        "reason": {
+          "$contains": "starts no server"
+        }
+      }
+    },
+    {
+      "placement": {
+        "of": "wt17",
+        "anchor": "App.slnx",
+        "shared": true,
+        "key_as": "main",
+        "inputs_as": "main"
+      }
+    },
+    {
+      "about": "edit the README",
+      "open": "wt18"
+    },
+    {
+      "about": "Placed, then refused by the test double that starts no server.",
+      "call": "semantic.definition",
+      "params": {
+        "workspace_id": "$wt18",
+        "path": "src/App/Program.cs",
+        "line": 1,
+        "column": 7
+      },
+      "error": {
+        "code": "unavailable",
+        "reason": {
+          "$contains": "starts no server"
+        }
+      }
+    },
+    {
+      "placement": {
+        "of": "wt18",
+        "anchor": "App.slnx",
+        "shared": true,
+        "key_as": "main",
+        "inputs_as": "main"
+      }
+    },
+    {
+      "about": "add a walk exclusion and a comment to crosscut.toml",
+      "open": "wt19"
+    },
+    {
+      "about": "Placed, then refused by the test double that starts no server.",
+      "call": "semantic.definition",
+      "params": {
+        "workspace_id": "$wt19",
+        "path": "src/App/Program.cs",
+        "line": 1,
+        "column": 7
+      },
+      "error": {
+        "code": "unavailable",
+        "reason": {
+          "$contains": "starts no server"
+        }
+      }
+    },
+    {
+      "placement": {
+        "of": "wt19",
+        "anchor": "App.slnx",
+        "shared": true,
+        "key_as": "main",
+        "inputs_as": "main"
+      }
+    }
+  ]
+}

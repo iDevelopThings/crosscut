@@ -72,7 +72,7 @@ After writing, `Indexer::wrote(workspace, paths)` counts the written paths on th
 
 ## Acceptance
 
-Through the daemon's real parts with the real C# worker, on small fixtures (`apps/daemon/src/edit_tests.rs`):
+Through the daemon's real parts with the real C# worker, on small fixtures: the scenarios `tests/scenarios/csharp/rename_in_each_worktree.json` and `rename_stale_or_conflicting.json`, and, for the stopped apply and the restart a scenario cannot express, `apps/daemon/src/edit_tests.rs`:
 
 - A rename prepared and applied in two worktrees, each answered from its own bytes; the call's revision and an immediate symbol search include the new name.
 - Unicode and a byte-order mark before the renamed symbol, in a CRLF file, keep every other byte.

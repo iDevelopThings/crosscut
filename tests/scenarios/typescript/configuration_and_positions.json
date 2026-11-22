@@ -1,0 +1,525 @@
+{
+  "about": "Milestone 4: configuration-only edits change the next answer in that worktree only, and positions after non-ASCII text are characters on the wire and splice the right bytes.",
+  "checkouts": {
+    "a": {
+      "repository": [
+        "typescript-project/baseline"
+      ],
+      "files": {
+        "src/decl.ts": [
+          "\ufeff/* e\u0301\ud83d\ude00 */ export function target(): number { return 1; }\r\n"
+        ],
+        "src/use.ts": [
+          "import { target } from \"./decl\";\r\n",
+          "\r\n",
+          "export const n = /* e\u0301\ud83d\ude00 */ target() + /* e\u0301\ud83d\ude00 */ target();\r\n",
+          "export const m = /* e\u0301\ud83d\ude00 */ missing;\r\n"
+        ],
+        "src/loose.ts": [
+          "export function identity(x) {\n",
+          "  return x;\n",
+          "}\n"
+        ]
+      },
+      "copy": [
+        [
+          "typescript-project/node_modules",
+          "node_modules"
+        ]
+      ]
+    },
+    "b": {
+      "worktree_of": "a",
+      "copy": [
+        [
+          "typescript-project/node_modules",
+          "node_modules"
+        ]
+      ]
+    }
+  },
+  "steps": [
+    {
+      "open": "a"
+    },
+    {
+      "open": "b"
+    },
+    {
+      "call": "semantic.diagnostics",
+      "params": {
+        "workspace_id": "$a",
+        "path": "src/loose.ts"
+      },
+      "expect": {
+        "coverage": {
+          "complete": true
+        },
+        "diagnostics": {
+          "$select": {
+            "severity": {
+              "$in": [
+                "error",
+                "warning"
+              ]
+            }
+          },
+          "$are": [
+            {
+              "code": "7006",
+              "severity": "error"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "call": "semantic.diagnostics",
+      "params": {
+        "workspace_id": "$b",
+        "path": "src/loose.ts"
+      },
+      "expect": {
+        "coverage": {
+          "complete": true
+        },
+        "diagnostics": {
+          "$select": {
+            "severity": {
+              "$in": [
+                "error",
+                "warning"
+              ]
+            }
+          },
+          "$are": [
+            {
+              "code": "7006",
+              "severity": "error"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "about": "Turning strict off in B's tsconfig.json takes the implicit-any error away from B alone.",
+      "replace": [
+        {
+          "path": "b/tsconfig.json",
+          "replace": "\"strict\": true",
+          "with": "\"strict\": false"
+        }
+      ]
+    },
+    {
+      "call": "semantic.diagnostics",
+      "params": {
+        "workspace_id": "$b",
+        "path": "src/loose.ts"
+      },
+      "expect": {
+        "coverage": {
+          "complete": true
+        },
+        "diagnostics": {
+          "$select": {
+            "severity": {
+              "$in": [
+                "error",
+                "warning"
+              ]
+            }
+          },
+          "$are": []
+        }
+      }
+    },
+    {
+      "call": "semantic.diagnostics",
+      "params": {
+        "workspace_id": "$a",
+        "path": "src/loose.ts"
+      },
+      "expect": {
+        "coverage": {
+          "complete": true
+        },
+        "diagnostics": {
+          "$select": {
+            "severity": {
+              "$in": [
+                "error",
+                "warning"
+              ]
+            }
+          },
+          "$are": [
+            {
+              "code": "7006",
+              "severity": "error"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "replace": [
+        {
+          "path": "b/tsconfig.json",
+          "replace": "\"strict\": false",
+          "with": "\"strict\": true"
+        }
+      ]
+    },
+    {
+      "call": "semantic.diagnostics",
+      "params": {
+        "workspace_id": "$b",
+        "path": "src/loose.ts"
+      },
+      "expect": {
+        "coverage": {
+          "complete": true
+        },
+        "diagnostics": {
+          "$select": {
+            "severity": {
+              "$in": [
+                "error",
+                "warning"
+              ]
+            }
+          },
+          "$are": [
+            {
+              "code": "7006",
+              "severity": "error"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "about": "Then the positions, in A."
+    },
+    {
+      "about": "A definition asked by line and character column inside the last use, after the most non-ASCII text on its line.",
+      "call": "semantic.definition",
+      "params": {
+        "workspace_id": "$a",
+        "path": "src/use.ts",
+        "line": 3,
+        "column": 50
+      },
+      "expect": {
+        "coverage": {
+          "complete": true
+        },
+        "definitions": [
+          {
+            "kind": "workspace",
+            "path": "src/decl.ts",
+            "range": {
+              "start": 33,
+              "end": 39
+            },
+            "lines": {
+              "first": 1,
+              "last": 1
+            },
+            "span": {
+              "start": {
+                "line": 1,
+                "column": 27
+              },
+              "end": {
+                "line": 1,
+                "column": 33
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "about": "References, declaration included, asked at the declaration on the line after the byte-order mark.",
+      "call": "semantic.references",
+      "params": {
+        "workspace_id": "$a",
+        "path": "src/decl.ts",
+        "line": 1,
+        "column": 27,
+        "include_declaration": true
+      },
+      "expect": {
+        "references": {
+          "$unordered": [
+            {
+              "kind": "workspace",
+              "path": "src/decl.ts",
+              "range": {
+                "start": 33,
+                "end": 39
+              },
+              "lines": {
+                "first": 1,
+                "last": 1
+              },
+              "span": {
+                "start": {
+                  "line": 1,
+                  "column": 27
+                },
+                "end": {
+                  "line": 1,
+                  "column": 33
+                }
+              }
+            },
+            {
+              "kind": "workspace",
+              "path": "src/use.ts",
+              "range": {
+                "start": 9,
+                "end": 15
+              },
+              "lines": {
+                "first": 1,
+                "last": 1
+              },
+              "span": {
+                "start": {
+                  "line": 1,
+                  "column": 10
+                },
+                "end": {
+                  "line": 1,
+                  "column": 16
+                }
+              }
+            },
+            {
+              "kind": "workspace",
+              "path": "src/use.ts",
+              "range": {
+                "start": 67,
+                "end": 73
+              },
+              "lines": {
+                "first": 3,
+                "last": 3
+              },
+              "span": {
+                "start": {
+                  "line": 3,
+                  "column": 28
+                },
+                "end": {
+                  "line": 3,
+                  "column": 34
+                }
+              }
+            },
+            {
+              "kind": "workspace",
+              "path": "src/use.ts",
+              "range": {
+                "start": 92,
+                "end": 98
+              },
+              "lines": {
+                "first": 3,
+                "last": 3
+              },
+              "span": {
+                "start": {
+                  "line": 3,
+                  "column": 49
+                },
+                "end": {
+                  "line": 3,
+                  "column": 55
+                }
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "about": "The undefined name's diagnostic, after the same text.",
+      "call": "semantic.diagnostics",
+      "params": {
+        "workspace_id": "$a",
+        "path": "src/use.ts"
+      },
+      "expect": {
+        "diagnostics": {
+          "$select": {
+            "code": "2304"
+          },
+          "$are": [
+            {
+              "location": {
+                "kind": "workspace",
+                "path": "src/use.ts",
+                "range": {
+                  "start": 134,
+                  "end": 141
+                },
+                "lines": {
+                  "first": 4,
+                  "last": 4
+                },
+                "span": {
+                  "start": {
+                    "line": 4,
+                    "column": 28
+                  },
+                  "end": {
+                    "line": 4,
+                    "column": 35
+                  }
+                }
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "about": "A rename asked at the declaration: each edit located as the others are.",
+      "call": "semantic.prepare_rename",
+      "params": {
+        "workspace_id": "$a",
+        "path": "src/decl.ts",
+        "line": 1,
+        "column": 27,
+        "new_name": "gr\u00f6\u00dfe"
+      },
+      "expect": {
+        "files": [
+          {
+            "path": "src/decl.ts",
+            "edits": [
+              {
+                "range": {
+                  "start": 33,
+                  "end": 39
+                },
+                "lines": {
+                  "first": 1,
+                  "last": 1
+                },
+                "span": {
+                  "start": {
+                    "line": 1,
+                    "column": 27
+                  },
+                  "end": {
+                    "line": 1,
+                    "column": 33
+                  }
+                },
+                "old_text": "target"
+              }
+            ]
+          },
+          {
+            "path": "src/use.ts",
+            "edits": [
+              {
+                "range": {
+                  "start": 9,
+                  "end": 15
+                },
+                "lines": {
+                  "first": 1,
+                  "last": 1
+                },
+                "span": {
+                  "start": {
+                    "line": 1,
+                    "column": 10
+                  },
+                  "end": {
+                    "line": 1,
+                    "column": 16
+                  }
+                },
+                "old_text": "target"
+              },
+              {
+                "range": {
+                  "start": 67,
+                  "end": 73
+                },
+                "lines": {
+                  "first": 3,
+                  "last": 3
+                },
+                "span": {
+                  "start": {
+                    "line": 3,
+                    "column": 28
+                  },
+                  "end": {
+                    "line": 3,
+                    "column": 34
+                  }
+                },
+                "old_text": "target"
+              },
+              {
+                "range": {
+                  "start": 92,
+                  "end": 98
+                },
+                "lines": {
+                  "first": 3,
+                  "last": 3
+                },
+                "span": {
+                  "start": {
+                    "line": 3,
+                    "column": 49
+                  },
+                  "end": {
+                    "line": 3,
+                    "column": 55
+                  }
+                },
+                "old_text": "target"
+              }
+            ]
+          }
+        ]
+      },
+      "capture": {
+        "positions_plan": "/plan_id"
+      }
+    },
+    {
+      "about": "Applied, the files' bytes change in the name alone.",
+      "call": "edit.apply",
+      "params": {
+        "workspace_id": "$a",
+        "plan_id": "$positions_plan"
+      },
+      "expect": {
+        "conflicts": []
+      },
+      "files": {
+        "a/src/decl.ts": [
+          "\ufeff/* e\u0301\ud83d\ude00 */ export function gr\u00f6\u00dfe(): number { return 1; }\r\n"
+        ],
+        "a/src/use.ts": [
+          "import { gr\u00f6\u00dfe } from \"./decl\";\r\n",
+          "\r\n",
+          "export const n = /* e\u0301\ud83d\ude00 */ gr\u00f6\u00dfe() + /* e\u0301\ud83d\ude00 */ gr\u00f6\u00dfe();\r\n",
+          "export const m = /* e\u0301\ud83d\ude00 */ missing;\r\n"
+        ]
+      }
+    }
+  ]
+}

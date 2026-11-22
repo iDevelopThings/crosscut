@@ -25,16 +25,14 @@ mod outline_tests;
 mod pipe;
 mod plugins;
 #[cfg(test)]
-mod positions_and_configuration_tests;
-#[cfg(test)]
 mod restart_tests;
+#[cfg(test)]
+mod scenario_tests;
 #[cfg(test)]
 mod search_tests;
 #[cfg(test)]
 mod semantic_tests;
 mod server;
-#[cfg(test)]
-mod shipped_servers_tests;
 #[cfg(test)]
 mod shipped_tests;
 #[cfg(test)]

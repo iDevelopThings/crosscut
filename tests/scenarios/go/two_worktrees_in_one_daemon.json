@@ -1,0 +1,323 @@
+{
+  "about": "Milestone 4's first item for Go, and the follow-up \"A save takes a base-checkout overlay away from gopls\": two worktrees of the Go fixture, one moving Unit into an added file and adding a caller of Scale in the other package, ask the same definition at once. Both are sessions of one gopls daemon on one shared base checkout, each answered from its own bytes at its own revision. In the changed one, references after diagnostics still include the added file, and an unstaged signature change reports errors in its callers in the other package, in that worktree alone.",
+  "checkouts": {
+    "a": {
+      "repository": [
+        "go-module/baseline"
+      ]
+    },
+    "b": {
+      "worktree_of": "a",
+      "copy": [
+        [
+          "go-module/change",
+          "."
+        ]
+      ]
+    }
+  },
+  "steps": [
+    {
+      "open": "a"
+    },
+    {
+      "open": "b"
+    },
+    {
+      "about": "The same definition, asked in both worktrees at once.",
+      "together": [
+        {
+          "call": "semantic.definition",
+          "params": {
+            "workspace_id": "$a",
+            "path": "app/main.go",
+            "line": 14,
+            "column": 44
+          },
+          "expect": {
+            "revision": {
+              "workspace_id": "$a"
+            },
+            "coverage": {
+              "complete": true
+            },
+            "definitions": [
+              {
+                "kind": "workspace",
+                "path": "shapes/shapes.go",
+                "lines": {
+                  "first": 4
+                }
+              }
+            ]
+          }
+        },
+        {
+          "call": "semantic.definition",
+          "params": {
+            "workspace_id": "$b",
+            "path": "app/main.go",
+            "line": 14,
+            "column": 44
+          },
+          "expect": {
+            "revision": {
+              "workspace_id": "$b"
+            },
+            "coverage": {
+              "complete": true
+            },
+            "definitions": [
+              {
+                "kind": "workspace",
+                "path": "shapes/unit.go",
+                "lines": {
+                  "first": 4
+                }
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "placement": {
+        "of": "a",
+        "shared": true,
+        "anchor": "go.mod"
+      }
+    },
+    {
+      "about": "One daemon: both views under one sharing key, on the shared base.",
+      "placement": {
+        "of": "b",
+        "shared": true,
+        "key_as": "a"
+      }
+    },
+    {
+      "about": "Diagnostics of the added files first: asking them must not take them away from gopls, as a save would.",
+      "call": "semantic.diagnostics",
+      "params": {
+        "workspace_id": "$b",
+        "path": "app/report.go"
+      },
+      "expect": {
+        "diagnostics": [],
+        "coverage": {
+          "complete": true
+        }
+      }
+    },
+    {
+      "call": "semantic.diagnostics",
+      "params": {
+        "workspace_id": "$b",
+        "path": "shapes/unit.go"
+      },
+      "expect": {
+        "diagnostics": [],
+        "coverage": {
+          "complete": true
+        }
+      }
+    },
+    {
+      "call": "semantic.diagnostics",
+      "params": {
+        "workspace_id": "$b",
+        "path": "app/main.go"
+      },
+      "expect": {
+        "diagnostics": [],
+        "coverage": {
+          "complete": true
+        }
+      }
+    },
+    {
+      "about": "A save shows only once go list runs again, so the added file then gains an import, which reloads its package.",
+      "write": {
+        "b/app/report.go": [
+          "package main\n",
+          "\n",
+          "import (\n",
+          "\t\"fmt\"\n",
+          "\n",
+          "\t\"example.com/fixture/shapes\"\n",
+          ")\n",
+          "\n",
+          "// Report scales a square of side 3.\n",
+          "func Report() float64 { fmt.Print(); return shapes.Scale(shapes.Square{Side: 3}, 1) }\n"
+        ]
+      }
+    },
+    {
+      "call": "semantic.diagnostics",
+      "params": {
+        "workspace_id": "$b",
+        "path": "app/report.go"
+      },
+      "expect": {
+        "diagnostics": [],
+        "coverage": {
+          "complete": true
+        }
+      }
+    },
+    {
+      "call": "semantic.references",
+      "params": {
+        "workspace_id": "$a",
+        "path": "shapes/shapes.go",
+        "line": 13,
+        "column": 6,
+        "include_declaration": true,
+        "limit": 1024
+      },
+      "expect": {
+        "coverage": {
+          "complete": true
+        },
+        "references": {
+          "$unordered": [
+            {
+              "kind": "workspace",
+              "path": "app/main.go",
+              "lines": {
+                "first": 14
+              }
+            },
+            {
+              "kind": "workspace",
+              "path": "shapes/shapes.go",
+              "lines": {
+                "first": 13
+              }
+            }
+          ]
+        },
+        "next_cursor": null
+      }
+    },
+    {
+      "about": "References in B, after its diagnostics, still include the added file.",
+      "call": "semantic.references",
+      "params": {
+        "workspace_id": "$b",
+        "path": "shapes/shapes.go",
+        "line": 10,
+        "column": 6,
+        "include_declaration": true,
+        "limit": 1024
+      },
+      "expect": {
+        "coverage": {
+          "complete": true
+        },
+        "references": {
+          "$unordered": [
+            {
+              "kind": "workspace",
+              "path": "app/main.go",
+              "lines": {
+                "first": 14
+              }
+            },
+            {
+              "kind": "workspace",
+              "path": "app/report.go",
+              "lines": {
+                "first": 10
+              }
+            },
+            {
+              "kind": "workspace",
+              "path": "shapes/shapes.go",
+              "lines": {
+                "first": 10
+              }
+            }
+          ]
+        },
+        "next_cursor": null
+      }
+    },
+    {
+      "about": "An unstaged signature change after the view opened: its callers in app break, in this worktree alone.",
+      "replace": [
+        {
+          "path": "b/shapes/shapes.go",
+          "replace": "func Scale(s Square, k float64) float64 { return s.Area() * k }",
+          "with": "func Scale(s Square, k, offset float64) float64 { return s.Area()*k + offset }"
+        }
+      ]
+    },
+    {
+      "call": "semantic.diagnostics",
+      "params": {
+        "workspace_id": "$b",
+        "path": "app/main.go"
+      },
+      "expect": {
+        "diagnostics": [
+          {
+            "location": {
+              "kind": "workspace",
+              "path": "app/main.go"
+            },
+            "message": {
+              "$contains": "not enough arguments in call to shapes.Scale"
+            }
+          }
+        ],
+        "coverage": {
+          "complete": true
+        }
+      }
+    },
+    {
+      "call": "semantic.diagnostics",
+      "params": {
+        "workspace_id": "$b",
+        "path": "app/report.go"
+      },
+      "expect": {
+        "diagnostics": [
+          {
+            "location": {
+              "kind": "workspace",
+              "path": "app/report.go"
+            },
+            "message": {
+              "$contains": "not enough arguments in call to shapes.Scale"
+            }
+          }
+        ],
+        "coverage": {
+          "complete": true
+        }
+      }
+    },
+    {
+      "call": "semantic.diagnostics",
+      "params": {
+        "workspace_id": "$a",
+        "path": "app/main.go"
+      },
+      "expect": {
+        "diagnostics": [],
+        "coverage": {
+          "complete": true
+        }
+      }
+    },
+    {
+      "about": "One gopls daemon throughout.",
+      "placement": {
+        "of": "a",
+        "started": 1
+      }
+    }
+  ]
+}

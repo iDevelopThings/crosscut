@@ -271,19 +271,16 @@ try {
     $required.Add('a_working_file_is_read_whole_with_its_stat_and_a_missing_one_is_none', 0)
     $required.Add('tests::the_reported_csharp_grammar_version_is_the_locked_one', 0)
     $required.Add('tests::the_settings_table_takes_a_solution_builds_restores_inputs_and_the_server_block', 0)
-    # The C# plugin (ADR 0005 §2-4): placement and sharing keys, prepare steps, its two servers,
-    # and its routing over the daemon's real parts (apps/daemon/src/shipped_tests.rs).
+    # The C# plugin (ADR 0005 §2-4): placement and sharing keys, prepare steps and its two
+    # servers. Its routing over the daemon's real parts is in tests/scenarios/csharp.
     $required.Add('tests::it_recognizes_its_files_and_offers_definition_references_and_diagnostics', 0)
     $required.Add('backend::tests::views_share_a_process_only_when_their_table_agrees_on_what_acts_on_it', 0)
     $required.Add('backend::tests::a_fork_key_starts_the_csharp_worker_and_an_own_key_the_dedicated_server', 0)
     $required.Add('backend::tests::the_base_restores_its_solution_then_builds_and_restores_each_entry_expanding_patterns', 0)
     $required.Add('worker::tests::the_worker_description_is_consistent_and_names_the_views_solution_beneath_the_base', 0)
-    $required.Add('shipped_tests::an_overlay_editing_a_load_input_reads_its_own_checkout_and_one_editing_editorconfig_shares_the_base', 0)
-    $required.Add('shipped_tests::a_checkouts_solution_selects_what_its_view_loads_and_a_changed_table_a_new_fingerprint', 0)
-    $required.Add('shipped_tests::the_overload_fixture_answers_each_worktree_from_its_own_fork_of_one_worker', 0)
-    # The Go and TypeScript plugins (ADR 0003 §2): discovery, placement, their servers'
-    # diagnostics, and their routing over the daemon's real parts with gopls and
-    # typescript-language-server (apps/daemon/src/shipped_servers_tests.rs).
+    # The Go and TypeScript plugins (ADR 0003 §2): discovery, placement and their servers'
+    # diagnostics. Their routing over the daemon's real parts with gopls and
+    # typescript-language-server is in tests/scenarios/go and tests/scenarios/typescript.
     $required.Add('tests::it_recognizes_go_files_and_offers_definition_references_diagnostics_and_rename', 0)
     $required.Add('tests::it_recognizes_typescript_files_and_offers_definition_references_diagnostics_and_rename', 0)
     $required.Add('discovery::tests::embed_directives_give_each_pattern_quoted_or_not_without_its_all_prefix', 0)
@@ -291,12 +288,6 @@ try {
     $required.Add('discovery::tests::project_files_manifests_and_lockfiles_are_inputs_and_sources_are_not', 0)
     $required.Add('backend::tests::every_view_joins_the_daemon_of_its_process_configuration_on_the_checkout_its_inputs_allow', 0)
     $required.Add('server::tests::tsserver_diagnostics_become_protocol_items_counted_from_zero', 0)
-    $required.Add('shipped_servers_tests::the_go_fixture_answers_each_worktree_from_its_own_bytes_in_one_gopls_daemon', 0)
-    $required.Add('shipped_servers_tests::an_edited_go_mod_or_embedded_file_moves_a_go_view_to_its_own_checkout_in_the_same_daemon', 0)
-    $required.Add('shipped_servers_tests::the_typescript_fixture_answers_each_worktree_from_its_own_process_and_checkout', 0)
-    $required.Add('shipped_servers_tests::a_typescript_view_reads_its_own_json_and_reports_packages_its_checkout_lacks', 0)
-    $required.Add('shipped_servers_tests::a_go_rename_across_packages_applies_in_each_worktree_and_never_touches_the_base', 0)
-    $required.Add('shipped_servers_tests::a_typescript_rename_across_files_applies_in_each_worktree_from_its_own_bytes', 0)
     # Provider restart, cancellation and stale diagnostics with the real C# worker, gopls and
     # typescript-language-server (apps/daemon/src/restart_tests.rs).
     $required.Add('restart_tests::a_killed_gopls_daemon_restarts_and_answers_each_view_at_its_current_revision', 0)
@@ -306,17 +297,17 @@ try {
     $required.Add('server::tests::a_tsserver_rename_of_a_module_moves_its_file_keeping_the_extension', 0)
     $required.Add('server::tests::a_new_name_is_an_identifier_or_for_a_moved_module_a_file_name', 0)
     # Milestone 2's cross-repository isolation cases through the pipe (apps/daemon/src/isolation_tests.rs).
-    # The edit service (ADR 0007): rename preview and apply through the daemon's real parts,
-    # its journal, and the splice that keeps encoding and line endings.
-    $required.Add('edit_tests::a_rename_applies_in_each_worktree_from_its_own_bytes_and_never_with_another_repositorys_workspace', 0)
-    $required.Add('edit_tests::a_stale_or_conflicting_plan_writes_nothing_and_a_fresh_one_keeps_every_other_byte', 0)
+    # The edit service (ADR 0007): its journal, recovery after a stopped apply, and the splice
+    # that keeps encoding and line endings. Rename preview and apply through the daemon's real
+    # parts are in tests/scenarios.
     $required.Add('edit_tests::recovery_after_a_stop_mid_apply_finishes_the_plan_and_preserves_an_external_edit', 0)
     $required.Add('a_daemon_killed_mid_apply_is_recovered_by_the_next_one_on_its_state_directory', 0)
-    # Milestone 4's Unicode positions and configuration-only edits with the real servers
-    # (apps/daemon/src/positions_and_configuration_tests.rs).
-    $required.Add('positions_and_configuration_tests::csharp_configuration_only_edits_change_that_worktree_alone_and_positions_are_characters', 0)
-    $required.Add('positions_and_configuration_tests::go_configuration_only_edits_change_that_worktree_alone_and_positions_are_characters', 0)
-    $required.Add('positions_and_configuration_tests::typescript_configuration_only_edits_change_that_worktree_alone_and_positions_are_characters', 0)
+    # Every scenario of tests/scenarios, one daemon per language with its real server
+    # (apps/daemon/src/scenario_tests.rs); each runner fails when its directory is empty.
+    $required.Add('scenario_tests::go_scenarios', 0)
+    $required.Add('scenario_tests::typescript_scenarios', 0)
+    $required.Add('scenario_tests::csharp_scenarios', 0)
+    $required.Add('scenario_tests::a_pattern_matches_what_it_describes_and_names_where_it_does_not', 0)
     $required.Add('source::tests::character_columns_skip_a_byte_order_mark_and_count_scalar_values', 0)
     $required.Add('text::tests::a_server_that_counts_the_mark_is_sent_it_and_counts_it_on_the_first_line_only', 0)
     $required.Add('journal::tests::records_read_back_by_state_and_workspace_and_are_removed_whole', 0)

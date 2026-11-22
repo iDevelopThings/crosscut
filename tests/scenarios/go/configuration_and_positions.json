@@ -1,0 +1,584 @@
+{
+  "about": "Milestone 4: configuration-only edits change the next answer in that worktree only, and positions after non-ASCII text are characters on the wire and splice the right bytes.",
+  "checkouts": {
+    "a": {
+      "repository": [
+        "go-module/baseline"
+      ],
+      "files": {
+        "uni/decl.go": [
+          "\ufeffpackage uni; /* e\u0301\ud83d\ude00 */ func Target() int { return 1 }\r\n"
+        ],
+        "uni/use.go": [
+          "package uni\r\n",
+          "\r\n",
+          "var _ = /* e\u0301\ud83d\ude00 */ Target() + /* e\u0301\ud83d\ude00 */ Target()\r\n",
+          "var _ = /* e\u0301\ud83d\ude00 */ missing\r\n"
+        ],
+        "app/count.go": [
+          "package main\n",
+          "\n",
+          "func count() {\n",
+          "\tfor i := range 3 {\n",
+          "\t\t_ = i\n",
+          "\t}\n",
+          "}\n"
+        ],
+        "app/mode_default.go": [
+          "//go:build !extra\n",
+          "\n",
+          "package main\n",
+          "\n",
+          "func mode() string { return \"default\" }\n"
+        ],
+        "app/mode_extra.go": [
+          "//go:build extra\n",
+          "\n",
+          "package main\n",
+          "\n",
+          "func mode() int { return 1 }\n"
+        ],
+        "app/uses_mode.go": [
+          "package main\n",
+          "\n",
+          "var _ string = mode()\n"
+        ]
+      }
+    },
+    "b": {
+      "worktree_of": "a"
+    }
+  },
+  "steps": [
+    {
+      "open": "a"
+    },
+    {
+      "open": "b"
+    },
+    {
+      "call": "semantic.diagnostics",
+      "params": {
+        "workspace_id": "$a",
+        "path": "app/count.go"
+      },
+      "expect": {
+        "coverage": {
+          "complete": true
+        },
+        "diagnostics": {
+          "$select": {
+            "severity": {
+              "$in": [
+                "error",
+                "warning"
+              ]
+            }
+          },
+          "$are": []
+        }
+      }
+    },
+    {
+      "call": "semantic.diagnostics",
+      "params": {
+        "workspace_id": "$a",
+        "path": "app/uses_mode.go"
+      },
+      "expect": {
+        "coverage": {
+          "complete": true
+        },
+        "diagnostics": {
+          "$select": {
+            "severity": {
+              "$in": [
+                "error",
+                "warning"
+              ]
+            }
+          },
+          "$are": []
+        }
+      }
+    },
+    {
+      "call": "semantic.diagnostics",
+      "params": {
+        "workspace_id": "$b",
+        "path": "app/count.go"
+      },
+      "expect": {
+        "coverage": {
+          "complete": true
+        },
+        "diagnostics": {
+          "$select": {
+            "severity": {
+              "$in": [
+                "error",
+                "warning"
+              ]
+            }
+          },
+          "$are": []
+        }
+      }
+    },
+    {
+      "call": "semantic.diagnostics",
+      "params": {
+        "workspace_id": "$b",
+        "path": "app/uses_mode.go"
+      },
+      "expect": {
+        "coverage": {
+          "complete": true
+        },
+        "diagnostics": {
+          "$select": {
+            "severity": {
+              "$in": [
+                "error",
+                "warning"
+              ]
+            }
+          },
+          "$are": []
+        }
+      }
+    },
+    {
+      "about": "Lowering go.mod's version makes a range over an integer an error in B alone.",
+      "replace": [
+        {
+          "path": "b/go.mod",
+          "replace": "go 1.22",
+          "with": "go 1.21"
+        }
+      ]
+    },
+    {
+      "call": "semantic.diagnostics",
+      "params": {
+        "workspace_id": "$b",
+        "path": "app/count.go"
+      },
+      "expect": {
+        "coverage": {
+          "complete": true
+        },
+        "diagnostics": {
+          "$select": {
+            "severity": {
+              "$in": [
+                "error",
+                "warning"
+              ]
+            }
+          },
+          "$are": [
+            {
+              "code": "InvalidRangeExpr",
+              "severity": "error"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "call": "semantic.diagnostics",
+      "params": {
+        "workspace_id": "$a",
+        "path": "app/count.go"
+      },
+      "expect": {
+        "coverage": {
+          "complete": true
+        },
+        "diagnostics": {
+          "$select": {
+            "severity": {
+              "$in": [
+                "error",
+                "warning"
+              ]
+            }
+          },
+          "$are": []
+        }
+      }
+    },
+    {
+      "replace": [
+        {
+          "path": "b/go.mod",
+          "replace": "go 1.21",
+          "with": "go 1.22"
+        }
+      ]
+    },
+    {
+      "call": "semantic.diagnostics",
+      "params": {
+        "workspace_id": "$b",
+        "path": "app/count.go"
+      },
+      "expect": {
+        "coverage": {
+          "complete": true
+        },
+        "diagnostics": {
+          "$select": {
+            "severity": {
+              "$in": [
+                "error",
+                "warning"
+              ]
+            }
+          },
+          "$are": []
+        }
+      }
+    },
+    {
+      "about": "A crosscut.toml server setting adding a build tag type-checks the tagged file instead, in B alone.",
+      "write": {
+        "b/crosscut.toml": [
+          "[languages.go.server]\n",
+          "settings = { gopls = { buildFlags = [\"-tags=extra\"], diagnosticsTrigger = \"Save\" } }\n"
+        ]
+      }
+    },
+    {
+      "call": "semantic.diagnostics",
+      "params": {
+        "workspace_id": "$b",
+        "path": "app/uses_mode.go"
+      },
+      "expect": {
+        "coverage": {
+          "complete": true
+        },
+        "diagnostics": {
+          "$select": {
+            "severity": {
+              "$in": [
+                "error",
+                "warning"
+              ]
+            }
+          },
+          "$are": [
+            {
+              "code": "IncompatibleAssign",
+              "severity": "error"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "call": "semantic.diagnostics",
+      "params": {
+        "workspace_id": "$a",
+        "path": "app/uses_mode.go"
+      },
+      "expect": {
+        "coverage": {
+          "complete": true
+        },
+        "diagnostics": {
+          "$select": {
+            "severity": {
+              "$in": [
+                "error",
+                "warning"
+              ]
+            }
+          },
+          "$are": []
+        }
+      }
+    },
+    {
+      "about": "Then the positions, in A: a declaration on a byte-order-mark line after a combining mark and a surrogate pair, in CRLF, and its uses."
+    },
+    {
+      "about": "A definition asked by line and character column inside the last use, after the most non-ASCII text on its line.",
+      "call": "semantic.definition",
+      "params": {
+        "workspace_id": "$a",
+        "path": "uni/use.go",
+        "line": 3,
+        "column": 41
+      },
+      "expect": {
+        "coverage": {
+          "complete": true
+        },
+        "definitions": [
+          {
+            "kind": "workspace",
+            "path": "uni/decl.go",
+            "range": {
+              "start": 35,
+              "end": 41
+            },
+            "lines": {
+              "first": 1,
+              "last": 1
+            },
+            "span": {
+              "start": {
+                "line": 1,
+                "column": 29
+              },
+              "end": {
+                "line": 1,
+                "column": 35
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "about": "References, declaration included, asked at the declaration on the line after the byte-order mark.",
+      "call": "semantic.references",
+      "params": {
+        "workspace_id": "$a",
+        "path": "uni/decl.go",
+        "line": 1,
+        "column": 29,
+        "include_declaration": true
+      },
+      "expect": {
+        "references": {
+          "$unordered": [
+            {
+              "kind": "workspace",
+              "path": "uni/decl.go",
+              "range": {
+                "start": 35,
+                "end": 41
+              },
+              "lines": {
+                "first": 1,
+                "last": 1
+              },
+              "span": {
+                "start": {
+                  "line": 1,
+                  "column": 29
+                },
+                "end": {
+                  "line": 1,
+                  "column": 35
+                }
+              }
+            },
+            {
+              "kind": "workspace",
+              "path": "uni/use.go",
+              "range": {
+                "start": 37,
+                "end": 43
+              },
+              "lines": {
+                "first": 3,
+                "last": 3
+              },
+              "span": {
+                "start": {
+                  "line": 3,
+                  "column": 19
+                },
+                "end": {
+                  "line": 3,
+                  "column": 25
+                }
+              }
+            },
+            {
+              "kind": "workspace",
+              "path": "uni/use.go",
+              "range": {
+                "start": 62,
+                "end": 68
+              },
+              "lines": {
+                "first": 3,
+                "last": 3
+              },
+              "span": {
+                "start": {
+                  "line": 3,
+                  "column": 40
+                },
+                "end": {
+                  "line": 3,
+                  "column": 46
+                }
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "about": "The undefined name's diagnostic, after the same text.",
+      "call": "semantic.diagnostics",
+      "params": {
+        "workspace_id": "$a",
+        "path": "uni/use.go"
+      },
+      "expect": {
+        "diagnostics": {
+          "$select": {
+            "code": "UndeclaredName"
+          },
+          "$are": [
+            {
+              "location": {
+                "kind": "workspace",
+                "path": "uni/use.go",
+                "range": {
+                  "start": 94,
+                  "end": 101
+                },
+                "lines": {
+                  "first": 4,
+                  "last": 4
+                },
+                "span": {
+                  "start": {
+                    "line": 4,
+                    "column": 19
+                  },
+                  "end": {
+                    "line": 4,
+                    "column": 26
+                  }
+                }
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "about": "A rename asked at the declaration: each edit located as the others are.",
+      "call": "semantic.prepare_rename",
+      "params": {
+        "workspace_id": "$a",
+        "path": "uni/decl.go",
+        "line": 1,
+        "column": 29,
+        "new_name": "Gr\u00f6\u00dfe"
+      },
+      "expect": {
+        "files": [
+          {
+            "path": "uni/decl.go",
+            "edits": [
+              {
+                "range": {
+                  "start": 35,
+                  "end": 41
+                },
+                "lines": {
+                  "first": 1,
+                  "last": 1
+                },
+                "span": {
+                  "start": {
+                    "line": 1,
+                    "column": 29
+                  },
+                  "end": {
+                    "line": 1,
+                    "column": 35
+                  }
+                },
+                "old_text": "Target"
+              }
+            ]
+          },
+          {
+            "path": "uni/use.go",
+            "edits": [
+              {
+                "range": {
+                  "start": 37,
+                  "end": 43
+                },
+                "lines": {
+                  "first": 3,
+                  "last": 3
+                },
+                "span": {
+                  "start": {
+                    "line": 3,
+                    "column": 19
+                  },
+                  "end": {
+                    "line": 3,
+                    "column": 25
+                  }
+                },
+                "old_text": "Target"
+              },
+              {
+                "range": {
+                  "start": 62,
+                  "end": 68
+                },
+                "lines": {
+                  "first": 3,
+                  "last": 3
+                },
+                "span": {
+                  "start": {
+                    "line": 3,
+                    "column": 40
+                  },
+                  "end": {
+                    "line": 3,
+                    "column": 46
+                  }
+                },
+                "old_text": "Target"
+              }
+            ]
+          }
+        ]
+      },
+      "capture": {
+        "positions_plan": "/plan_id"
+      }
+    },
+    {
+      "about": "Applied, the files' bytes change in the name alone.",
+      "call": "edit.apply",
+      "params": {
+        "workspace_id": "$a",
+        "plan_id": "$positions_plan"
+      },
+      "expect": {
+        "conflicts": []
+      },
+      "files": {
+        "a/uni/decl.go": [
+          "\ufeffpackage uni; /* e\u0301\ud83d\ude00 */ func Gr\u00f6\u00dfe() int { return 1 }\r\n"
+        ],
+        "a/uni/use.go": [
+          "package uni\r\n",
+          "\r\n",
+          "var _ = /* e\u0301\ud83d\ude00 */ Gr\u00f6\u00dfe() + /* e\u0301\ud83d\ude00 */ Gr\u00f6\u00dfe()\r\n",
+          "var _ = /* e\u0301\ud83d\ude00 */ missing\r\n"
+        ]
+      }
+    }
+  ]
+}

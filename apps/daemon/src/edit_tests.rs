@@ -1,6 +1,7 @@
-//! The edit service (ADR 0007) over the daemon's real parts with the real C# worker: Git
-//! checkouts, the walk, the indexer, the SQLite journal, the directory watch, the base
-//! checkout store and semantic routing, composed by `shipped_tests::World`. One part is a
+//! The edit service's recovery (ADR 0007) over the daemon's real parts with the real C#
+//! worker, composed by `shipped_tests::World`: what a scenario cannot express, a writer that
+//! stops part way and a second daemon over the first one's state. Renames, stale plans and
+//! the workspace check are proven by `tests/scenarios/csharp/rename_*.json`. One part is a
 //! test double, and says so: `StopsAt` wraps the real writer and fails one replacement, which
 //! leaves the disk and the journal as a daemon stopped at that point would.
 
@@ -13,32 +14,20 @@ use crosscut_contracts::edit::{
     EditOperations, EditOutcome, EditPlanId, PreparedEdit, RenameQuery, SourceWriter,
 };
 use crosscut_contracts::error::DomainError;
-use crosscut_contracts::evidence::{Answer, Coverage, GapReason, Page, PageRequest};
-use crosscut_contracts::graph::{StructuralQueries, Symbol, SymbolQuery};
+use crosscut_contracts::evidence::{Answer, Coverage, GapReason};
 use crosscut_contracts::scope::WorkspaceId;
 use crosscut_contracts::semantic::QueryPosition;
-use crosscut_contracts::store::NameMatch;
 use crosscut_contracts::workspace::WorkspaceLifecycle;
 use crosscut_host::FileWriter;
 use crosscut_service::edit::STAGED_EXTENSION;
 
-use crate::indexing_tests::git_scratch::{add_worktree, git, on_one_root};
+use crate::indexing_tests::git_scratch::{git, on_one_root};
 use crate::indexing_tests::{cx, path};
-use crate::shipped_tests::{World, overload_fixture, pick};
-
-/// Each test loads a C# solution in its own worker; one at a time, so this file adds one
-/// solution load to the suite's machine at once, not four.
-static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
-pub(crate) fn serial() -> std::sync::MutexGuard<'static, ()> {
-    SERIAL
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-}
+use crate::shipped_tests::{World, overload_fixture};
 
 /// Prepares the rename at `line`, `column` (zero-based) of `file`, retried while the worker
 /// loads.
-pub(crate) fn prepare(
+fn prepare(
     world: &World,
     workspace: WorkspaceId,
     file: &str,
@@ -68,7 +57,7 @@ pub(crate) fn prepare(
     }
 }
 
-pub(crate) fn apply(
+fn apply(
     world: &World,
     workspace: WorkspaceId,
     plan: EditPlanId,
@@ -76,57 +65,12 @@ pub(crate) fn apply(
     world.registry.apply_edit(&cx(), workspace, plan)
 }
 
-pub(crate) fn search(world: &World, workspace: WorkspaceId, name: &str) -> Answer<Page<Symbol>> {
-    world
-        .registry
-        .search_symbols(
-            &cx(),
-            workspace,
-            SymbolQuery {
-                name: NameMatch::Exact(name.into()),
-                kinds: Vec::new(),
-                under: None,
-                page: PageRequest {
-                    limit: 100,
-                    after: None,
-                },
-            },
-        )
-        .unwrap()
-}
-
-pub(crate) fn files_of(answer: &Answer<Page<Symbol>>) -> Vec<String> {
-    answer
-        .value
-        .items
-        .iter()
-        .map(|symbol| symbol.handle.path.as_str().to_owned())
-        .collect()
-}
-
-pub(crate) fn previewed(answer: &Answer<PreparedEdit>) -> Vec<(String, Vec<String>)> {
-    answer
-        .value
-        .files
-        .iter()
-        .map(|file| {
-            (
-                file.path.as_str().to_owned(),
-                file.edits
-                    .iter()
-                    .map(|edit| edit.old_text.clone())
-                    .collect(),
-            )
-        })
-        .collect()
-}
-
 fn read(root: &Path, file: &str) -> Vec<u8> {
     std::fs::read(root.join(file)).unwrap()
 }
 
 /// Every staged replacement beneath `root`.
-pub(crate) fn staged(root: &Path) -> Vec<PathBuf> {
+fn staged(root: &Path) -> Vec<PathBuf> {
     let mut found = Vec::new();
     let mut pending = vec![root.to_path_buf()];
     while let Some(dir) = pending.pop() {
@@ -144,18 +88,6 @@ pub(crate) fn staged(root: &Path) -> Vec<PathBuf> {
         }
     }
     found
-}
-
-/// Copies the overload fixture's baseline to `root` and commits it.
-fn overload_repository(root: &Path) {
-    std::fs::create_dir_all(root).unwrap();
-    for entry in std::fs::read_dir(overload_fixture().join("baseline")).unwrap() {
-        let entry = entry.unwrap();
-        if entry.file_type().unwrap().is_file() {
-            std::fs::copy(entry.path(), root.join(entry.file_name())).unwrap();
-        }
-    }
-    commit(root);
 }
 
 fn commit(root: &Path) {
@@ -209,234 +141,6 @@ fn greeter_ready(world: &World, workspace: WorkspaceId) {
     }
 }
 
-/// A rename prepared in two worktrees of the overload fixture follows each one's own bytes:
-/// in A, `Pick` is the `long` overload in `Overloads.cs`; in B, the untracked `int` one.
-/// Applying each writes only its own files, the call's revision already holds the new name
-/// (ADR 0006 §5), and a search right after answers from that revision. A second repository
-/// holds the same relative paths and symbol: a plan presented with the other repository's
-/// workspace is refused as `wrong_scope` before either checkout is touched.
-#[test]
-fn a_rename_applies_in_each_worktree_from_its_own_bytes_and_never_with_another_repositorys_workspace()
- {
-    let _serial = serial();
-    on_one_root("edit-two-worktrees", |scratch| {
-        let world = World::new(&scratch.path, true);
-        let main = scratch.join("a");
-        overload_repository(&main);
-        let changed = scratch.join("b");
-        add_worktree(&main, &changed, "b");
-        std::fs::copy(
-            overload_fixture().join("change").join("IntegerOverload.cs"),
-            changed.join("IntegerOverload.cs"),
-        )
-        .unwrap();
-        let elsewhere = scratch.join("two");
-        overload_repository(&elsewhere);
-        let a = world.open(&main);
-        let b = world.open(&changed);
-        let two = world.open(&elsewhere);
-        pick(&world, a);
-        pick(&world, b);
-        pick(&world, two);
-
-        let plan_a = prepare(&world, a, "Caller.cs", (0, 37), "Choose");
-        let plan_b = prepare(&world, b, "Caller.cs", (0, 37), "Choose");
-        assert_eq!(plan_a.coverage, Coverage::Complete, "{plan_a:?}");
-        assert_eq!(plan_a.revision.workspace_id, a);
-        assert_eq!(plan_b.revision.workspace_id, b);
-        let pick_ = || vec!["Pick".to_owned()];
-        assert_eq!(
-            previewed(&plan_a),
-            [
-                ("Caller.cs".into(), pick_()),
-                ("Overloads.cs".into(), pick_())
-            ]
-        );
-        assert_eq!(
-            previewed(&plan_b),
-            [
-                ("Caller.cs".into(), pick_()),
-                ("IntegerOverload.cs".into(), pick_())
-            ]
-        );
-        let b_before: Vec<Vec<u8>> = ["Caller.cs", "Overloads.cs", "IntegerOverload.cs"]
-            .iter()
-            .map(|file| read(&changed, file))
-            .collect();
-
-        // Each plan presented with the other repository's workspace: refused, nothing written.
-        let plan_two = prepare(&world, two, "Caller.cs", (0, 37), "Elect");
-        assert_eq!(plan_two.revision.workspace_id, two);
-        assert_eq!(plan_two.value.files[0].edits[0].new_text, "Elect");
-        let originals = |root: &Path| -> Vec<Vec<u8>> {
-            ["Caller.cs", "Overloads.cs"]
-                .iter()
-                .map(|file| read(root, file))
-                .collect()
-        };
-        let (a_before, two_before) = (originals(&main), originals(&elsewhere));
-        assert_eq!(
-            apply(&world, two, plan_a.value.plan),
-            Err(DomainError::WrongScope {
-                expected: a,
-                actual: two
-            })
-        );
-        assert_eq!(
-            apply(&world, a, plan_two.value.plan),
-            Err(DomainError::WrongScope {
-                expected: two,
-                actual: a
-            })
-        );
-        assert_eq!(originals(&main), a_before);
-        assert_eq!(originals(&elsewhere), two_before);
-        assert!(staged(&main).is_empty() && staged(&elsewhere).is_empty());
-
-        let applied = apply(&world, a, plan_a.value.plan).unwrap();
-        assert_eq!(applied.applied, [path("Caller.cs"), path("Overloads.cs")]);
-        assert!(applied.conflicts.is_empty());
-        let revision = applied.revision.expect("the call's revision");
-        assert!(revision.sequence > plan_a.revision.sequence, "{revision:?}");
-        assert_eq!(
-            read(&main, "Caller.cs"),
-            b"System.Console.WriteLine(Overloads.Choose(42));\n"
-        );
-        assert_eq!(
-            String::from_utf8(read(&main, "Overloads.cs")).unwrap(),
-            std::fs::read_to_string(overload_fixture().join("baseline/Overloads.cs"))
-                .unwrap()
-                .replace("Pick", "Choose")
-        );
-        let found = search(&world, a, "Choose");
-        assert_eq!(
-            found.revision, revision,
-            "answered from the call's revision"
-        );
-        assert_eq!(files_of(&found), ["Overloads.cs"]);
-        assert!(files_of(&search(&world, a, "Pick")).is_empty());
-        let b_now: Vec<Vec<u8>> = ["Caller.cs", "Overloads.cs", "IntegerOverload.cs"]
-            .iter()
-            .map(|file| read(&changed, file))
-            .collect();
-        assert_eq!(b_now, b_before, "B is untouched");
-
-        let applied = apply(&world, b, plan_b.value.plan).unwrap();
-        assert_eq!(
-            applied.applied,
-            [path("Caller.cs"), path("IntegerOverload.cs")]
-        );
-        let found = search(&world, b, "Choose");
-        assert_eq!(Some(found.revision), applied.revision);
-        assert_eq!(files_of(&found), ["IntegerOverload.cs"]);
-        assert_eq!(files_of(&search(&world, b, "Pick")), ["Overloads.cs"]);
-        assert!(staged(&main).is_empty() && staged(&changed).is_empty());
-
-        // The refused plan still applies in its own repository.
-        apply(&world, two, plan_two.value.plan).unwrap();
-        assert!(
-            String::from_utf8(read(&elsewhere, "Caller.cs"))
-                .unwrap()
-                .contains("Elect")
-        );
-    });
-}
-
-/// A plan is refused, with nothing written, once another file of its workspace changed or
-/// once the last of its three files did; a fresh plan then renames a symbol declared after
-/// a byte-order mark and non-ASCII text, in CRLF files, changing no other byte.
-#[test]
-fn a_stale_or_conflicting_plan_writes_nothing_and_a_fresh_one_keeps_every_other_byte() {
-    let _serial = serial();
-    on_one_root("edit-greeter", |scratch| {
-        let world = World::new(&scratch.path, true);
-        let root = scratch.join("greeter");
-        greeter_repository(&root);
-        let workspace = world.open(&root);
-        greeter_ready(&world, workspace);
-        let files = ["Caller.cs", "Greeter.cs", "Usage.cs"];
-        let unchanged = |what: &str| {
-            for (file, text) in files.iter().zip([CALLER, GREETER, USAGE]) {
-                assert_eq!(read(&root, file), text.as_bytes(), "{what}: {file}");
-            }
-            assert!(staged(&root).is_empty(), "{what}: staged files left");
-        };
-
-        // A name the language refuses is the caller's mistake, and prepares no plan.
-        let refused = world.registry.prepare_rename(
-            &cx(),
-            workspace,
-            RenameQuery {
-                path: path("Greeter.cs"),
-                at: QueryPosition::Line {
-                    line: HELLO.0,
-                    column: HELLO.1,
-                },
-                new_name: "two words".into(),
-            },
-        );
-        assert!(
-            matches!(&refused, Err(DomainError::InvalidArgument(why)) if why.contains("identifier")),
-            "{refused:?}"
-        );
-
-        // Another file of the workspace changes: the revision moved.
-        let stale = prepare(&world, workspace, "Greeter.cs", HELLO, "Grüßen");
-        assert_eq!(
-            previewed(&stale),
-            files
-                .iter()
-                .zip([1, 1, 2])
-                .map(|(file, n)| (file.to_string(), vec!["Hello".to_owned(); n]))
-                .collect::<Vec<_>>()
-        );
-        assert_eq!(stale.value.files[1].edits[0].lines.first, HELLO.0);
-        std::fs::write(root.join("Other.cs"), "internal static class Other {}\r\n").unwrap();
-        match apply(&world, workspace, stale.value.plan) {
-            Err(DomainError::PlanStale { paths, detail }) => {
-                assert!(paths.is_empty(), "{paths:?}");
-                assert!(detail.contains("revision"), "{detail}");
-            }
-            other => panic!("a plan after an edit: {other:?}"),
-        }
-        unchanged("after another file changed");
-
-        // The last file of the plan changes: refused naming it, the first two untouched.
-        let conflicting = prepare(&world, workspace, "Greeter.cs", HELLO, "Grüßen");
-        let edited = format!("{USAGE}// edited by hand\r\n");
-        std::fs::write(root.join("Usage.cs"), &edited).unwrap();
-        match apply(&world, workspace, conflicting.value.plan) {
-            Err(DomainError::PlanStale { paths, .. }) => assert_eq!(paths, [path("Usage.cs")]),
-            other => panic!("a plan whose last file changed: {other:?}"),
-        }
-        assert_eq!(read(&root, "Caller.cs"), CALLER.as_bytes());
-        assert_eq!(read(&root, "Greeter.cs"), GREETER.as_bytes());
-        assert_eq!(read(&root, "Usage.cs"), edited.as_bytes());
-        std::fs::write(root.join("Usage.cs"), USAGE).unwrap();
-
-        // A fresh plan applies, and changes nothing but the name.
-        let fresh = prepare(&world, workspace, "Greeter.cs", HELLO, "Grüßen");
-        let applied = apply(&world, workspace, fresh.value.plan).unwrap();
-        assert_eq!(applied.applied, files.map(path));
-        for (file, text) in files.iter().zip([CALLER, GREETER, USAGE]) {
-            assert_eq!(
-                read(&root, file),
-                text.replace("Hello", "Grüßen").as_bytes(),
-                "{file}"
-            );
-        }
-        assert!(staged(&root).is_empty());
-        assert_eq!(
-            files_of(&search(&world, workspace, "Grüßen")),
-            ["Greeter.cs"]
-        );
-        assert!(matches!(
-            apply(&world, workspace, fresh.value.plan),
-            Err(DomainError::UnknownPlan(plan)) if plan == fresh.value.plan
-        ));
-    });
-}
-
 /// The real writer, failing replacement number `stop_at` (from 0) as a daemon that stopped
 /// there would leave things: earlier files in place, the rest staged, the record applying.
 struct StopsAt {
@@ -467,7 +171,6 @@ impl SourceWriter for StopsAt {
 /// conflicted in that file.
 #[test]
 fn recovery_after_a_stop_mid_apply_finishes_the_plan_and_preserves_an_external_edit() {
-    let _serial = serial();
     on_one_root("edit-recovery", |scratch| {
         let root = scratch.join("greeter");
         greeter_repository(&root);

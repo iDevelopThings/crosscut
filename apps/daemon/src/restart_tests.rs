@@ -10,23 +10,140 @@
 //! Every answer still comes from the real server.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
-use crosscut_contracts::evidence::{Answer, Coverage};
+use crosscut_contracts::evidence::{Answer, Coverage, PageRequest};
 use crosscut_contracts::scope::WorkspaceId;
-use crosscut_contracts::semantic::{AnsweredLocation, ResolvedFile};
+use crosscut_contracts::semantic::{
+    AnsweredDiagnostic, AnsweredLocation, DiagnosticsQuery, ResolvedFile, SemanticQueries,
+};
+use crosscut_lang_go::GoPlugin;
+use crosscut_lang_typescript::TypeScriptPlugin;
 use serde_json::{Value, json};
 
 use crate::indexing_tests::git_scratch::{Scratch, add_worktree, git, on_one_root};
-use crate::indexing_tests::path;
+use crate::indexing_tests::{cx, path};
 use crate::semantic_tests::{Mcp, serve};
-use crate::shipped_servers_tests::{
-    at_line, copy_tree, fixture, go_world, install, messages, position_of,
-    repository_and_changed_worktree, typescript_world,
-};
-use crate::shipped_tests::{World, pick, write};
+use crate::shipped_tests::{World, copy_tree, pick, settled, write};
 use crate::spawned::{Started, alive, kill_tree};
+
+/// A first load on a cold machine; a warm one answers in seconds.
+const LOAD: Duration = Duration::from_secs(120);
+
+fn fixture(name: &str) -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/fixtures")
+        .join(name)
+}
+
+/// A repository of the fixture's `baseline/`, committed, with a worktree beside it holding
+/// its `change/` unstaged.
+fn repository_and_changed_worktree(scratch: &Scratch, name: &str) -> (PathBuf, PathBuf) {
+    let main = scratch.join("a");
+    copy_tree(&fixture(name).join("baseline"), &main);
+    commit(&main);
+    let changed = scratch.join("b");
+    add_worktree(&main, &changed, "b");
+    copy_tree(&fixture(name).join("change"), &changed);
+    (main, changed)
+}
+
+/// The 0-based line and character column of `needle` in `file`, plus `offset` characters.
+fn position_of(root: &Path, file: &str, needle: &str, offset: u32) -> (u32, u32) {
+    let text = std::fs::read_to_string(root.join(file)).unwrap();
+    for (line, content) in text.lines().enumerate() {
+        if let Some(byte) = content.find(needle) {
+            return (line as u32, content[..byte].chars().count() as u32 + offset);
+        }
+    }
+    panic!("{needle} is not in {file}");
+}
+
+/// A workspace location as `path:first line`, 0-based.
+fn at_line(location: &AnsweredLocation) -> String {
+    let file = match &location.file {
+        ResolvedFile::Workspace(path) => path.as_str().to_owned(),
+        other => format!("{other:?}"),
+    };
+    format!(
+        "{file}:{}",
+        location.lines.map_or(u32::MAX, |lines| lines.first)
+    )
+}
+
+impl World {
+    fn definition_at(
+        &self,
+        workspace: WorkspaceId,
+        file: &str,
+        (line, column): (u32, u32),
+    ) -> Answer<Vec<AnsweredLocation>> {
+        settled("definition", LOAD, || {
+            self.definition(workspace, file, line, column)
+        })
+    }
+
+    fn diagnostics_of(
+        &self,
+        workspace: WorkspaceId,
+        file: &str,
+    ) -> Answer<Vec<AnsweredDiagnostic>> {
+        let answer = settled("diagnostics", LOAD, || {
+            self.registry.diagnostics(
+                &cx(),
+                workspace,
+                DiagnosticsQuery {
+                    path: path(file),
+                    whole_project: false,
+                    page: PageRequest {
+                        limit: 1024,
+                        after: None,
+                    },
+                },
+            )
+        });
+        Answer {
+            revision: answer.revision,
+            provenance: answer.provenance,
+            coverage: answer.coverage,
+            value: answer.value.diagnostics.items,
+        }
+    }
+}
+
+fn messages(diagnostics: &[AnsweredDiagnostic]) -> Vec<String> {
+    diagnostics
+        .iter()
+        .map(|d| {
+            format!(
+                "{}:{} {}",
+                at_line(&d.location),
+                d.code.as_deref().unwrap_or("-"),
+                d.message
+            )
+        })
+        .collect()
+}
+
+fn go_world(scratch: &Scratch) -> World {
+    let plugin = Arc::new(GoPlugin::new(scratch.path.join("logs")));
+    World::with_primary(&scratch.path, true, plugin, Vec::new())
+}
+
+fn typescript_world(scratch: &Scratch) -> World {
+    let plugin = Arc::new(TypeScriptPlugin::new(scratch.path.join("logs")));
+    World::with_primary(&scratch.path, true, plugin, Vec::new())
+}
+
+/// What an install puts in a checkout: the fixture's `node_modules`.
+fn install(root: &Path) {
+    copy_tree(
+        &fixture("typescript-project").join("node_modules"),
+        &root.join("node_modules"),
+    );
+}
 
 /// A second repository of the fixture's `baseline/`, committed, at `c`: a view of it shares
 /// nothing with `a` and `b` but, for Go, the daemon.

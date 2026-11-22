@@ -1,0 +1,396 @@
+{
+  "about": "ADR 0007: a rename prepared in two worktrees of the overload fixture follows each one's own bytes: in A, Pick is the long overload in Overloads.cs; in B, the untracked int one. Applying each writes only its own files, the call's revision already holds the new name (ADR 0006 \u00a75), and a search right after answers from that revision. A second repository holds the same relative paths and symbol: a plan presented with the other repository's workspace is refused as wrong_scope before either checkout is touched.",
+  "checkouts": {
+    "a": {
+      "repository": [
+        "overload/baseline"
+      ]
+    },
+    "b": {
+      "worktree_of": "a",
+      "copy": [
+        [
+          "overload/change",
+          "."
+        ]
+      ]
+    },
+    "two": {
+      "repository": [
+        "overload/baseline"
+      ]
+    }
+  },
+  "steps": [
+    {
+      "open": "a"
+    },
+    {
+      "open": "b"
+    },
+    {
+      "open": "two"
+    },
+    {
+      "about": "The definition of Pick, once its worker has loaded.",
+      "call": "semantic.definition",
+      "params": {
+        "workspace_id": "$a",
+        "path": "Caller.cs",
+        "line": 1,
+        "column": 38
+      },
+      "expect": {
+        "coverage": {
+          "complete": true
+        }
+      }
+    },
+    {
+      "call": "semantic.definition",
+      "params": {
+        "workspace_id": "$b",
+        "path": "Caller.cs",
+        "line": 1,
+        "column": 38
+      },
+      "expect": {
+        "coverage": {
+          "complete": true
+        }
+      }
+    },
+    {
+      "call": "semantic.definition",
+      "params": {
+        "workspace_id": "$two",
+        "path": "Caller.cs",
+        "line": 1,
+        "column": 38
+      },
+      "expect": {
+        "coverage": {
+          "complete": true
+        }
+      }
+    },
+    {
+      "call": "semantic.prepare_rename",
+      "params": {
+        "workspace_id": "$a",
+        "path": "Caller.cs",
+        "line": 1,
+        "column": 38,
+        "new_name": "Choose"
+      },
+      "expect": {
+        "revision": {
+          "workspace_id": "$a"
+        },
+        "coverage": {
+          "complete": true
+        },
+        "files": [
+          {
+            "path": "Caller.cs",
+            "edits": [
+              {
+                "old_text": "Pick"
+              }
+            ]
+          },
+          {
+            "path": "Overloads.cs",
+            "edits": [
+              {
+                "old_text": "Pick"
+              }
+            ]
+          }
+        ]
+      },
+      "capture": {
+        "plan_a": "/plan_id",
+        "plan_a_sequence": "/revision/sequence"
+      }
+    },
+    {
+      "call": "semantic.prepare_rename",
+      "params": {
+        "workspace_id": "$b",
+        "path": "Caller.cs",
+        "line": 1,
+        "column": 38,
+        "new_name": "Choose"
+      },
+      "expect": {
+        "revision": {
+          "workspace_id": "$b"
+        },
+        "files": [
+          {
+            "path": "Caller.cs",
+            "edits": [
+              {
+                "old_text": "Pick"
+              }
+            ]
+          },
+          {
+            "path": "IntegerOverload.cs",
+            "edits": [
+              {
+                "old_text": "Pick"
+              }
+            ]
+          }
+        ]
+      },
+      "capture": {
+        "plan_b": "/plan_id"
+      }
+    },
+    {
+      "call": "semantic.prepare_rename",
+      "params": {
+        "workspace_id": "$two",
+        "path": "Caller.cs",
+        "line": 1,
+        "column": 38,
+        "new_name": "Elect"
+      },
+      "expect": {
+        "revision": {
+          "workspace_id": "$two"
+        },
+        "files": [
+          {
+            "path": "Caller.cs",
+            "edits": [
+              {
+                "new_text": "Elect"
+              }
+            ]
+          },
+          {
+            "path": "Overloads.cs",
+            "edits": [
+              {
+                "new_text": "Elect"
+              }
+            ]
+          }
+        ]
+      },
+      "capture": {
+        "plan_two": "/plan_id"
+      }
+    },
+    {
+      "about": "Each plan presented with the other repository's workspace: refused, nothing written.",
+      "call": "edit.apply",
+      "params": {
+        "workspace_id": "$two",
+        "plan_id": "$plan_a"
+      },
+      "error": {
+        "code": "wrong_scope",
+        "expected": "$a",
+        "actual": "$two"
+      }
+    },
+    {
+      "call": "edit.apply",
+      "params": {
+        "workspace_id": "$a",
+        "plan_id": "$plan_two"
+      },
+      "error": {
+        "code": "wrong_scope",
+        "expected": "$two",
+        "actual": "$a"
+      }
+    },
+    {
+      "files": {
+        "a/Caller.cs": [
+          "System.Console.WriteLine(Overloads.Pick(42));\n"
+        ],
+        "a/Overloads.cs": [
+          "internal static partial class Overloads\n",
+          "{\n",
+          "    public static string Pick(long value) => \"long\";\n",
+          "}\n"
+        ],
+        "two/Caller.cs": [
+          "System.Console.WriteLine(Overloads.Pick(42));\n"
+        ],
+        "two/Overloads.cs": [
+          "internal static partial class Overloads\n",
+          "{\n",
+          "    public static string Pick(long value) => \"long\";\n",
+          "}\n"
+        ]
+      },
+      "nothing_staged": [
+        "a",
+        "two"
+      ]
+    },
+    {
+      "call": "edit.apply",
+      "params": {
+        "workspace_id": "$a",
+        "plan_id": "$plan_a"
+      },
+      "expect": {
+        "applied": [
+          "Caller.cs",
+          "Overloads.cs"
+        ],
+        "conflicts": [],
+        "revision": {
+          "workspace_id": "$a",
+          "sequence": {
+            "$above": "$plan_a_sequence"
+          }
+        }
+      },
+      "capture": {
+        "rev_a": "/revision"
+      }
+    },
+    {
+      "files": {
+        "a/Caller.cs": [
+          "System.Console.WriteLine(Overloads.Choose(42));\n"
+        ],
+        "a/Overloads.cs": [
+          "internal static partial class Overloads\n",
+          "{\n",
+          "    public static string Choose(long value) => \"long\";\n",
+          "}\n"
+        ]
+      }
+    },
+    {
+      "call": "graph.search_symbols",
+      "params": {
+        "workspace_id": "$a",
+        "name": "Choose"
+      },
+      "expect": {
+        "symbols": [
+          {
+            "path": "Overloads.cs"
+          }
+        ],
+        "revision": "$rev_a"
+      }
+    },
+    {
+      "call": "graph.search_symbols",
+      "params": {
+        "workspace_id": "$a",
+        "name": "Pick"
+      },
+      "expect": {
+        "symbols": []
+      }
+    },
+    {
+      "about": "B is untouched.",
+      "files": {
+        "b/Caller.cs": [
+          "System.Console.WriteLine(Overloads.Pick(42));\n"
+        ],
+        "b/Overloads.cs": [
+          "internal static partial class Overloads\n",
+          "{\n",
+          "    public static string Pick(long value) => \"long\";\n",
+          "}\n"
+        ],
+        "b/IntegerOverload.cs": [
+          "internal static partial class Overloads\n",
+          "{\n",
+          "    public static string Pick(int value) => \"int\";\n",
+          "}\n"
+        ]
+      }
+    },
+    {
+      "call": "edit.apply",
+      "params": {
+        "workspace_id": "$b",
+        "plan_id": "$plan_b"
+      },
+      "expect": {
+        "applied": [
+          "Caller.cs",
+          "IntegerOverload.cs"
+        ],
+        "conflicts": []
+      },
+      "capture": {
+        "rev_b": "/revision"
+      }
+    },
+    {
+      "call": "graph.search_symbols",
+      "params": {
+        "workspace_id": "$b",
+        "name": "Choose"
+      },
+      "expect": {
+        "symbols": [
+          {
+            "path": "IntegerOverload.cs"
+          }
+        ],
+        "revision": "$rev_b"
+      }
+    },
+    {
+      "call": "graph.search_symbols",
+      "params": {
+        "workspace_id": "$b",
+        "name": "Pick"
+      },
+      "expect": {
+        "symbols": [
+          {
+            "path": "Overloads.cs"
+          }
+        ]
+      }
+    },
+    {
+      "nothing_staged": [
+        "a",
+        "b"
+      ]
+    },
+    {
+      "about": "The refused plan still applies in its own repository.",
+      "call": "edit.apply",
+      "params": {
+        "workspace_id": "$two",
+        "plan_id": "$plan_two"
+      },
+      "expect": {
+        "applied": [
+          "Caller.cs",
+          "Overloads.cs"
+        ],
+        "conflicts": []
+      }
+    },
+    {
+      "files": {
+        "two/Caller.cs": [
+          "System.Console.WriteLine(Overloads.Elect(42));\n"
+        ]
+      }
+    }
+  ]
+}

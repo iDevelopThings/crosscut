@@ -1,0 +1,315 @@
+{
+  "about": "Milestone 4's first item for TypeScript, and the follow-ups \"typescript-language-server has not run through LspWorker\" and \"TypeScript diagnostics are only ever last published\": two worktrees of the TypeScript fixture, one moving add down a line and adding a caller, ask the same definition at once, each from a process of its own on its own checkout and node_modules. References differ by the added file; diagnostics are complete for the revision and, after an unstaged signature change, name the new error in the changed worktree alone.",
+  "checkouts": {
+    "a": {
+      "repository": [
+        "typescript-project/baseline"
+      ],
+      "copy": [
+        [
+          "typescript-project/node_modules",
+          "node_modules"
+        ]
+      ]
+    },
+    "b": {
+      "worktree_of": "a",
+      "copy": [
+        [
+          "typescript-project/change",
+          "."
+        ],
+        [
+          "typescript-project/node_modules",
+          "node_modules"
+        ]
+      ]
+    }
+  },
+  "steps": [
+    {
+      "open": "a"
+    },
+    {
+      "open": "b"
+    },
+    {
+      "about": "The same definition, asked in both worktrees at once.",
+      "together": [
+        {
+          "call": "semantic.definition",
+          "params": {
+            "workspace_id": "$a",
+            "path": "src/main.ts",
+            "line": 5,
+            "column": 30
+          },
+          "expect": {
+            "revision": {
+              "workspace_id": "$a"
+            },
+            "coverage": {
+              "complete": true
+            },
+            "definitions": [
+              {
+                "kind": "workspace",
+                "path": "src/math.ts",
+                "lines": {
+                  "first": 1
+                }
+              }
+            ]
+          }
+        },
+        {
+          "call": "semantic.definition",
+          "params": {
+            "workspace_id": "$b",
+            "path": "src/main.ts",
+            "line": 5,
+            "column": 30
+          },
+          "expect": {
+            "revision": {
+              "workspace_id": "$b"
+            },
+            "coverage": {
+              "complete": true
+            },
+            "definitions": [
+              {
+                "kind": "workspace",
+                "path": "src/math.ts",
+                "lines": {
+                  "first": 2
+                }
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "placement": {
+        "of": "a",
+        "shared": false,
+        "anchor": "tsconfig.json"
+      }
+    },
+    {
+      "about": "A process per view.",
+      "placement": {
+        "of": "b",
+        "shared": false,
+        "key_not_as": "a"
+      }
+    },
+    {
+      "about": "A package's type, from the checkout's own node_modules, a file beneath its root that the index leaves out, so located by bytes alone.",
+      "call": "semantic.definition",
+      "params": {
+        "workspace_id": "$a",
+        "path": "src/main.ts",
+        "line": 6,
+        "column": 32
+      },
+      "expect": {
+        "definitions": [
+          {
+            "kind": "workspace",
+            "path": "node_modules/greet/index.d.ts",
+            "range": {
+              "start": 55,
+              "end": 60
+            }
+          }
+        ]
+      }
+    },
+    {
+      "call": "semantic.references",
+      "params": {
+        "workspace_id": "$a",
+        "path": "src/math.ts",
+        "line": 1,
+        "column": 17,
+        "include_declaration": true,
+        "limit": 1024
+      },
+      "expect": {
+        "coverage": {
+          "complete": true
+        },
+        "references": {
+          "$unordered": [
+            {
+              "kind": "workspace",
+              "path": "src/main.ts",
+              "lines": {
+                "first": 1
+              }
+            },
+            {
+              "kind": "workspace",
+              "path": "src/main.ts",
+              "lines": {
+                "first": 5
+              }
+            },
+            {
+              "kind": "workspace",
+              "path": "src/math.ts",
+              "lines": {
+                "first": 1
+              }
+            }
+          ]
+        },
+        "next_cursor": null
+      }
+    },
+    {
+      "call": "semantic.references",
+      "params": {
+        "workspace_id": "$b",
+        "path": "src/math.ts",
+        "line": 2,
+        "column": 17,
+        "include_declaration": true,
+        "limit": 1024
+      },
+      "expect": {
+        "coverage": {
+          "complete": true
+        },
+        "references": {
+          "$unordered": [
+            {
+              "kind": "workspace",
+              "path": "src/extra.ts",
+              "lines": {
+                "first": 1
+              }
+            },
+            {
+              "kind": "workspace",
+              "path": "src/extra.ts",
+              "lines": {
+                "first": 3
+              }
+            },
+            {
+              "kind": "workspace",
+              "path": "src/main.ts",
+              "lines": {
+                "first": 1
+              }
+            },
+            {
+              "kind": "workspace",
+              "path": "src/main.ts",
+              "lines": {
+                "first": 5
+              }
+            },
+            {
+              "kind": "workspace",
+              "path": "src/math.ts",
+              "lines": {
+                "first": 2
+              }
+            }
+          ]
+        },
+        "next_cursor": null
+      }
+    },
+    {
+      "call": "semantic.diagnostics",
+      "params": {
+        "workspace_id": "$a",
+        "path": "src/main.ts"
+      },
+      "expect": {
+        "diagnostics": [],
+        "coverage": {
+          "complete": true
+        }
+      }
+    },
+    {
+      "call": "semantic.diagnostics",
+      "params": {
+        "workspace_id": "$b",
+        "path": "src/main.ts"
+      },
+      "expect": {
+        "diagnostics": [],
+        "coverage": {
+          "complete": true
+        }
+      }
+    },
+    {
+      "about": "An unstaged signature change: the call in src/main.ts breaks, in B alone.",
+      "replace": [
+        {
+          "path": "b/src/math.ts",
+          "replace": "b: number)",
+          "with": "b: number, c: number)"
+        }
+      ]
+    },
+    {
+      "call": "semantic.diagnostics",
+      "params": {
+        "workspace_id": "$b",
+        "path": "src/main.ts"
+      },
+      "expect": {
+        "diagnostics": [
+          {
+            "location": {
+              "kind": "workspace",
+              "path": "src/main.ts",
+              "lines": {
+                "first": 5
+              }
+            },
+            "code": "2554",
+            "message": {
+              "$starts": "Expected 3 arguments"
+            }
+          }
+        ],
+        "coverage": {
+          "complete": true
+        }
+      }
+    },
+    {
+      "call": "semantic.diagnostics",
+      "params": {
+        "workspace_id": "$a",
+        "path": "src/main.ts"
+      },
+      "expect": {
+        "diagnostics": []
+      }
+    },
+    {
+      "about": "A process per worktree, each started once.",
+      "placement": {
+        "of": "a",
+        "started": 1
+      }
+    },
+    {
+      "placement": {
+        "of": "b",
+        "started": 1
+      }
+    }
+  ]
+}

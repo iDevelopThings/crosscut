@@ -1,0 +1,384 @@
+{
+  "about": "Milestone 4's first item and ADR 0007 for Go: Scale is renamed across packages in two worktrees that are sessions on one shared base checkout. Each plan names its worktree's files and bytes, including app/report.go, which only the changed worktree has; applying writes that worktree alone, never the base, and the call's revision and the next search hold the new name. A name gopls refuses is invalid_argument.",
+  "checkouts": {
+    "a": {
+      "repository": [
+        "go-module/baseline"
+      ]
+    },
+    "b": {
+      "worktree_of": "a",
+      "copy": [
+        [
+          "go-module/change",
+          "."
+        ]
+      ]
+    }
+  },
+  "steps": [
+    {
+      "open": "a"
+    },
+    {
+      "open": "b"
+    },
+    {
+      "call": "semantic.references",
+      "params": {
+        "workspace_id": "$a",
+        "path": "shapes/shapes.go",
+        "line": 13,
+        "column": 6,
+        "limit": 1024
+      }
+    },
+    {
+      "call": "semantic.references",
+      "params": {
+        "workspace_id": "$b",
+        "path": "shapes/shapes.go",
+        "line": 10,
+        "column": 6,
+        "limit": 1024
+      }
+    },
+    {
+      "about": "A name gopls refuses.",
+      "call": "semantic.prepare_rename",
+      "params": {
+        "workspace_id": "$a",
+        "path": "shapes/shapes.go",
+        "line": 13,
+        "column": 6,
+        "new_name": "not a name"
+      },
+      "error": {
+        "code": "invalid_argument"
+      }
+    },
+    {
+      "about": "gopls renames the doc comment's mention too.",
+      "call": "semantic.prepare_rename",
+      "params": {
+        "workspace_id": "$a",
+        "path": "shapes/shapes.go",
+        "line": 13,
+        "column": 6,
+        "new_name": "Multiply"
+      },
+      "expect": {
+        "revision": {
+          "workspace_id": "$a"
+        },
+        "coverage": {
+          "complete": true
+        },
+        "files": [
+          {
+            "path": "app/main.go",
+            "edits": [
+              {
+                "old_text": "Scale"
+              }
+            ]
+          },
+          {
+            "path": "shapes/shapes.go",
+            "edits": [
+              {
+                "old_text": "Scale"
+              },
+              {
+                "old_text": "Scale"
+              }
+            ]
+          }
+        ]
+      },
+      "capture": {
+        "plan_a": "/plan_id"
+      }
+    },
+    {
+      "call": "semantic.prepare_rename",
+      "params": {
+        "workspace_id": "$b",
+        "path": "shapes/shapes.go",
+        "line": 10,
+        "column": 6,
+        "new_name": "Multiply"
+      },
+      "expect": {
+        "revision": {
+          "workspace_id": "$b"
+        },
+        "coverage": {
+          "complete": true
+        },
+        "files": [
+          {
+            "path": "app/main.go",
+            "edits": [
+              {
+                "old_text": "Scale"
+              }
+            ]
+          },
+          {
+            "path": "app/report.go",
+            "edits": [
+              {
+                "old_text": "Scale"
+              }
+            ]
+          },
+          {
+            "path": "shapes/shapes.go",
+            "edits": [
+              {
+                "old_text": "Scale"
+              },
+              {
+                "old_text": "Scale"
+              }
+            ]
+          }
+        ]
+      },
+      "capture": {
+        "plan_b": "/plan_id"
+      }
+    },
+    {
+      "about": "Both views read the shared base.",
+      "placement": {
+        "of": "a",
+        "shared": true
+      }
+    },
+    {
+      "placement": {
+        "of": "b",
+        "shared": true
+      }
+    },
+    {
+      "call": "edit.apply",
+      "params": {
+        "workspace_id": "$a",
+        "plan_id": "$plan_a"
+      },
+      "expect": {
+        "applied": [
+          "app/main.go",
+          "shapes/shapes.go"
+        ],
+        "conflicts": []
+      },
+      "capture": {
+        "rev_a": "/revision"
+      }
+    },
+    {
+      "call": "graph.search_symbols",
+      "params": {
+        "workspace_id": "$a",
+        "name": "Multiply"
+      },
+      "expect": {
+        "symbols": [
+          {
+            "path": "shapes/shapes.go"
+          }
+        ],
+        "revision": "$rev_a"
+      }
+    },
+    {
+      "call": "graph.search_symbols",
+      "params": {
+        "workspace_id": "$a",
+        "name": "Scale"
+      },
+      "expect": {
+        "symbols": []
+      }
+    },
+    {
+      "about": "A's files change in the name alone; B is untouched.",
+      "files": {
+        "a/app/main.go": [
+          "package main\n",
+          "\n",
+          "import (\n",
+          "\t_ \"embed\"\n",
+          "\t\"fmt\"\n",
+          "\n",
+          "\t\"example.com/fixture/shapes\"\n",
+          ")\n",
+          "\n",
+          "//go:embed greeting.txt\n",
+          "var greeting string\n",
+          "\n",
+          "func main() {\n",
+          "\tfmt.Println(greeting, shapes.Multiply(shapes.Unit(), 2))\n",
+          "}\n"
+        ],
+        "a/shapes/shapes.go": [
+          "package shapes\n",
+          "\n",
+          "// Unit is the unit square.\n",
+          "func Unit() Square { return Square{Side: 1} }\n",
+          "\n",
+          "// Square is a square.\n",
+          "type Square struct{ Side float64 }\n",
+          "\n",
+          "// Area is the square's area.\n",
+          "func (s Square) Area() float64 { return s.Side * s.Side }\n",
+          "\n",
+          "// Multiply multiplies a square's area.\n",
+          "func Multiply(s Square, k float64) float64 { return s.Area() * k }\n"
+        ],
+        "b/app/main.go": [
+          "package main\n",
+          "\n",
+          "import (\n",
+          "\t_ \"embed\"\n",
+          "\t\"fmt\"\n",
+          "\n",
+          "\t\"example.com/fixture/shapes\"\n",
+          ")\n",
+          "\n",
+          "//go:embed greeting.txt\n",
+          "var greeting string\n",
+          "\n",
+          "func main() {\n",
+          "\tfmt.Println(greeting, shapes.Scale(shapes.Unit(), 2))\n",
+          "}\n"
+        ],
+        "b/app/report.go": [
+          "package main\n",
+          "\n",
+          "import \"example.com/fixture/shapes\"\n",
+          "\n",
+          "// Report scales a square of side 3.\n",
+          "func Report() float64 { return shapes.Scale(shapes.Square{Side: 3}, 1) }\n"
+        ],
+        "b/shapes/shapes.go": [
+          "package shapes\n",
+          "\n",
+          "// Square is a square.\n",
+          "type Square struct{ Side float64 }\n",
+          "\n",
+          "// Area is the square's area.\n",
+          "func (s Square) Area() float64 { return s.Side * s.Side }\n",
+          "\n",
+          "// Scale multiplies a square's area.\n",
+          "func Scale(s Square, k float64) float64 { return s.Area() * k }\n"
+        ]
+      }
+    },
+    {
+      "call": "edit.apply",
+      "params": {
+        "workspace_id": "$b",
+        "plan_id": "$plan_b"
+      },
+      "expect": {
+        "applied": [
+          "app/main.go",
+          "app/report.go",
+          "shapes/shapes.go"
+        ],
+        "conflicts": []
+      },
+      "capture": {
+        "rev_b": "/revision"
+      }
+    },
+    {
+      "call": "graph.search_symbols",
+      "params": {
+        "workspace_id": "$b",
+        "name": "Multiply"
+      },
+      "expect": {
+        "symbols": [
+          {
+            "path": "shapes/shapes.go"
+          }
+        ],
+        "revision": "$rev_b"
+      }
+    },
+    {
+      "files": {
+        "b/app/main.go": [
+          "package main\n",
+          "\n",
+          "import (\n",
+          "\t_ \"embed\"\n",
+          "\t\"fmt\"\n",
+          "\n",
+          "\t\"example.com/fixture/shapes\"\n",
+          ")\n",
+          "\n",
+          "//go:embed greeting.txt\n",
+          "var greeting string\n",
+          "\n",
+          "func main() {\n",
+          "\tfmt.Println(greeting, shapes.Multiply(shapes.Unit(), 2))\n",
+          "}\n"
+        ],
+        "b/app/report.go": [
+          "package main\n",
+          "\n",
+          "import \"example.com/fixture/shapes\"\n",
+          "\n",
+          "// Report scales a square of side 3.\n",
+          "func Report() float64 { return shapes.Multiply(shapes.Square{Side: 3}, 1) }\n"
+        ],
+        "b/shapes/shapes.go": [
+          "package shapes\n",
+          "\n",
+          "// Square is a square.\n",
+          "type Square struct{ Side float64 }\n",
+          "\n",
+          "// Area is the square's area.\n",
+          "func (s Square) Area() float64 { return s.Side * s.Side }\n",
+          "\n",
+          "// Multiply multiplies a square's area.\n",
+          "func Multiply(s Square, k float64) float64 { return s.Area() * k }\n"
+        ]
+      }
+    },
+    {
+      "about": "The base checkout, the one copy of the module outside the worktrees, still holds the old name, and nothing is left staged.",
+      "bases": {
+        "name": "shapes.go",
+        "contains": [
+          "func Scale"
+        ],
+        "lacks": [
+          "Multiply"
+        ]
+      },
+      "nothing_staged": [
+        "a",
+        "b"
+      ]
+    },
+    {
+      "about": "Both views are now on edited bytes, and gopls answers from them.",
+      "call": "semantic.diagnostics",
+      "params": {
+        "workspace_id": "$b",
+        "path": "app/report.go"
+      },
+      "expect": {
+        "diagnostics": []
+      }
+    }
+  ]
+}

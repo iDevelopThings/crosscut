@@ -1,0 +1,372 @@
+{
+  "about": "ADR 0007: a plan is refused, with nothing written, once another file of its workspace changed or once the last of its three files did; a fresh plan then renames a symbol declared after a byte-order mark and non-ASCII text, in CRLF files, changing no other byte.",
+  "checkouts": {
+    "g": {
+      "repository": [],
+      "files": {
+        "Probe.csproj": [
+          "<Project Sdk=\"Microsoft.NET.Sdk\">\n",
+          "  <PropertyGroup>\n",
+          "    <OutputType>Exe</OutputType>\n",
+          "    <TargetFramework>net8.0</TargetFramework>\n",
+          "  </PropertyGroup>\n",
+          "</Project>\n"
+        ],
+        "Caller.cs": [
+          "System.Console.WriteLine(Greeter.Hello());\r\n"
+        ],
+        "Greeter.cs": [
+          "\ufeff// Gr\u00fc\u00dfe, \u4e16\u754c \ud83c\udf89 \u2014 the greeter\r\n",
+          "internal static class Greeter\r\n",
+          "{\r\n",
+          "    public static string Hello() => \"h\u00e9llo\";\r\n",
+          "}\r\n"
+        ],
+        "Usage.cs": [
+          "internal static class Usage\r\n",
+          "{\r\n",
+          "    public static string Twice() => \"\ud83c\udf89\u00e9\" + Greeter.Hello() + Greeter.Hello();\r\n",
+          "}\r\n"
+        ]
+      }
+    }
+  },
+  "steps": [
+    {
+      "open": "g"
+    },
+    {
+      "about": "The greeter's worker, once it answers completely.",
+      "call": "semantic.definition",
+      "params": {
+        "workspace_id": "$g",
+        "path": "Caller.cs",
+        "line": 1,
+        "column": 35
+      },
+      "expect": {
+        "coverage": {
+          "complete": true
+        }
+      }
+    },
+    {
+      "about": "A name the language refuses is the caller's mistake, and prepares no plan.",
+      "call": "semantic.prepare_rename",
+      "params": {
+        "workspace_id": "$g",
+        "path": "Greeter.cs",
+        "line": 4,
+        "column": 27,
+        "new_name": "two words"
+      },
+      "error": {
+        "code": "invalid_argument",
+        "detail": {
+          "$contains": "identifier"
+        }
+      }
+    },
+    {
+      "call": "semantic.prepare_rename",
+      "params": {
+        "workspace_id": "$g",
+        "path": "Greeter.cs",
+        "line": 4,
+        "column": 27,
+        "new_name": "Gr\u00fc\u00dfen"
+      },
+      "expect": {
+        "files": [
+          {
+            "path": "Caller.cs",
+            "edits": [
+              {
+                "old_text": "Hello"
+              }
+            ]
+          },
+          {
+            "path": "Greeter.cs",
+            "edits": [
+              {
+                "old_text": "Hello",
+                "lines": {
+                  "first": 4
+                }
+              }
+            ]
+          },
+          {
+            "path": "Usage.cs",
+            "edits": [
+              {
+                "old_text": "Hello"
+              },
+              {
+                "old_text": "Hello"
+              }
+            ]
+          }
+        ]
+      },
+      "capture": {
+        "stale": "/plan_id"
+      }
+    },
+    {
+      "about": "Another file of the workspace changes: the revision moved.",
+      "write": {
+        "g/Other.cs": [
+          "internal static class Other {}\r\n"
+        ]
+      }
+    },
+    {
+      "call": "edit.apply",
+      "params": {
+        "workspace_id": "$g",
+        "plan_id": "$stale"
+      },
+      "error": {
+        "code": "plan_stale",
+        "paths": [],
+        "detail": {
+          "$contains": "revision"
+        }
+      }
+    },
+    {
+      "files": {
+        "g/Caller.cs": [
+          "System.Console.WriteLine(Greeter.Hello());\r\n"
+        ],
+        "g/Greeter.cs": [
+          "\ufeff// Gr\u00fc\u00dfe, \u4e16\u754c \ud83c\udf89 \u2014 the greeter\r\n",
+          "internal static class Greeter\r\n",
+          "{\r\n",
+          "    public static string Hello() => \"h\u00e9llo\";\r\n",
+          "}\r\n"
+        ],
+        "g/Usage.cs": [
+          "internal static class Usage\r\n",
+          "{\r\n",
+          "    public static string Twice() => \"\ud83c\udf89\u00e9\" + Greeter.Hello() + Greeter.Hello();\r\n",
+          "}\r\n"
+        ]
+      },
+      "nothing_staged": [
+        "g"
+      ]
+    },
+    {
+      "call": "semantic.prepare_rename",
+      "params": {
+        "workspace_id": "$g",
+        "path": "Greeter.cs",
+        "line": 4,
+        "column": 27,
+        "new_name": "Gr\u00fc\u00dfen"
+      },
+      "expect": {
+        "files": [
+          {
+            "path": "Caller.cs",
+            "edits": [
+              {
+                "old_text": "Hello"
+              }
+            ]
+          },
+          {
+            "path": "Greeter.cs",
+            "edits": [
+              {
+                "old_text": "Hello"
+              }
+            ]
+          },
+          {
+            "path": "Usage.cs",
+            "edits": [
+              {
+                "old_text": "Hello"
+              },
+              {
+                "old_text": "Hello"
+              }
+            ]
+          }
+        ]
+      },
+      "capture": {
+        "conflicting": "/plan_id"
+      }
+    },
+    {
+      "about": "The last file of the plan changes: refused naming it, the first two untouched.",
+      "write": {
+        "g/Usage.cs": [
+          "internal static class Usage\r\n",
+          "{\r\n",
+          "    public static string Twice() => \"\ud83c\udf89\u00e9\" + Greeter.Hello() + Greeter.Hello();\r\n",
+          "}\r\n",
+          "// edited by hand\r\n"
+        ]
+      }
+    },
+    {
+      "call": "edit.apply",
+      "params": {
+        "workspace_id": "$g",
+        "plan_id": "$conflicting"
+      },
+      "error": {
+        "code": "plan_stale",
+        "paths": [
+          "Usage.cs"
+        ]
+      }
+    },
+    {
+      "files": {
+        "g/Caller.cs": [
+          "System.Console.WriteLine(Greeter.Hello());\r\n"
+        ],
+        "g/Greeter.cs": [
+          "\ufeff// Gr\u00fc\u00dfe, \u4e16\u754c \ud83c\udf89 \u2014 the greeter\r\n",
+          "internal static class Greeter\r\n",
+          "{\r\n",
+          "    public static string Hello() => \"h\u00e9llo\";\r\n",
+          "}\r\n"
+        ],
+        "g/Usage.cs": [
+          "internal static class Usage\r\n",
+          "{\r\n",
+          "    public static string Twice() => \"\ud83c\udf89\u00e9\" + Greeter.Hello() + Greeter.Hello();\r\n",
+          "}\r\n",
+          "// edited by hand\r\n"
+        ]
+      }
+    },
+    {
+      "write": {
+        "g/Usage.cs": [
+          "internal static class Usage\r\n",
+          "{\r\n",
+          "    public static string Twice() => \"\ud83c\udf89\u00e9\" + Greeter.Hello() + Greeter.Hello();\r\n",
+          "}\r\n"
+        ]
+      }
+    },
+    {
+      "about": "A fresh plan applies, and changes nothing but the name.",
+      "call": "semantic.prepare_rename",
+      "params": {
+        "workspace_id": "$g",
+        "path": "Greeter.cs",
+        "line": 4,
+        "column": 27,
+        "new_name": "Gr\u00fc\u00dfen"
+      },
+      "expect": {
+        "files": [
+          {
+            "path": "Caller.cs",
+            "edits": [
+              {
+                "old_text": "Hello"
+              }
+            ]
+          },
+          {
+            "path": "Greeter.cs",
+            "edits": [
+              {
+                "old_text": "Hello"
+              }
+            ]
+          },
+          {
+            "path": "Usage.cs",
+            "edits": [
+              {
+                "old_text": "Hello"
+              },
+              {
+                "old_text": "Hello"
+              }
+            ]
+          }
+        ]
+      },
+      "capture": {
+        "fresh": "/plan_id"
+      }
+    },
+    {
+      "call": "edit.apply",
+      "params": {
+        "workspace_id": "$g",
+        "plan_id": "$fresh"
+      },
+      "expect": {
+        "applied": [
+          "Caller.cs",
+          "Greeter.cs",
+          "Usage.cs"
+        ],
+        "conflicts": []
+      }
+    },
+    {
+      "files": {
+        "g/Caller.cs": [
+          "System.Console.WriteLine(Greeter.Gr\u00fc\u00dfen());\r\n"
+        ],
+        "g/Greeter.cs": [
+          "\ufeff// Gr\u00fc\u00dfe, \u4e16\u754c \ud83c\udf89 \u2014 the greeter\r\n",
+          "internal static class Greeter\r\n",
+          "{\r\n",
+          "    public static string Gr\u00fc\u00dfen() => \"h\u00e9llo\";\r\n",
+          "}\r\n"
+        ],
+        "g/Usage.cs": [
+          "internal static class Usage\r\n",
+          "{\r\n",
+          "    public static string Twice() => \"\ud83c\udf89\u00e9\" + Greeter.Gr\u00fc\u00dfen() + Greeter.Gr\u00fc\u00dfen();\r\n",
+          "}\r\n"
+        ]
+      },
+      "nothing_staged": [
+        "g"
+      ]
+    },
+    {
+      "call": "graph.search_symbols",
+      "params": {
+        "workspace_id": "$g",
+        "name": "Gr\u00fc\u00dfen"
+      },
+      "expect": {
+        "symbols": [
+          {
+            "path": "Greeter.cs"
+          }
+        ]
+      }
+    },
+    {
+      "about": "An applied plan is gone.",
+      "call": "edit.apply",
+      "params": {
+        "workspace_id": "$g",
+        "plan_id": "$fresh"
+      },
+      "error": {
+        "code": "unknown_plan",
+        "plan_id": "$fresh"
+      }
+    }
+  ]
+}

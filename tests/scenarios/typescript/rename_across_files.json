@@ -1,0 +1,358 @@
+{
+  "about": "Milestone 4's first item and ADR 0007 for TypeScript: add is renamed across files in two worktrees, each a process of its own on its own checkout. Each plan follows its own bytes, the changed worktree's including the added src/extra.ts; applying writes that worktree alone, and the call's revision and the next search hold the new name. A new name that is not an identifier is invalid_argument with nothing written, and a rename at an import path, which tsserver makes by moving the module's file, is unavailable.",
+  "checkouts": {
+    "a": {
+      "repository": [
+        "typescript-project/baseline"
+      ],
+      "copy": [
+        [
+          "typescript-project/node_modules",
+          "node_modules"
+        ]
+      ]
+    },
+    "b": {
+      "worktree_of": "a",
+      "copy": [
+        [
+          "typescript-project/change",
+          "."
+        ],
+        [
+          "typescript-project/node_modules",
+          "node_modules"
+        ]
+      ]
+    }
+  },
+  "steps": [
+    {
+      "open": "a"
+    },
+    {
+      "open": "b"
+    },
+    {
+      "call": "semantic.definition",
+      "params": {
+        "workspace_id": "$a",
+        "path": "src/main.ts",
+        "line": 5,
+        "column": 30
+      }
+    },
+    {
+      "call": "semantic.definition",
+      "params": {
+        "workspace_id": "$b",
+        "path": "src/main.ts",
+        "line": 5,
+        "column": 30
+      }
+    },
+    {
+      "about": "typescript-language-server would rename to any text; a name that is not an identifier is refused before it is asked, and nothing is written.",
+      "call": "semantic.prepare_rename",
+      "params": {
+        "workspace_id": "$a",
+        "path": "src/math.ts",
+        "line": 1,
+        "column": 17,
+        "new_name": "not a name"
+      },
+      "error": {
+        "code": "invalid_argument",
+        "detail": {
+          "$contains": "identifier"
+        }
+      }
+    },
+    {
+      "files": {
+        "a/src/main.ts": [
+          "import { add } from \"./math\";\n",
+          "import data from \"./data.json\";\n",
+          "import { greet } from \"greet\";\n",
+          "\n",
+          "export const total: number = add(data.count, 1);\n",
+          "export const message: string = greet(\"fixture\");\n"
+        ],
+        "a/src/math.ts": [
+          "export function add(a: number, b: number): number {\n",
+          "  return a + b;\n",
+          "}\n"
+        ]
+      },
+      "nothing_staged": [
+        "a"
+      ]
+    },
+    {
+      "about": "At the declaration: from an import, tsserver renames only the local binding.",
+      "call": "semantic.prepare_rename",
+      "params": {
+        "workspace_id": "$a",
+        "path": "src/math.ts",
+        "line": 1,
+        "column": 17,
+        "new_name": "sum"
+      },
+      "expect": {
+        "revision": {
+          "workspace_id": "$a"
+        },
+        "coverage": {
+          "complete": true
+        },
+        "files": [
+          {
+            "path": "src/main.ts",
+            "edits": [
+              {
+                "old_text": "add"
+              },
+              {
+                "old_text": "add"
+              }
+            ]
+          },
+          {
+            "path": "src/math.ts",
+            "edits": [
+              {
+                "old_text": "add"
+              }
+            ]
+          }
+        ]
+      },
+      "capture": {
+        "plan_a": "/plan_id"
+      }
+    },
+    {
+      "call": "semantic.prepare_rename",
+      "params": {
+        "workspace_id": "$b",
+        "path": "src/math.ts",
+        "line": 2,
+        "column": 17,
+        "new_name": "sum"
+      },
+      "expect": {
+        "revision": {
+          "workspace_id": "$b"
+        },
+        "coverage": {
+          "complete": true
+        },
+        "files": [
+          {
+            "path": "src/extra.ts",
+            "edits": [
+              {
+                "old_text": "add"
+              },
+              {
+                "old_text": "add"
+              }
+            ]
+          },
+          {
+            "path": "src/main.ts",
+            "edits": [
+              {
+                "old_text": "add"
+              },
+              {
+                "old_text": "add"
+              }
+            ]
+          },
+          {
+            "path": "src/math.ts",
+            "edits": [
+              {
+                "old_text": "add"
+              }
+            ]
+          }
+        ]
+      },
+      "capture": {
+        "plan_b": "/plan_id"
+      }
+    },
+    {
+      "call": "edit.apply",
+      "params": {
+        "workspace_id": "$a",
+        "plan_id": "$plan_a"
+      },
+      "expect": {
+        "applied": [
+          "src/main.ts",
+          "src/math.ts"
+        ],
+        "conflicts": []
+      },
+      "capture": {
+        "rev_a": "/revision"
+      }
+    },
+    {
+      "call": "graph.search_symbols",
+      "params": {
+        "workspace_id": "$a",
+        "name": "sum"
+      },
+      "expect": {
+        "symbols": [
+          {
+            "path": "src/math.ts"
+          }
+        ],
+        "revision": "$rev_a"
+      }
+    },
+    {
+      "call": "graph.search_symbols",
+      "params": {
+        "workspace_id": "$a",
+        "name": "add"
+      },
+      "expect": {
+        "symbols": []
+      }
+    },
+    {
+      "about": "A's files change in the name alone; B is untouched.",
+      "files": {
+        "a/src/main.ts": [
+          "import { sum } from \"./math\";\n",
+          "import data from \"./data.json\";\n",
+          "import { greet } from \"greet\";\n",
+          "\n",
+          "export const total: number = sum(data.count, 1);\n",
+          "export const message: string = greet(\"fixture\");\n"
+        ],
+        "a/src/math.ts": [
+          "export function sum(a: number, b: number): number {\n",
+          "  return a + b;\n",
+          "}\n"
+        ],
+        "b/src/math.ts": [
+          "// Moved down a line in the changed checkout.\n",
+          "export function add(a: number, b: number): number {\n",
+          "  return a + b;\n",
+          "}\n"
+        ],
+        "b/src/main.ts": [
+          "import { add } from \"./math\";\n",
+          "import data from \"./data.json\";\n",
+          "import { greet } from \"greet\";\n",
+          "\n",
+          "export const total: number = add(data.count, 1);\n",
+          "export const message: string = greet(\"fixture\");\n"
+        ],
+        "b/src/extra.ts": [
+          "import { add } from \"./math\";\n",
+          "\n",
+          "export const doubled: number = add(2, 2);\n"
+        ]
+      }
+    },
+    {
+      "call": "edit.apply",
+      "params": {
+        "workspace_id": "$b",
+        "plan_id": "$plan_b"
+      },
+      "expect": {
+        "applied": [
+          "src/extra.ts",
+          "src/main.ts",
+          "src/math.ts"
+        ],
+        "conflicts": []
+      },
+      "capture": {
+        "rev_b": "/revision"
+      }
+    },
+    {
+      "call": "graph.search_symbols",
+      "params": {
+        "workspace_id": "$b",
+        "name": "sum"
+      },
+      "expect": {
+        "symbols": [
+          {
+            "path": "src/math.ts"
+          }
+        ],
+        "revision": "$rev_b"
+      }
+    },
+    {
+      "files": {
+        "b/src/extra.ts": [
+          "import { sum } from \"./math\";\n",
+          "\n",
+          "export const doubled: number = sum(2, 2);\n"
+        ],
+        "b/src/main.ts": [
+          "import { sum } from \"./math\";\n",
+          "import data from \"./data.json\";\n",
+          "import { greet } from \"greet\";\n",
+          "\n",
+          "export const total: number = sum(data.count, 1);\n",
+          "export const message: string = greet(\"fixture\");\n"
+        ],
+        "b/src/math.ts": [
+          "// Moved down a line in the changed checkout.\n",
+          "export function sum(a: number, b: number): number {\n",
+          "  return a + b;\n",
+          "}\n"
+        ]
+      },
+      "nothing_staged": [
+        "a",
+        "b"
+      ]
+    },
+    {
+      "call": "semantic.diagnostics",
+      "params": {
+        "workspace_id": "$b",
+        "path": "src/extra.ts"
+      },
+      "expect": {
+        "diagnostics": []
+      }
+    },
+    {
+      "about": "At an import path tsserver renames the module by moving its file, which typescript-language-server's answer leaves out; the plan names the move, and moving files is not yet applied (ADR 0007 \u00a72), so the rename is unavailable.",
+      "call": "semantic.prepare_rename",
+      "params": {
+        "workspace_id": "$a",
+        "path": "src/main.ts",
+        "line": 1,
+        "column": 24,
+        "new_name": "calc"
+      },
+      "error": {
+        "code": "unavailable",
+        "operation": "prepare_rename",
+        "reason": {
+          "$contains": [
+            "src/math.ts",
+            "src/calc.ts"
+          ]
+        }
+      }
+    }
+  ]
+}

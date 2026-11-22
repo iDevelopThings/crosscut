@@ -1,0 +1,201 @@
+{
+  "about": "The follow-ups \"Disk-read files are not classified\" and \"A checkout without node_modules resolves no packages\", for TypeScript: an edited imported JSON module and an edited tsconfig.json are inputs that differ from the base, and the view reads its own checkout's JSON; a checkout without node_modules names the missing package as a gap on its answers.",
+  "checkouts": {
+    "a": {
+      "repository": [
+        "typescript-project/baseline"
+      ],
+      "copy": [
+        [
+          "typescript-project/node_modules",
+          "node_modules"
+        ]
+      ]
+    },
+    "json": {
+      "worktree_of": "a",
+      "files": {
+        "src/data.json": [
+          "{ \"count\": \"two\" }\n"
+        ]
+      },
+      "copy": [
+        [
+          "typescript-project/node_modules",
+          "node_modules"
+        ]
+      ]
+    },
+    "config": {
+      "worktree_of": "a",
+      "copy": [
+        [
+          "typescript-project/node_modules",
+          "node_modules"
+        ]
+      ]
+    },
+    "bare": {
+      "worktree_of": "a"
+    }
+  },
+  "steps": [
+    {
+      "open": "a"
+    },
+    {
+      "call": "semantic.definition",
+      "params": {
+        "workspace_id": "$a",
+        "path": "src/main.ts",
+        "line": 5,
+        "column": 30
+      },
+      "expect": {
+        "coverage": {
+          "complete": true
+        }
+      }
+    },
+    {
+      "placement": {
+        "of": "a",
+        "inputs_changed": false
+      }
+    },
+    {
+      "about": "The JSON module is read from this checkout.",
+      "open": "json"
+    },
+    {
+      "call": "semantic.diagnostics",
+      "params": {
+        "workspace_id": "$json",
+        "path": "src/main.ts"
+      },
+      "expect": {
+        "diagnostics": [
+          {
+            "location": {
+              "kind": "workspace",
+              "path": "src/main.ts",
+              "lines": {
+                "first": 5
+              }
+            },
+            "code": "2345"
+          }
+        ]
+      }
+    },
+    {
+      "about": "A JSON module is read from disk, and not fingerprinted.",
+      "placement": {
+        "of": "json",
+        "shared": false,
+        "inputs_changed": true,
+        "inputs_as": "a"
+      }
+    },
+    {
+      "replace": [
+        {
+          "path": "config/tsconfig.json",
+          "replace": "\"strict\": true",
+          "with": "\"strict\": false"
+        }
+      ]
+    },
+    {
+      "open": "config"
+    },
+    {
+      "call": "semantic.definition",
+      "params": {
+        "workspace_id": "$config",
+        "path": "src/main.ts",
+        "line": 5,
+        "column": 30
+      },
+      "expect": {
+        "coverage": {
+          "complete": true
+        }
+      }
+    },
+    {
+      "about": "tsconfig.json is fingerprinted.",
+      "placement": {
+        "of": "config",
+        "inputs_changed": true,
+        "inputs_not_as": "a"
+      }
+    },
+    {
+      "about": "A checkout without node_modules.",
+      "open": "bare"
+    },
+    {
+      "call": "semantic.definition",
+      "params": {
+        "workspace_id": "$bare",
+        "path": "src/main.ts",
+        "line": 5,
+        "column": 30
+      },
+      "expect": {
+        "definitions": [
+          {
+            "kind": "workspace",
+            "path": "src/math.ts",
+            "lines": {
+              "first": 1
+            }
+          }
+        ],
+        "coverage": {
+          "gaps": {
+            "$select": {
+              "path": "package.json",
+              "detail": {
+                "$contains": "node_modules lacks greet"
+              }
+            },
+            "$are": [
+              {}
+            ]
+          }
+        }
+      }
+    },
+    {
+      "call": "semantic.diagnostics",
+      "params": {
+        "workspace_id": "$bare",
+        "path": "src/main.ts"
+      },
+      "expect": {
+        "diagnostics": {
+          "$select": {
+            "code": "2307"
+          },
+          "$are": [
+            {}
+          ]
+        },
+        "coverage": {
+          "gaps": {
+            "$select": {
+              "detail": {
+                "$contains": "greet"
+              }
+            },
+            "$are": [
+              {}
+            ]
+          }
+        }
+      }
+    }
+  ]
+}

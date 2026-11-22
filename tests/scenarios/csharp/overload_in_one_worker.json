@@ -1,0 +1,92 @@
+{
+  "about": "ADR 0005's first acceptance case, through the real worker: two worktrees of the overload fixture on one tree, one with an untracked int overload, ask the same definition at once. Each is answered from its own fork, under its own workspace's revision, by one worker on one prepared base.",
+  "checkouts": {
+    "a": {
+      "repository": [
+        "overload/baseline"
+      ]
+    },
+    "b": {
+      "worktree_of": "a",
+      "copy": [
+        [
+          "overload/change",
+          "."
+        ]
+      ]
+    }
+  },
+  "steps": [
+    {
+      "open": "a"
+    },
+    {
+      "open": "b"
+    },
+    {
+      "together": [
+        {
+          "call": "semantic.definition",
+          "params": {
+            "workspace_id": "$a",
+            "path": "Caller.cs",
+            "line": 1,
+            "column": 38
+          },
+          "expect": {
+            "revision": {
+              "workspace_id": "$a"
+            },
+            "coverage": {
+              "complete": true
+            },
+            "definitions": [
+              {
+                "kind": "workspace",
+                "path": "Overloads.cs"
+              }
+            ]
+          }
+        },
+        {
+          "call": "semantic.definition",
+          "params": {
+            "workspace_id": "$b",
+            "path": "Caller.cs",
+            "line": 1,
+            "column": 38
+          },
+          "expect": {
+            "revision": {
+              "workspace_id": "$b"
+            },
+            "coverage": {
+              "complete": true
+            },
+            "definitions": [
+              {
+                "kind": "workspace",
+                "path": "IntegerOverload.cs"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "about": "Both views on the base, in one worker.",
+      "placement": {
+        "of": "a",
+        "shared": true,
+        "started": 1
+      }
+    },
+    {
+      "placement": {
+        "of": "b",
+        "shared": true,
+        "key_as": "a"
+      }
+    }
+  ]
+}

@@ -1,0 +1,264 @@
+{
+  "about": "ADR 0003 \u00a71 and the follow-up \"Disk-read files are not classified\", for Go: an overlay that edits go.mod, adds a go.work or edits a file a //go:embed names reads its own checkout, a session of the same daemon that answers from that checkout's paths; one that edits a Go source or a README stays on the shared base.",
+  "checkouts": {
+    "main": {
+      "repository": [
+        "go-module/baseline"
+      ],
+      "files": {
+        "README.md": [
+          "readme\n"
+        ]
+      }
+    },
+    "wt0": {
+      "worktree_of": "main",
+      "files": {
+        "go.mod": [
+          "module example.com/fixture\n",
+          "\n",
+          "go 1.22\n",
+          "\n",
+          "// edited\n"
+        ]
+      }
+    },
+    "wt1": {
+      "worktree_of": "main",
+      "files": {
+        "go.work": [
+          "go 1.22\n",
+          "\n",
+          "use .\n"
+        ]
+      }
+    },
+    "wt2": {
+      "worktree_of": "main",
+      "files": {
+        "app/greeting.txt": [
+          "goodbye\n"
+        ]
+      }
+    },
+    "wt3": {
+      "worktree_of": "main",
+      "files": {
+        "shapes/square.go": [
+          "package shapes\n",
+          "\n",
+          "func Side(s Square) float64 { return s.Side }\n"
+        ]
+      }
+    },
+    "wt4": {
+      "worktree_of": "main",
+      "files": {
+        "README.md": [
+          "changed\n"
+        ]
+      }
+    }
+  },
+  "steps": [
+    {
+      "open": "main"
+    },
+    {
+      "call": "semantic.definition",
+      "params": {
+        "workspace_id": "$main",
+        "path": "app/main.go",
+        "line": 14,
+        "column": 44
+      },
+      "expect": {
+        "coverage": {
+          "complete": true
+        }
+      }
+    },
+    {
+      "about": "edit go.mod: answered from the view's own paths.",
+      "open": "wt0"
+    },
+    {
+      "call": "semantic.definition",
+      "params": {
+        "workspace_id": "$wt0",
+        "path": "app/main.go",
+        "line": 14,
+        "column": 44
+      },
+      "expect": {
+        "coverage": {
+          "complete": true
+        },
+        "definitions": [
+          {
+            "kind": "workspace",
+            "path": "shapes/shapes.go",
+            "lines": {
+              "first": 4
+            }
+          }
+        ]
+      }
+    },
+    {
+      "placement": {
+        "of": "wt0",
+        "key_as": "main",
+        "inputs_changed": true,
+        "shared": false
+      }
+    },
+    {
+      "about": "add go.work: answered from the view's own paths.",
+      "open": "wt1"
+    },
+    {
+      "call": "semantic.definition",
+      "params": {
+        "workspace_id": "$wt1",
+        "path": "app/main.go",
+        "line": 14,
+        "column": 44
+      },
+      "expect": {
+        "coverage": {
+          "complete": true
+        },
+        "definitions": [
+          {
+            "kind": "workspace",
+            "path": "shapes/shapes.go",
+            "lines": {
+              "first": 4
+            }
+          }
+        ]
+      }
+    },
+    {
+      "placement": {
+        "of": "wt1",
+        "key_as": "main",
+        "inputs_changed": true,
+        "shared": false
+      }
+    },
+    {
+      "about": "edit an embedded file: answered from the view's own paths.",
+      "open": "wt2"
+    },
+    {
+      "call": "semantic.definition",
+      "params": {
+        "workspace_id": "$wt2",
+        "path": "app/main.go",
+        "line": 14,
+        "column": 44
+      },
+      "expect": {
+        "coverage": {
+          "complete": true
+        },
+        "definitions": [
+          {
+            "kind": "workspace",
+            "path": "shapes/shapes.go",
+            "lines": {
+              "first": 4
+            }
+          }
+        ]
+      }
+    },
+    {
+      "placement": {
+        "of": "wt2",
+        "key_as": "main",
+        "inputs_changed": true,
+        "shared": false
+      }
+    },
+    {
+      "about": "edit a Go source: answered from the view's own paths.",
+      "open": "wt3"
+    },
+    {
+      "call": "semantic.definition",
+      "params": {
+        "workspace_id": "$wt3",
+        "path": "app/main.go",
+        "line": 14,
+        "column": 44
+      },
+      "expect": {
+        "coverage": {
+          "complete": true
+        },
+        "definitions": [
+          {
+            "kind": "workspace",
+            "path": "shapes/shapes.go",
+            "lines": {
+              "first": 4
+            }
+          }
+        ]
+      }
+    },
+    {
+      "placement": {
+        "of": "wt3",
+        "key_as": "main",
+        "inputs_changed": false,
+        "shared": true
+      }
+    },
+    {
+      "about": "edit the README: answered from the view's own paths.",
+      "open": "wt4"
+    },
+    {
+      "call": "semantic.definition",
+      "params": {
+        "workspace_id": "$wt4",
+        "path": "app/main.go",
+        "line": 14,
+        "column": 44
+      },
+      "expect": {
+        "coverage": {
+          "complete": true
+        },
+        "definitions": [
+          {
+            "kind": "workspace",
+            "path": "shapes/shapes.go",
+            "lines": {
+              "first": 4
+            }
+          }
+        ]
+      }
+    },
+    {
+      "placement": {
+        "of": "wt4",
+        "key_as": "main",
+        "inputs_changed": false,
+        "shared": true
+      }
+    },
+    {
+      "about": "One gopls daemon serves every view.",
+      "placement": {
+        "of": "main",
+        "started": 1
+      }
+    }
+  ]
+}

@@ -1,0 +1,725 @@
+{
+  "about": "Milestone 4: configuration-only edits change the next answer in that worktree only, and positions after non-ASCII text are characters on the wire and splice the right bytes.",
+  "checkouts": {
+    "a": {
+      "repository": [
+        "overload/baseline"
+      ],
+      "files": {
+        "Decl.cs": [
+          "\ufeff/* e\u0301\ud83d\ude00 */ internal static class Decl { public static int Target() => 1; }\r\n"
+        ],
+        "Use.cs": [
+          "internal static class Use\r\n",
+          "{\r\n",
+          "    public static int N = /* e\u0301\ud83d\ude00 */ Decl.Target() + /* e\u0301\ud83d\ude00 */ Decl.Target();\r\n",
+          "    public static int M = /* e\u0301\ud83d\ude00 */ missing;\r\n",
+          "}\r\n"
+        ],
+        "Lint.cs": [
+          "internal static class Lint\n",
+          "{\n",
+          "    public static void M()\n",
+          "    {\n",
+          "        int unused;\n",
+          "    }\n",
+          "}\n"
+        ]
+      }
+    },
+    "b": {
+      "worktree_of": "a"
+    }
+  },
+  "steps": [
+    {
+      "open": "a"
+    },
+    {
+      "open": "b"
+    },
+    {
+      "about": "A definition first: pull diagnostics are registered once the server has loaded.",
+      "call": "semantic.definition",
+      "params": {
+        "workspace_id": "$a",
+        "path": "Lint.cs",
+        "line": 1
+      }
+    },
+    {
+      "call": "semantic.diagnostics",
+      "params": {
+        "workspace_id": "$a",
+        "path": "Lint.cs"
+      },
+      "expect": {
+        "coverage": {
+          "complete": true
+        },
+        "diagnostics": {
+          "$select": {
+            "severity": {
+              "$in": [
+                "error",
+                "warning"
+              ]
+            }
+          },
+          "$are": [
+            {
+              "code": "CS0168",
+              "severity": "warning"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "about": "A definition first: pull diagnostics are registered once the server has loaded.",
+      "call": "semantic.definition",
+      "params": {
+        "workspace_id": "$b",
+        "path": "Lint.cs",
+        "line": 1
+      }
+    },
+    {
+      "call": "semantic.diagnostics",
+      "params": {
+        "workspace_id": "$b",
+        "path": "Lint.cs"
+      },
+      "expect": {
+        "coverage": {
+          "complete": true
+        },
+        "diagnostics": {
+          "$select": {
+            "severity": {
+              "$in": [
+                "error",
+                "warning"
+              ]
+            }
+          },
+          "$are": [
+            {
+              "code": "CS0168",
+              "severity": "warning"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "placement": {
+        "of": "a",
+        "shared": true
+      }
+    },
+    {
+      "about": "An .editorconfig severity raises the warning to an error in B alone, B's view staying on A's shared base.",
+      "write": {
+        "b/.editorconfig": [
+          "root = true\n",
+          "\n",
+          "[*.cs]\n",
+          "dotnet_diagnostic.CS0168.severity = error\n"
+        ]
+      }
+    },
+    {
+      "about": "A definition first: pull diagnostics are registered once the server has loaded.",
+      "call": "semantic.definition",
+      "params": {
+        "workspace_id": "$b",
+        "path": "Lint.cs",
+        "line": 1
+      }
+    },
+    {
+      "call": "semantic.diagnostics",
+      "params": {
+        "workspace_id": "$b",
+        "path": "Lint.cs"
+      },
+      "expect": {
+        "coverage": {
+          "complete": true
+        },
+        "diagnostics": {
+          "$select": {
+            "severity": {
+              "$in": [
+                "error",
+                "warning"
+              ]
+            }
+          },
+          "$are": [
+            {
+              "code": "CS0168",
+              "severity": "error"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "placement": {
+        "of": "b",
+        "shared": true,
+        "key_as": "a"
+      }
+    },
+    {
+      "about": "A definition first: pull diagnostics are registered once the server has loaded.",
+      "call": "semantic.definition",
+      "params": {
+        "workspace_id": "$a",
+        "path": "Lint.cs",
+        "line": 1
+      }
+    },
+    {
+      "call": "semantic.diagnostics",
+      "params": {
+        "workspace_id": "$a",
+        "path": "Lint.cs"
+      },
+      "expect": {
+        "coverage": {
+          "complete": true
+        },
+        "diagnostics": {
+          "$select": {
+            "severity": {
+              "$in": [
+                "error",
+                "warning"
+              ]
+            }
+          },
+          "$are": [
+            {
+              "code": "CS0168",
+              "severity": "warning"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "write": {
+        "b/.editorconfig": [
+          "root = true\n",
+          "\n",
+          "[*.cs]\n",
+          "dotnet_diagnostic.CS0168.severity = none\n"
+        ]
+      }
+    },
+    {
+      "about": "A definition first: pull diagnostics are registered once the server has loaded.",
+      "call": "semantic.definition",
+      "params": {
+        "workspace_id": "$b",
+        "path": "Lint.cs",
+        "line": 1
+      }
+    },
+    {
+      "call": "semantic.diagnostics",
+      "params": {
+        "workspace_id": "$b",
+        "path": "Lint.cs"
+      },
+      "expect": {
+        "coverage": {
+          "complete": true
+        },
+        "diagnostics": {
+          "$select": {
+            "severity": {
+              "$in": [
+                "error",
+                "warning"
+              ]
+            }
+          },
+          "$are": []
+        }
+      }
+    },
+    {
+      "placement": {
+        "of": "b",
+        "shared": true,
+        "key_as": "a"
+      }
+    },
+    {
+      "about": "A definition first: pull diagnostics are registered once the server has loaded.",
+      "call": "semantic.definition",
+      "params": {
+        "workspace_id": "$a",
+        "path": "Lint.cs",
+        "line": 1
+      }
+    },
+    {
+      "call": "semantic.diagnostics",
+      "params": {
+        "workspace_id": "$a",
+        "path": "Lint.cs"
+      },
+      "expect": {
+        "coverage": {
+          "complete": true
+        },
+        "diagnostics": {
+          "$select": {
+            "severity": {
+              "$in": [
+                "error",
+                "warning"
+              ]
+            }
+          },
+          "$are": [
+            {
+              "code": "CS0168",
+              "severity": "warning"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "delete": [
+        "b/.editorconfig"
+      ]
+    },
+    {
+      "about": "A definition first: pull diagnostics are registered once the server has loaded.",
+      "call": "semantic.definition",
+      "params": {
+        "workspace_id": "$b",
+        "path": "Lint.cs",
+        "line": 1
+      }
+    },
+    {
+      "call": "semantic.diagnostics",
+      "params": {
+        "workspace_id": "$b",
+        "path": "Lint.cs"
+      },
+      "expect": {
+        "coverage": {
+          "complete": true
+        },
+        "diagnostics": {
+          "$select": {
+            "severity": {
+              "$in": [
+                "error",
+                "warning"
+              ]
+            }
+          },
+          "$are": [
+            {
+              "code": "CS0168",
+              "severity": "warning"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "about": "B restored as its owner would (Crosscut never restores a checkout, ADR 0005 \u00a72), then a .csproj property makes the warning an error from B's own checkout.",
+      "run": {
+        "in": "b",
+        "command": [
+          "dotnet",
+          "restore",
+          "--verbosity",
+          "quiet"
+        ]
+      }
+    },
+    {
+      "replace": [
+        {
+          "path": "b/Probe.csproj",
+          "replace": "</TargetFramework>",
+          "with": "</TargetFramework>\n    <WarningsAsErrors>CS0168</WarningsAsErrors>"
+        }
+      ]
+    },
+    {
+      "about": "A definition first: pull diagnostics are registered once the server has loaded.",
+      "call": "semantic.definition",
+      "params": {
+        "workspace_id": "$b",
+        "path": "Lint.cs",
+        "line": 1
+      }
+    },
+    {
+      "call": "semantic.diagnostics",
+      "params": {
+        "workspace_id": "$b",
+        "path": "Lint.cs"
+      },
+      "expect": {
+        "coverage": {
+          "complete": true
+        },
+        "diagnostics": {
+          "$select": {
+            "severity": {
+              "$in": [
+                "error",
+                "warning"
+              ]
+            }
+          },
+          "$are": [
+            {
+              "code": "CS0168",
+              "severity": "error"
+            }
+          ]
+        }
+      },
+      "known_bug": "plan.md Follow-ups, crates/lsp: the dedicated server's pulled report lists each diagnostic once per registered identifier"
+    },
+    {
+      "placement": {
+        "of": "b",
+        "shared": false,
+        "key_not_as": "a"
+      }
+    },
+    {
+      "about": "A definition first: pull diagnostics are registered once the server has loaded.",
+      "call": "semantic.definition",
+      "params": {
+        "workspace_id": "$a",
+        "path": "Lint.cs",
+        "line": 1
+      }
+    },
+    {
+      "call": "semantic.diagnostics",
+      "params": {
+        "workspace_id": "$a",
+        "path": "Lint.cs"
+      },
+      "expect": {
+        "coverage": {
+          "complete": true
+        },
+        "diagnostics": {
+          "$select": {
+            "severity": {
+              "$in": [
+                "error",
+                "warning"
+              ]
+            }
+          },
+          "$are": [
+            {
+              "code": "CS0168",
+              "severity": "warning"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "about": "Then the positions, in A."
+    },
+    {
+      "about": "A definition asked by line and character column inside the last use, after the most non-ASCII text on its line.",
+      "call": "semantic.definition",
+      "params": {
+        "workspace_id": "$a",
+        "path": "Use.cs",
+        "line": 3,
+        "column": 69
+      },
+      "expect": {
+        "coverage": {
+          "complete": true
+        },
+        "definitions": [
+          {
+            "kind": "workspace",
+            "path": "Decl.cs",
+            "range": {
+              "start": 64,
+              "end": 70
+            },
+            "lines": {
+              "first": 1,
+              "last": 1
+            },
+            "span": {
+              "start": {
+                "line": 1,
+                "column": 58
+              },
+              "end": {
+                "line": 1,
+                "column": 64
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "about": "References, declaration included, asked at the declaration on the line after the byte-order mark.",
+      "call": "semantic.references",
+      "params": {
+        "workspace_id": "$a",
+        "path": "Decl.cs",
+        "line": 1,
+        "column": 58,
+        "include_declaration": true
+      },
+      "expect": {
+        "references": {
+          "$unordered": [
+            {
+              "kind": "workspace",
+              "path": "Decl.cs",
+              "range": {
+                "start": 64,
+                "end": 70
+              },
+              "lines": {
+                "first": 1,
+                "last": 1
+              },
+              "span": {
+                "start": {
+                  "line": 1,
+                  "column": 58
+                },
+                "end": {
+                  "line": 1,
+                  "column": 64
+                }
+              }
+            },
+            {
+              "kind": "workspace",
+              "path": "Use.cs",
+              "range": {
+                "start": 75,
+                "end": 81
+              },
+              "lines": {
+                "first": 3,
+                "last": 3
+              },
+              "span": {
+                "start": {
+                  "line": 3,
+                  "column": 42
+                },
+                "end": {
+                  "line": 3,
+                  "column": 48
+                }
+              }
+            },
+            {
+              "kind": "workspace",
+              "path": "Use.cs",
+              "range": {
+                "start": 105,
+                "end": 111
+              },
+              "lines": {
+                "first": 3,
+                "last": 3
+              },
+              "span": {
+                "start": {
+                  "line": 3,
+                  "column": 68
+                },
+                "end": {
+                  "line": 3,
+                  "column": 74
+                }
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "about": "The undefined name's diagnostic, after the same text.",
+      "call": "semantic.diagnostics",
+      "params": {
+        "workspace_id": "$a",
+        "path": "Use.cs"
+      },
+      "expect": {
+        "diagnostics": {
+          "$select": {
+            "code": "CS0103"
+          },
+          "$are": [
+            {
+              "location": {
+                "kind": "workspace",
+                "path": "Use.cs",
+                "range": {
+                  "start": 156,
+                  "end": 163
+                },
+                "lines": {
+                  "first": 4,
+                  "last": 4
+                },
+                "span": {
+                  "start": {
+                    "line": 4,
+                    "column": 37
+                  },
+                  "end": {
+                    "line": 4,
+                    "column": 44
+                  }
+                }
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "about": "A rename asked at the declaration: each edit located as the others are.",
+      "call": "semantic.prepare_rename",
+      "params": {
+        "workspace_id": "$a",
+        "path": "Decl.cs",
+        "line": 1,
+        "column": 58,
+        "new_name": "Gr\u00f6\u00dfe"
+      },
+      "expect": {
+        "files": [
+          {
+            "path": "Decl.cs",
+            "edits": [
+              {
+                "range": {
+                  "start": 64,
+                  "end": 70
+                },
+                "lines": {
+                  "first": 1,
+                  "last": 1
+                },
+                "span": {
+                  "start": {
+                    "line": 1,
+                    "column": 58
+                  },
+                  "end": {
+                    "line": 1,
+                    "column": 64
+                  }
+                },
+                "old_text": "Target"
+              }
+            ]
+          },
+          {
+            "path": "Use.cs",
+            "edits": [
+              {
+                "range": {
+                  "start": 75,
+                  "end": 81
+                },
+                "lines": {
+                  "first": 3,
+                  "last": 3
+                },
+                "span": {
+                  "start": {
+                    "line": 3,
+                    "column": 42
+                  },
+                  "end": {
+                    "line": 3,
+                    "column": 48
+                  }
+                },
+                "old_text": "Target"
+              },
+              {
+                "range": {
+                  "start": 105,
+                  "end": 111
+                },
+                "lines": {
+                  "first": 3,
+                  "last": 3
+                },
+                "span": {
+                  "start": {
+                    "line": 3,
+                    "column": 68
+                  },
+                  "end": {
+                    "line": 3,
+                    "column": 74
+                  }
+                },
+                "old_text": "Target"
+              }
+            ]
+          }
+        ]
+      },
+      "capture": {
+        "positions_plan": "/plan_id"
+      }
+    },
+    {
+      "about": "Applied, the files' bytes change in the name alone.",
+      "call": "edit.apply",
+      "params": {
+        "workspace_id": "$a",
+        "plan_id": "$positions_plan"
+      },
+      "expect": {
+        "conflicts": []
+      },
+      "files": {
+        "a/Decl.cs": [
+          "\ufeff/* e\u0301\ud83d\ude00 */ internal static class Decl { public static int Gr\u00f6\u00dfe() => 1; }\r\n"
+        ],
+        "a/Use.cs": [
+          "internal static class Use\r\n",
+          "{\r\n",
+          "    public static int N = /* e\u0301\ud83d\ude00 */ Decl.Gr\u00f6\u00dfe() + /* e\u0301\ud83d\ude00 */ Decl.Gr\u00f6\u00dfe();\r\n",
+          "    public static int M = /* e\u0301\ud83d\ude00 */ missing;\r\n",
+          "}\r\n"
+        ]
+      }
+    }
+  ]
+}
