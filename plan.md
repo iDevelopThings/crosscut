@@ -319,7 +319,6 @@ What it sets for the gates:
 - **Not proven:**
   - The oracle runs behind the same `LspWorker` overlay sync, so a bug there shows on both sides. Diagnostics are compared as distinct sets without hints, since the dedicated server reports each IDE diagnostic twice.
   - "Within the budget" and "under GameEngine" in `daemon.usage`: no memory budget exists and usage has no per-repository attribution (Follow-ups, The client's management surface).
-  - GameEngine's own checkout has no committed `crosscut.toml`; the tests commit ADR 0004's example in the clone.
 
 ### Maintenance scheduler
 
