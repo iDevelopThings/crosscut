@@ -18,10 +18,84 @@ pub(crate) fn extract(
     tree: &Tree,
     bytes: &[u8],
 ) -> Result<FileFacts, ExtractError> {
+    let lines = LineIndex::of_bytes(bytes).ok_or(ExtractError::TooLarge)?;
+    let (definitions, references) = collect(cx, rules, tree, bytes, &lines)?;
+    Ok(finish(
+        definitions,
+        references,
+        error_ranges(tree.root_node()),
+    ))
+}
+
+/// The facts of a file whose own tree has errors, from the tree [`crate::recover`] parsed
+/// with the broken regions `blanked`: its facts, and those `original` finds in a blanked
+/// region, each definition's body cut to that region. The error ranges are the original's
+/// in a blanked region, the region itself where it has none, and what the recovered tree
+/// still has.
+pub(crate) fn extract_recovered(
+    cx: &RequestContext,
+    rules: &Compiled,
+    original: &Tree,
+    recovered: &Tree,
+    blanked: &[ByteRange],
+    bytes: &[u8],
+) -> Result<FileFacts, ExtractError> {
+    let lines = LineIndex::of_bytes(bytes).ok_or(ExtractError::TooLarge)?;
+    let (mut definitions, mut references) = collect(cx, rules, recovered, bytes, &lines)?;
+    let (broken_definitions, broken_references) = collect(cx, rules, original, bytes, &lines)?;
+    let on_blanked = |at: ByteRange| {
+        blanked
+            .iter()
+            .find(|region| contains(**region, at))
+            .copied()
+    };
+    for (pattern, mut definition) in broken_definitions {
+        let Some(region) = on_blanked(definition.name_range) else {
+            continue;
+        };
+        let body = &mut definition.body_range;
+        *body = ByteRange::new(body.start.max(region.start), body.end.min(region.end))
+            .expect("both hold the name");
+        definition.body_lines = lines.span(*body);
+        definitions.push((pattern, definition));
+    }
+    references.extend(
+        broken_references
+            .into_iter()
+            .filter(|reference| on_blanked(reference.range).is_some()),
+    );
+    let original_errors = error_ranges(original.root_node());
+    let mut errors = Vec::new();
+    for region in blanked {
+        let before = errors.len();
+        errors.extend(
+            original_errors
+                .iter()
+                .filter(|error| region.start <= error.start && error.start <= region.end),
+        );
+        if errors.len() == before {
+            errors.push(*region);
+        }
+    }
+    errors.extend(error_ranges(recovered.root_node()));
+    errors.sort_by_key(|error| (error.start, error.end));
+    errors.dedup();
+    Ok(finish(definitions, references, errors))
+}
+
+/// A definition and the query pattern that found it.
+type Found = (usize, DefinitionFact);
+
+/// Every definition, with the pattern that found it, and every reference `tree` matches.
+fn collect(
+    cx: &RequestContext,
+    rules: &Compiled,
+    tree: &Tree,
+    bytes: &[u8],
+    lines: &LineIndex,
+) -> Result<(Vec<Found>, Vec<ReferenceFact>), ExtractError> {
     let mut definitions = Vec::new();
     let mut references = Vec::new();
-    // Lines as language servers count them; Tree-sitter's rows do not end at a lone CR.
-    let lines = LineIndex::of_bytes(bytes).ok_or(ExtractError::TooLarge)?;
     let mut cursor = QueryCursor::new();
     let mut stop = |_: &_| {
         if cx.interruption().is_some() {
@@ -99,16 +173,24 @@ pub(crate) fn extract(
             "the query exceeded its match limit".into(),
         ));
     }
+    Ok((definitions, references))
+}
+
+fn finish(
+    mut definitions: Vec<Found>,
+    references: Vec<ReferenceFact>,
+    error_ranges: Vec<ByteRange>,
+) -> FileFacts {
     // One name defines one thing, as the pattern first in the query says.
     definitions.sort_by_key(|(pattern, d)| (d.name_range.start, d.name_range.end, *pattern));
     definitions.dedup_by(|b, a| a.1.name_range == b.1.name_range);
     let definitions = nest(definitions.into_iter().map(|(_, d)| d).collect());
     let references = enclose(references, &definitions);
-    Ok(FileFacts {
+    FileFacts {
         definitions,
         references,
-        error_ranges: error_ranges(tree.root_node()),
-    })
+        error_ranges,
+    }
 }
 
 fn range(node: Node<'_>) -> Result<ByteRange, ExtractError> {
@@ -211,10 +293,18 @@ fn enclose(
 /// The ranges of every error and missing node, not descending into an error. A missing
 /// token a grammar hides, which no cursor visits, is reported as the visible node holding it,
 /// unless another child of that node has an error: then only that child is reported.
-fn error_ranges(root: Node<'_>) -> Vec<ByteRange> {
-    let mut ranges = Vec::new();
+pub(crate) fn error_ranges(root: Node<'_>) -> Vec<ByteRange> {
+    error_nodes(root)
+        .into_iter()
+        .filter_map(|node| range(node).ok())
+        .collect()
+}
+
+/// The nodes [`error_ranges`] reports, in position order.
+pub(crate) fn error_nodes(root: Node<'_>) -> Vec<Node<'_>> {
+    let mut nodes = Vec::new();
     if !root.has_error() {
-        return ranges;
+        return nodes;
     }
     let mut cursor = root.walk();
     let mut children = root.walk();
@@ -224,9 +314,7 @@ fn error_ranges(root: Node<'_>) -> Vec<ByteRange> {
             || node.is_missing()
             || (node.has_error() && !node.children(&mut children).any(|c| c.has_error()))
         {
-            if let Ok(found) = range(node) {
-                ranges.push(found);
-            }
+            nodes.push(node);
             false
         } else {
             node.has_error()
@@ -239,7 +327,7 @@ fn error_ranges(root: Node<'_>) -> Vec<ByteRange> {
                 break;
             }
             if !cursor.goto_parent() {
-                return ranges;
+                return nodes;
             }
         }
     }

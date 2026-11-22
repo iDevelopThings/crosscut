@@ -1,0 +1,8 @@
+def Namespace Demo at 1:11 lines 1-19 in -
+def Type ContextualNames at 5:18 lines 5-18 in Demo
+def Method Count at 7:20 lines 7-15 in ContextualNames
+def Method Build at 17:20 lines 17-17 in ContextualNames
+ref Calls List at 9:32 in Count
+ref Calls Add at 10:22 in Count
+ref Calls Build at 11:24 in Count
+ref References List at 17:26 in Build

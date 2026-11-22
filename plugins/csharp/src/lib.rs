@@ -23,10 +23,11 @@ use crosscut_contracts::source::WorkspacePath;
 use backend::Backend;
 use discovery::Discovery;
 
-/// The grammar crate the rules parse with, and its version as locked.
+/// The grammar crate the rules parse with, and its version as locked: the crate's version,
+/// then the commit of its repository Cargo builds, while that is not a published release.
 #[cfg(test)]
 const GRAMMAR_CRATE: &str = "tree-sitter-c-sharp";
-const GRAMMAR_VERSION: &str = "0.24.0";
+const GRAMMAR_VERSION: &str = "0.24.0+e3971fcb53bf5573a7e0d4ff6db46d2a77a4bf71";
 const TAGS_QUERY: &str = include_str!("../queries/tags.scm");
 /// Bump when `queries/tags.scm` changes.
 const RULES_VERSION: u32 = 2;
@@ -130,10 +131,18 @@ mod tests {
         let lock =
             std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../Cargo.lock"))
                 .expect("the workspace lock file");
-        let entry = format!("name = \"{GRAMMAR_CRATE}\"\nversion = \"{GRAMMAR_VERSION}\"");
+        let (version, commit) = GRAMMAR_VERSION
+            .split_once('+')
+            .expect("a version and a commit");
+        let entry = format!("name = \"{GRAMMAR_CRATE}\"\nversion = \"{version}\"\nsource = \"git+");
+        let lock = lock.replace("\r\n", "\n");
+        let locked = lock
+            .split("\n\n")
+            .find(|package| package.contains(&entry))
+            .unwrap_or_else(|| panic!("{entry} is not locked"));
         assert!(
-            lock.replace("\r\n", "\n").contains(&entry),
-            "{entry} is not locked"
+            locked.contains(&format!("#{commit}\"")),
+            "{GRAMMAR_CRATE} is not locked at {commit}"
         );
     }
 
