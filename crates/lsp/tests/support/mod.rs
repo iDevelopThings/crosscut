@@ -38,8 +38,9 @@ use crosscut_contracts::settings::SettingValue;
 use crosscut_contracts::source::{ContentId, PositionEncoding, WorkspacePath};
 use crosscut_contracts::store::BaseMapKey;
 use crosscut_lsp::{
-    Arg, ArgPart, DeletedFile, Diagnostics, Extensions, Launch, Listen, LspServer, Notification,
-    Program, ReadyWhen, Request, Sessions, ViewContext, file_uri, frame, read_message,
+    Arg, ArgPart, DeletedFile, Diagnostics, Extensions, Launch, Listen, LspServer, MovedFile,
+    Notification, Program, ReadyWhen, Request, Sessions, ViewContext, file_uri, frame,
+    read_message,
 };
 use serde_json::{Value, json};
 
@@ -512,6 +513,11 @@ pub struct Toy {
     pub extensions: Extensions,
     /// A checkout without a `toy_modules` directory is missing its packages.
     pub needs_modules: bool,
+    /// Asks `toy/moves` whether a rename moves a file, answered `{"from", "to"}` or null.
+    pub asks_moves: bool,
+    /// Refuses a new name with a space or a dot, or one with a `/` for a rename that moves a
+    /// file.
+    pub checks_names: bool,
 }
 
 impl Toy {
@@ -526,6 +532,8 @@ impl Toy {
             program: Program::OnPath("toy-server".into()),
             extensions: Extensions::default(),
             needs_modules: false,
+            asks_moves: false,
+            checks_names: false,
         }
     }
 
@@ -604,6 +612,31 @@ impl LspServer for Toy {
     /// The answer's `items`.
     fn diagnostics_in_answer(&self, answer: &Value) -> Vec<Value> {
         answer["items"].as_array().cloned().unwrap_or_default()
+    }
+    fn file_moved_by_rename_request(
+        &self,
+        view: &ViewContext<'_>,
+        file: &WorkspacePath,
+        position: &Value,
+    ) -> Option<Request> {
+        self.asks_moves.then(|| Request {
+            method: "toy/moves".into(),
+            params: json!({"file": view.paths.server_path(file), "position": position}),
+        })
+    }
+    /// The answer's `from` and `to`, with the new name as `to`'s file name.
+    fn file_moved_by_rename(&self, answer: &Value, new_name: &str) -> Option<MovedFile> {
+        Some(MovedFile {
+            from: PathBuf::from(answer.get("from")?.as_str()?),
+            to: PathBuf::from(answer.get("to")?.as_str()?).join(new_name),
+        })
+    }
+    fn check_new_name(&self, name: &str, moves: Option<&MovedFile>) -> Result<(), String> {
+        let bad: &[char] = if moves.is_some() { &['/'] } else { &[' ', '.'] };
+        if self.checks_names && name.contains(bad) {
+            return Err(format!("{name:?} is not a toy name"));
+        }
+        Ok(())
     }
     fn missing_from_checkout(&self, view: &ViewContext<'_>) -> Vec<CoverageGap> {
         if !self.needs_modules || view.paths.server_root().join("toy_modules").is_dir() {

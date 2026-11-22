@@ -36,7 +36,7 @@ use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::{Duration, Instant};
 
-use crosscut_contracts::capability::Operation;
+use crosscut_contracts::capability::{Availability, Operation};
 use crosscut_contracts::edit::{FileOperation, RenameQuery};
 use crosscut_contracts::error::DomainError;
 use crosscut_contracts::evidence::{Answer, Coverage, CoverageGap, Page, PageRequest};
@@ -600,6 +600,10 @@ impl Semantic {
                     owner.display_name()
                 ),
             });
+        }
+        // An operation the plugin does not offer never reaches its backend.
+        if let Availability::Unavailable { reason } = owner.capabilities().get(operation) {
+            return Err(DomainError::Unavailable { operation, reason });
         }
         Ok(owner.clone())
     }

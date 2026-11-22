@@ -24,8 +24,12 @@ const MAX_MESSAGE: usize = 256 << 20;
 /// JSON-RPC's code for a method the receiver does not implement.
 pub(crate) const METHOD_NOT_FOUND: i64 = -32601;
 
-/// JSON-RPC's code for a request whose parameters the receiver refuses.
-pub(crate) const INVALID_PARAMS: i64 = -32602;
+/// JSON-RPC's code for a failure inside the receiver.
+pub(crate) const INTERNAL_ERROR: i64 = -32603;
+
+/// The LSP codes for a request the server dropped, not refused: it was cancelled, or the
+/// document changed under it, or the server is not yet initialized.
+pub(crate) const NOT_ANSWERED: [i64; 3] = [-32800, -32801, -32002];
 
 /// An error the server or the client returns for a request.
 #[derive(Clone, Debug, Eq, PartialEq)]

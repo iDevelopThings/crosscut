@@ -9,3 +9,4 @@ crosscut-contracts = { path = "../../crates/contracts" }
 crosscut-lsp = { path = "../../crates/lsp" }
 serde_json = "1.0.154"
 tree-sitter-typescript = "0.23.2"
+unicode-ident = "1.0.27"

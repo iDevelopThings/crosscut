@@ -206,6 +206,13 @@ pub struct Request {
     pub params: Value,
 }
 
+/// A file a rename moves, as paths on the server.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct MovedFile {
+    pub from: PathBuf,
+    pub to: PathBuf,
+}
+
 /// What the worker knows about a view when it asks the plugin for per-view values.
 pub struct ViewContext<'a> {
     pub spec: &'a ViewSpec,
@@ -262,6 +269,33 @@ pub trait LspServer: Send + Sync {
     /// such trees are outside the revision; each gap joins the answer's coverage.
     fn missing_from_checkout(&self, _view: &ViewContext<'_>) -> Vec<CoverageGap> {
         Vec::new()
+    }
+
+    /// A request asking whether a rename at `position` (a protocol position) of `file` also
+    /// moves a file, for a server whose `textDocument/rename` answer leaves that out. It is
+    /// sent before the rename, with the file open at the view's text. `None`, the default,
+    /// for a server whose answer names every file operation itself.
+    fn file_moved_by_rename_request(
+        &self,
+        _view: &ViewContext<'_>,
+        _file: &WorkspacePath,
+        _position: &Value,
+    ) -> Option<Request> {
+        None
+    }
+
+    /// The file the answer to a [`file_moved_by_rename_request`](Self::file_moved_by_rename_request)
+    /// says a rename to `new_name` moves, as server paths, or `None` if it moves none.
+    fn file_moved_by_rename(&self, _answer: &Value, _new_name: &str) -> Option<MovedFile> {
+        None
+    }
+
+    /// Whether `name` may be a rename's new name, checked before the rename is sent, for a
+    /// server that accepts any name and would answer edits that write invalid code. `moves` is
+    /// the file the rename moves, if any, whose new name it then is. An `Err` is the caller's
+    /// argument, refused with its reason. The default accepts every name.
+    fn check_new_name(&self, _name: &str, _moves: Option<&MovedFile>) -> Result<(), String> {
+        Ok(())
     }
 
     fn deleted_file(&self) -> DeletedFile;

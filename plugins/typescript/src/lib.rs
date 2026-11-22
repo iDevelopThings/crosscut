@@ -33,10 +33,11 @@ const EXTENSIONS: &[&str] = &[".ts", ".tsx", ".mts", ".cts"];
 const TREES: &[&str] = &["node_modules", "dist"];
 
 /// What [`TypeScriptPlugin`] answers through typescript-language-server.
-const SEMANTIC_OPERATIONS: [Operation; 3] = [
+const SEMANTIC_OPERATIONS: [Operation; 4] = [
     Operation::Definition,
     Operation::References,
     Operation::Diagnostics,
+    Operation::PrepareRename,
 ];
 
 /// Registered by the daemon.
@@ -71,7 +72,7 @@ impl LanguagePlugin for TypeScriptPlugin {
 
     fn capabilities(&self) -> CapabilitySet {
         let mut set = CapabilitySet::all_unavailable(
-            "the service routes only definition, references and diagnostics to \
+            "the service routes only definition, references, diagnostics and rename to \
              typescript-language-server",
         );
         for operation in SEMANTIC_OPERATIONS {
@@ -147,7 +148,7 @@ mod tests {
     }
 
     #[test]
-    fn it_recognizes_typescript_files_and_offers_definition_references_and_diagnostics() {
+    fn it_recognizes_typescript_files_and_offers_definition_references_diagnostics_and_rename() {
         let plugin = TypeScriptPlugin::new(PathBuf::new());
         let own = WorkspacePath::new(&format!("src/File{}", EXTENSIONS[0].to_uppercase())).unwrap();
         assert!(plugin.recognizes(&own));

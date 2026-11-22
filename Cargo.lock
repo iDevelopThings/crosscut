@@ -300,6 +300,7 @@ dependencies = [
  "crosscut-lsp",
  "serde_json",
  "tree-sitter-typescript",
+ "unicode-ident",
 ]
 
 [[package]]
