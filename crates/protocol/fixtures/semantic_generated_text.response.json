@@ -1,0 +1,15 @@
+{
+  "coverage": {
+    "complete": true,
+    "gaps": []
+  },
+  "provenance": {
+    "provider": "toy-server",
+    "version": "2.0"
+  },
+  "revision": {
+    "sequence": "1763600000000",
+    "workspace_id": "ws_00000000000000000000000000002222"
+  },
+  "text": "partial class Widget { int Size; }\n"
+}

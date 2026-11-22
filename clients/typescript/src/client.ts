@@ -22,12 +22,18 @@ import {
   type DaemonUsage,
   type DefinitionRequest,
   type DefinitionResponse,
+  type DiagnosticsRequest,
+  type DiagnosticsResponse,
+  type GeneratedTextRequest,
+  type GeneratedTextResponse,
   type IndexResponse,
   type Method,
   type OpenResponse,
   type Operations,
   type Preamble,
   type PreambleReply,
+  type ReferencesRequest,
+  type ReferencesResponse,
   type ReleaseResponse,
   type SearchSymbolsRequest,
   type SearchSymbolsResponse,
@@ -494,6 +500,31 @@ export class CrosscutConnection implements AsyncDisposable {
    */
   definition(request: DefinitionRequest, options?: CallOptions): Promise<DefinitionResponse> {
     return this.call("semantic.definition", request, options);
+  }
+
+  /**
+   * The references to the symbol at a position (`semantic.references`), its declarations
+   * included unless `include_declaration` is false, a page at a time. A project the search did
+   * not reach by the build's own structure is a `not_searched` gap.
+   */
+  references(request: ReferencesRequest, options?: CallOptions): Promise<ReferencesResponse> {
+    return this.call("semantic.references", request, options);
+  }
+
+  /**
+   * The diagnostics of a file, or of its project with `scope: "project"`
+   * (`semantic.diagnostics`), a page at a time, naming what was analyzed.
+   */
+  diagnostics(request: DiagnosticsRequest, options?: CallOptions): Promise<DiagnosticsResponse> {
+    return this.call("semantic.diagnostics", request, options);
+  }
+
+  /**
+   * The text of a generated location's document at the locating answer's revision
+   * (`semantic.generated_text`); `revision_expired` once the workspace has moved past it.
+   */
+  generatedText(request: GeneratedTextRequest, options?: CallOptions): Promise<GeneratedTextResponse> {
+    return this.call("semantic.generated_text", request, options);
   }
 
   /** Calls one of the daemon's own methods, for {@link CrosscutClient}. */

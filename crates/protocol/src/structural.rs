@@ -227,7 +227,7 @@ impl SearchSymbolsRequest {
 
 /// A cursor on the wire: the workspace, the revision's sequence and the provider's token,
 /// joined by `.`. Opaque to clients.
-fn encode_cursor(cursor: &Cursor) -> String {
+pub(crate) fn encode_cursor(cursor: &Cursor) -> String {
     format!(
         "{}.{}.{}",
         WorkspaceIdStr(cursor.revision.workspace_id),
@@ -236,7 +236,7 @@ fn encode_cursor(cursor: &Cursor) -> String {
     )
 }
 
-fn decode_cursor(text: &str) -> Result<Cursor, WireError> {
+pub(crate) fn decode_cursor(text: &str) -> Result<Cursor, WireError> {
     let bad = || WireError::invalid_params("cursor was not issued by this daemon");
     let mut parts = text.splitn(3, '.');
     let (Some(workspace), Some(sequence), Some(token)) = (parts.next(), parts.next(), parts.next())

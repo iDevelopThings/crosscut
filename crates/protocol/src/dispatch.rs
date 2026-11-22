@@ -18,7 +18,10 @@ use crate::message::{
     IndexRequest, IndexResponse, OpenRequest, OpenResponse, ReleaseRequest, ReleaseResponse,
     StatusRequest, StatusResponse,
 };
-use crate::semantic::{DefinitionRequest, DefinitionResponse};
+use crate::semantic::{
+    DefinitionRequest, DefinitionResponse, DiagnosticsRequest, DiagnosticsResponse,
+    GeneratedTextRequest, GeneratedTextResponse, ReferencesRequest, ReferencesResponse,
+};
 use crate::structural::{SearchSymbolsRequest, SearchSymbolsResponse};
 
 // The wire methods. `connect`, `disconnect` and `maintain` of the lifecycle are deliberately
@@ -30,6 +33,9 @@ pub const METHOD_RELEASE: &str = "workspace.release";
 pub const METHOD_INDEX: &str = "workspace.index";
 pub const METHOD_SEARCH_SYMBOLS: &str = "graph.search_symbols";
 pub const METHOD_DEFINITION: &str = "semantic.definition";
+pub const METHOD_REFERENCES: &str = "semantic.references";
+pub const METHOD_DIAGNOSTICS: &str = "semantic.diagnostics";
+pub const METHOD_GENERATED_TEXT: &str = "semantic.generated_text";
 
 /// Receives each public operation with its request and response types, so every transport
 /// derives its tools, methods and schemas from this one list.
@@ -84,6 +90,30 @@ pub fn visit_operations(visitor: &mut impl OperationVisitor) {
          file outside the workspace, or a generated document named by its project, generator \
          and hint name.",
     );
+    visitor.operation::<ReferencesRequest, ReferencesResponse>(
+        METHOD_REFERENCES,
+        "Find the references to the symbol at a position, resolved by the language's \
+         compiler-backed provider for this workspace, its declarations included unless \
+         include_declaration is false: the position as semantic.definition names it. The \
+         answer reflects every edit made before the call and says whether the search was \
+         complete; a project it did not search, such as one using the symbol's project as a \
+         built file, is a not_searched gap. Page with next_cursor while the revision holds.",
+    );
+    visitor.operation::<DiagnosticsRequest, DiagnosticsResponse>(
+        METHOD_DIAGNOSTICS,
+        "The compiler's and analyzers' diagnostics for a file, or for the project it is \
+         interpreted in, as this workspace's files stand after every edit made before the \
+         call. Names what was analyzed, its revision and whether it is complete. Page with \
+         next_cursor while the revision holds.",
+    );
+    visitor.operation::<GeneratedTextRequest, GeneratedTextResponse>(
+        METHOD_GENERATED_TEXT,
+        "Read the text of a generated location's document, which exists on no disk: name \
+         the file the locating answer was asked about, the location's project, generator and \
+         hint_name, and the answer's revision. Its range is a byte range in this text. Once \
+         the workspace has moved past that revision the call answers revision_expired; ask \
+         the locating query again.",
+    );
 }
 
 /// What a call names, before anything resolves it: the path an open names, or the workspace
@@ -117,6 +147,15 @@ pub fn scope_of(method: &str, params: &Value) -> Option<CallScope> {
             .ok()
             .map(|request| CallScope::Workspace(request.workspace_id.0)),
         METHOD_DEFINITION => DefinitionRequest::deserialize(params)
+            .ok()
+            .map(|request| CallScope::Workspace(request.workspace_id.0)),
+        METHOD_REFERENCES => ReferencesRequest::deserialize(params)
+            .ok()
+            .map(|request| CallScope::Workspace(request.workspace_id.0)),
+        METHOD_DIAGNOSTICS => DiagnosticsRequest::deserialize(params)
+            .ok()
+            .map(|request| CallScope::Workspace(request.workspace_id.0)),
+        METHOD_GENERATED_TEXT => GeneratedTextRequest::deserialize(params)
             .ok()
             .map(|request| CallScope::Workspace(request.workspace_id.0)),
         _ => None,
@@ -202,6 +241,24 @@ pub fn dispatch(
             let query = request.query()?;
             let answer = operations.definition(cx, request.workspace_id.0, query)?;
             encode(&DefinitionResponse::from(&answer))
+        }
+        METHOD_REFERENCES => {
+            let request: ReferencesRequest = parse(params)?;
+            let query = request.query()?;
+            let answer = operations.references(cx, request.workspace_id.0, query)?;
+            encode(&ReferencesResponse::from(&answer))
+        }
+        METHOD_DIAGNOSTICS => {
+            let request: DiagnosticsRequest = parse(params)?;
+            let query = request.query()?;
+            let answer = operations.diagnostics(cx, request.workspace_id.0, query)?;
+            encode(&DiagnosticsResponse::from(&answer))
+        }
+        METHOD_GENERATED_TEXT => {
+            let request: GeneratedTextRequest = parse(params)?;
+            let query = request.query()?;
+            let answer = operations.generated_text(cx, request.workspace_id.0, query)?;
+            encode(&GeneratedTextResponse::from(&answer))
         }
         other => Err(WireError::unknown_method(other)),
     }

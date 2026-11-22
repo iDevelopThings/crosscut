@@ -483,6 +483,42 @@ pub struct DefinitionQuery {
     pub at: QueryPosition,
 }
 
+/// The references to the symbol at a position, a page at a time.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ReferencesQuery {
+    pub path: WorkspacePath,
+    pub at: QueryPosition,
+    /// Whether the symbol's declarations are among them.
+    pub include_declaration: bool,
+    /// A cursor continues the same query at the same revision; once the workspace has moved
+    /// on, it is [`DomainError::RevisionExpired`].
+    pub page: PageRequest,
+}
+
+/// The diagnostics of a file, or of the project its plugin interprets it in, a page at a
+/// time.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct DiagnosticsQuery {
+    pub path: WorkspacePath,
+    /// The whole project rather than the file. What was analyzed is in the answer.
+    pub whole_project: bool,
+    /// As in [`ReferencesQuery::page`].
+    pub page: PageRequest,
+}
+
+/// The text of a generated document an answer located, at that answer's revision.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct GeneratedTextQuery {
+    /// A file of the view that produced the location, such as the file the answer was asked
+    /// about: it selects the view, as it does for every other semantic query.
+    pub path: WorkspacePath,
+    pub document: GeneratedDocument,
+    /// The answer's revision. Once the workspace has moved on, the text is
+    /// [`DomainError::RevisionExpired`], so a range is never read against another revision's
+    /// text.
+    pub revision: WorkspaceRevision,
+}
+
 /// A location in a semantic answer as transports see it: a backend's location with the lines
 /// it spans, when the service could read the file at the answer's revision. A file outside
 /// the workspace or a generated document has none.
@@ -491,6 +527,22 @@ pub struct AnsweredLocation {
     pub file: ResolvedFile,
     pub range: ByteRange,
     pub lines: Option<LineSpan>,
+}
+
+/// A diagnostic as transports see it, located as [`AnsweredLocation`] is.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AnsweredDiagnostic {
+    pub location: AnsweredLocation,
+    pub severity: Severity,
+    pub code: Option<String>,
+    pub message: String,
+}
+
+/// A page of diagnostics as transports see it, with what was analyzed.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AnsweredDiagnostics {
+    pub analyzed: DiagnosticScope,
+    pub diagnostics: Page<AnsweredDiagnostic>,
 }
 
 /// The compiler-backed operations as transports see them. The service routes each to the
@@ -508,4 +560,26 @@ pub trait SemanticQueries: Send + Sync {
         workspace: WorkspaceId,
         query: DefinitionQuery,
     ) -> SemanticResult<Vec<AnsweredLocation>>;
+
+    fn references(
+        &self,
+        cx: &RequestContext,
+        workspace: WorkspaceId,
+        query: ReferencesQuery,
+    ) -> SemanticResult<Page<AnsweredLocation>>;
+
+    fn diagnostics(
+        &self,
+        cx: &RequestContext,
+        workspace: WorkspaceId,
+        query: DiagnosticsQuery,
+    ) -> SemanticResult<AnsweredDiagnostics>;
+
+    /// The text of a generated document at the revision named; see [`GeneratedTextQuery`].
+    fn generated_text(
+        &self,
+        cx: &RequestContext,
+        workspace: WorkspaceId,
+        query: GeneratedTextQuery,
+    ) -> SemanticResult<String>;
 }

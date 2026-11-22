@@ -37,7 +37,8 @@ use crosscut_contracts::scope::{
     RepositoryId, RepositoryKind, RootIdentity, Timestamp, WorkspaceId,
 };
 use crosscut_contracts::semantic::{
-    AnsweredLocation, DefinitionQuery, SemanticQueries, SemanticResult,
+    AnsweredDiagnostics, AnsweredLocation, DefinitionQuery, DiagnosticsQuery, GeneratedTextQuery,
+    ReferencesQuery, SemanticQueries, SemanticResult,
 };
 use crosscut_contracts::store::{
     BATCH_LIMIT, OpenedCursor, PAGE_LIMIT, RegistryRead, RegistryStore, RegistryTransaction,
@@ -1275,23 +1276,65 @@ impl StructuralQueries for Registry {
     }
 }
 
+impl Registry {
+    /// The router and the record of a workspace a semantic call names: after
+    /// [`WorkspaceLifecycle::resolve`], one store snapshot for the record. The router settles
+    /// freshness before it routes.
+    fn semantic_call(
+        &self,
+        cx: &RequestContext,
+        workspace: WorkspaceId,
+        operation: Operation,
+    ) -> Result<(&Semantic, WorkspaceRecord), DomainError> {
+        let (Some(_), Some(semantic)) = (&self.indexer, &self.semantic) else {
+            return Err(DomainError::Unavailable {
+                operation,
+                reason: "this daemon was composed without compiler-backed providers".into(),
+            });
+        };
+        self.resolve(cx, workspace)?;
+        Ok((semantic, self.record(cx, workspace)?))
+    }
+}
+
 impl SemanticQueries for Registry {
-    /// [`WorkspaceLifecycle::resolve`], one store snapshot for the record, then the router,
-    /// which settles freshness before it routes.
     fn definition(
         &self,
         cx: &RequestContext,
         workspace: WorkspaceId,
         query: DefinitionQuery,
     ) -> SemanticResult<Vec<AnsweredLocation>> {
-        let (Some(_), Some(semantic)) = (&self.indexer, &self.semantic) else {
-            return Err(DomainError::Unavailable {
-                operation: Operation::Definition,
-                reason: "this daemon was composed without compiler-backed providers".into(),
-            });
-        };
-        self.resolve(cx, workspace)?;
-        let record = self.record(cx, workspace)?;
+        let (semantic, record) = self.semantic_call(cx, workspace, Operation::Definition)?;
         semantic.definition(cx, record, query)
+    }
+
+    fn references(
+        &self,
+        cx: &RequestContext,
+        workspace: WorkspaceId,
+        query: ReferencesQuery,
+    ) -> SemanticResult<Page<AnsweredLocation>> {
+        let (semantic, record) = self.semantic_call(cx, workspace, Operation::References)?;
+        semantic.references(cx, record, query)
+    }
+
+    fn diagnostics(
+        &self,
+        cx: &RequestContext,
+        workspace: WorkspaceId,
+        query: DiagnosticsQuery,
+    ) -> SemanticResult<AnsweredDiagnostics> {
+        let (semantic, record) = self.semantic_call(cx, workspace, Operation::Diagnostics)?;
+        semantic.diagnostics(cx, record, query)
+    }
+
+    fn generated_text(
+        &self,
+        cx: &RequestContext,
+        workspace: WorkspaceId,
+        query: GeneratedTextQuery,
+    ) -> SemanticResult<String> {
+        let (semantic, record) = self.semantic_call(cx, workspace, Operation::Definition)?;
+        semantic.generated_text(cx, record, query)
     }
 }
