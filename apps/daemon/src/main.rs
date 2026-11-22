@@ -11,6 +11,8 @@ mod freshness_tests;
 #[cfg(test)]
 mod indexing_tests;
 #[cfg(test)]
+mod isolation_tests;
+#[cfg(test)]
 mod maintenance_tests;
 mod pipe;
 mod plugins;

@@ -1141,16 +1141,49 @@ fn a_worker_restarted_after_its_idle_stop_finds_its_base_checkout_prepared() {
 // --- through the MCP connection ---
 
 /// A raw pipe client speaking MCP, after the preamble and the `initialize` handshake.
-struct Mcp {
+/// The daemon's real pipe and MCP server over `operations`, on `runtime`, until aborted.
+pub(crate) fn serve(
+    runtime: &tokio::runtime::Runtime,
+    home: &Path,
+    name: &str,
+    operations: Arc<dyn Operations>,
+    bases: Arc<BaseCheckoutStore>,
+) -> tokio::task::JoinHandle<
+    std::io::Result<(
+        crate::server::Exit,
+        tokio::net::windows::named_pipe::NamedPipeServer,
+    )>,
+> {
+    let _entered = runtime.enter();
+    let (first, security) = match crate::server::claim(name) {
+        Ok(claimed) => claimed,
+        Err(_) => panic!("cannot claim {name}"),
+    };
+    runtime.spawn(crate::server::run(
+        Box::leak(name.to_owned().into_boxed_str()),
+        first,
+        security,
+        operations,
+        crate::server::About {
+            state_dir: home.display().to_string(),
+            idle: Duration::from_secs(600),
+            started: Instant::now(),
+        },
+        Err("not measured in this test".into()),
+        bases,
+    ))
+}
+
+pub(crate) struct Mcp {
     lines: tokio::io::Lines<
         tokio::io::BufReader<tokio::io::ReadHalf<tokio::net::windows::named_pipe::NamedPipeClient>>,
     >,
     write: tokio::io::WriteHalf<tokio::net::windows::named_pipe::NamedPipeClient>,
-    next_id: i64,
+    pub(crate) next_id: i64,
 }
 
 impl Mcp {
-    async fn connect(name: &str) -> Self {
+    pub(crate) async fn connect(name: &str) -> Self {
         use tokio::io::AsyncBufReadExt;
         let pipe = loop {
             match tokio::net::windows::named_pipe::ClientOptions::new().open(name) {
@@ -1182,7 +1215,7 @@ impl Mcp {
         client
     }
 
-    async fn send(&mut self, value: &Value) {
+    pub(crate) async fn send(&mut self, value: &Value) {
         use tokio::io::AsyncWriteExt;
         self.write
             .write_all(format!("{value}\n").as_bytes())
@@ -1190,7 +1223,7 @@ impl Mcp {
             .unwrap();
     }
 
-    async fn next(&mut self) -> Value {
+    pub(crate) async fn next(&mut self) -> Value {
         let line = tokio::time::timeout(fake::WAIT, self.lines.next_line())
             .await
             .expect("a line within the wait")
@@ -1199,7 +1232,7 @@ impl Mcp {
         serde_json::from_str(&line).unwrap()
     }
 
-    async fn request(&mut self, method: &str, params: Value) -> Value {
+    pub(crate) async fn request(&mut self, method: &str, params: Value) -> Value {
         let id = self.next_id;
         self.next_id += 1;
         self.send(&json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}))
@@ -1213,7 +1246,7 @@ impl Mcp {
     }
 
     /// A tool's structured result, failing the test on an error result.
-    async fn tool(&mut self, name: &str, arguments: Value) -> Value {
+    pub(crate) async fn tool(&mut self, name: &str, arguments: Value) -> Value {
         let response = self
             .request("tools/call", json!({"name": name, "arguments": arguments}))
             .await;
@@ -1245,28 +1278,13 @@ fn an_edit_made_while_a_definition_runs_makes_it_partial_and_the_next_one_comple
         let home = scratch.join("home");
         std::fs::create_dir_all(&home).unwrap();
         let name = crosscut_protocol::endpoint::pipe_name(&home);
-        let operations: Arc<dyn Operations> = world.registry.clone();
-        let bases = world.bases.clone();
-        let served = {
-            let _entered = world.runtime.enter();
-            let (first, security) = match crate::server::claim(&name) {
-                Ok(claimed) => claimed,
-                Err(_) => panic!("cannot claim {name}"),
-            };
-            world.runtime.spawn(crate::server::run(
-                Box::leak(name.clone().into_boxed_str()),
-                first,
-                security,
-                operations,
-                crate::server::About {
-                    state_dir: home.display().to_string(),
-                    idle: Duration::from_secs(600),
-                    started: Instant::now(),
-                },
-                Err("not measured in this test".into()),
-                bases,
-            ))
-        };
+        let served = serve(
+            &world.runtime,
+            &home,
+            &name,
+            world.registry.clone(),
+            world.bases.clone(),
+        );
         let (arrived_tx, arrived) = mpsc::channel();
         let (release, release_rx) = mpsc::channel();
         let file = worktree.join("p1").join("main.toy");

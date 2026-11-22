@@ -45,6 +45,7 @@ use crosscut_lsp::{
     DeletedFile, Diagnostics, Extensions, Launch, LspServer, LspWorker, Notification, ReadyWhen,
     Sessions, ViewContext, WorkerConfig,
 };
+use crosscut_service::graph::StoredGraph;
 use crosscut_service::indexer::{Indexer, IndexerOptions, IndexerParts};
 use crosscut_service::registry::{Registry, RegistryOptions};
 use crosscut_service::semantic::{Semantic, SemanticOptions, SemanticParts};
@@ -56,7 +57,7 @@ use crate::indexing_tests::{cx, path, patient_watcher};
 const CONNECTION: ConnectionId = ConnectionId(1);
 
 /// The real C# plugin, recording each placement. See the module documentation.
-struct Recording {
+pub(crate) struct Recording {
     inner: CSharpPlugin,
     starts_servers: bool,
     /// Set by the GameEngine acceptance: a view on a shared base is served by
@@ -66,8 +67,8 @@ struct Recording {
     /// Oracle workers started, one per workspace.
     oracles: AtomicUsize,
     logs: PathBuf,
-    starts: AtomicUsize,
-    placed: Mutex<Vec<(ViewSpec, Placement)>>,
+    pub(crate) starts: AtomicUsize,
+    pub(crate) placed: Mutex<Vec<(ViewSpec, Placement)>>,
 }
 
 impl LanguagePlugin for Recording {
@@ -159,13 +160,14 @@ impl SemanticBackend for Recording {
 /// The sharing-key prefix of the oracle's views.
 const ORACLE: &str = "oracle:";
 
-struct World {
+pub(crate) struct World {
     // Dropped last: the registry and router hold handles onto it.
-    _runtime: tokio::runtime::Runtime,
-    registry: Arc<Registry>,
+    pub(crate) runtime: tokio::runtime::Runtime,
+    pub(crate) registry: Arc<Registry>,
     indexer: Arc<Indexer>,
     semantic: Arc<Semantic>,
-    plugin: Arc<Recording>,
+    pub(crate) bases: Arc<BaseCheckoutStore>,
+    pub(crate) plugin: Arc<Recording>,
 }
 
 /// Where `scripts/check.ps1` publishes the worker for the daemon it built: beside
@@ -183,6 +185,16 @@ impl World {
     /// Every file the daemon keeps goes beneath `state`. Base checkouts are in `b`: a short
     /// name, since a native build beneath one is held to `cmd`'s 8191-character line.
     fn new(state: &Path, starts_servers: bool) -> Self {
+        Self::with_plugins(state, starts_servers, Vec::new())
+    }
+
+    /// With `others` beside the recorded C# plugin, and the stored graph that answers
+    /// `graph.search_symbols`, as the daemon composes it.
+    pub(crate) fn with_plugins(
+        state: &Path,
+        starts_servers: bool,
+        others: Vec<Arc<dyn LanguagePlugin>>,
+    ) -> Self {
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .enable_all()
             .build()
@@ -196,8 +208,16 @@ impl World {
             starts: AtomicUsize::new(0),
             placed: Mutex::default(),
         });
-        let plugins: Vec<Arc<dyn LanguagePlugin>> = vec![plugin.clone()];
+        let mut plugins: Vec<Arc<dyn LanguagePlugin>> = vec![plugin.clone()];
+        plugins.extend(others);
         let store = Arc::new(SqliteStore::open(&state.join("crosscut.db")).unwrap());
+        let graph = Arc::new(StoredGraph::new(
+            store.clone(),
+            ProviderInfo {
+                name: "tree-sitter".into(),
+                version: "test".into(),
+            },
+        ));
         let indexer = Indexer::new(
             IndexerParts {
                 walker: Arc::new(CheckoutWalker::new()),
@@ -231,7 +251,7 @@ impl World {
                 indexer: indexer.clone(),
                 plugins: plugins.clone(),
                 settings: Arc::new(crosscut_host::FileSettings),
-                bases,
+                bases: bases.clone(),
                 host,
                 runtime: runtime.handle().clone(),
             },
@@ -247,14 +267,16 @@ impl World {
                 RegistryOptions::default(),
             )
             .with_indexer(indexer.clone())
+            .with_graph(graph)
             .with_semantic(semantic.clone()),
         );
         registry.connect(CONNECTION);
         Self {
-            _runtime: runtime,
+            runtime,
             registry,
             indexer,
             semantic,
+            bases,
             plugin,
         }
     }
@@ -535,7 +557,7 @@ fn a_checkouts_solution_selects_what_its_view_loads_and_a_changed_table_a_new_fi
     });
 }
 
-fn overload_fixture() -> PathBuf {
+pub(crate) fn overload_fixture() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/overload")
 }
 

@@ -259,6 +259,11 @@ try {
     $required.Add('shipped_tests::an_overlay_editing_a_load_input_reads_its_own_checkout_and_one_editing_editorconfig_shares_the_base', 0)
     $required.Add('shipped_tests::a_checkouts_solution_selects_what_its_view_loads_and_a_changed_table_a_new_fingerprint', 0)
     $required.Add('shipped_tests::the_overload_fixture_answers_each_worktree_from_its_own_fork_of_one_worker', 0)
+    # Milestone 2's cross-repository isolation cases through the pipe (apps/daemon/src/isolation_tests.rs).
+    $required.Add('isolation_tests::two_repositories_sharing_a_symbol_and_its_files_answer_each_session_from_its_own_workspace', 0)
+    $required.Add('isolation_tests::two_csharp_repositories_on_one_tree_each_get_their_own_worker_and_answers', 0)
+    $required.Add('isolation_tests::a_lead_disconnected_during_a_call_leaves_its_reviewer_and_the_other_repository_served', 0)
+    $required.Add('isolation_tests::a_worktree_recreated_at_its_path_refuses_the_old_workspaces_handle_cursors_and_revision', 0)
     $required.Add('tests::the_reported_go_grammar_version_is_the_locked_one', 0)
     $required.Add('tests::the_reported_typescript_grammar_version_is_the_locked_one', 0)
     $required.Add('a_conflicted_file_is_listed', 0)
