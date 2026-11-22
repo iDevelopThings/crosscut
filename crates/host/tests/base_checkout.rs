@@ -258,13 +258,17 @@ fn sized_repository(path: &Path, bytes: usize, seed: u8) -> PathBuf {
     path.to_path_buf()
 }
 
-/// Every file beneath `root`, by forward-slash relative path.
+/// Every file beneath `root`, by forward-slash relative path, but for the `.git` that links
+/// a checkout to its repository.
 fn files_under(root: &Path) -> BTreeMap<String, Vec<u8>> {
     let mut files = BTreeMap::new();
     let mut stack = vec![root.to_path_buf()];
     while let Some(directory) = stack.pop() {
         for entry in fs::read_dir(&directory).unwrap() {
             let path = entry.unwrap().path();
+            if path == root.join(".git") {
+                continue;
+            }
             if path.is_dir() {
                 stack.push(path);
             } else {
@@ -562,11 +566,16 @@ fn its_disk_use_is_reported_and_counted_against_the_budget() {
                 (usage.checkouts, usage.held, usage.budget_bytes),
                 (1, 1, 250_000)
             );
+            // The tree's files and the `.git` linking the checkout to its repository.
+            let linked: u64 = fs::read_dir(first.root().join(".git"))
+                .unwrap()
+                .map(|entry| entry.unwrap().metadata().unwrap().len())
+                .sum();
             let written: u64 = files_under(first.root())
                 .values()
                 .map(|f| f.len() as u64)
                 .sum();
-            assert_eq!(usage.bytes, written);
+            assert_eq!(usage.bytes, written + linked);
             assert!(written >= 100_000);
             let second = store.acquire(&cx, take(&b)).await.unwrap();
             // Both held: a third does not fit and nothing can be evicted.
@@ -590,7 +599,7 @@ fn its_disk_use_is_reported_and_counted_against_the_budget() {
             fs::write(first_root.join("obj/out.dat"), vec![7u8; 40_000]).unwrap();
             drop(first);
             wait_until("the released checkout's measurement", || {
-                store.usage().bytes == written * 2 + 40_000
+                store.usage().bytes == (written + linked) * 2 + 40_000
             })
             .await;
             // Idle now, the first is evicted to make room for the third.
@@ -730,6 +739,61 @@ fn a_step_for_each_matching_file_runs_once_per_written_file_in_path_order() {
                 ran.lines().map(str::trim).collect::<Vec<_>>(),
                 ["src/main.txt", "src/skip.txt", "after"]
             );
+        });
+    });
+}
+
+/// A prepare step that asks Git about its repository is answered as in a worktree on the
+/// checkout's tree: the repository's common directory and that tree (ADR 0003 §1). A build that
+/// keeps a tool cache in the common directory finds it there, as GameEngine's does. Nothing it
+/// runs registers a worktree or touches the source's index; once the source has moved to
+/// another commit, a checkout of the old tree is linked to no repository.
+#[test]
+fn a_prepare_step_sees_the_repository_of_its_tree_without_touching_the_source() {
+    for_each_root("base-git", |scratch| {
+        let origin = repository(&scratch.join("origin"));
+        let source = scratch.join("linked");
+        git(
+            &origin,
+            &["worktree", "add", "-q", "-b", "linked", &git_path(&source)],
+        );
+        let common = git(
+            &source,
+            &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+        );
+        let worktrees = git(&origin, &["worktree", "list", "--porcelain"]);
+        let index = git(&source, &["rev-parse", "--git-path", "index"]);
+        let index = source.join(index.trim());
+        let index_bytes = fs::read(&index).unwrap();
+        let asks = cmd(
+            "ask git",
+            "git rev-parse --path-format=absolute --git-common-dir > common.out && \
+             git rev-parse HEAD: > tree.out && git status --porcelain > status.out",
+        );
+        runtime().block_on(async {
+            let store = store(scratch, Arc::new(JobProcessHost::new()), options());
+            let cx = RequestContext::interactive();
+            let held = store
+                .acquire(&cx, request(&source, whole(vec![asks.clone()])))
+                .await
+                .unwrap();
+            let read = |name: &str| fs::read_to_string(held.root().join(name)).unwrap();
+            assert_eq!(read("common.out").trim(), common.trim());
+            assert_eq!(read("tree.out").trim(), head_tree(&source).0);
+            assert_eq!(
+                git(&origin, &["worktree", "list", "--porcelain"]),
+                worktrees,
+                "no worktree registered"
+            );
+            assert_eq!(fs::read(&index).unwrap(), index_bytes, "the source's index");
+
+            // The source moves on; a checkout of its previous tree has no repository.
+            let previous = request(&source, whole(vec![cmd("nothing", "rem")]));
+            fs::write(source.join("src").join("main.txt"), "moved
+").unwrap();
+            git(&source, &["commit", "-q", "-am", "moved"]);
+            let old = store.acquire(&cx, previous).await.unwrap();
+            assert!(!old.root().join(".git").exists());
         });
     });
 }

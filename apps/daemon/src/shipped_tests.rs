@@ -143,19 +143,21 @@ fn bundle() -> PathBuf {
 }
 
 impl World {
-    fn new(scratch: &Scratch, starts_servers: bool) -> Self {
+    /// Every file the daemon keeps goes beneath `state`. Base checkouts are in `b`: a short
+    /// name, since a native build beneath one is held to `cmd`'s 8191-character line.
+    fn new(state: &Path, starts_servers: bool) -> Self {
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .enable_all()
             .build()
             .unwrap();
         let plugin = Arc::new(Recording {
-            inner: CSharpPlugin::new(scratch.join("logs")),
+            inner: CSharpPlugin::new(state.join("logs")),
             starts_servers,
             starts: AtomicUsize::new(0),
             placed: Mutex::default(),
         });
         let plugins: Vec<Arc<dyn LanguagePlugin>> = vec![plugin.clone()];
-        let store = Arc::new(SqliteStore::open(&scratch.join("crosscut.db")).unwrap());
+        let store = Arc::new(SqliteStore::open(&state.join("crosscut.db")).unwrap());
         let indexer = Indexer::new(
             IndexerParts {
                 walker: Arc::new(CheckoutWalker::new()),
@@ -176,7 +178,7 @@ impl World {
         let host: Arc<dyn ProcessHost> = Arc::new(JobProcessHost::bundled_from(bundle()));
         let bases = Arc::new(
             BaseCheckoutStore::open(
-                scratch.join("base-checkouts"),
+                state.join("b"),
                 host.clone(),
                 plugins.clone(),
                 runtime.handle().clone(),
@@ -324,7 +326,7 @@ fn input_repository(root: &Path) -> PathBuf {
 fn an_overlay_editing_a_load_input_reads_its_own_checkout_and_one_editing_editorconfig_shares_the_base()
  {
     for_each_root("shipped-csharp-inputs", |scratch| {
-        let world = World::new(scratch, false);
+        let world = World::new(&scratch.path, false);
         let main = input_repository(&scratch.join("main"));
         let primary = world.open(&main);
         let _ = world.definition(primary, "src/App/Program.cs", 0, 6);
@@ -425,7 +427,7 @@ fn an_overlay_editing_a_load_input_reads_its_own_checkout_and_one_editing_editor
 #[test]
 fn a_checkouts_solution_selects_what_its_view_loads_and_a_changed_table_a_new_fingerprint() {
     for_each_root("shipped-csharp-settings", |scratch| {
-        let world = World::new(scratch, false);
+        let world = World::new(&scratch.path, false);
         let main = input_repository(&scratch.join("main"));
         let primary = world.open(&main);
         let _ = world.definition(primary, "src/App/Program.cs", 0, 6);
@@ -517,7 +519,7 @@ fn pick(world: &World, workspace: WorkspaceId) -> Answer<Vec<AnsweredLocation>> 
 #[test]
 fn the_overload_fixture_answers_each_worktree_from_its_own_fork_of_one_worker() {
     for_each_root("shipped-csharp-overload", |scratch| {
-        let world = World::new(scratch, true);
+        let world = World::new(&scratch.path, true);
         let main = scratch.join("a");
         std::fs::create_dir_all(&main).unwrap();
         // The fixture's files only: a checkout that ran the fixture by hand holds its
@@ -571,6 +573,25 @@ fn the_overload_fixture_answers_each_worktree_from_its_own_fork_of_one_worker() 
 /// as a warning and loads anyway.
 const GATE_A_WARNINGS: &[&str] = &["Kiln.FloatingText", "Kiln.Architecture"];
 
+/// The state directory of a GameEngine run: `CROSSCUT_GAMEENGINE_SCRATCH` itself, emptied
+/// first, since a run whose worker was still exiting when it ended could not remove it, and
+/// removed afterwards. It is used as given, with nothing added beneath it but `b` for the
+/// base checkouts, to keep a base's paths short (see [`World::new`]).
+fn gameengine_state() -> Scratch {
+    let path = PathBuf::from(
+        std::env::var_os("CROSSCUT_GAMEENGINE_SCRATCH")
+            .expect("CROSSCUT_GAMEENGINE_SCRATCH names a short directory"),
+    );
+    if path.exists() {
+        std::fs::remove_dir_all(&path)
+            .unwrap_or_else(|e| panic!("emptying {}: {e}", path.display()));
+    }
+    std::fs::create_dir_all(&path).unwrap();
+    Scratch {
+        path: dunce::canonicalize(&path).unwrap(),
+    }
+}
+
 /// The plan's C# plugin step, on GameEngine: a base prepared from the repository's
 /// `crosscut.toml` alone loads with no declaration errors and no load warnings beyond gate A's.
 /// Run by hand on a disposable clone of GameEngine whose committed `crosscut.toml` holds the
@@ -587,12 +608,8 @@ fn a_gameengine_base_prepared_from_its_crosscut_toml_loads_without_errors() {
     // Short: GameEngine's native Box3D build passes every source's full path to `cmd`, whose
     // command line is limited to 8191 characters, so a base deep in the temp directory fails
     // to build where the daemon's own (`%LOCALAPPDATA%/crosscut/base-checkouts`) does not.
-    let scratch = Scratch::new(
-        &std::env::var_os("CROSSCUT_GAMEENGINE_SCRATCH")
-            .map_or_else(std::env::temp_dir, PathBuf::from),
-        "ge",
-    );
-    let world = World::new(&scratch, true);
+    let scratch = gameengine_state();
+    let world = World::new(&scratch.path, true);
     let workspace = world.open(&root);
     let started = Instant::now();
     let deadline = started + Duration::from_secs(30 * 60);

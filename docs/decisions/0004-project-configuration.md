@@ -28,8 +28,7 @@ include = ["tools/bin/"]
 
 [languages.csharp]
 solution = ".lsp/Kiln.All.slnx"
-build = ["GameEngine.slnx"]
-restore = ["samples/*/*.slnx"]
+build = ["GameEngine.slnx", "samples/*/*.slnx"]
 inputs = ["**/project.kiln.json"]
 
 [languages.csharp.server]
