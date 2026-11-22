@@ -18,15 +18,56 @@ pub(crate) fn extract(
     cx: &RequestContext,
     rules: &Compiled,
     tree: &Tree,
+    injected: &[(usize, Tree)],
     bytes: &[u8],
 ) -> Result<FileFacts, ExtractError> {
     let lines = LineIndex::of_bytes(bytes).ok_or(ExtractError::TooLarge)?;
-    let (definitions, references) = collect(cx, rules, tree, bytes, &lines)?;
-    Ok(finish(
-        definitions,
-        references,
-        error_ranges(tree.root_node()),
-    ))
+    let (mut definitions, mut references) = collect(cx, rules, tree, 0, bytes, &lines)?;
+    let mut errors = error_ranges(tree.root_node());
+    add_injected(
+        cx,
+        rules,
+        injected,
+        bytes,
+        &lines,
+        (&mut definitions, &mut references, &mut errors),
+    )?;
+    Ok(finish(definitions, references, errors))
+}
+
+/// Adds the facts and errors of each injected tree ([`Compiled::injections`]), whose patterns
+/// come after the file's own.
+fn add_injected(
+    cx: &RequestContext,
+    rules: &Compiled,
+    injected: &[(usize, Tree)],
+    bytes: &[u8],
+    lines: &LineIndex,
+    (definitions, references, errors): (
+        &mut Vec<Found>,
+        &mut Vec<ReferenceFact>,
+        &mut Vec<ByteRange>,
+    ),
+) -> Result<(), ExtractError> {
+    if injected.is_empty() {
+        return Ok(());
+    }
+    let mut offsets = Vec::with_capacity(rules.injections.len());
+    let mut next = rules.query.pattern_count();
+    for (_, inner) in &rules.injections {
+        offsets.push(next);
+        next += inner.query.pattern_count();
+    }
+    for (at, tree) in injected {
+        let inner = &rules.injections[*at].1;
+        let (found, referred) = collect(cx, inner, tree, offsets[*at], bytes, lines)?;
+        definitions.extend(found);
+        references.extend(referred);
+        errors.extend(error_ranges(tree.root_node()));
+    }
+    errors.sort_by_key(|error| (error.start, error.end));
+    errors.dedup();
+    Ok(())
 }
 
 /// The facts of a file whose own tree has errors, from the tree [`crate::recover`] parsed
@@ -40,11 +81,12 @@ pub(crate) fn extract_recovered(
     original: &Tree,
     recovered: &Tree,
     blanked: &[ByteRange],
+    injected: &[(usize, Tree)],
     bytes: &[u8],
 ) -> Result<FileFacts, ExtractError> {
     let lines = LineIndex::of_bytes(bytes).ok_or(ExtractError::TooLarge)?;
-    let (mut definitions, mut references) = collect(cx, rules, recovered, bytes, &lines)?;
-    let (broken_definitions, broken_references) = collect(cx, rules, original, bytes, &lines)?;
+    let (mut definitions, mut references) = collect(cx, rules, recovered, 0, bytes, &lines)?;
+    let (broken_definitions, broken_references) = collect(cx, rules, original, 0, bytes, &lines)?;
     let on_blanked = |at: ByteRange| {
         blanked
             .iter()
@@ -82,17 +124,27 @@ pub(crate) fn extract_recovered(
     errors.extend(error_ranges(recovered.root_node()));
     errors.sort_by_key(|error| (error.start, error.end));
     errors.dedup();
+    add_injected(
+        cx,
+        rules,
+        injected,
+        bytes,
+        &lines,
+        (&mut definitions, &mut references, &mut errors),
+    )?;
     Ok(finish(definitions, references, errors))
 }
 
 /// A definition and the query pattern that found it.
 type Found = (usize, DefinitionFact);
 
-/// Every definition, with the pattern that found it, and every reference `tree` matches.
+/// Every definition, with the pattern that found it (numbered from `first_pattern`), and
+/// every reference `tree` matches.
 fn collect(
     cx: &RequestContext,
     rules: &Compiled,
     tree: &Tree,
+    first_pattern: usize,
     bytes: &[u8],
     lines: &LineIndex,
 ) -> Result<(Vec<Found>, Vec<ReferenceFact>), ExtractError> {
@@ -139,13 +191,30 @@ fn collect(
         if name.is_missing() || name.byte_range().is_empty() {
             continue;
         }
-        let text = String::from_utf8_lossy(&bytes[name.byte_range()]).into_owned();
+        let mut name_range = range(name)?;
+        if let Some(narrow) = &rules.names[found.pattern_index] {
+            let captured = &bytes[name.byte_range()];
+            let Some(part) = narrow
+                .captures(captured)
+                .and_then(|groups| groups.get(1).or_else(|| groups.get(0)))
+                .filter(|part| !part.is_empty())
+            else {
+                continue;
+            };
+            name_range = ByteRange::new(
+                name_range.start + part.start() as u32,
+                name_range.start + part.end() as u32,
+            )
+            .expect("a match ends where it starts or later");
+        }
+        let text =
+            String::from_utf8_lossy(&bytes[name_range.start as usize..name_range.end as usize])
+                .into_owned();
         match role {
             Role::Definition(kind) => {
-                let name_range = range(name)?;
                 let body_range = range(node)?;
                 definitions.push((
-                    found.pattern_index,
+                    first_pattern + found.pattern_index,
                     DefinitionFact {
                         name: text,
                         kind,
@@ -160,7 +229,7 @@ fn collect(
             Role::Reference(kind, reach) => references.push(ReferenceFact {
                 name: text,
                 kind,
-                range: range(name)?,
+                range: name_range,
                 enclosing: None,
                 reach,
             }),

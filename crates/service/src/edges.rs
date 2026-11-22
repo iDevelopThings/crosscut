@@ -1,7 +1,9 @@
 //! Neighbors and traces over the stored index, for [`StoredGraph`].
 //!
 //! Edges are matched by name, as the stored facts allow. A reference's candidates are the
-//! definitions of its name in the view, in the referring file's language; each is its own
+//! definitions of its name in the view, in the referring file's language, or in every
+//! language where that language's references name any
+//! ([`StructuralRules::references_any_language`]); each is its own
 //! [`Confidence::Inferred`] edge carrying how many there are, so two same-named definitions
 //! give two candidates, never one confident edge. A [`Reach::Member`] reference's candidates
 //! are only the members of that name. Containment is read from the parse itself, so a
@@ -20,6 +22,7 @@
 //!   whose method names it has, again by name.
 //!
 //! [`StructuralRules::tags_query`]: crosscut_contracts::graph::StructuralRules::tags_query
+//! [`StructuralRules::references_any_language`]: crosscut_contracts::graph::StructuralRules::references_any_language
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -404,6 +407,7 @@ pub(crate) struct Located {
 pub(crate) struct View<'a> {
     symbols: &'a dyn SymbolIndex,
     method_sets: &'a HashSet<LanguageId>,
+    any_language: &'a HashSet<LanguageId>,
     pub(crate) cx: &'a RequestContext,
     pub(crate) revision: WorkspaceRevision,
     files: RefCell<HashMap<WorkspacePath, Option<Rc<File>>>>,
@@ -488,6 +492,7 @@ impl<'a> View<'a> {
         Self {
             symbols: &*graph.symbols,
             method_sets: &graph.method_sets,
+            any_language: &graph.any_language,
             cx,
             revision,
             files: RefCell::new(HashMap::new()),
@@ -592,8 +597,13 @@ impl<'a> View<'a> {
         }))
     }
 
-    /// Same-language definitions of each name, at most [`CANDIDATES`] each. A name with
-    /// more adds a gap.
+    /// Whether a reference in a file of `referrer` can name a definition in one of `target`.
+    pub(crate) fn names(&self, referrer: &LanguageId, target: &LanguageId) -> bool {
+        referrer == target || self.any_language.contains(referrer)
+    }
+
+    /// The definitions of each name a reference in a file of `language` can name, at most
+    /// [`CANDIDATES`] each. A name with more adds a gap.
     fn candidates(
         &self,
         names: Vec<String>,
@@ -611,7 +621,7 @@ impl<'a> View<'a> {
                 }
                 let symbols: Vec<Symbol> = hits
                     .into_iter()
-                    .filter(|hit| &hit.language == language)
+                    .filter(|hit| self.names(language, &hit.language))
                     .take(CANDIDATES as usize)
                     .map(|hit| symbol_of_hit(self.revision, hit))
                     .collect();
@@ -1471,20 +1481,14 @@ impl<'a> View<'a> {
             after.as_ref(),
             room as u32,
         )?;
-        let candidates = self.candidates_of(&at.symbol.name, &at.file.language, gaps)?;
-        let count = |reach: Reach| {
-            candidates
-                .iter()
-                .filter(|symbol| reach.admits(&symbol.kind, &symbol.containers))
-                .count()
-                .max(1) as u32
-        };
+        // The candidates a referrer's site has, by whether its language names any.
+        let mut candidates: [Option<Vec<Symbol>>; 2] = [None, None];
         let admitted = |reach: Reach| reach.admits(&at.symbol.kind, &at.symbol.containers);
         for hit in page.hits {
             let reference = &hit.reference;
             // A `Contains` reference says where its member belongs, an explicit
             // implementation targets a member, and a member reference names only members.
-            if hit.language != at.file.language
+            if !self.names(&hit.language, &at.file.language)
                 || reference.kind == EdgeKind::Contains
                 || is_explicit(reference, hit.enclosing.as_ref().map(|d| &d.kind))
                 || !admitted(reference.reach)
@@ -1503,12 +1507,22 @@ impl<'a> View<'a> {
                 (Some(index), Some(file)) => Some(self.symbol(&hit.path, &file, index)),
                 _ => None,
             };
+            let any = self.any_language.contains(&hit.language);
+            let named = match &mut candidates[any as usize] {
+                Some(named) => named,
+                slot => slot.insert(self.candidates_of(&at.symbol.name, &hit.language, gaps)?),
+            };
+            let count = named
+                .iter()
+                .filter(|symbol| reference.reach.admits(&symbol.kind, &symbol.containers))
+                .count()
+                .max(1) as u32;
             edges.push(Edge {
                 from,
                 to: EdgeTarget::Symbol(at.symbol.clone()),
                 kind,
                 confidence: Confidence::Inferred,
-                candidates: count(reference.reach),
+                candidates: count,
                 site: SourceLocation {
                     path: hit.path.clone(),
                     range: reference.range,

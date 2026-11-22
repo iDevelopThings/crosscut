@@ -479,7 +479,9 @@ impl StoredGraph {
         removed: &ChangedSymbol,
         gaps: &mut Gaps,
     ) -> Result<Vec<Edge>, DomainError> {
-        let candidates = view.candidates_of(&removed.name, &removed.language, gaps)?;
+        let own = view.candidates_of(&removed.name, &removed.language, gaps)?;
+        // The candidates of a site in another language that names any, once asked.
+        let mut every = None;
         let mut edges = Vec::new();
         let mut after: Option<HitCursor> = None;
         loop {
@@ -493,7 +495,7 @@ impl StoredGraph {
             )?;
             for hit in page.hits {
                 let reference = &hit.reference;
-                if hit.language != removed.language
+                if !view.names(&hit.language, &removed.language)
                     || reference.kind == EdgeKind::Contains
                     || !reference.reach.admits(&removed.kind, &removed.containers)
                 {
@@ -506,6 +508,16 @@ impl StoredGraph {
                 let site = SourceLocation {
                     path: hit.path.clone(),
                     range: reference.range,
+                };
+                let candidates = if hit.language == removed.language {
+                    &own
+                } else {
+                    match &mut every {
+                        Some(every) => every,
+                        slot => {
+                            slot.insert(view.candidates_of(&removed.name, &hit.language, gaps)?)
+                        }
+                    }
                 };
                 let named: Vec<_> = candidates
                     .iter()

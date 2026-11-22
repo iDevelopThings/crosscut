@@ -24,6 +24,7 @@ use crosscut_contracts::semantic::{CheckoutChoice, Placement, ViewSpec};
 use crosscut_contracts::settings::SettingValue;
 use crosscut_lang_csharp::CSharpPlugin;
 use crosscut_lang_go::GoPlugin;
+use crosscut_lang_markdown::MarkdownPlugin;
 use crosscut_lang_typescript::TypeScriptPlugin;
 use crosscut_protocol::{WorkspaceIdStr, dispatch};
 use crosscut_service::edit::STAGED_EXTENSION;
@@ -809,6 +810,22 @@ fn csharp_scenarios() {
                 Arc::new(CSharpPlugin::new(state.join("logs"))),
                 state,
                 servers,
+            )
+        });
+    });
+}
+
+/// Markdown beside the code it names: the Markdown plugin, recorded, and the Go plugin.
+#[test]
+fn markdown_scenarios() {
+    on_one_root("scenarios-markdown", |scratch| {
+        play_all("markdown", scratch, |state, servers| {
+            std::fs::create_dir_all(state).unwrap();
+            World::with_primary(
+                state,
+                servers,
+                Arc::new(MarkdownPlugin),
+                vec![Arc::new(GoPlugin::new(state.join("logs")))],
             )
         });
     });

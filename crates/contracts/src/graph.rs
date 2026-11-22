@@ -54,16 +54,41 @@ pub struct StructuralRules {
     /// site another kind of reference also captures, so a catch-all pattern for type names
     /// does not repeat an `inherits` or `implements` site.
     ///
-    /// Text predicates (`#eq?`, `#match?`, `#any-of?` and their negations) are honoured. Any
-    /// other capture name or predicate makes the rules unusable, so a mistake is reported
+    /// Text predicates (`#eq?`, `#match?`, `#any-of?` and their negations) are honoured, and
+    /// one directive:
+    ///
+    /// - `(#name! @name "<regex>")`: the name is the part of the captured text the regex's
+    ///   first group matches (its whole match when it has no group), at that part's range.
+    ///   Where the regex does not match, the match is dropped. For a name that is not a node
+    ///   of its own, such as the last part of a dotted path inside a code span.
+    ///
+    /// Any other capture name or predicate makes the rules unusable, so a mistake is reported
     /// rather than ignored.
     pub tags_query: String,
-    /// Bump when the query or its interpretation changes.
+    /// Further grammars for parts of the file this grammar leaves unparsed, such as the inline
+    /// text of a block grammar. Their facts join this grammar's, nested by range.
+    pub injections: Vec<Injection>,
+    /// Bump when the query, an injection's query or their interpretation changes.
     pub rules_version: u32,
     /// Whether a type implements every interface whose methods it has, without naming it,
     /// as in a language with structural interfaces. Such implementations are found by method
     /// names alone, as other edges are.
     pub implements_by_method_set: bool,
+    /// Whether this dialect's references name definitions of any language, as prose naming
+    /// code does, rather than only its own language's. Its references' candidates are then
+    /// the definitions of the name in every language, and they are counted among the
+    /// references of every language's definitions of the name.
+    pub references_any_language: bool,
+}
+
+/// A second grammar for the nodes of one kind: each node of kind `node` in the file's tree
+/// is parsed again by `grammar`, over its text without that of its named children, and
+/// `tags_query` (in [`StructuralRules::tags_query`]'s vocabulary) runs over the result.
+#[derive(Clone, Debug)]
+pub struct Injection {
+    pub node: String,
+    pub grammar: GrammarEntry,
+    pub tags_query: String,
 }
 
 #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]

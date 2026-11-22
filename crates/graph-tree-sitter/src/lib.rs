@@ -28,14 +28,14 @@ use crosscut_contracts::graph::{
 use crosscut_contracts::plugin::{LanguageId, LanguagePlugin};
 use crosscut_contracts::resource::RequestContext;
 use crosscut_contracts::source::{ContentId, WorkspacePath};
-use tree_sitter::{ParseOptions, ParseState, Parser, Point, Tree};
+use tree_sitter::{Language, ParseOptions, ParseState, Parser, Point, Range, Tree};
 
 use crate::rules::Compiled;
 
 /// Version of how this crate interprets a tags query's captures and recovers from errors.
 /// Part of every [`ExtractionProfile`], so a change here never serves facts the old
 /// interpretation made.
-pub const EXTRACTOR_VERSION: u32 = 4;
+pub const EXTRACTOR_VERSION: u32 = 5;
 
 /// What the extractor has done and holds, for status and tests.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -151,12 +151,27 @@ impl TreeSitterExtractor {
         bytes: &[u8],
         old: Option<&Tree>,
     ) -> Result<Tree, ExtractError> {
+        self.parse_ranges(cx, &dialect.compiled.language, bytes, old, &[])
+    }
+
+    /// Parses `bytes` with `language`, over `ranges` alone unless empty.
+    fn parse_ranges(
+        &self,
+        cx: &RequestContext,
+        language: &Language,
+        bytes: &[u8],
+        old: Option<&Tree>,
+        ranges: &[Range],
+    ) -> Result<Tree, ExtractError> {
         let mut parser = lock(&self.parsers).pop().unwrap_or_default();
         // Setting the language also resets the parser, so one a cancelled parse left part-way
         // starts this input from the beginning.
         parser
-            .set_language(&dialect.compiled.language)
+            .set_language(language)
             .expect("checked when the rules were compiled");
+        parser
+            .set_included_ranges(ranges)
+            .map_err(|_| ExtractError::Incomplete("an injection's ranges overlap".into()))?;
         let mut stop = |_: &ParseState| {
             if cx.interruption().is_some() {
                 ControlFlow::Break(())
@@ -169,6 +184,10 @@ impl TreeSitterExtractor {
             old,
             Some(ParseOptions::new().progress_callback(&mut stop)),
         );
+        // A pooled parser parses the whole input unless told otherwise.
+        parser
+            .set_included_ranges(&[])
+            .expect("the whole input is a valid range");
         lock(&self.parsers).push(parser);
         match tree {
             Some(tree) => Ok(tree),
@@ -176,6 +195,69 @@ impl TreeSitterExtractor {
                 Some(interruption) => ExtractError::Interrupted(interruption),
                 None => ExtractError::Incomplete("the parser returned no tree".into()),
             }),
+        }
+    }
+
+    /// Each node of an injection's kind in `tree`, parsed by the injection's grammar over its
+    /// text without its named children's, with the injection's index.
+    fn parse_injections(
+        &self,
+        cx: &RequestContext,
+        compiled: &Compiled,
+        tree: &Tree,
+        bytes: &[u8],
+    ) -> Result<Vec<(usize, Tree)>, ExtractError> {
+        let mut trees = Vec::new();
+        if compiled.injections.is_empty() {
+            return Ok(trees);
+        }
+        let mut cursor = tree.walk();
+        loop {
+            let node = cursor.node();
+            let at = compiled
+                .injections
+                .iter()
+                .position(|(kind, _)| kind == node.kind());
+            if let Some(at) = at {
+                cx.check().map_err(ExtractError::Interrupted)?;
+                let mut ranges = Vec::new();
+                let mut range = node.range();
+                let mut children = node.walk();
+                for child in node.named_children(&mut children) {
+                    let child = child.range();
+                    if child.start_byte > range.start_byte {
+                        ranges.push(Range {
+                            end_byte: child.start_byte,
+                            end_point: child.start_point,
+                            ..range
+                        });
+                    }
+                    range.start_byte = range.start_byte.max(child.end_byte);
+                    range.start_point = range.start_point.max(child.end_point);
+                }
+                if range.end_byte > range.start_byte {
+                    ranges.push(range);
+                }
+                if !ranges.is_empty() {
+                    let language = &compiled.injections[at].1.language;
+                    trees.push((at, self.parse_ranges(cx, language, bytes, None, &ranges)?));
+                }
+            }
+            // An injected node's children are its own grammar's to read.
+            if at.is_none() && cursor.goto_first_child() {
+                continue;
+            }
+            if cursor.goto_next_sibling() {
+                continue;
+            }
+            loop {
+                if !cursor.goto_parent() {
+                    return Ok(trees);
+                }
+                if cursor.goto_next_sibling() {
+                    break;
+                }
+            }
         }
     }
 }
@@ -253,17 +335,19 @@ impl FactExtractor for TreeSitterExtractor {
         } else {
             None
         };
+        let injected = self.parse_injections(cx, &dialect.compiled, &tree, input.bytes)?;
         let parsed = Instant::now();
         add_nanos(&self.parse_nanos, parsed - started);
 
         let facts = match &recovered {
-            None => facts::extract(cx, &dialect.compiled, &tree, input.bytes)?,
+            None => facts::extract(cx, &dialect.compiled, &tree, &injected, input.bytes)?,
             Some(recovered) => facts::extract_recovered(
                 cx,
                 &dialect.compiled,
                 &tree,
                 &recovered.tree,
                 &recovered.blanked,
+                &injected,
                 input.bytes,
             )?,
         };
