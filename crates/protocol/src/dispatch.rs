@@ -37,6 +37,22 @@ pub const METHOD_REFERENCES: &str = "semantic.references";
 pub const METHOD_DIAGNOSTICS: &str = "semantic.diagnostics";
 pub const METHOD_GENERATED_TEXT: &str = "semantic.generated_text";
 
+/// Whether `method` only reads: it changes no registration, attachment or index, so a client
+/// may run several such calls at once on one connection. An MCP client learns this as the
+/// tool's `readOnlyHint`; Claude Code runs a batch of read-only tools concurrently and the
+/// rest one at a time.
+pub fn reads_only(method: &str) -> bool {
+    matches!(
+        method,
+        METHOD_STATUS
+            | METHOD_SEARCH_SYMBOLS
+            | METHOD_DEFINITION
+            | METHOD_REFERENCES
+            | METHOD_DIAGNOSTICS
+            | METHOD_GENERATED_TEXT
+    )
+}
+
 /// Receives each public operation with its request and response types, so every transport
 /// derives its tools, methods and schemas from this one list.
 pub trait OperationVisitor {

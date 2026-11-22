@@ -63,6 +63,8 @@ export async function runSession(options: Options): Promise<string> {
                 '[analytics]', 'enabled = false', '[features]', 'plugins = false',
                 `[mcp_servers.${serverName}]`, `command = ${JSON.stringify(server.command)}`,
                 `args = ${JSON.stringify(server.args)}`, `enabled_tools = ${JSON.stringify(options.tools)}`,
+                // Codex runs a turn's calls to this server side by side only when told it may.
+                "supports_parallel_tool_calls = true",
                 ...(server.env ? [`env = {${Object.entries(server.env).map(([key, value]) => `${key} = ${JSON.stringify(value)}`).join(", ")}}`] : []),
                 ...options.tools.flatMap(name => [`[mcp_servers.${serverName}.tools.${JSON.stringify(name)}]`, 'approval_mode = "approve"']), '',
             ];
