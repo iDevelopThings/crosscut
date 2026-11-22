@@ -75,8 +75,8 @@ function search(workspace_id: string, name: string): Step {
     };
 }
 
-function definition(workspace_id: string, path: string, line: number): Step {
-    const input = {workspace_id, path, line};
+function definition(workspace_id: string, path: string, line: number, column?: number): Step {
+    const input = column === undefined ? {workspace_id, path, line} : {workspace_id, path, line, column};
     return {
         call: {name: "mcp__crosscut__semantic_definition", input},
         codex: {namespace: "mcp__crosscut", name: "semantic_definition", input},
@@ -105,7 +105,7 @@ for (const provider of ["claude", "codex"] as const satisfies readonly Provider[
             workspace = (await connection.open(repo)).workspace_id;
         }
         const model = startFakeModel({accept: [
-            open(repo), search(workspace, "Widget"), definition(workspace, cases.widgets.a[0], 1),
+            open(repo), search(workspace, "Widget"), definition(workspace, cases.widgets.a[1], 1),
             open("relative/path"),
             {text: "Crosscut acceptance complete."},
         ]});
@@ -144,10 +144,10 @@ for (const provider of ["claude", "codex"] as const satisfies readonly Provider[
             expect(found).toEqual(cases.widgets.a);
 
             // The definition tool is listed and reaches the daemon for the opened workspace (an
-            // unknown one would be refused as such), which answers unavailable as typed data,
-            // since no shipped plugin has a compiler-backed provider yet.
+            // unknown one would be refused as such), which answers unavailable as typed data
+            // for a language with no compiler-backed provider.
             expect(defined.name).toBe("mcp__crosscut__semantic_definition");
-            expect(defined.input).toEqual({workspace_id: workspace, path: cases.widgets.a[0], line: 1});
+            expect(defined.input).toEqual({workspace_id: workspace, path: cases.widgets.a[1], line: 1});
             if (provider === "claude") expect(defined.error).toBe(true);
             const unavailable = objects(defined.content)[0] ?? {};
             expect(unavailable.code).toBe("unavailable");
@@ -168,4 +168,92 @@ for (const provider of ["claude", "codex"] as const satisfies readonly Provider[
             await rm(scratch, {recursive: true, force: true, maxRetries: 6, retryDelay: 150});
         }
     }, 90_000);
+}
+
+// The overload fixture the C# worker's tests use: `Pick(42)` in `Caller.cs` resolves to the
+// `long` overload in the baseline and to the `int` overload a sibling worktree adds untracked.
+const overload = resolve(import.meta.dir, "../fixtures/overload");
+// `Pick` in `System.Console.WriteLine(Overloads.Pick(42));`, numbered from 1.
+const PICK = {path: "Caller.cs", line: 1, column: 38};
+
+/** The definition answer in a tool result, with its revision, coverage and locations. */
+type Definition = {revision: {workspace_id: string; sequence: string}; coverage: {complete: boolean; gaps: unknown[]};
+    definitions: {kind: string; path?: string}[]};
+
+for (const provider of ["claude", "codex"] as const satisfies readonly Provider[]) {
+    test(`${provider} CLI asks one definition in two worktrees of a C# fixture and each answer carries its own workspace and revision`, async () => {
+        expect(existsSync(bridge)).toBe(true);
+        expect(existsSync(resolve(bridge, "../csharp-worker/crosscut-csharp-worker.exe"))).toBe(true);
+        const scratch = await realpath(await mkdtemp(join(tmpdir(), `crosscut-overload-${provider}-`)));
+        const a = join(scratch, "a");
+        const b = join(scratch, "b");
+        const home = join(scratch, "home");
+        const env = {CROSSCUT_HOME: home, CROSSCUT_IDLE_EXIT_SECS: "60"};
+        await cp(join(overload, "baseline"), a, {recursive: true});
+        git(a, "init", "-q");
+        git(a, "config", "core.autocrlf", "false");
+        git(a, "add", "-A");
+        git(a, "commit", "-q", "-m", "baseline");
+        git(a, "worktree", "add", "-q", "--detach", b);
+        await cp(join(overload, "change", "IntegerOverload.cs"), join(b, "IntegerOverload.cs"));
+        // The direct client registers both worktrees, so the scripted model can be given their
+        // IDs, and waits for the worker's first complete answer, so the CLI session is not
+        // spent preparing the base and loading the solution. Its connection stays open, so the
+        // views stay open for the bridge's calls.
+        const direct = new CrosscutClient({name: "harness", stateDir: home, crosscut: bridge});
+        const connection = await direct.connect();
+        let model: ReturnType<typeof startFakeModel> | undefined;
+        try {
+            const ids: string[] = [];
+            // The revision each worktree's complete answer was for; nothing edits them after.
+            const sequences: string[] = [];
+            for (const root of [a, b]) {
+                const id = (await connection.open(root)).workspace_id;
+                ids.push(id);
+                for (let tries = 0; ; tries++) {
+                    const answer = await connection.definition({workspace_id: id, ...PICK});
+                    if (answer.coverage.complete) {
+                        sequences.push(answer.revision.sequence);
+                        break;
+                    }
+                    if (tries > 240) throw new Error(`no complete definition in ${root}: ${JSON.stringify(answer)}`);
+                    await Bun.sleep(250);
+                }
+            }
+            model = startFakeModel({overload: [
+                definition(ids[0], PICK.path, PICK.line, PICK.column),
+                definition(ids[1], PICK.path, PICK.line, PICK.column),
+                {text: "Two worktrees answered."},
+            ]});
+            const final = await runSession({
+                provider, model, script: "overload", serverName: "crosscut",
+                tools: ["semantic_definition"],
+                server: {command: bridge, args: ["mcp"], env},
+            });
+            expect(model.errors).toEqual([]);
+            const calls = model.calls.filter(call => call.provider === provider && call.script === "overload");
+            expect(calls.map(call => call.turn)).toEqual([0, 1, 2]);
+            const answered = results(calls[2]);
+            expect(answered.map(result => result.name)).toEqual(
+                ["mcp__crosscut__semantic_definition", "mcp__crosscut__semantic_definition"]);
+            const expected = [{id: ids[0], file: "Overloads.cs"}, {id: ids[1], file: "IntegerOverload.cs"}];
+            answered.forEach((result, n) => {
+                expect(result.input).toEqual({workspace_id: expected[n].id, ...PICK});
+                if (provider === "claude") expect(result.error).toBe(false);
+                const answer = (objects(result.content).find(object => "definitions" in object) ?? {}) as Definition;
+                // Each answer is its own worktree's: its workspace, a revision of it, its overload.
+                expect(answer.revision).toEqual({workspace_id: expected[n].id, sequence: sequences[n]});
+                expect(answer.coverage).toEqual({complete: true, gaps: []});
+                expect(answer.definitions.map(location => [location.kind, location.path]))
+                    .toEqual([["workspace", expected[n].file]]);
+            });
+            expect(ids[0]).not.toBe(ids[1]);
+            expect(final).toBe("Two worktrees answered.");
+        } finally {
+            await model?.stop();
+            await connection.close();
+            Bun.spawnSync([bridge, "daemon", "stop"], {env: {...process.env, ...env}});
+            await rm(scratch, {recursive: true, force: true, maxRetries: 6, retryDelay: 150});
+        }
+    }, 300_000);
 }

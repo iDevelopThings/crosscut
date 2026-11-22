@@ -1,15 +1,23 @@
 //! The language plugins this daemon composes. The only file outside `plugins/` that names one.
 
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use crosscut_contracts::plugin::LanguagePlugin;
 
-pub fn all() -> Vec<Arc<dyn LanguagePlugin>> {
+/// Every plugin, its language servers logging beneath `logs`.
+pub fn with_logs(logs: PathBuf) -> Vec<Arc<dyn LanguagePlugin>> {
     vec![
-        Arc::new(crosscut_lang_csharp::CSharpPlugin),
+        Arc::new(crosscut_lang_csharp::CSharpPlugin::new(logs)),
         Arc::new(crosscut_lang_go::GoPlugin),
         Arc::new(crosscut_lang_typescript::TypeScriptPlugin),
     ]
+}
+
+/// The plugins for tests that start no language server.
+#[cfg(test)]
+pub fn all() -> Vec<Arc<dyn LanguagePlugin>> {
+    with_logs(std::env::temp_dir().join("crosscut-test-logs"))
 }
 
 #[cfg(test)]

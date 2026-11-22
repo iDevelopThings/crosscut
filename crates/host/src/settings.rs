@@ -8,7 +8,7 @@ use crosscut_contracts::error::DomainError;
 use crosscut_contracts::plugin::LanguageId;
 use crosscut_contracts::resource::RequestContext;
 use crosscut_contracts::settings::{
-    ProjectSettings, SETTINGS_FILE, SettingValue, SettingsReader, WalkSettings,
+    ProjectSettings, SETTINGS_FILE, SettingValue, SettingsReader, WalkSettings, unusable_pattern,
 };
 use serde::Deserialize;
 
@@ -66,7 +66,7 @@ fn parse(bytes: &[u8]) -> Result<ProjectSettings, DomainError> {
         ("exclude", &file.walk.exclude),
     ] {
         for (at, pattern) in patterns.iter().enumerate() {
-            if let Some(why) = unusable(pattern) {
+            if let Some(why) = unusable_pattern(pattern) {
                 return Err(wrong(format!("walk.{list}[{at}] {why}")));
             }
         }
@@ -82,24 +82,6 @@ fn parse(bytes: &[u8]) -> Result<ProjectSettings, DomainError> {
             .map(|(id, table)| (LanguageId(id), table_value(table)))
             .collect(),
     })
-}
-
-/// Why gitignore syntax would not read `pattern` as the one pattern it appears to be: the
-/// matcher drops a comment, reads only a pattern's first line and trims trailing spaces,
-/// which the walk's own reading of the pattern would not, so the walk and a tree listing
-/// could disagree.
-fn unusable(pattern: &str) -> Option<&'static str> {
-    if pattern.trim().is_empty() {
-        Some("is an empty pattern")
-    } else if pattern.starts_with('#') {
-        Some("is a comment in gitignore syntax; write \\# for a leading #")
-    } else if pattern.contains(['\n', '\r']) {
-        Some("holds a line break; give each pattern its own string")
-    } else if pattern.ends_with(char::is_whitespace) {
-        Some("ends with white space, which gitignore syntax drops")
-    } else {
-        None
-    }
 }
 
 fn table_value(table: toml::Table) -> SettingValue {

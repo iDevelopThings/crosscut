@@ -23,8 +23,8 @@ worker log OmniSharp's trace.
 
 ## Wire contract
 
-**Launch.** `crosscut-csharp-worker --port <n>` listens on `127.0.0.1:<n>` and logs
-`listening on 127.0.0.1:<n>` to stderr. Each connection is one LSP session
+**Launch.** `crosscut-csharp-worker --port <n> [--log-directory <dir>]` listens on `127.0.0.1:<n>` and logs
+`listening on 127.0.0.1:<n>` to stderr; with `--log-directory` every log line is also appended to `<dir>/worker.log`, so load warnings (`load Warning: ...`) and each project's `warmed ...: <n> declaration errors, <m> a suppressor claims` (errors whose code a loaded `DiagnosticSuppressor` supports are counted apart, since warming does not run suppressors) outlive the process. Each connection is one LSP session
 (`ListeningDaemon(LoopbackTcp)`). Exit codes: 2 bad arguments, 3 port taken, 1 after a failed
 base load.
 

@@ -134,6 +134,7 @@ fn base_spec() -> BaseCheckoutSpec {
             directory: None,
             environment: Vec::new(),
             expected_bytes: 1,
+            each: None,
         }],
     }
 }

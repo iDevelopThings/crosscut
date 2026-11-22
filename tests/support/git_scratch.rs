@@ -42,7 +42,7 @@ pub struct Scratch {
 }
 
 impl Scratch {
-    fn new(root: &Path, scenario: &str) -> Self {
+    pub fn new(root: &Path, scenario: &str) -> Self {
         static COUNTER: AtomicU32 = AtomicU32::new(0);
         let nanos = SystemTime::now()
             .duration_since(UNIX_EPOCH)

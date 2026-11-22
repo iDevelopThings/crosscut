@@ -229,6 +229,7 @@ try {
     $required.Add('its_disk_use_is_reported_and_counted_against_the_budget', 0)
     $required.Add('a_written_files_bytes_equal_the_base_maps_under_two_autocrlf_settings', 0)
     $required.Add('a_failed_prepare_step_leaves_nothing_a_later_acquire_reuses', 0)
+    $required.Add('a_step_for_each_matching_file_runs_once_per_written_file_in_path_order', 0)
     $required.Add('a_prepared_checkout_outlives_its_store_and_an_unprepared_one_does_not', 0)
     $required.Add('grace_at_least_lengthens_the_grace_period_and_never_shortens_it', 0)
     $required.Add('the_idle_checkout_released_longest_ago_is_evicted_first', 0)
@@ -241,7 +242,17 @@ try {
     $required.Add('a_tree_read_stops_when_cancelled_or_when_the_visitor_breaks', 0)
     $required.Add('a_working_file_is_read_whole_with_its_stat_and_a_missing_one_is_none', 0)
     $required.Add('tests::the_reported_csharp_grammar_version_is_the_locked_one', 0)
-    $required.Add('tests::the_settings_table_takes_a_solution_or_project_file_and_the_server_block', 0)
+    $required.Add('tests::the_settings_table_takes_a_solution_builds_restores_inputs_and_the_server_block', 0)
+    # The C# plugin (ADR 0005 §2-4): placement and sharing keys, prepare steps, its two servers,
+    # and its routing over the daemon's real parts (apps/daemon/src/shipped_tests.rs).
+    $required.Add('tests::it_recognizes_its_files_and_offers_definition_alone', 0)
+    $required.Add('backend::tests::views_share_a_process_only_when_their_table_agrees_on_what_acts_on_it', 0)
+    $required.Add('backend::tests::a_fork_key_starts_the_csharp_worker_and_an_own_key_the_dedicated_server', 0)
+    $required.Add('backend::tests::the_base_builds_then_restores_in_order_expanding_patterns', 0)
+    $required.Add('worker::tests::the_worker_description_is_consistent_and_names_the_views_solution_beneath_the_base', 0)
+    $required.Add('shipped_tests::an_overlay_editing_a_load_input_reads_its_own_checkout_and_one_editing_editorconfig_shares_the_base', 0)
+    $required.Add('shipped_tests::a_checkouts_solution_selects_what_its_view_loads_and_a_changed_table_a_new_fingerprint', 0)
+    $required.Add('shipped_tests::the_overload_fixture_answers_each_worktree_from_its_own_fork_of_one_worker', 0)
     $required.Add('tests::the_reported_go_grammar_version_is_the_locked_one', 0)
     $required.Add('tests::the_reported_typescript_grammar_version_is_the_locked_one', 0)
     $required.Add('a_conflicted_file_is_listed', 0)
@@ -462,6 +473,15 @@ try {
     $required.Add('probe_nested_independent_repository_wins_over_the_enclosing_checkout', 0)
     $required.Add('probe_inside_dot_git_directory_resolves_to_the_owning_checkout', 0)
 
+    # The C# worker ships beside the daemon (ADR 0005 §9): published where the debug daemon runs,
+    # before the tests and the harness that start it.
+    if (-not (Get-Command dotnet -ErrorAction SilentlyContinue)) {
+        throw 'The .NET SDK (dotnet) is required to build and test the C# worker.'
+    }
+    $target = (cargo metadata --format-version 1 --no-deps --locked | ConvertFrom-Json).target_directory
+    dotnet publish plugins/csharp/worker/src/Crosscut.CSharp.Worker.csproj -c Release --nologo -o (Join-Path $target 'debug/csharp-worker')
+    if ($LASTEXITCODE -ne 0) { throw 'The C# worker does not publish.' }
+
     cargo test --workspace --locked -- --format pretty --color never | ForEach-Object {
         Write-Output $_
         if ($_ -cmatch '^test (\S+) \.\.\. ok$' -and $required.ContainsKey($Matches[1])) {
@@ -528,7 +548,8 @@ try {
                 # The fixture-only probe separates a CLI protocol regression from a Crosscut one.
                 foreach ($case in @(
                         "$cli CLI returns the stdio MCP receipt to the scripted model",
-                        "$cli CLI receives the workspace, a symbol search, a definition and the typed error from the real Crosscut bridge")) {
+                        "$cli CLI receives the workspace, a symbol search, a definition and the typed error from the real Crosscut bridge",
+                        "$cli CLI asks one definition in two worktrees of a C# fixture and each answer carries its own workspace and revision")) {
                     if (@($passed -ceq $case).Count -ne 1) { throw "Missing passing harness case: $case" }
                 }
             }

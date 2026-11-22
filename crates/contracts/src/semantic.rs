@@ -77,6 +77,22 @@ pub struct PrepareStep {
     pub environment: Vec<(String, String)>,
     /// Private commit the step's process tree is expected to reach.
     pub expected_bytes: u64,
+    /// When set, the step runs once for each file of the checkout this matches, in path
+    /// order, and not at all when none does: a build that names its entries by a pattern
+    /// (ADR 0005 §4). Without it the step runs once.
+    pub each: Option<StepFiles>,
+}
+
+/// The files a [`PrepareStep`] runs for, matched over the files the checkout wrote, so the
+/// same tree and spec always run the same steps.
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+pub struct StepFiles {
+    /// A path pattern relative to the checkout root, matched against the whole path without
+    /// regard to case: `*` and `?` stay within one directory, `**/` spans directories.
+    pub pattern: String,
+    /// Where the matched file's path, relative to the root with forward slashes, is
+    /// inserted into the step's arguments.
+    pub at: usize,
 }
 
 /// How a base checkout is made. Two views get the same checkout only when their repository,

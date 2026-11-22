@@ -40,6 +40,14 @@ impl JobProcessHost {
             .and_then(|exe| exe.parent().map(Path::to_path_buf));
         Self { bundle }
     }
+
+    /// Resolves bundled programs beneath `bundle`, for a process that is not the daemon, such
+    /// as a test binary beside it.
+    pub fn bundled_from(bundle: PathBuf) -> Self {
+        Self {
+            bundle: Some(bundle),
+        }
+    }
 }
 
 impl Default for JobProcessHost {

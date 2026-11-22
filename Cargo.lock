@@ -270,8 +270,11 @@ dependencies = [
 name = "crosscut-lang-csharp"
 version = "0.1.0"
 dependencies = [
+ "blake3",
  "crosscut-contracts",
  "crosscut-lsp",
+ "gix-glob",
+ "gix-ignore",
  "serde_json",
  "tree-sitter-c-sharp",
 ]

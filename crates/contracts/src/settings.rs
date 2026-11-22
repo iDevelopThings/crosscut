@@ -140,6 +140,24 @@ impl WalkSettings {
     }
 }
 
+/// Why gitignore syntax would not read `pattern` as the one pattern it appears to be, for
+/// every setting that takes patterns (the walk's and a plugin's): the matcher drops a
+/// comment, reads only a pattern's first line and trims trailing spaces, so what was written
+/// and what is matched would disagree (ADR 0004 §4).
+pub fn unusable_pattern(pattern: &str) -> Option<&'static str> {
+    if pattern.trim().is_empty() {
+        Some("is an empty pattern")
+    } else if pattern.starts_with('#') {
+        Some("is a comment in gitignore syntax; write \\# for a leading #")
+    } else if pattern.contains(['\n', '\r']) {
+        Some("holds a line break; give each pattern its own string")
+    } else if pattern.ends_with(char::is_whitespace) {
+        Some("ends with white space, which gitignore syntax drops")
+    } else {
+        None
+    }
+}
+
 /// A workspace's settings: the defaults when it has no file.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ProjectSettings {
