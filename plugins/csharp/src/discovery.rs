@@ -61,13 +61,14 @@ pub(crate) struct Discovery {
     kept: Mutex<VecDeque<(ScanKey, Arc<Scan>)>>,
 }
 
-/// Every pattern a view's inputs are matched with: the fixed kinds, the root's
-/// `crosscut.toml` and the table's `inputs`.
+/// Every pattern a view's inputs are matched with: the fixed kinds and the table's `inputs`.
+/// `crosscut.toml` is not one: the table reaches the fingerprint as the view's settings, what
+/// acts on the process is in its sharing key and base, and `solution` chooses the anchor, so
+/// the rest of the file (the walk, comments) moves no view (ADR 0004 §3).
 pub(crate) fn input_patterns(table: &Table) -> Vec<String> {
     FIXED_INPUTS
         .iter()
         .map(|&pattern| pattern.to_owned())
-        .chain(std::iter::once(format!("/{SETTINGS_FILE}")))
         .chain(table.inputs.iter().cloned())
         .collect()
 }

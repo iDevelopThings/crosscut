@@ -247,6 +247,7 @@ try {
     # and its routing over the daemon's real parts (apps/daemon/src/shipped_tests.rs).
     $required.Add('tests::it_recognizes_its_files_and_offers_definition_alone', 0)
     $required.Add('backend::tests::views_share_a_process_only_when_their_table_agrees_on_what_acts_on_it', 0)
+    $required.Add('backend::tests::a_fork_key_starts_the_csharp_worker_and_an_own_key_the_dedicated_server', 0)
     $required.Add('backend::tests::the_base_builds_then_restores_in_order_expanding_patterns', 0)
     $required.Add('worker::tests::the_worker_description_is_consistent_and_names_the_views_solution_beneath_the_base', 0)
     $required.Add('shipped_tests::an_overlay_editing_a_load_input_reads_its_own_checkout_and_one_editing_editorconfig_shares_the_base', 0)

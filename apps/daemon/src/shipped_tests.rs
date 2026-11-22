@@ -288,7 +288,6 @@ const INPUT_KINDS: &[&str] = &[
     "global.json",
     "NuGet.Config",
     "src/App/packages.lock.json",
-    "crosscut.toml",
 ];
 
 const SETTINGS: &str =
@@ -317,9 +316,10 @@ fn input_repository(root: &Path) -> PathBuf {
 /// ADR 0005 §3 and the plan's C# plugin step: an overlay that edits, adds or deletes a file
 /// of any fixed input kind, or a file the table's `inputs` match, places the view on its own
 /// checkout under a key of its own; one that edits only `.editorconfig`, a source, an added
-/// source or a README stays on the shared base, under the primary checkout's key. Each view
-/// loads the solution its checkout's `crosscut.toml` names, not the first discovery would
-/// choose (`App.sln`).
+/// source, a README or `crosscut.toml` outside `[languages.csharp]` (a walk section and a
+/// comment, which ADR 0004 §3 keeps out of the fingerprint) stays on the shared base, under
+/// the primary checkout's key and fingerprint. Each view loads the solution its checkout's
+/// `crosscut.toml` names, not the first discovery would choose (`App.sln`).
 #[test]
 fn an_overlay_editing_a_load_input_reads_its_own_checkout_and_one_editing_editorconfig_shares_the_base()
  {
@@ -336,6 +336,7 @@ fn an_overlay_editing_a_load_input_reads_its_own_checkout_and_one_editing_editor
         );
         assert_eq!(spec.project.anchor, Some(path("App.slnx")));
         let shared = placed.sharing_key;
+        let primary_spec = spec;
 
         let mut cases: Vec<(String, Change, bool)> = Vec::new();
         for &file in INPUT_KINDS {
@@ -378,6 +379,18 @@ fn an_overlay_editing_a_load_input_reads_its_own_checkout_and_one_editing_editor
             Box::new(|root| write(root, "README.md", "changed\n")),
             false,
         ));
+        cases.push((
+            "add a walk exclusion and a comment to crosscut.toml".into(),
+            Box::new(|root| {
+                let walk = "[walk]\nexclude = [\"docs/\"]\n";
+                write(
+                    root,
+                    "crosscut.toml",
+                    &format!("# kept out\n{SETTINGS}{walk}"),
+                );
+            }),
+            false,
+        ));
         let mut own_keys = Vec::new();
         for (n, (case, change, own)) in cases.iter().enumerate() {
             let worktree = scratch.join(&format!("wt{n}"));
@@ -397,6 +410,7 @@ fn an_overlay_editing_a_load_input_reads_its_own_checkout_and_one_editing_editor
                     "{case}: {placed:?}"
                 );
                 assert_eq!(placed.sharing_key, shared, "{case}");
+                assert_eq!(spec.inputs, primary_spec.inputs, "{case}");
             }
         }
         let distinct: std::collections::BTreeSet<_> = own_keys.iter().map(|k| &k.0).collect();
@@ -415,8 +429,28 @@ fn a_checkouts_solution_selects_what_its_view_loads_and_a_changed_table_a_new_fi
         let main = input_repository(&scratch.join("main"));
         let primary = world.open(&main);
         let _ = world.definition(primary, "src/App/Program.cs", 0, 6);
-        let (base, _) = world.placed(primary);
+        let (base, base_placed) = world.placed(primary);
         assert_eq!(base.project.anchor, Some(path("App.slnx")));
+
+        // A table that differs only in what the base builds: the same solution and input
+        // files, on the shared base, under another key and fingerprint.
+        let built = scratch.join("built");
+        add_worktree(&main, &built, "built");
+        write(
+            &built,
+            "crosscut.toml",
+            &format!("{SETTINGS}build = [\"App.slnx\"]\n"),
+        );
+        let workspace = world.open(&built);
+        let _ = world.definition(workspace, "src/App/Program.cs", 0, 6);
+        let (spec, placed) = world.placed(workspace);
+        assert_eq!(spec.project.anchor, base.project.anchor);
+        assert!(
+            matches!(placed.checkout, CheckoutChoice::SharedBase(_)),
+            "{placed:?}"
+        );
+        assert_ne!(placed.sharing_key, base_placed.sharing_key);
+        assert_ne!(spec.inputs, base.inputs);
 
         let other = scratch.join("other");
         add_worktree(&main, &other, "other");
@@ -427,8 +461,9 @@ fn a_checkouts_solution_selects_what_its_view_loads_and_a_changed_table_a_new_fi
         );
         let workspace = world.open(&other);
         let _ = world.definition(workspace, "src/App/Program.cs", 0, 6);
-        let (spec, _) = world.placed(workspace);
+        let (spec, placed) = world.placed(workspace);
         assert_eq!(spec.project.anchor, Some(path("App.sln")));
+        assert_ne!(placed.sharing_key, base_placed.sharing_key);
         assert_ne!(spec.inputs, base.inputs);
         let solution = spec.settings.as_table().unwrap()["solution"].clone();
         assert_eq!(solution, SettingValue::String("App.sln".into()));

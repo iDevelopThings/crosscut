@@ -387,4 +387,53 @@ mod tests {
             );
         }
     }
+
+    /// A host that starts nothing: starting a worker launches no process until a view opens.
+    struct NoSpawns;
+
+    impl ProcessHost for NoSpawns {
+        fn spawn<'a>(
+            &'a self,
+            _: &'a RequestContext,
+            spec: crosscut_contracts::resource::ProcessSpec,
+        ) -> BoxFuture<'a, Result<Arc<dyn crosscut_contracts::resource::ManagedProcess>, DomainError>>
+        {
+            panic!("start_worker spawned {:?}", spec.program)
+        }
+
+        fn bundled_program(&self, _: &std::path::Path) -> Option<PathBuf> {
+            None
+        }
+    }
+
+    /// `start_worker` awaits nothing, so one poll finishes it.
+    fn started(key: &str) -> Result<Arc<dyn SemanticWorker>, DomainError> {
+        let backend = Backend::new(std::env::temp_dir().join("crosscut-csharp-test-logs"));
+        let cx = RequestContext::background();
+        let mut future = backend.start_worker(&cx, SharingKey(key.into()), Arc::new(NoSpawns));
+        match future
+            .as_mut()
+            .poll(&mut std::task::Context::from_waker(std::task::Waker::noop()))
+        {
+            std::task::Poll::Ready(result) => result,
+            std::task::Poll::Pending => panic!("start_worker waited"),
+        }
+    }
+
+    /// ADR 0005 §2: a view on a shared base is served by the C# worker, many views to a
+    /// process, and a view on its own checkout by the dedicated roslyn-language-server, one
+    /// view to a process; a key the backend never gave is a defect.
+    #[test]
+    fn a_fork_key_starts_the_csharp_worker_and_an_own_key_the_dedicated_server() {
+        let (worker, dedicated) = (CSharpWorker.policy(), RoslynLanguageServer.policy());
+        assert_ne!(
+            worker, dedicated,
+            "the servers are told apart by their policy"
+        );
+        let fork = started(&format!("{FORK}3:tree:00:App.slnx:hash")).unwrap();
+        assert_eq!(fork.policy(), worker);
+        let own = started(&format!("{OWN}7:9")).unwrap();
+        assert_eq!(own.policy(), dedicated);
+        assert!(matches!(started("other:1"), Err(DomainError::Internal(_))));
+    }
 }
