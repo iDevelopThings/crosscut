@@ -6,20 +6,26 @@
       "repository": ["go-module/baseline"],
       "files": {
         "shapes/notes.go": ["package shapes\n", "\n", "func Half(x float64) float64 { return x / 2 }\n", "\n", "func Twice(x float64) float64 { return x * 2 }\n", "\n", "func Third(x float64) float64 { return x / 3 }\n", "\n", "// End.\n"],
+        "shapes/errs.go": ["package shapes\n", "\n", "func A() error {\n", "\treturn nil\n", "}\n", "\n", "func B() error {\n", "\treturn nil\n", "}\n"],
         "shapes/gone.go": ["package shapes\n", "\n", "// Gone holds lines no other file has.\n", "func GoneOne() int { return 11 }\n", "func GoneTwo() int { return 22 }\n", "func GoneThree() int { return 33 }\n"]
       }
     },
-    "b": {"worktree_of": "a"}
+    "b": {"worktree_of": "a"},
+    "c": {
+      "repository": ["go-module/baseline"],
+      "files": {"many/f000.txt": ["f000\n"], "many/f001.txt": ["f001\n"], "many/f002.txt": ["f002\n"], "many/f003.txt": ["f003\n"], "many/f004.txt": ["f004\n"], "many/f005.txt": ["f005\n"], "many/f006.txt": ["f006\n"], "many/f007.txt": ["f007\n"], "many/f008.txt": ["f008\n"], "many/f009.txt": ["f009\n"], "many/f010.txt": ["f010\n"], "many/f011.txt": ["f011\n"], "many/f012.txt": ["f012\n"], "many/f013.txt": ["f013\n"], "many/f014.txt": ["f014\n"], "many/f015.txt": ["f015\n"], "many/f016.txt": ["f016\n"], "many/f017.txt": ["f017\n"], "many/f018.txt": ["f018\n"], "many/f019.txt": ["f019\n"], "many/f020.txt": ["f020\n"], "many/f021.txt": ["f021\n"], "many/f022.txt": ["f022\n"], "many/f023.txt": ["f023\n"], "many/f024.txt": ["f024\n"], "many/f025.txt": ["f025\n"], "many/f026.txt": ["f026\n"], "many/f027.txt": ["f027\n"], "many/f028.txt": ["f028\n"], "many/f029.txt": ["f029\n"], "many/f030.txt": ["f030\n"], "many/f031.txt": ["f031\n"], "many/f032.txt": ["f032\n"], "many/f033.txt": ["f033\n"], "many/f034.txt": ["f034\n"], "many/f035.txt": ["f035\n"], "many/f036.txt": ["f036\n"], "many/f037.txt": ["f037\n"], "many/f038.txt": ["f038\n"], "many/f039.txt": ["f039\n"], "many/f040.txt": ["f040\n"], "many/f041.txt": ["f041\n"], "many/f042.txt": ["f042\n"], "many/f043.txt": ["f043\n"], "many/f044.txt": ["f044\n"], "many/f045.txt": ["f045\n"], "many/f046.txt": ["f046\n"], "many/f047.txt": ["f047\n"], "many/f048.txt": ["f048\n"], "many/f049.txt": ["f049\n"], "many/f050.txt": ["f050\n"], "many/f051.txt": ["f051\n"], "many/f052.txt": ["f052\n"], "many/f053.txt": ["f053\n"], "many/f054.txt": ["f054\n"], "many/f055.txt": ["f055\n"], "many/f056.txt": ["f056\n"], "many/f057.txt": ["f057\n"], "many/f058.txt": ["f058\n"], "many/f059.txt": ["f059\n"], "many/f060.txt": ["f060\n"], "many/f061.txt": ["f061\n"], "many/f062.txt": ["f062\n"], "many/f063.txt": ["f063\n"], "many/f064.txt": ["f064\n"], "many/f065.txt": ["f065\n"], "many/f066.txt": ["f066\n"], "many/f067.txt": ["f067\n"], "many/f068.txt": ["f068\n"], "many/f069.txt": ["f069\n"], "many/f070.txt": ["f070\n"], "many/f071.txt": ["f071\n"], "many/f072.txt": ["f072\n"], "many/f073.txt": ["f073\n"], "many/f074.txt": ["f074\n"], "many/f075.txt": ["f075\n"], "many/f076.txt": ["f076\n"], "many/f077.txt": ["f077\n"], "many/f078.txt": ["f078\n"], "many/f079.txt": ["f079\n"], "many/f080.txt": ["f080\n"], "many/f081.txt": ["f081\n"], "many/f082.txt": ["f082\n"], "many/f083.txt": ["f083\n"], "many/f084.txt": ["f084\n"], "many/f085.txt": ["f085\n"], "many/f086.txt": ["f086\n"], "many/f087.txt": ["f087\n"], "many/f088.txt": ["f088\n"], "many/f089.txt": ["f089\n"], "many/f090.txt": ["f090\n"], "many/f091.txt": ["f091\n"], "many/f092.txt": ["f092\n"], "many/f093.txt": ["f093\n"], "many/f094.txt": ["f094\n"], "many/f095.txt": ["f095\n"], "many/f096.txt": ["f096\n"], "many/f097.txt": ["f097\n"], "many/f098.txt": ["f098\n"], "many/f099.txt": ["f099\n"], "many/f100.txt": ["f100\n"], "many/f101.txt": ["f101\n"], "many/f102.txt": ["f102\n"], "many/f103.txt": ["f103\n"], "many/f104.txt": ["f104\n"], "many/f105.txt": ["f105\n"], "many/f106.txt": ["f106\n"], "many/f107.txt": ["f107\n"], "many/f108.txt": ["f108\n"], "many/f109.txt": ["f109\n"], "many/f110.txt": ["f110\n"], "many/f111.txt": ["f111\n"], "many/f112.txt": ["f112\n"], "many/f113.txt": ["f113\n"], "many/f114.txt": ["f114\n"], "many/f115.txt": ["f115\n"], "many/f116.txt": ["f116\n"], "many/f117.txt": ["f117\n"], "many/f118.txt": ["f118\n"], "many/f119.txt": ["f119\n"], "many/f120.txt": ["f120\n"], "many/f121.txt": ["f121\n"], "many/f122.txt": ["f122\n"], "many/f123.txt": ["f123\n"], "many/f124.txt": ["f124\n"], "many/f125.txt": ["f125\n"], "many/f126.txt": ["f126\n"], "many/f127.txt": ["f127\n"], "many/f128.txt": ["f128\n"], "many/f129.txt": ["f129\n"], "many/f130.txt": ["f130\n"], "many/f131.txt": ["f131\n"], "many/f132.txt": ["f132\n"], "many/f133.txt": ["f133\n"], "many/f134.txt": ["f134\n"], "many/f135.txt": ["f135\n"], "many/f136.txt": ["f136\n"], "many/f137.txt": ["f137\n"], "many/f138.txt": ["f138\n"], "many/f139.txt": ["f139\n"], "many/f140.txt": ["f140\n"], "many/f141.txt": ["f141\n"], "many/f142.txt": ["f142\n"], "many/f143.txt": ["f143\n"], "many/f144.txt": ["f144\n"], "many/f145.txt": ["f145\n"], "many/f146.txt": ["f146\n"], "many/f147.txt": ["f147\n"], "many/f148.txt": ["f148\n"], "many/f149.txt": ["f149\n"], "many/f150.txt": ["f150\n"], "many/f151.txt": ["f151\n"], "many/f152.txt": ["f152\n"], "many/f153.txt": ["f153\n"], "many/f154.txt": ["f154\n"], "many/f155.txt": ["f155\n"], "many/f156.txt": ["f156\n"], "many/f157.txt": ["f157\n"], "many/f158.txt": ["f158\n"], "many/f159.txt": ["f159\n"], "many/f160.txt": ["f160\n"], "many/f161.txt": ["f161\n"], "many/f162.txt": ["f162\n"], "many/f163.txt": ["f163\n"], "many/f164.txt": ["f164\n"], "many/f165.txt": ["f165\n"], "many/f166.txt": ["f166\n"], "many/f167.txt": ["f167\n"], "many/f168.txt": ["f168\n"], "many/f169.txt": ["f169\n"], "many/f170.txt": ["f170\n"], "many/f171.txt": ["f171\n"], "many/f172.txt": ["f172\n"], "many/f173.txt": ["f173\n"], "many/f174.txt": ["f174\n"], "many/f175.txt": ["f175\n"], "many/f176.txt": ["f176\n"], "many/f177.txt": ["f177\n"], "many/f178.txt": ["f178\n"], "many/f179.txt": ["f179\n"], "many/f180.txt": ["f180\n"], "many/f181.txt": ["f181\n"], "many/f182.txt": ["f182\n"], "many/f183.txt": ["f183\n"], "many/f184.txt": ["f184\n"], "many/f185.txt": ["f185\n"], "many/f186.txt": ["f186\n"], "many/f187.txt": ["f187\n"], "many/f188.txt": ["f188\n"], "many/f189.txt": ["f189\n"], "many/f190.txt": ["f190\n"], "many/f191.txt": ["f191\n"], "many/f192.txt": ["f192\n"], "many/f193.txt": ["f193\n"], "many/f194.txt": ["f194\n"], "many/f195.txt": ["f195\n"], "many/f196.txt": ["f196\n"], "many/f197.txt": ["f197\n"], "many/f198.txt": ["f198\n"], "many/f199.txt": ["f199\n"], "many/f200.txt": ["f200\n"], "many/f201.txt": ["f201\n"], "many/f202.txt": ["f202\n"], "many/f203.txt": ["f203\n"], "many/f204.txt": ["f204\n"], "many/f205.txt": ["f205\n"], "many/f206.txt": ["f206\n"], "many/f207.txt": ["f207\n"], "many/f208.txt": ["f208\n"], "many/f209.txt": ["f209\n"], "many/f210.txt": ["f210\n"], "many/f211.txt": ["f211\n"], "many/f212.txt": ["f212\n"], "many/f213.txt": ["f213\n"], "many/f214.txt": ["f214\n"], "many/f215.txt": ["f215\n"], "many/f216.txt": ["f216\n"], "many/f217.txt": ["f217\n"], "many/f218.txt": ["f218\n"], "many/f219.txt": ["f219\n"], "many/f220.txt": ["f220\n"], "many/f221.txt": ["f221\n"], "many/f222.txt": ["f222\n"], "many/f223.txt": ["f223\n"], "many/f224.txt": ["f224\n"], "many/f225.txt": ["f225\n"], "many/f226.txt": ["f226\n"], "many/f227.txt": ["f227\n"], "many/f228.txt": ["f228\n"], "many/f229.txt": ["f229\n"], "many/f230.txt": ["f230\n"], "many/f231.txt": ["f231\n"], "many/f232.txt": ["f232\n"], "many/f233.txt": ["f233\n"], "many/f234.txt": ["f234\n"], "many/f235.txt": ["f235\n"], "many/f236.txt": ["f236\n"], "many/f237.txt": ["f237\n"], "many/f238.txt": ["f238\n"], "many/f239.txt": ["f239\n"], "many/f240.txt": ["f240\n"], "many/f241.txt": ["f241\n"], "many/f242.txt": ["f242\n"], "many/f243.txt": ["f243\n"], "many/f244.txt": ["f244\n"], "many/f245.txt": ["f245\n"], "many/f246.txt": ["f246\n"], "many/f247.txt": ["f247\n"], "many/f248.txt": ["f248\n"], "many/f249.txt": ["f249\n"], "many/f250.txt": ["f250\n"], "many/f251.txt": ["f251\n"], "many/f252.txt": ["f252\n"], "many/f253.txt": ["f253\n"], "many/f254.txt": ["f254\n"], "many/f255.txt": ["f255\n"], "many/f256.txt": ["f256\n"], "many/f257.txt": ["f257\n"], "many/f258.txt": ["f258\n"], "many/f259.txt": ["f259\n"]}
+    }
   },
   "steps": [
     {"open": "a"},
     {"open": "b"},
+    {"open": "c"},
 
     {"about": "A file anchor: the commit HEAD names, no hash.",
      "call": "anchor.create", "params": {"workspace_id": "$a", "target": {"kind": "file", "path": "shapes/notes.go"}},
      "expect": {"anchor": {"kind": "file", "commit": "$any", "path": "shapes/notes.go", "hash": null},
                 "location": {"path": "shapes/notes.go", "range": null}, "coverage": {"complete": true}},
-     "capture": {"fa": "/anchor", "c0": "/anchor/commit"}},
+     "capture": {"fa": "/anchor", "c0": "/anchor/commit", "ra": "/anchor/repository_id"}},
     {"call": "anchor.create", "params": {"workspace_id": "$a", "target": {"kind": "file", "path": "app/main.go"}},
      "expect": {"anchor": {"commit": "$c0"}}, "capture": {"fm": "/anchor"}},
     {"call": "anchor.create", "params": {"workspace_id": "$a", "target": {"kind": "file", "path": "shapes/gone.go"}},
@@ -29,7 +35,11 @@
      "call": "anchor.create", "params": {"workspace_id": "$a", "target": {"kind": "range", "path": "shapes/notes.go", "range": {"start": 16, "end": 62}}},
      "expect": {"anchor": {"kind": "range", "commit": "$c0", "path": "shapes/notes.go", "range": {"start": 16, "end": 62}, "uncommitted": null, "hash": {"$starts": "blake3:"}},
                 "location": {"path": "shapes/notes.go", "range": {"start": 16, "end": 62}, "lines": {"first": 3, "last": 3}}},
-     "capture": {"rh": "/anchor"}},
+     "capture": {"rh": "/anchor", "rhhash": "/anchor/hash"}},
+    {"about": "A line whose text another line of the file also holds.",
+     "call": "anchor.create", "params": {"workspace_id": "$a", "target": {"kind": "range", "path": "shapes/errs.go", "range": {"start": 33, "end": 45}}},
+     "expect": {"anchor": {"range": {"start": 33, "end": 45}, "uncommitted": null}},
+     "capture": {"rn": "/anchor"}},
     {"call": "anchor.create", "params": {"workspace_id": "$a", "target": {"kind": "range", "path": "shapes/notes.go", "range": {"start": 63, "end": 110}}},
      "capture": {"rt": "/anchor"}},
     {"call": "anchor.create", "params": {"workspace_id": "$a", "target": {"kind": "range", "path": "shapes/notes.go", "range": {"start": 111, "end": 158}}},
@@ -57,7 +67,7 @@
      "error": {"code": "invalid_argument", "detail": {"$contains": "past the end"}}},
     {"call": "anchor.create", "params": {"workspace_id": "$a", "target": {"kind": "symbol", "qualified_name": "Half", "language": "go", "ordinal": 0}},
      "error": {"code": "invalid_argument", "detail": {"$contains": "name its path"}}},
-    {"call": "anchor.resolve", "params": {"workspace_id": "$a", "anchors": [{"kind": "range", "commit": "$c0", "path": "shapes/notes.go", "range": {"start": 16, "end": 62}, "hash": "md5:00"}]},
+    {"call": "anchor.resolve", "params": {"workspace_id": "$a", "anchors": [{"kind": "range", "repository_id": "$ra", "commit": "$c0", "path": "shapes/notes.go", "range": {"start": 16, "end": 62}, "hash": "md5:00"}]},
      "error": {"code": "invalid_argument"}},
 
     {"about": "At most 256 anchors a call.",
@@ -84,6 +94,38 @@
        {"status": "live"}, {"status": "live"}, {"status": "live"}, {"status": "live"}, {"status": "live"}
      ]}},
 
+    {"about": "A commit this repository does not have: an anchor whose text is still at its range is live there; one whose text is not, or whose file is missing, cannot be placed, and a gap names each.",
+     "call": "anchor.resolve", "params": {"workspace_id": "$a", "anchors": [
+       {"kind": "range", "repository_id": "$ra", "commit": "0000000000000000000000000000000000000000", "path": "shapes/notes.go", "range": {"start": 16, "end": 62}, "hash": "$rhhash"},
+       {"kind": "range", "repository_id": "$ra", "commit": "0000000000000000000000000000000000000000", "path": "shapes/notes.go", "range": {"start": 16, "end": 62}, "hash": "$r3hash"},
+       {"kind": "file", "repository_id": "$ra", "commit": "0000000000000000000000000000000000000000", "path": "shapes/nope.go"}
+     ]},
+     "expect": {"anchors": [
+       {"status": "live", "location": {"range": {"start": 16, "end": 62}}},
+       {"status": "unlocated"},
+       {"status": "unlocated"}
+     ], "coverage": {"complete": false, "gaps": {"$select": {"detail": {"$contains": "anchor "}}, "$are": [
+       {"path": "shapes/notes.go", "detail": {"$contains": ["anchor 1 ", "unknown here"]}},
+       {"path": "shapes/nope.go", "detail": {"$contains": ["anchor 2 ", "commit is unknown"]}}
+     ]}}}},
+
+    {"about": "Anchors made in c, another repository cloned from the same commit, are placed nowhere in a, symbols included.",
+     "call": "anchor.create", "params": {"workspace_id": "$c", "target": {"kind": "file", "path": "app/main.go"}},
+     "capture": {"fc": "/anchor"}},
+    {"call": "anchor.create", "params": {"workspace_id": "$c", "target": {"kind": "range", "path": "shapes/shapes.go", "range": {"start": 0, "end": 15}}},
+     "capture": {"rc": "/anchor"}},
+    {"call": "anchor.create", "params": {"workspace_id": "$c", "target": {"kind": "symbol", "qualified_name": "Square.Area", "language": "go"}},
+     "capture": {"sc": "/anchor"}},
+    {"call": "anchor.resolve", "params": {"workspace_id": "$a", "anchors": ["$fc", "$rc", "$sc", "$fa"]},
+     "expect": {"anchors": [{"status": "unlocated"}, {"status": "unlocated"}, {"status": "unlocated"}, {"status": "live"}],
+                "coverage": {"complete": false, "gaps": {"$select": {"detail": {"$contains": "anchor "}}, "$are": [
+                  {"detail": {"$contains": ["anchor 0 ", "another repository"]}},
+                  {"detail": {"$contains": ["anchor 1 ", "another repository"]}},
+                  {"detail": {"$contains": ["anchor 2 ", "another repository"]}}
+                ]}}}},
+    {"call": "anchor.resolve", "params": {"workspace_id": "$c", "anchors": ["$fc", "$rc", "$sc"]},
+     "expect": {"anchors": [{"status": "live"}, {"status": "live"}, {"status": "live"}], "coverage": {"complete": true}}},
+
     {"about": "Unstaged edits. a: two lines inserted above, Twice's line and Square.Area edited. b: Scale edited. Each worktree answers for its own.",
      "replace": [
        {"path": "a/shapes/notes.go", "replace": "package shapes\n", "with": "// Inserted.\n\npackage shapes\n"},
@@ -104,6 +146,10 @@
        {"status": "live", "location": {"symbol": {"name": "Scale"}}},
        {"status": "live", "location": {"symbol": {"name": "Half"}, "lines": {"first": 5, "last": 5}}}
      ]}},
+    {"about": "A one-line range edited where it is, while the file still holds its old text on another line: changed where the diff puts it, not moved to the copy.",
+     "replace": [{"path": "a/shapes/errs.go", "replace": "A() error {\n\treturn nil", "with": "A() error {\n\treturn ErrA"}],
+     "call": "anchor.resolve", "params": {"workspace_id": "$a", "anchors": ["$rn"]},
+     "expect": {"anchors": [{"status": "changed", "location": {"path": "shapes/errs.go", "range": {"start": 33, "end": 46}, "lines": {"first": 4, "last": 4}}}]}},
     {"call": "anchor.resolve", "params": {"workspace_id": "$b", "anchors": ["$fa", "$fm", "$fg", "$rh", "$rt", "$r3", "$rg", "$sa", "$ss", "$sh"]},
      "expect": {"anchors": [
        {"status": "live"}, {"status": "live"}, {"status": "live"},
@@ -115,17 +161,21 @@
        {"status": "live"}
      ]}},
 
-    {"about": "A range made over committed text below uncommitted lines is kept in the commit's coordinates; one over b's own uncommitted line says so, is live in b and changed in a.",
+    {"about": "A range made over committed text below uncommitted lines is kept in the commit's coordinates; one over b's own uncommitted line keeps its shape on its lines, is live in b, moves in b with lines inserted above it, and cannot be placed in a, which lacks its text.",
      "call": "anchor.create", "params": {"workspace_id": "$a", "target": {"kind": "range", "path": "shapes/notes.go", "range": {"start": 125, "end": 172}}},
      "expect": {"anchor": {"commit": "$c0", "range": {"start": 111, "end": 158}, "uncommitted": null, "hash": "$r3hash"},
                 "location": {"range": {"start": 125, "end": 172}, "lines": {"first": 9, "last": 9}}}},
     {"call": "anchor.create", "params": {"workspace_id": "$b", "target": {"kind": "range", "path": "shapes/shapes.go", "range": {"start": 276, "end": 344}}},
-     "expect": {"anchor": {"commit": "$c0", "range": {"start": 276, "end": 344}, "uncommitted": true}},
+     "expect": {"anchor": {"commit": "$c0", "range": {"start": 276, "end": 344}, "uncommitted": {"column": 0, "lines": 0}}},
      "capture": {"ub": "/anchor"}},
     {"call": "anchor.resolve", "params": {"workspace_id": "$b", "anchors": ["$ub"]},
      "expect": {"anchors": [{"status": "live", "location": {"range": {"start": 276, "end": 344}, "lines": {"first": 13, "last": 13}}}]}},
     {"call": "anchor.resolve", "params": {"workspace_id": "$a", "anchors": ["$ub"]},
-     "expect": {"anchors": [{"status": "changed", "location": {"path": "shapes/shapes.go"}}]}},
+     "expect": {"anchors": [{"status": "unlocated"}],
+                "coverage": {"complete": false, "gaps": [{"path": "shapes/shapes.go", "detail": {"$contains": ["anchor 0 ", "never committed"]}}]}}},
+    {"replace": [{"path": "b/shapes/shapes.go", "replace": "package shapes\n", "with": "// Top.\n\npackage shapes\n"}],
+     "call": "anchor.resolve", "params": {"workspace_id": "$b", "anchors": ["$ub"]},
+     "expect": {"anchors": [{"status": "moved", "location": {"range": {"start": 285, "end": 353}, "lines": {"first": 15, "last": 15}}}]}},
 
     {"about": "a commits its edits: anchors still map from their own commit.",
      "run": {"in": "a", "command": ["git", "commit", "-q", "-am", "edits"]},
@@ -171,6 +221,50 @@
      "error": {"code": "invalid_argument", "detail": {"$contains": "names 2 go definitions"}}},
     {"call": "anchor.create", "params": {"workspace_id": "$a", "target": {"kind": "symbol", "qualified_name": "Half", "language": "go", "path": "shapes/half2.go"}},
      "expect": {"anchor": {"path": "shapes/half2.go", "ordinal": 0}, "shared_by": 2}},
+
+    {"about": "c: nine file anchors on shapes.go, each at its own commit."},
+    {"call": "anchor.create", "params": {"workspace_id": "$c", "target": {"kind": "file", "path": "shapes/shapes.go"}}, "capture": {"k1": "/anchor"}},
+    {"run": {"in": "c", "command": ["git", "commit", "-q", "--allow-empty", "-m", "k1"]}},
+    {"call": "anchor.create", "params": {"workspace_id": "$c", "target": {"kind": "file", "path": "shapes/shapes.go"}}, "capture": {"k2": "/anchor"}},
+    {"run": {"in": "c", "command": ["git", "commit", "-q", "--allow-empty", "-m", "k2"]}},
+    {"call": "anchor.create", "params": {"workspace_id": "$c", "target": {"kind": "file", "path": "shapes/shapes.go"}}, "capture": {"k3": "/anchor"}},
+    {"run": {"in": "c", "command": ["git", "commit", "-q", "--allow-empty", "-m", "k3"]}},
+    {"call": "anchor.create", "params": {"workspace_id": "$c", "target": {"kind": "file", "path": "shapes/shapes.go"}}, "capture": {"k4": "/anchor"}},
+    {"run": {"in": "c", "command": ["git", "commit", "-q", "--allow-empty", "-m", "k4"]}},
+    {"call": "anchor.create", "params": {"workspace_id": "$c", "target": {"kind": "file", "path": "shapes/shapes.go"}}, "capture": {"k5": "/anchor"}},
+    {"run": {"in": "c", "command": ["git", "commit", "-q", "--allow-empty", "-m", "k5"]}},
+    {"call": "anchor.create", "params": {"workspace_id": "$c", "target": {"kind": "file", "path": "shapes/shapes.go"}}, "capture": {"k6": "/anchor"}},
+    {"run": {"in": "c", "command": ["git", "commit", "-q", "--allow-empty", "-m", "k6"]}},
+    {"call": "anchor.create", "params": {"workspace_id": "$c", "target": {"kind": "file", "path": "shapes/shapes.go"}}, "capture": {"k7": "/anchor"}},
+    {"run": {"in": "c", "command": ["git", "commit", "-q", "--allow-empty", "-m", "k7"]}},
+    {"call": "anchor.create", "params": {"workspace_id": "$c", "target": {"kind": "file", "path": "shapes/shapes.go"}}, "capture": {"k8": "/anchor"}},
+    {"run": {"in": "c", "command": ["git", "commit", "-q", "--allow-empty", "-m", "k8"]}},
+    {"call": "anchor.create", "params": {"workspace_id": "$c", "target": {"kind": "file", "path": "shapes/shapes.go"}}, "capture": {"k9": "/anchor"}},
+    {"about": "c removes 260 files and renames app/main.go past them in path order: only additions are weighed, so the rename is still found.",
+     "run": {"in": "c", "command": ["git", "rm", "-r", "-q", "many"]}},
+    {"run": {"in": "c", "command": ["git", "mv", "app/main.go", "zz.go"]},
+     "call": "anchor.resolve", "params": {"workspace_id": "$c", "anchors": ["$fc"]},
+     "expect": {"anchors": [{"status": "moved", "location": {"path": "zz.go"}}], "coverage": {"complete": true}}},
+    {"about": "c deletes shapes.go: renames are followed since at most 8 commits a call, so the ninth anchor's file is not placed, and a gap names it.",
+     "delete": ["c/shapes/shapes.go"],
+     "call": "anchor.resolve", "params": {"workspace_id": "$c", "anchors": ["$k1", "$k2", "$k3", "$k4", "$k5", "$k6", "$k7", "$k8", "$k9"]},
+     "expect": {"anchors": [
+       {"status": "gone"}, {"status": "gone"}, {"status": "gone"}, {"status": "gone"}, {"status": "gone"},
+       {"status": "gone"}, {"status": "gone"}, {"status": "gone"}, {"status": "unlocated"}
+     ], "coverage": {"complete": false, "gaps": {"$select": {"detail": {"$contains": "anchor "}}, "$are": [
+       {"path": "shapes/shapes.go", "detail": {"$contains": ["anchor 8 ", "at most 8 commits"]}}
+     ]}}}},
+    {"about": "Three definitions of Dup with the same text; the anchor is the first. When the first is edited, two in its file still hold its text and neither is at its ordinal: ambiguous.",
+     "write": {"c/shapes/dup.go": ["package shapes\n", "\n", "func Dup() int { return 1 }\n", "\n", "func Dup() int { return 1 }\n", "\n", "func Dup() int { return 1 }\n"]},
+     "call": "anchor.create", "params": {"workspace_id": "$c", "target": {"kind": "symbol", "qualified_name": "Dup", "language": "go", "path": "shapes/dup.go", "ordinal": 0}},
+     "expect": {"anchor": {"ordinal": 0}, "shared_by": 3},
+     "capture": {"sd": "/anchor"}},
+    {"write": {"c/shapes/dup.go": ["package shapes\n", "\n", "func Dup() int { return 9 }\n", "\n", "func Dup() int { return 1 }\n", "\n", "func Dup() int { return 1 }\n"]},
+     "call": "anchor.resolve", "params": {"workspace_id": "$c", "anchors": ["$sd"]},
+     "expect": {"anchors": [{"status": "ambiguous", "places": [
+       {"path": "shapes/dup.go", "lines": {"first": 5, "last": 5}},
+       {"path": "shapes/dup.go", "lines": {"first": 7, "last": 7}}
+     ]}]}},
 
     {"about": "b still answers for its own files: nothing a did reaches it.",
      "call": "anchor.resolve", "params": {"workspace_id": "$b", "anchors": ["$fa", "$fm", "$fg", "$rh", "$rt", "$r3", "$rg", "$sa", "$ss", "$sh"]},
