@@ -19,7 +19,9 @@ use crosscut_contracts::graph::{
 use crosscut_contracts::revision::{FileChange, FileEntry};
 use crosscut_contracts::scope::WorkspaceId;
 use crosscut_contracts::source::ByteRange;
-use crosscut_contracts::store::{BATCH_LIMIT, IndexTarget, NameMatch, Overlay, Publication};
+use crosscut_contracts::store::{
+    BATCH_LIMIT, IndexTarget, NameMatch, Overlay, PAGE_LIMIT, Publication,
+};
 
 use crate::support::{Scratch, base_key, content, cx, path, profile, register, rev};
 
@@ -377,6 +379,34 @@ fn scale_lookups_in_one_repository_while_another_is_written() {
     );
     let setup = began.elapsed();
     println!("setup done at {setup:.1?}");
+
+    // What a ranked search reads: every distinct definition name of an X workspace's view,
+    // its 50,000-file base and its overlay, page by page.
+    let mut samples = Vec::new();
+    let mut listed = 0;
+    for _ in 0..20 {
+        let start = Instant::now();
+        let mut after: Option<String> = None;
+        listed = 0;
+        loop {
+            let page = run
+                .scratch
+                .index()
+                .definition_names(&cx(), rev(1, 1), after.as_deref(), PAGE_LIMIT)
+                .unwrap();
+            listed += page.len();
+            let done = page.len() < PAGE_LIMIT as usize;
+            after = page.into_iter().last();
+            if done {
+                break;
+            }
+        }
+        samples.push(start.elapsed());
+    }
+    percentiles(
+        &format!("definition_names of an X view, every page ({listed} names)"),
+        samples,
+    );
 
     println!("Y lookups, store otherwise idle:");
     measure(&run);

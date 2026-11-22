@@ -209,12 +209,12 @@ impl Play<'_> {
         {
             write(&self.root, file, &text(content, &what));
         }
-        for edit in map
-            .get("replace")
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-        {
+        let replaces = map.get("replace").map(|edits| {
+            edits
+                .as_array()
+                .unwrap_or_else(|| panic!("{what}: replace is a list of edits"))
+        });
+        for edit in replaces.into_iter().flatten() {
             let edit = object(edit, &["path", "replace", "with"], &what);
             let file = self.path(edit["path"].as_str().unwrap());
             let before = std::fs::read_to_string(&file).unwrap();

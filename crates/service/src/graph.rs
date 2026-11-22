@@ -2,7 +2,8 @@
 //! looked up through [`SymbolIndex`] for exactly the files of one revision.
 //!
 //! Symbol search, file outlines, coverage reports, neighbors and traces are served; neighbors
-//! and traces are in [`crate::edges`]. No operation is refused yet.
+//! and traces are in [`crate::edges`], and a symbol's source, text search and ranked search in
+//! [`crate::reads`]. No operation is refused yet.
 
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -13,8 +14,9 @@ use crosscut_contracts::evidence::{
     Answer, Coverage, CoverageGap, Cursor, GapReason, Page, PageRequest, Provenance, ProviderInfo,
 };
 use crosscut_contracts::graph::{
-    CoverageReport, Edge, GraphProvider, GraphResult, NeighborQuery, Symbol, SymbolHandle,
-    SymbolQuery, TraceQuery,
+    CoverageReport, DefinitionFact, Edge, GraphProvider, GraphResult, NeighborQuery, RankQuery,
+    RankedSymbol, Symbol, SymbolHandle, SymbolQuery, SymbolSource, TextMatch, TextQuery,
+    TraceQuery,
 };
 use crosscut_contracts::plugin::{LanguageId, LanguagePlugin};
 use crosscut_contracts::resource::RequestContext;
@@ -199,20 +201,14 @@ impl StoredGraph {
         let items = definitions[start..end]
             .iter()
             .zip(chains.drain(start..end))
-            .map(|(definition, containers)| Symbol {
-                handle: SymbolHandle {
+            .map(|(definition, containers)| {
+                symbol_of_fact(
                     revision,
-                    path: path.clone(),
-                    name_range: definition.name_range,
-                    qualified_name: SymbolHandle::qualify(&containers, &definition.name),
-                },
-                name: definition.name.clone(),
-                containers,
-                kind: definition.kind.clone(),
-                language: profile.language.clone(),
-                body: definition.body_range,
-                name_line: definition.name_line,
-                body_lines: definition.body_lines,
+                    path.clone(),
+                    profile.language.clone(),
+                    definition,
+                    containers,
+                )
             })
             .collect();
         let next = (end < definitions.len()).then(|| Cursor {
@@ -317,24 +313,41 @@ impl StoredGraph {
 }
 
 pub(crate) fn symbol_of_hit(revision: WorkspaceRevision, hit: DefinitionHit) -> Symbol {
+    symbol_of_fact(
+        revision,
+        hit.path,
+        hit.language,
+        &hit.definition,
+        hit.containers,
+    )
+}
+
+/// The symbol a definition of the file at `path` is, inside `containers`.
+pub(crate) fn symbol_of_fact(
+    revision: WorkspaceRevision,
+    path: WorkspacePath,
+    language: LanguageId,
+    definition: &DefinitionFact,
+    containers: Vec<String>,
+) -> Symbol {
     Symbol {
         handle: SymbolHandle {
             revision,
-            path: hit.path,
-            name_range: hit.definition.name_range,
-            qualified_name: SymbolHandle::qualify(&hit.containers, &hit.definition.name),
+            path,
+            name_range: definition.name_range,
+            qualified_name: SymbolHandle::qualify(&containers, &definition.name),
         },
-        name: hit.definition.name,
-        containers: hit.containers,
-        kind: hit.definition.kind,
-        language: hit.language,
-        body: hit.definition.body_range,
-        name_line: hit.definition.name_line,
-        body_lines: hit.definition.body_lines,
+        name: definition.name.clone(),
+        containers,
+        kind: definition.kind.clone(),
+        language,
+        body: definition.body_range,
+        name_line: definition.name_line,
+        body_lines: definition.body_lines,
     }
 }
 
-fn gap_of(gap: GapFile) -> CoverageGap {
+pub(crate) fn gap_of(gap: GapFile) -> CoverageGap {
     let (reason, detail) = match gap.kind {
         GapKind::ParseErrors => (
             GapReason::ParseError,
@@ -398,5 +411,32 @@ impl GraphProvider for StoredGraph {
         gaps: PageRequest,
     ) -> BoxFuture<'a, GraphResult<CoverageReport>> {
         Box::pin(async move { self.report(cx, &*snapshot, under.as_ref(), &gaps) })
+    }
+
+    fn symbol_source<'a>(
+        &'a self,
+        cx: &'a RequestContext,
+        snapshot: Arc<dyn Snapshot>,
+        handle: SymbolHandle,
+    ) -> BoxFuture<'a, GraphResult<SymbolSource>> {
+        Box::pin(async move { crate::reads::symbol_source(self, cx, &*snapshot, &handle) })
+    }
+
+    fn search_text<'a>(
+        &'a self,
+        cx: &'a RequestContext,
+        snapshot: Arc<dyn Snapshot>,
+        query: TextQuery,
+    ) -> BoxFuture<'a, GraphResult<Page<TextMatch>>> {
+        Box::pin(async move { crate::reads::search_text(self, cx, &*snapshot, &query) })
+    }
+
+    fn rank_symbols<'a>(
+        &'a self,
+        cx: &'a RequestContext,
+        snapshot: Arc<dyn Snapshot>,
+        query: RankQuery,
+    ) -> BoxFuture<'a, GraphResult<Page<RankedSymbol>>> {
+        Box::pin(async move { crate::reads::rank_symbols(self, cx, &*snapshot, &query) })
     }
 }

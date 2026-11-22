@@ -22,6 +22,7 @@ pub use dispatch::{
 };
 pub use dispatch::{
     METHOD_APPLY_EDIT, METHOD_FILE_OUTLINE, METHOD_INDEX_COVERAGE, METHOD_PREPARE_RENAME,
+    METHOD_RANK_SYMBOLS, METHOD_SEARCH_TEXT, METHOD_SYMBOL_SOURCE,
 };
 pub use edit::*;
 pub use error::{

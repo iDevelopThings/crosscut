@@ -340,6 +340,14 @@ fn an_unreferenced_old_base_is_deleted_with_its_postings_over_several_bounded_ca
     );
     sealed_base(views, base_key(1), &files);
     assert_eq!(index_all(views, IndexTarget::Base(base_key(1))), 4);
+    let names = || -> i64 {
+        scratch
+            .raw()
+            .query_row("SELECT COUNT(*) FROM base_names", [], |row| row.get(0))
+            .unwrap()
+    };
+    // One row for the name every file defines.
+    assert_eq!(names(), 1);
     let cutoff = Timestamp(START + 1);
     let mut calls = 1;
     while !views.collect_bases(&cx(), cutoff, 1).unwrap() {
@@ -350,6 +358,7 @@ fn an_unreferenced_old_base_is_deleted_with_its_postings_over_several_bounded_ca
     // left and starts on the entries, which go one per call, the map with the last.
     assert_eq!(calls, 2 + 4);
     assert_eq!(views.base_state(&cx(), base_key(1)).unwrap(), None);
+    assert_eq!(names(), 0, "the base's names went with it");
     // Nothing refers to the facts any more.
     let later = Timestamp(START + 10);
     let sweep = scratch

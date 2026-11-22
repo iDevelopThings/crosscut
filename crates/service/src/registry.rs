@@ -31,8 +31,9 @@ use crosscut_contracts::edit::{
 use crosscut_contracts::error::DomainError;
 use crosscut_contracts::evidence::{Answer, Coverage, CoverageGap, GapReason, Page, PageRequest};
 use crosscut_contracts::graph::{
-    CoverageReport, Edge, GraphProvider, GraphResult, NeighborQuery, StructuralQueries, Symbol,
-    SymbolKind, SymbolQuery, TraceQuery,
+    CoverageReport, Edge, GraphProvider, GraphResult, NeighborQuery, RankQuery, RankedSymbol,
+    StructuralQueries, Symbol, SymbolHandle, SymbolKind, SymbolQuery, SymbolSource, TextMatch,
+    TextQuery, TraceQuery,
 };
 use crosscut_contracts::host::{CheckoutProbe, ProbeError, ProbedCheckout};
 use crosscut_contracts::plugin::LanguagePlugin;
@@ -961,9 +962,21 @@ impl WorkspaceLifecycle for Registry {
                         Operation::IndexCoverage,
                         Operation::GraphNeighbors,
                         Operation::TracePaths,
+                        Operation::SymbolSource,
+                        Operation::RankSymbols,
                     ] {
                         capabilities.set(operation, indexed.clone());
                     }
+                    // Text is searched in every file of the view, whatever its rules.
+                    capabilities.set(
+                        Operation::SearchText,
+                        match rules {
+                            Some(_) => Availability::Available,
+                            None => Availability::Unavailable {
+                                reason: "this daemon was composed without an index".into(),
+                            },
+                        },
+                    );
                     // A worker given up for this workspace's views makes the operation
                     // unavailable here, with the reason.
                     if let Some(reason) = self
@@ -1300,8 +1313,9 @@ struct Drained {
 enum Reach {
     /// The whole workspace, or a directory of it: also the languages no rules index.
     Workspace,
-    /// One file, whose own gap the provider reports.
-    File,
+    /// One file, or every file's text whether or not rules index it: the provider reports
+    /// every gap.
+    Own,
 }
 
 impl Registry {
@@ -1359,7 +1373,7 @@ impl Registry {
         drop(held);
         // Files no rules index have no facts, so the provider cannot see them.
         let mut gaps = match reach {
-            Reach::File => Vec::new(),
+            Reach::Own => Vec::new(),
             Reach::Workspace => indexer.uncovered(workspace).unwrap_or_else(|| {
                 vec![CoverageGap {
                     reason: GapReason::BackendLoading,
@@ -1392,16 +1406,7 @@ impl StructuralQueries for Registry {
     ) -> GraphResult<Page<Symbol>> {
         let page = query.page.clone();
         let kinds = query.kinds.clone();
-        let check = move || match kinds.iter().find(|kind| !self.defines_kind(kind)) {
-            None => Ok(()),
-            Some(unknown) => Err(DomainError::InvalidArgument(format!(
-                "no language defines symbols of kind `{}`; the common kinds are {}",
-                unknown.word(),
-                SymbolKind::BUILT_IN
-                    .map(|kind| kind.word().to_owned())
-                    .join(", ")
-            ))),
-        };
+        let check = move || self.known_kinds(&kinds);
         self.structural(
             cx,
             workspace,
@@ -1428,7 +1433,7 @@ impl StructuralQueries for Registry {
             workspace,
             Operation::FileOutline,
             &page.clone(),
-            Reach::File,
+            Reach::Own,
             || Ok(()),
             |cx, graph, snapshot| {
                 futures_executor::block_on(graph.file_outline(cx, snapshot, path, page))
@@ -1503,6 +1508,101 @@ impl StructuralQueries for Registry {
             },
             |_| None,
         )
+    }
+
+    fn symbol_source(
+        &self,
+        cx: &RequestContext,
+        workspace: WorkspaceId,
+        handle: SymbolHandle,
+    ) -> GraphResult<SymbolSource> {
+        let page = PageRequest {
+            limit: 1,
+            after: None,
+        };
+        let owner = handle.revision.workspace_id;
+        self.structural(
+            cx,
+            workspace,
+            Operation::SymbolSource,
+            &page,
+            Reach::Own,
+            || in_scope(workspace, &[owner]),
+            |cx, graph, snapshot| {
+                futures_executor::block_on(graph.symbol_source(cx, snapshot, handle))
+            },
+            |_| None,
+        )
+    }
+
+    fn search_text(
+        &self,
+        cx: &RequestContext,
+        workspace: WorkspaceId,
+        query: TextQuery,
+    ) -> GraphResult<Page<TextMatch>> {
+        let page = query.page.clone();
+        let pattern = crate::reads::text_pattern(&query).map(drop);
+        let check = move || pattern;
+        self.structural(
+            cx,
+            workspace,
+            Operation::SearchText,
+            &page,
+            Reach::Own,
+            check,
+            |cx, graph, snapshot| {
+                futures_executor::block_on(graph.search_text(cx, snapshot, query))
+            },
+            |page| page.next.as_ref().map(|next| next.revision),
+        )
+    }
+
+    fn rank_symbols(
+        &self,
+        cx: &RequestContext,
+        workspace: WorkspaceId,
+        query: RankQuery,
+    ) -> GraphResult<Page<RankedSymbol>> {
+        let page = query.page.clone();
+        let kinds = query.kinds.clone();
+        let empty = query.name.is_empty();
+        let check = move || {
+            if empty {
+                return Err(DomainError::InvalidArgument(
+                    "name must not be empty".into(),
+                ));
+            }
+            self.known_kinds(&kinds)
+        };
+        self.structural(
+            cx,
+            workspace,
+            Operation::RankSymbols,
+            &page,
+            Reach::Workspace,
+            check,
+            |cx, graph, snapshot| {
+                futures_executor::block_on(graph.rank_symbols(cx, snapshot, query))
+            },
+            |page| page.next.as_ref().map(|next| next.revision),
+        )
+    }
+}
+
+impl Registry {
+    /// Refuses a kind no language defines.
+    fn known_kinds(&self, kinds: &[SymbolKind]) -> Result<(), DomainError> {
+        match kinds.iter().find(|kind| !self.defines_kind(kind)) {
+            None => Ok(()),
+            Some(unknown) => Err(DomainError::InvalidArgument(format!(
+                "no language defines symbols of kind `{}`; the common kinds are {}",
+                unknown.word(),
+                SymbolKind::BUILT_IN
+                    .map(|kind| kind.word().to_owned())
+                    .join(", ")
+            ))),
+        }
     }
 }
 

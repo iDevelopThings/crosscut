@@ -1,0 +1,689 @@
+{
+  "about": "Milestone 5's graph reads: graph.rank_symbols ranks names that are not exact or a prefix (substring, camel-case parts, a misspelling) with each one's basis, kinds and paging; graph.search_text searches the view's own files, unstaged and untracked included, ignored and binary files left out, each match with its symbol, paged and bounded; graph.symbol_source reads one declaration by handle at the workspace's revision, found again after an edit moved it, and refuses another workspace's handle and a deleted one.",
+  "checkouts": {
+    "a": {
+      "repository": [],
+      "files": {
+        "go.mod": "module example.com/reads\n\ngo 1.22\n",
+        ".gitignore": "build/\n",
+        "geometry/shapes.go": [
+          "package geometry\n",
+          "\n",
+          "// WidgetFactory makes widgets.\n",
+          "type WidgetFactory struct{ Count int }\n",
+          "\n",
+          "// MakeWidget returns the next count.\n",
+          "func (f WidgetFactory) MakeWidget() int {\n",
+          "\tf.Count++\n",
+          "\treturn f.Count\n",
+          "}\n",
+          "\n",
+          "// GetSymbolName names a symbol.\n",
+          "func GetSymbolName() string { return \"TODO: name\" }\n"
+        ],
+        "notes.txt": "TODO: tidy\n",
+        "long.txt": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxTODOyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy\n",
+        "data.bin": "TODO\u0000\n",
+        "build/out.go": "package build\n\n// TODO: ignored\n"
+      }
+    },
+    "b": {
+      "worktree_of": "a"
+    }
+  },
+  "steps": [
+    {
+      "open": "a"
+    },
+    {
+      "about": "Ranked search, prefix before substring; both shown with their basis.",
+      "call": "graph.rank_symbols",
+      "params": {
+        "workspace_id": "$a",
+        "name": "Widget"
+      },
+      "expect": {
+        "revision": {
+          "workspace_id": "$a"
+        },
+        "provenance": {
+          "provider": "tree-sitter"
+        },
+        "coverage": {
+          "complete": true,
+          "gaps": []
+        },
+        "symbols": [
+          {
+            "basis": "prefix",
+            "edits": null,
+            "symbol": {
+              "name": "WidgetFactory",
+              "kind": "type"
+            }
+          },
+          {
+            "basis": "substring",
+            "edits": null,
+            "symbol": {
+              "name": "MakeWidget",
+              "qualified_name": "WidgetFactory.MakeWidget",
+              "kind": "method",
+              "path": "geometry/shapes.go",
+              "body": {
+                "start": 128,
+                "end": 198
+              },
+              "body_lines": {
+                "first": 7,
+                "last": 10
+              }
+            }
+          }
+        ],
+        "next_cursor": null
+      },
+      "capture": {
+        "method": "/symbols/1/symbol/handle"
+      }
+    },
+    {
+      "about": "One symbol a page: the cursor continues after the first name.",
+      "call": "graph.rank_symbols",
+      "params": {
+        "workspace_id": "$a",
+        "name": "Widget",
+        "limit": 1
+      },
+      "expect": {
+        "symbols": [
+          {
+            "basis": "prefix",
+            "symbol": {
+              "name": "WidgetFactory"
+            }
+          }
+        ],
+        "next_cursor": {
+          "$starts": "ws_"
+        }
+      },
+      "capture": {
+        "rank_page": "/next_cursor"
+      }
+    },
+    {
+      "call": "graph.rank_symbols",
+      "params": {
+        "workspace_id": "$a",
+        "name": "Widget",
+        "limit": 1,
+        "cursor": "$rank_page"
+      },
+      "expect": {
+        "symbols": [
+          {
+            "basis": "substring",
+            "symbol": {
+              "name": "MakeWidget"
+            }
+          }
+        ],
+        "next_cursor": null
+      }
+    },
+    {
+      "about": "A cursor of another ranked search is refused.",
+      "call": "graph.rank_symbols",
+      "params": {
+        "workspace_id": "$a",
+        "name": "Widge",
+        "limit": 1,
+        "cursor": "$rank_page"
+      },
+      "error": {
+        "code": "invalid_argument"
+      }
+    },
+    {
+      "about": "Kinds narrow the ranked names; an unknown kind is refused.",
+      "call": "graph.rank_symbols",
+      "params": {
+        "workspace_id": "$a",
+        "name": "Widget",
+        "kinds": [
+          "method"
+        ]
+      },
+      "expect": {
+        "symbols": [
+          {
+            "basis": "substring",
+            "symbol": {
+              "name": "MakeWidget"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "call": "graph.rank_symbols",
+      "params": {
+        "workspace_id": "$a",
+        "name": "Widget",
+        "kinds": [
+          "gadget"
+        ]
+      },
+      "error": {
+        "code": "invalid_argument",
+        "detail": {
+          "$contains": "gadget"
+        }
+      }
+    },
+    {
+      "about": "The starts of camel-case words find the name as a subsequence.",
+      "call": "graph.rank_symbols",
+      "params": {
+        "workspace_id": "$a",
+        "name": "gsn"
+      },
+      "expect": {
+        "coverage": {
+          "complete": true,
+          "gaps": []
+        },
+        "symbols": [
+          {
+            "basis": "subsequence",
+            "symbol": {
+              "name": "GetSymbolName"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "about": "A misspelling, two letters swapped, is one edit; the name in another case is exact.",
+      "call": "graph.rank_symbols",
+      "params": {
+        "workspace_id": "$a",
+        "name": "MakeWidgte"
+      },
+      "expect": {
+        "symbols": [
+          {
+            "basis": "misspelling",
+            "edits": 1,
+            "symbol": {
+              "name": "MakeWidget"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "call": "graph.rank_symbols",
+      "params": {
+        "workspace_id": "$a",
+        "name": "makewidget"
+      },
+      "expect": {
+        "symbols": [
+          {
+            "basis": "exact",
+            "symbol": {
+              "name": "MakeWidget"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "about": "A symbol's source by its handle: the declaration's text and range at the revision.",
+      "call": "graph.symbol_source",
+      "params": {
+        "workspace_id": "$a",
+        "symbol": "$method"
+      },
+      "expect": {
+        "revision": {
+          "workspace_id": "$a"
+        },
+        "coverage": {
+          "complete": true,
+          "gaps": []
+        },
+        "text": "func (f WidgetFactory) MakeWidget() int {\n\tf.Count++\n\treturn f.Count\n}",
+        "symbol": {
+          "name": "MakeWidget",
+          "body": {
+            "start": 128,
+            "end": 198
+          },
+          "body_lines": {
+            "first": 7,
+            "last": 10
+          }
+        }
+      }
+    },
+    {
+      "about": "Text search over the view's files: a file no rules index is searched, its match has no symbol; a match in code names its symbol; the ignored file and the file with a NUL byte are not searched.",
+      "call": "graph.search_text",
+      "params": {
+        "workspace_id": "$a",
+        "pattern": "TODO"
+      },
+      "expect": {
+        "revision": {
+          "workspace_id": "$a"
+        },
+        "coverage": {
+          "complete": true,
+          "gaps": []
+        },
+        "matches": [
+          {
+            "path": "geometry/shapes.go",
+            "range": {
+              "start": 271,
+              "end": 275
+            },
+            "span": {
+              "start": {
+                "line": 13,
+                "column": 39
+              },
+              "end": {
+                "line": 13,
+                "column": 43
+              }
+            },
+            "preview": "func GetSymbolName() string { return \"TODO: name\" }",
+            "preview_column": 1,
+            "symbol": {
+              "name": "GetSymbolName",
+              "qualified_name": "GetSymbolName",
+              "kind": "function",
+              "path": "geometry/shapes.go",
+              "body": {
+                "start": 233,
+                "end": 284
+              }
+            }
+          },
+          {
+            "path": "long.txt",
+            "range": {
+              "start": 200,
+              "end": 204
+            },
+            "span": {
+              "start": {
+                "line": 1,
+                "column": 201
+              },
+              "end": {
+                "line": 1,
+                "column": 205
+              }
+            },
+            "preview": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxTODOyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy",
+            "preview_column": 121,
+            "symbol": null
+          },
+          {
+            "path": "notes.txt",
+            "range": {
+              "start": 0,
+              "end": 4
+            },
+            "span": {
+              "start": {
+                "line": 1,
+                "column": 1
+              },
+              "end": {
+                "line": 1,
+                "column": 5
+              }
+            },
+            "preview": "TODO: tidy",
+            "preview_column": 1,
+            "symbol": null
+          }
+        ],
+        "next_cursor": null
+      }
+    },
+    {
+      "about": "Unstaged edits and an untracked file are searched as they stand; a regular expression ignoring case.",
+      "write": {
+        "a/notes.txt": "done\nTODO: later\n",
+        "a/extra.md": "a todo: lower\n"
+      },
+      "call": "graph.search_text",
+      "params": {
+        "workspace_id": "$a",
+        "pattern": "todo: \\w+",
+        "regex": true,
+        "case_sensitive": false
+      },
+      "expect": {
+        "coverage": {
+          "complete": true,
+          "gaps": []
+        },
+        "matches": [
+          {
+            "path": "extra.md",
+            "range": {
+              "start": 2,
+              "end": 13
+            },
+            "span": {
+              "start": {
+                "line": 1,
+                "column": 3
+              },
+              "end": {
+                "line": 1,
+                "column": 14
+              }
+            },
+            "preview": "a todo: lower",
+            "preview_column": 1,
+            "symbol": null
+          },
+          {
+            "path": "geometry/shapes.go",
+            "range": {
+              "start": 271,
+              "end": 281
+            },
+            "span": {
+              "start": {
+                "line": 13,
+                "column": 39
+              },
+              "end": {
+                "line": 13,
+                "column": 49
+              }
+            },
+            "preview": "func GetSymbolName() string { return \"TODO: name\" }",
+            "preview_column": 1,
+            "symbol": {
+              "name": "GetSymbolName",
+              "qualified_name": "GetSymbolName",
+              "kind": "function",
+              "path": "geometry/shapes.go",
+              "body": {
+                "start": 233,
+                "end": 284
+              }
+            }
+          },
+          {
+            "path": "notes.txt",
+            "range": {
+              "start": 5,
+              "end": 16
+            },
+            "span": {
+              "start": {
+                "line": 2,
+                "column": 1
+              },
+              "end": {
+                "line": 2,
+                "column": 12
+              }
+            },
+            "preview": "TODO: later",
+            "preview_column": 1,
+            "symbol": null
+          }
+        ],
+        "next_cursor": null
+      }
+    },
+    {
+      "about": "Paged: one match a page, the cursor continuing in path order.",
+      "call": "graph.search_text",
+      "params": {
+        "workspace_id": "$a",
+        "pattern": "TODO",
+        "case_sensitive": false,
+        "limit": 2
+      },
+      "expect": {
+        "matches": [
+          {
+            "path": "extra.md"
+          },
+          {
+            "path": "geometry/shapes.go"
+          }
+        ],
+        "next_cursor": {
+          "$starts": "ws_"
+        }
+      },
+      "capture": {
+        "text_page": "/next_cursor"
+      }
+    },
+    {
+      "call": "graph.search_text",
+      "params": {
+        "workspace_id": "$a",
+        "pattern": "TODO",
+        "case_sensitive": false,
+        "limit": 2,
+        "cursor": "$text_page"
+      },
+      "expect": {
+        "matches": [
+          {
+            "path": "long.txt"
+          },
+          {
+            "path": "notes.txt"
+          }
+        ],
+        "next_cursor": null
+      }
+    },
+    {
+      "about": "Beneath one directory only; a pattern that does not compile is refused.",
+      "call": "graph.search_text",
+      "params": {
+        "workspace_id": "$a",
+        "pattern": "TODO",
+        "under": "geometry"
+      },
+      "expect": {
+        "matches": [
+          {
+            "path": "geometry/shapes.go"
+          }
+        ],
+        "next_cursor": null
+      }
+    },
+    {
+      "call": "graph.search_text",
+      "params": {
+        "workspace_id": "$a",
+        "pattern": "(",
+        "regex": true
+      },
+      "error": {
+        "code": "invalid_argument",
+        "detail": {
+          "$contains": "regular expression"
+        }
+      }
+    },
+    {
+      "about": "Paged inside one file: the next page starts at the next match, and each match names its innermost definition, a field inside its type, then the method.",
+      "call": "graph.search_text",
+      "params": {
+        "workspace_id": "$a",
+        "pattern": "Count",
+        "under": "geometry",
+        "limit": 2
+      },
+      "expect": {
+        "matches": [
+          {
+            "range": {
+              "start": 77
+            },
+            "symbol": {
+              "name": "Count",
+              "kind": "field",
+              "qualified_name": "WidgetFactory.Count"
+            }
+          },
+          {
+            "range": {
+              "start": 173
+            },
+            "symbol": {
+              "name": "MakeWidget",
+              "kind": "method"
+            }
+          }
+        ],
+        "next_cursor": {
+          "$starts": "ws_"
+        }
+      },
+      "capture": {
+        "count_page": "/next_cursor"
+      }
+    },
+    {
+      "call": "graph.search_text",
+      "params": {
+        "workspace_id": "$a",
+        "pattern": "Count",
+        "under": "geometry",
+        "limit": 2,
+        "cursor": "$count_page"
+      },
+      "expect": {
+        "matches": [
+          {
+            "range": {
+              "start": 191
+            },
+            "symbol": {
+              "name": "MakeWidget"
+            }
+          }
+        ],
+        "next_cursor": null
+      }
+    },
+    {
+      "about": "A name an untracked file defines ranks as soon as it is written.",
+      "write": {
+        "a/geometry/gadget.go": "package geometry\n\nfunc BuildGadget() {}\n"
+      },
+      "call": "graph.rank_symbols",
+      "params": {
+        "workspace_id": "$a",
+        "name": "Gadget"
+      },
+      "expect": {
+        "coverage": {
+          "complete": true,
+          "gaps": []
+        },
+        "symbols": [
+          {
+            "basis": "substring",
+            "symbol": {
+              "name": "BuildGadget",
+              "path": "geometry/gadget.go"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "about": "After an edit moves the method, its old handle still finds it, with the text at the new revision.",
+      "replace": [
+        {
+          "path": "a/geometry/shapes.go",
+          "replace": "// MakeWidget",
+          "with": "// Two lines\n// above.\n// MakeWidget"
+        }
+      ],
+      "call": "graph.symbol_source",
+      "params": {
+        "workspace_id": "$a",
+        "symbol": "$method"
+      },
+      "expect": {
+        "coverage": {
+          "complete": true,
+          "gaps": []
+        },
+        "text": "func (f WidgetFactory) MakeWidget() int {\n\tf.Count++\n\treturn f.Count\n}",
+        "symbol": {
+          "body": {
+            "start": 151,
+            "end": 221
+          },
+          "body_lines": {
+            "first": 9,
+            "last": 12
+          }
+        }
+      }
+    },
+    {
+      "open": "b"
+    },
+    {
+      "about": "Another workspace's handle is refused.",
+      "call": "graph.symbol_source",
+      "params": {
+        "workspace_id": "$b",
+        "symbol": "$method"
+      },
+      "error": {
+        "code": "wrong_scope",
+        "expected": "$b",
+        "actual": "$a"
+      }
+    },
+    {
+      "about": "A handle whose declaration was deleted is refused.",
+      "replace": [
+        {
+          "path": "a/geometry/shapes.go",
+          "replace": "func (f WidgetFactory) MakeWidget() int {\n\tf.Count++\n\treturn f.Count\n}",
+          "with": ""
+        }
+      ],
+      "call": "graph.symbol_source",
+      "params": {
+        "workspace_id": "$a",
+        "symbol": "$method"
+      },
+      "error": {
+        "code": "invalid_argument",
+        "detail": {
+          "$contains": "is not defined"
+        }
+      }
+    }
+  ]
+}

@@ -702,9 +702,8 @@ pub trait ViewStore: Send + Sync {
 /// How a name is matched. Every mode is served by an index seek on the name, never by
 /// reading every fact of the view.
 ///
-/// There is no substring mode. It needs an index of each file map's distinct names by
-/// three-character pieces, whose disk price is only known once real extraction output
-/// exists; the graph milestone adds it here if that price is worth paying.
+/// There is no substring or fuzzy mode: ranked search reads the view's distinct names
+/// through [`SymbolIndex::definition_names`] and looks each chosen name up exactly.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum NameMatch {
     Exact(String),
@@ -833,6 +832,22 @@ pub trait SymbolIndex: Send + Sync {
         names: &[String],
         limit_each: u32,
     ) -> StoreResult<Vec<Vec<DefinitionHit>>>;
+
+    /// One page of the distinct names of the view's definitions, in the order of their
+    /// lower-case fold and then the name itself, after `after` when given. What ranked
+    /// search scores. It may hold a name only a file the overlay replaces still defines, or
+    /// a superseded overlay version, so an exact lookup of a name can find nothing; it never
+    /// misses a posted definition's name. One range seek of a list of the base's distinct
+    /// names, kept with its postings, and one of the overlay's postings; at most
+    /// [`PAGE_LIMIT`] names, a limit of zero being treated as one. Fewer than `limit` means
+    /// the list is complete.
+    fn definition_names(
+        &self,
+        cx: &RequestContext,
+        revision: WorkspaceRevision,
+        after: Option<&str>,
+        limit: u32,
+    ) -> StoreResult<Vec<String>>;
 
     /// References in the view that mention exactly `name`: the reverse edges of every
     /// definition with that name. Empty `kinds` means every kind.

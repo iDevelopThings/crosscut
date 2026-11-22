@@ -45,8 +45,14 @@ import {
   type ReferencesRequest,
   type ReferencesResponse,
   type ReleaseResponse,
+  type RankSymbolsRequest,
+  type RankSymbolsResponse,
   type SearchSymbolsRequest,
   type SearchSymbolsResponse,
+  type SearchTextRequest,
+  type SearchTextResponse,
+  type SymbolSourceRequest,
+  type SymbolSourceResponse,
   type StatusResponse,
   type TracePathsRequest,
   type TracePathsResponse,
@@ -537,6 +543,32 @@ export class CrosscutConnection implements AsyncDisposable {
    */
   tracePaths(request: TracePathsRequest, options?: CallOptions): Promise<TracePathsResponse> {
     return this.call("graph.trace_paths", request, options);
+  }
+
+  /**
+   * One symbol's declaration text (`graph.symbol_source`), named by a symbol's `handle`, at the
+   * workspace's latest revision, with its byte range and lines. `text` is absent only when the
+   * file changed on disk since that revision, which `coverage` then says.
+   */
+  symbolSource(request: SymbolSourceRequest, options?: CallOptions): Promise<SymbolSourceResponse> {
+    return this.call("graph.symbol_source", request, options);
+  }
+
+  /**
+   * Text or regular-expression matches in the workspace's own files (`graph.search_text`), each
+   * with its span, a preview of its line and the symbol it falls in. A page reads a bounded
+   * share of the files, so it can be short, even empty, and still have `next_cursor`.
+   */
+  searchText(request: SearchTextRequest, options?: CallOptions): Promise<SearchTextResponse> {
+    return this.call("graph.search_text", request, options);
+  }
+
+  /**
+   * Definitions whose names are closest to a name that need not be exact (`graph.rank_symbols`):
+   * exact, prefix, substring, subsequence, then misspelling, each symbol naming its `basis`.
+   */
+  rankSymbols(request: RankSymbolsRequest, options?: CallOptions): Promise<RankSymbolsResponse> {
+    return this.call("graph.rank_symbols", request, options);
   }
 
   /**

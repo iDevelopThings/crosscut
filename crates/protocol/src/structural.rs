@@ -4,8 +4,9 @@ use crosscut_contracts::evidence::{
     Answer, Confidence, Coverage, CoverageGap, Cursor, GapReason, Page, PageRequest,
 };
 use crosscut_contracts::graph::{
-    CoverageReport, Direction, Edge, EdgeKind, EdgeTarget, NeighborQuery, Symbol, SymbolHandle,
-    SymbolKind, SymbolQuery, TraceQuery,
+    CoverageReport, Direction, Edge, EdgeKind, EdgeTarget, NeighborQuery, RankBasis, RankQuery,
+    RankedSymbol, Symbol, SymbolHandle, SymbolKind, SymbolQuery, SymbolSource, TextMatch,
+    TextQuery, TraceQuery,
 };
 use crosscut_contracts::scope::WorkspaceRevision;
 use crosscut_contracts::source::{ByteRange, CharPosition, CharSpan, WorkspacePath};
@@ -804,6 +805,290 @@ impl From<&Answer<CoverageReport>> for IndexCoverageResponse {
             files_with_parse_errors: report.files_with_parse_errors,
             gaps: report.gaps.items.iter().map(gap).collect(),
             next_cursor: report.gaps.next.as_ref().map(encode_cursor),
+        }
+    }
+}
+
+/// Matches per page of a text search when a request names no limit.
+pub const DEFAULT_MATCH_LIMIT: u32 = 100;
+
+/// `graph.symbol_source`
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct SymbolSourceRequest {
+    pub workspace_id: WorkspaceIdStr,
+    /// A symbol's `handle`, from graph.search_symbols, an outline, an edge or a match.
+    pub symbol: String,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct SymbolSourceResponse {
+    /// The revision the symbol and its text belong to.
+    pub revision: WireWorkspaceRevision,
+    pub provenance: WireProvenance,
+    /// Incomplete when the declaration did not parse throughout, or when the file changed
+    /// on disk since the revision so its text is absent.
+    pub coverage: WireCoverage,
+    /// The symbol, found again at this revision; its `body` and `body_lines` are where
+    /// `text` is in the file.
+    pub symbol: WireSymbol,
+    /// The declaration's text, its whole `body` range, any bytes that are not UTF-8
+    /// replaced by U+FFFD. Absent only when `coverage` says why.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+}
+
+impl SymbolSourceRequest {
+    /// The handle, after checking it.
+    pub fn query(&self) -> Result<SymbolHandle, WireError> {
+        decode_handle(&self.symbol)
+    }
+}
+
+impl From<&Answer<SymbolSource>> for SymbolSourceResponse {
+    fn from(answer: &Answer<SymbolSource>) -> Self {
+        Self {
+            revision: answer.revision.into(),
+            provenance: provenance(answer),
+            coverage: coverage(&answer.coverage),
+            symbol: WireSymbol::from(&answer.value.symbol),
+            text: answer.value.text.clone(),
+        }
+    }
+}
+
+fn case_sensitive_default() -> bool {
+    true
+}
+
+fn is_true(value: &bool) -> bool {
+    *value
+}
+
+/// `graph.search_text`
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct SearchTextRequest {
+    pub workspace_id: WorkspaceIdStr,
+    /// The text to find, or with `regex` a regular expression in Rust `regex` syntax, where
+    /// `^` and `$` match at line ends. Not empty.
+    pub pattern: String,
+    /// Whether `pattern` is a regular expression; literal text when absent.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub regex: bool,
+    /// Whether case must match; `true` when absent.
+    #[serde(default = "case_sensitive_default", skip_serializing_if = "is_true")]
+    pub case_sensitive: bool,
+    /// Only files beneath this directory, a forward-slash path relative to the workspace
+    /// root.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub under: Option<String>,
+    /// Most matches in the page, 1 to 1024; 100 when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u32>,
+    /// `next_cursor` of the previous page of the same search.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<String>,
+}
+
+/// One match of a text search.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct WireTextMatch {
+    /// Forward-slash path relative to the workspace root.
+    pub path: String,
+    /// The match, in bytes.
+    pub range: WireRange,
+    /// Where the match starts and ends.
+    pub span: WireSpan,
+    /// The line the match starts on, without its line ending; of a long line, a window of
+    /// at most 240 characters around the match.
+    pub preview: String,
+    /// The column, numbered from 1, of the first character of `preview`.
+    #[schemars(range(min = 1))]
+    pub preview_column: u32,
+    /// The innermost definition the match starts inside; absent at file level and in files
+    /// no structural rules index.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub symbol: Option<WireSymbol>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct SearchTextResponse {
+    /// The revision whose files were searched.
+    pub revision: WireWorkspaceRevision,
+    pub provenance: WireProvenance,
+    /// Incomplete when a file could not be read at the revision, or a match's file has no
+    /// facts yet to name its symbol.
+    pub coverage: WireCoverage,
+    /// In path order, then by position.
+    pub matches: Vec<WireTextMatch>,
+    /// Present when the search has more files to read: pass it as `cursor` to continue. A
+    /// page reads at most 4096 files or 64 MiB, so it can hold fewer matches than `limit`,
+    /// even none, and still have a cursor.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_cursor: Option<String>,
+}
+
+impl SearchTextRequest {
+    /// The domain query, after checking every field but the pattern's syntax.
+    pub fn query(&self) -> Result<TextQuery, WireError> {
+        if self.pattern.is_empty() {
+            return Err(WireError::invalid_params("pattern must not be empty"));
+        }
+        Ok(TextQuery {
+            pattern: self.pattern.clone(),
+            regex: self.regex,
+            case_sensitive: self.case_sensitive,
+            under: self
+                .under
+                .as_deref()
+                .map(|under| path_param("under", under))
+                .transpose()?,
+            page: page_request(self.limit, DEFAULT_MATCH_LIMIT, self.cursor.as_deref())?,
+        })
+    }
+}
+
+impl From<&TextMatch> for WireTextMatch {
+    fn from(found: &TextMatch) -> Self {
+        Self {
+            path: found.path.as_str().to_owned(),
+            range: range(found.range),
+            span: span(found.span),
+            preview: found.preview.clone(),
+            preview_column: found.preview_column.saturating_add(1),
+            symbol: found.symbol.as_ref().map(WireSymbol::from),
+        }
+    }
+}
+
+impl From<&Answer<Page<TextMatch>>> for SearchTextResponse {
+    fn from(answer: &Answer<Page<TextMatch>>) -> Self {
+        Self {
+            revision: answer.revision.into(),
+            provenance: provenance(answer),
+            coverage: coverage(&answer.coverage),
+            matches: answer.value.items.iter().map(WireTextMatch::from).collect(),
+            next_cursor: answer.value.next.as_ref().map(encode_cursor),
+        }
+    }
+}
+
+/// `graph.rank_symbols`
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct RankSymbolsRequest {
+    pub workspace_id: WorkspaceIdStr,
+    /// The name as far as it is known: part of it, the starts of its words, or misspelt.
+    /// Not empty.
+    pub name: String,
+    /// Only definitions of these kinds. Every kind when empty or absent.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub kinds: Vec<WireSymbolKind>,
+    /// Only definitions in files beneath this directory, a forward-slash path relative to
+    /// the workspace root.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub under: Option<String>,
+    /// Most symbols in the page, 1 to 1024; 100 when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u32>,
+    /// `next_cursor` of the previous page of the same search.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<String>,
+}
+
+/// Why a symbol's name ranked where it did, ignoring case. Every name of a basis earlier in
+/// this list ranks before every name of a later one.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum WireRankBasis {
+    /// The name itself; spelt with the same case first.
+    Exact,
+    /// Starts with it; shorter names first.
+    Prefix,
+    /// Holds it; earlier, then shorter, first.
+    Substring,
+    /// Holds its characters in order, such as the starts of camel-case words; scored higher
+    /// at word starts and for adjacent characters.
+    Subsequence,
+    /// Within `edits` insertions, deletions, substitutions or swaps of neighbours; fewest
+    /// first.
+    Misspelling,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct WireRankedSymbol {
+    pub symbol: WireSymbol,
+    pub basis: WireRankBasis,
+    /// Edits from the name asked for, for a `misspelling`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub edits: Option<u32>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct RankSymbolsResponse {
+    /// The revision every symbol belongs to.
+    pub revision: WireWorkspaceRevision,
+    pub provenance: WireProvenance,
+    pub coverage: WireCoverage,
+    /// Closest first; the symbols of one name together.
+    pub symbols: Vec<WireRankedSymbol>,
+    /// Present when more symbols may rank: pass it as `cursor` to continue. A page can hold
+    /// fewer symbols than `limit` and still have a cursor.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_cursor: Option<String>,
+}
+
+impl RankSymbolsRequest {
+    /// The domain query, after checking every field.
+    pub fn query(&self) -> Result<RankQuery, WireError> {
+        if self.name.is_empty() {
+            return Err(WireError::invalid_params("name must not be empty"));
+        }
+        Ok(RankQuery {
+            name: self.name.clone(),
+            kinds: self
+                .kinds
+                .iter()
+                .map(|kind| SymbolKind::from_word(&kind.0))
+                .collect(),
+            under: self
+                .under
+                .as_deref()
+                .map(|under| path_param("under", under))
+                .transpose()?,
+            page: page_request(self.limit, DEFAULT_SYMBOL_LIMIT, self.cursor.as_deref())?,
+        })
+    }
+}
+
+impl From<&RankedSymbol> for WireRankedSymbol {
+    fn from(ranked: &RankedSymbol) -> Self {
+        let (basis, edits) = match ranked.basis {
+            RankBasis::Exact => (WireRankBasis::Exact, None),
+            RankBasis::Prefix => (WireRankBasis::Prefix, None),
+            RankBasis::Substring => (WireRankBasis::Substring, None),
+            RankBasis::Subsequence => (WireRankBasis::Subsequence, None),
+            RankBasis::Misspelling { edits } => (WireRankBasis::Misspelling, Some(edits)),
+        };
+        Self {
+            symbol: WireSymbol::from(&ranked.symbol),
+            basis,
+            edits,
+        }
+    }
+}
+
+impl From<&Answer<Page<RankedSymbol>>> for RankSymbolsResponse {
+    fn from(answer: &Answer<Page<RankedSymbol>>) -> Self {
+        Self {
+            revision: answer.revision.into(),
+            provenance: provenance(answer),
+            coverage: coverage(&answer.coverage),
+            symbols: answer
+                .value
+                .items
+                .iter()
+                .map(WireRankedSymbol::from)
+                .collect(),
+            next_cursor: answer.value.next.as_ref().map(encode_cursor),
         }
     }
 }

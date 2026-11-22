@@ -1709,6 +1709,88 @@
       ],
       "type": "object"
     },
+    "RankSymbolsRequest": {
+      "description": "`graph.rank_symbols`",
+      "properties": {
+        "cursor": {
+          "description": "`next_cursor` of the previous page of the same search.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "kinds": {
+          "description": "Only definitions of these kinds. Every kind when empty or absent.",
+          "items": {
+            "$ref": "#/$defs/WireSymbolKind"
+          },
+          "type": "array"
+        },
+        "limit": {
+          "description": "Most symbols in the page, 1 to 1024; 100 when absent.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "name": {
+          "description": "The name as far as it is known: part of it, the starts of its words, or misspelt.\nNot empty.",
+          "type": "string"
+        },
+        "under": {
+          "description": "Only definitions in files beneath this directory, a forward-slash path relative to\nthe workspace root.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "workspace_id": {
+          "$ref": "#/$defs/WorkspaceIdStr"
+        }
+      },
+      "required": [
+        "workspace_id",
+        "name"
+      ],
+      "type": "object"
+    },
+    "RankSymbolsResponse": {
+      "properties": {
+        "coverage": {
+          "$ref": "#/$defs/WireCoverage"
+        },
+        "next_cursor": {
+          "description": "Present when more symbols may rank: pass it as `cursor` to continue. A page can hold\nfewer symbols than `limit` and still have a cursor.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "provenance": {
+          "$ref": "#/$defs/WireProvenance"
+        },
+        "revision": {
+          "$ref": "#/$defs/WireWorkspaceRevision",
+          "description": "The revision every symbol belongs to."
+        },
+        "symbols": {
+          "description": "Closest first; the symbols of one name together.",
+          "items": {
+            "$ref": "#/$defs/WireRankedSymbol"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "revision",
+        "provenance",
+        "coverage",
+        "symbols"
+      ],
+      "type": "object"
+    },
     "ReferencesRequest": {
       "description": "`semantic.references`: the position as `semantic.definition` names it.",
       "properties": {
@@ -1940,6 +2022,90 @@
       ],
       "type": "object"
     },
+    "SearchTextRequest": {
+      "description": "`graph.search_text`",
+      "properties": {
+        "case_sensitive": {
+          "description": "Whether case must match; `true` when absent.",
+          "type": "boolean"
+        },
+        "cursor": {
+          "description": "`next_cursor` of the previous page of the same search.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "limit": {
+          "description": "Most matches in the page, 1 to 1024; 100 when absent.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "pattern": {
+          "description": "The text to find, or with `regex` a regular expression in Rust `regex` syntax, where\n`^` and `$` match at line ends. Not empty.",
+          "type": "string"
+        },
+        "regex": {
+          "description": "Whether `pattern` is a regular expression; literal text when absent.",
+          "type": "boolean"
+        },
+        "under": {
+          "description": "Only files beneath this directory, a forward-slash path relative to the workspace\nroot.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "workspace_id": {
+          "$ref": "#/$defs/WorkspaceIdStr"
+        }
+      },
+      "required": [
+        "workspace_id",
+        "pattern"
+      ],
+      "type": "object"
+    },
+    "SearchTextResponse": {
+      "properties": {
+        "coverage": {
+          "$ref": "#/$defs/WireCoverage",
+          "description": "Incomplete when a file could not be read at the revision, or a match's file has no\nfacts yet to name its symbol."
+        },
+        "matches": {
+          "description": "In path order, then by position.",
+          "items": {
+            "$ref": "#/$defs/WireTextMatch"
+          },
+          "type": "array"
+        },
+        "next_cursor": {
+          "description": "Present when the search has more files to read: pass it as `cursor` to continue. A\npage reads at most 4096 files or 64 MiB, so it can hold fewer matches than `limit`,\neven none, and still have a cursor.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "provenance": {
+          "$ref": "#/$defs/WireProvenance"
+        },
+        "revision": {
+          "$ref": "#/$defs/WireWorkspaceRevision",
+          "description": "The revision whose files were searched."
+        }
+      },
+      "required": [
+        "revision",
+        "provenance",
+        "coverage",
+        "matches"
+      ],
+      "type": "object"
+    },
     "StatusRequest": {
       "description": "`workspace.status`",
       "properties": {
@@ -2017,6 +2183,56 @@
         "nested",
         "attachments",
         "languages"
+      ],
+      "type": "object"
+    },
+    "SymbolSourceRequest": {
+      "description": "`graph.symbol_source`",
+      "properties": {
+        "symbol": {
+          "description": "A symbol's `handle`, from graph.search_symbols, an outline, an edge or a match.",
+          "type": "string"
+        },
+        "workspace_id": {
+          "$ref": "#/$defs/WorkspaceIdStr"
+        }
+      },
+      "required": [
+        "workspace_id",
+        "symbol"
+      ],
+      "type": "object"
+    },
+    "SymbolSourceResponse": {
+      "properties": {
+        "coverage": {
+          "$ref": "#/$defs/WireCoverage",
+          "description": "Incomplete when the declaration did not parse throughout, or when the file changed\non disk since the revision so its text is absent."
+        },
+        "provenance": {
+          "$ref": "#/$defs/WireProvenance"
+        },
+        "revision": {
+          "$ref": "#/$defs/WireWorkspaceRevision",
+          "description": "The revision the symbol and its text belong to."
+        },
+        "symbol": {
+          "$ref": "#/$defs/WireSymbol",
+          "description": "The symbol, found again at this revision; its `body` and `body_lines` are where\n`text` is in the file."
+        },
+        "text": {
+          "description": "The declaration's text, its whole `body` range, any bytes that are not UTF-8\nreplaced by U+FFFD. Absent only when `coverage` says why.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "revision",
+        "provenance",
+        "coverage",
+        "symbol"
       ],
       "type": "object"
     },
@@ -2758,6 +2974,9 @@
         "graph_neighbors",
         "trace_paths",
         "index_coverage",
+        "symbol_source",
+        "search_text",
+        "rank_symbols",
         "definition",
         "references",
         "diagnostics",
@@ -2884,6 +3103,60 @@
       "required": [
         "start",
         "end"
+      ],
+      "type": "object"
+    },
+    "WireRankBasis": {
+      "description": "Why a symbol's name ranked where it did, ignoring case. Every name of a basis earlier in\nthis list ranks before every name of a later one.",
+      "oneOf": [
+        {
+          "const": "exact",
+          "description": "The name itself; spelt with the same case first.",
+          "type": "string"
+        },
+        {
+          "const": "prefix",
+          "description": "Starts with it; shorter names first.",
+          "type": "string"
+        },
+        {
+          "const": "substring",
+          "description": "Holds it; earlier, then shorter, first.",
+          "type": "string"
+        },
+        {
+          "const": "subsequence",
+          "description": "Holds its characters in order, such as the starts of camel-case words; scored higher\nat word starts and for adjacent characters.",
+          "type": "string"
+        },
+        {
+          "const": "misspelling",
+          "description": "Within `edits` insertions, deletions, substitutions or swaps of neighbours; fewest\nfirst.",
+          "type": "string"
+        }
+      ]
+    },
+    "WireRankedSymbol": {
+      "properties": {
+        "basis": {
+          "$ref": "#/$defs/WireRankBasis"
+        },
+        "edits": {
+          "description": "Edits from the name asked for, for a `misspelling`.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "symbol": {
+          "$ref": "#/$defs/WireSymbol"
+        }
+      },
+      "required": [
+        "symbol",
+        "basis"
       ],
       "type": "object"
     },
@@ -3071,6 +3344,52 @@
       ],
       "description": "A kind every language shares, or one a language declares."
     },
+    "WireTextMatch": {
+      "description": "One match of a text search.",
+      "properties": {
+        "path": {
+          "description": "Forward-slash path relative to the workspace root.",
+          "type": "string"
+        },
+        "preview": {
+          "description": "The line the match starts on, without its line ending; of a long line, a window of\nat most 240 characters around the match.",
+          "type": "string"
+        },
+        "preview_column": {
+          "description": "The column, numbered from 1, of the first character of `preview`.",
+          "format": "uint32",
+          "minimum": 1,
+          "type": "integer"
+        },
+        "range": {
+          "$ref": "#/$defs/WireRange",
+          "description": "The match, in bytes."
+        },
+        "span": {
+          "$ref": "#/$defs/WireSpan",
+          "description": "Where the match starts and ends."
+        },
+        "symbol": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/WireSymbol"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The innermost definition the match starts inside; absent at file level and in files\nno structural rules index."
+        }
+      },
+      "required": [
+        "path",
+        "range",
+        "span",
+        "preview",
+        "preview_column"
+      ],
+      "type": "object"
+    },
     "WireWorkspaceRevision": {
       "description": "A workspace revision as it appears in error data.",
       "properties": {
@@ -3203,6 +3522,36 @@
         "$ref": "#/$defs/TracePathsResponse"
       },
       "summary": "Find call and reference paths from one symbol to another, both named by handles, shortest first, each at most max_depth edges, in the workspace's latest revision. Edges are name-matched candidates, as graph.neighbors gives them, but for a method's implements edge to an interface method, which a trace does not follow. A trace cut short by max_depth, max_paths or its own budget is incomplete with one limit_reached gap per bound, saying how much it cut, so no paths and complete means none exist within the depth."
+    },
+    {
+      "method": "graph.symbol_source",
+      "request": {
+        "$ref": "#/$defs/SymbolSourceRequest"
+      },
+      "response": {
+        "$ref": "#/$defs/SymbolSourceResponse"
+      },
+      "summary": "Read one symbol's declaration, named by a handle from graph.search_symbols, an outline, an edge or a match: its whole text as the file holds it in the workspace's latest revision, with its byte range and lines, so reading one symbol needs no read of its file. The handle is found again after edits that moved it, as graph.neighbors finds it. Reflects every edit made before the call and says whether it is complete."
+    },
+    {
+      "method": "graph.search_text",
+      "request": {
+        "$ref": "#/$defs/SearchTextRequest"
+      },
+      "response": {
+        "$ref": "#/$defs/SearchTextResponse"
+      },
+      "summary": "Search the text of a workspace's own files for a literal string or a regular expression, optionally ignoring case or only beneath one directory: the files as they stand after every edit made before the call, unstaged and untracked ones included and ignored ones left out, whether or not a language indexes them, but not files holding NUL bytes. Each match gives its path, byte range, line and column span, a preview of its line and the innermost symbol it falls in, with a handle. In path order; a page reads at most 4096 files or 64 MiB, so page with next_cursor until it is absent before concluding there are no more matches."
+    },
+    {
+      "method": "graph.rank_symbols",
+      "request": {
+        "$ref": "#/$defs/RankSymbolsRequest"
+      },
+      "response": {
+        "$ref": "#/$defs/RankSymbolsResponse"
+      },
+      "summary": "Find definitions by a name that need not be exact: part of it, the starts of its camel-case words or a misspelling. Ranks every definition name of the workspace's latest revision, ignoring case: exact, then prefix, then substring, then subsequence (its characters in order, scored higher at word starts), then within a few edits; each symbol states its basis. Optionally only some kinds or beneath one directory. Says whether it is complete, as graph.search_symbols does. Page with next_cursor."
     },
     {
       "method": "semantic.definition",

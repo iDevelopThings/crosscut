@@ -306,6 +306,7 @@ static UNPOSTED_PAGE: LazyLock<String> = LazyLock::new(|| {
 });
 static INSERT_DEF: LazyLock<String> = LazyLock::new(insert::<DefPosting>);
 static INSERT_REF: LazyLock<String> = LazyLock::new(insert::<RefPosting>);
+const INSERT_NAME: &str = "INSERT OR IGNORE INTO base_names (map, fold, name) VALUES (?1, ?2, ?3)";
 const DELETE_DEF: &str =
     "DELETE FROM defs WHERE map = ?1 AND fold = ?2 AND name = ?3 AND file = ?4 AND idx = ?5";
 const DELETE_REF: &str = "DELETE FROM refs WHERE map = ?1 AND name = ?2 AND file = ?3 AND idx = ?4";
@@ -321,6 +322,7 @@ pub(crate) fn statements() -> Vec<(&'static str, String)> {
         ("unposted_page", UNPOSTED_PAGE.clone()),
         ("insert_def", INSERT_DEF.clone()),
         ("insert_ref", INSERT_REF.clone()),
+        ("insert_base_name", INSERT_NAME.to_owned()),
         ("delete_def", DELETE_DEF.to_owned()),
         ("delete_ref", DELETE_REF.to_owned()),
         ("set_entry_state", SET_STATE.to_owned()),
@@ -329,10 +331,24 @@ pub(crate) fn statements() -> Vec<(&'static str, String)> {
     ]
 }
 
-/// Writes one posting row per definition and reference of `facts`, for entry `file`.
-fn write_postings(tx: &Transaction<'_>, map: i64, file: i64, facts: FileFacts) -> StoreResult<()> {
+/// Writes one posting row per definition and reference of `facts`, for entry `file`, and in
+/// a base each definition's name to `base_names`.
+fn write_postings(
+    tx: &Transaction<'_>,
+    map: i64,
+    is_base: bool,
+    file: i64,
+    facts: FileFacts,
+) -> StoreResult<()> {
     let containers = facts.containers().into_iter().map(Containers);
     for ((idx, definition), containers) in (0..).zip(facts.definitions).zip(containers) {
+        if is_base {
+            execute(
+                tx,
+                INSERT_NAME,
+                (map, fold(&definition.name), &definition.name),
+            )?;
+        }
         let row = DefPosting {
             map,
             file,
@@ -411,7 +427,7 @@ pub(crate) fn index_names(
         }
         let facts = fact_body(tx, meta.id)?
             .ok_or_else(|| StoreError::Internal("a fact record vanished mid-transaction".into()))?;
-        write_postings(tx, map, entry.id, facts)?;
+        write_postings(tx, map, is_base, entry.id, facts)?;
         written += rows;
         let state = if meta.error_ranges > 0 {
             with_errors += 1;

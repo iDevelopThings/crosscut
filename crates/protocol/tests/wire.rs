@@ -17,8 +17,9 @@ use crosscut_contracts::evidence::{
     ProviderInfo,
 };
 use crosscut_contracts::graph::{
-    CoverageReport, Direction, Edge, EdgeKind, EdgeTarget, GraphResult, NeighborQuery,
-    StructuralQueries, Symbol, SymbolHandle, SymbolKind, SymbolQuery, TraceQuery,
+    CoverageReport, Direction, Edge, EdgeKind, EdgeTarget, GraphResult, NeighborQuery, RankBasis,
+    RankQuery, RankedSymbol, StructuralQueries, Symbol, SymbolHandle, SymbolKind, SymbolQuery,
+    SymbolSource, TextMatch, TextQuery, TraceQuery,
 };
 use crosscut_contracts::host::ProbeError;
 use crosscut_contracts::plugin::LanguageId;
@@ -347,6 +348,100 @@ fn outline_answer() -> Answer<Page<Symbol>> {
         token: "outline.0a0b.2".into(),
     });
     outline
+}
+
+/// A symbol's declaration text.
+fn source_answer() -> Answer<SymbolSource> {
+    let mut source = answer();
+    source.coverage = Coverage::Complete;
+    Answer {
+        revision: source.revision,
+        provenance: source.provenance,
+        coverage: source.coverage,
+        value: SymbolSource {
+            symbol: source.value.items.remove(0),
+            text: Some("type Widget {\n  size: u32\n}".into()),
+        },
+    }
+}
+
+fn text_cursor_text() -> String {
+    format!(
+        "ws_{:032x}.{}.text.0123456789abcdef.7372632f7769646765742e746f79.42",
+        WS,
+        revision().sequence
+    )
+}
+
+/// A page of two matches, one inside a symbol and one at file level, with more to come and
+/// one file that changed on disk.
+fn text_answer() -> Answer<Page<TextMatch>> {
+    let widget = symbol("src/widget.toy", &[], "Widget", SymbolKind::Type, 120);
+    let found = |at: u32, line: u32, preview: &str, symbol: Option<Symbol>| TextMatch {
+        path: WorkspacePath::new("src/widget.toy").unwrap(),
+        range: ByteRange::new(at, at + 6).unwrap(),
+        span: CharSpan {
+            start: CharPosition { line, column: 2 },
+            end: CharPosition { line, column: 8 },
+        },
+        preview: preview.into(),
+        preview_column: 0,
+        symbol,
+    };
+    Answer {
+        revision: revision(),
+        provenance: toy_provenance(),
+        coverage: Coverage::Partial(vec![CoverageGap {
+            reason: GapReason::CheckoutChanged,
+            path: Some(WorkspacePath::new("src/moved.toy").unwrap()),
+            detail: "the file changed on disk after the answer's revision was indexed".into(),
+        }]),
+        value: Page {
+            items: vec![
+                found(4, 0, "# Widget kinds", None),
+                found(126, 12, "  Widget.size", Some(widget)),
+            ],
+            next: Some(Cursor {
+                revision: revision(),
+                token: "text.0123456789abcdef.7372632f7769646765742e746f79.42".into(),
+            }),
+        },
+    }
+}
+
+fn rank_cursor_text() -> String {
+    format!(
+        "ws_{:032x}.{}.rank.0123456789abcdef.576964676574.",
+        WS,
+        revision().sequence
+    )
+}
+
+/// A ranked page: a prefix match and a misspelling, with more to come.
+fn rank_answer() -> Answer<Page<RankedSymbol>> {
+    let mut page = answer();
+    let mut items = std::mem::take(&mut page.value.items).into_iter();
+    Answer {
+        revision: page.revision,
+        provenance: page.provenance,
+        coverage: Coverage::Complete,
+        value: Page {
+            items: vec![
+                RankedSymbol {
+                    symbol: items.next().unwrap(),
+                    basis: RankBasis::Prefix,
+                },
+                RankedSymbol {
+                    symbol: items.next().unwrap(),
+                    basis: RankBasis::Misspelling { edits: 2 },
+                },
+            ],
+            next: Some(Cursor {
+                revision: revision(),
+                token: "rank.0123456789abcdef.576964676574.".into(),
+            }),
+        },
+    }
 }
 
 /// A workspace's totals and a page of two of its gaps, with a language no rules index.
@@ -714,6 +809,42 @@ fn lifecycle_request_fixtures() {
         },
     );
     check(
+        "graph_symbol_source.request",
+        &SymbolSourceRequest {
+            workspace_id: WorkspaceId(WS).into(),
+            symbol: handle_text(&symbol(
+                "src/widget.toy",
+                &[],
+                "Widget",
+                SymbolKind::Type,
+                120,
+            )),
+        },
+    );
+    check(
+        "graph_search_text.request",
+        &SearchTextRequest {
+            workspace_id: WorkspaceId(WS).into(),
+            pattern: "Widget\\.\\w+".into(),
+            regex: true,
+            case_sensitive: false,
+            under: Some("src".into()),
+            limit: Some(2),
+            cursor: Some(text_cursor_text()),
+        },
+    );
+    check(
+        "graph_rank_symbols.request",
+        &RankSymbolsRequest {
+            workspace_id: WorkspaceId(WS).into(),
+            name: "Widgte".into(),
+            kinds: vec!["type".into(), "rule".into()],
+            under: Some("src".into()),
+            limit: Some(2),
+            cursor: Some(rank_cursor_text()),
+        },
+    );
+    check(
         "graph_neighbors.request",
         &NeighborsRequest {
             workspace_id: WorkspaceId(WS).into(),
@@ -843,6 +974,18 @@ fn lifecycle_response_fixtures_map_from_domain_values() {
     check(
         "graph_neighbors.response",
         &NeighborsResponse::from(&neighbors_answer()),
+    );
+    check(
+        "graph_symbol_source.response",
+        &SymbolSourceResponse::from(&source_answer()),
+    );
+    check(
+        "graph_search_text.response",
+        &SearchTextResponse::from(&text_answer()),
+    );
+    check(
+        "graph_rank_symbols.response",
+        &RankSymbolsResponse::from(&rank_answer()),
     );
     check(
         "graph_trace_paths.response",
@@ -1517,6 +1660,9 @@ fn the_checked_in_wire_schema_is_current_and_lists_every_operation() {
             METHOD_INDEX_COVERAGE,
             METHOD_NEIGHBORS,
             METHOD_TRACE_PATHS,
+            METHOD_SYMBOL_SOURCE,
+            METHOD_SEARCH_TEXT,
+            METHOD_RANK_SYMBOLS,
             METHOD_DEFINITION,
             METHOD_REFERENCES,
             METHOD_DIAGNOSTICS,
@@ -1916,6 +2062,30 @@ fn every_fixture_validates_against_its_generated_schema() {
             serde_json::to_value(schema_for!(FileOutlineRequest)).unwrap(),
         ),
         (
+            "graph_symbol_source.request",
+            serde_json::to_value(schema_for!(SymbolSourceRequest)).unwrap(),
+        ),
+        (
+            "graph_symbol_source.response",
+            serde_json::to_value(schema_for!(SymbolSourceResponse)).unwrap(),
+        ),
+        (
+            "graph_search_text.request",
+            serde_json::to_value(schema_for!(SearchTextRequest)).unwrap(),
+        ),
+        (
+            "graph_search_text.response",
+            serde_json::to_value(schema_for!(SearchTextResponse)).unwrap(),
+        ),
+        (
+            "graph_rank_symbols.request",
+            serde_json::to_value(schema_for!(RankSymbolsRequest)).unwrap(),
+        ),
+        (
+            "graph_rank_symbols.response",
+            serde_json::to_value(schema_for!(RankSymbolsResponse)).unwrap(),
+        ),
+        (
             "graph_file_outline.response",
             serde_json::to_value(schema_for!(FileOutlineResponse)).unwrap(),
         ),
@@ -2122,6 +2292,9 @@ struct Fake {
     outlines: Mutex<Vec<(WorkspaceId, WorkspacePath, PageRequest)>>,
     /// Workspace, directory and page of each `coverage`.
     coverages: Mutex<Vec<(WorkspaceId, Option<WorkspacePath>, PageRequest)>>,
+    sources: Mutex<Vec<(WorkspaceId, SymbolHandle)>>,
+    texts: Mutex<Vec<(WorkspaceId, TextQuery)>>,
+    ranks: Mutex<Vec<(WorkspaceId, RankQuery)>>,
     /// Workspace and query of each `definition`.
     definitions: Mutex<Vec<(WorkspaceId, DefinitionQuery)>>,
     references: Mutex<Vec<(WorkspaceId, ReferencesQuery)>>,
@@ -2249,6 +2422,36 @@ impl StructuralQueries for Fake {
             .unwrap()
             .push((workspace, under, gaps));
         self.describe(workspace).map(|_| coverage_answer())
+    }
+
+    fn symbol_source(
+        &self,
+        _: &RequestContext,
+        workspace: WorkspaceId,
+        handle: SymbolHandle,
+    ) -> GraphResult<SymbolSource> {
+        self.sources.lock().unwrap().push((workspace, handle));
+        self.describe(workspace).map(|_| source_answer())
+    }
+
+    fn search_text(
+        &self,
+        _: &RequestContext,
+        workspace: WorkspaceId,
+        query: TextQuery,
+    ) -> GraphResult<Page<TextMatch>> {
+        self.texts.lock().unwrap().push((workspace, query));
+        self.describe(workspace).map(|_| text_answer())
+    }
+
+    fn rank_symbols(
+        &self,
+        _: &RequestContext,
+        workspace: WorkspaceId,
+        query: RankQuery,
+    ) -> GraphResult<Page<RankedSymbol>> {
+        self.ranks.lock().unwrap().push((workspace, query));
+        self.describe(workspace).map(|_| rank_answer())
     }
 }
 
@@ -2608,6 +2811,166 @@ fn dispatch_runs_a_file_outline_and_an_index_coverage_with_every_parameter() {
             ),
         ]
     );
+}
+
+#[test]
+fn dispatch_runs_a_symbol_source_a_text_search_and_a_ranked_search_with_every_parameter() {
+    let operations = Fake::default();
+    let cx = RequestContext::interactive();
+    let workspace = WorkspaceIdStr(WorkspaceId(WS));
+    let call = |method, params| dispatch(&operations, &cx, ConnectionId(1), method, params);
+    let widget = symbol("src/widget.toy", &[], "Widget", SymbolKind::Type, 120);
+
+    let response = call(
+        METHOD_SYMBOL_SOURCE,
+        json!({"workspace_id": workspace, "symbol": handle_text(&widget)}),
+    )
+    .unwrap();
+    assert_eq!(
+        response,
+        serde_json::to_value(SymbolSourceResponse::from(&source_answer())).unwrap()
+    );
+    assert_eq!(
+        *operations.sources.lock().unwrap(),
+        vec![(WorkspaceId(WS), widget.handle.clone())]
+    );
+
+    let response = call(
+        METHOD_SEARCH_TEXT,
+        json!({"workspace_id": workspace, "pattern": "a.b", "regex": true,
+            "case_sensitive": false, "under": "src", "limit": 2, "cursor": text_cursor_text()}),
+    )
+    .unwrap();
+    assert_eq!(
+        response,
+        serde_json::to_value(SearchTextResponse::from(&text_answer())).unwrap()
+    );
+    assert_eq!(response["matches"][0]["preview_column"], json!(1));
+    call(
+        METHOD_SEARCH_TEXT,
+        json!({"workspace_id": workspace, "pattern": "a.b"}),
+    )
+    .unwrap();
+    let text =
+        |pattern: &str, regex, case_sensitive, under: Option<&str>, limit, after| TextQuery {
+            pattern: pattern.into(),
+            regex,
+            case_sensitive,
+            under: under.map(|under| WorkspacePath::new(under).unwrap()),
+            page: PageRequest { limit, after },
+        };
+    assert_eq!(
+        *operations.texts.lock().unwrap(),
+        vec![
+            (
+                WorkspaceId(WS),
+                text(
+                    "a.b",
+                    true,
+                    false,
+                    Some("src"),
+                    2,
+                    Some(Cursor {
+                        revision: revision(),
+                        token: "text.0123456789abcdef.7372632f7769646765742e746f79.42".into(),
+                    })
+                )
+            ),
+            // Literal text, case sensitive, 100 matches, when absent.
+            (
+                WorkspaceId(WS),
+                text("a.b", false, true, None, DEFAULT_MATCH_LIMIT, None)
+            ),
+        ]
+    );
+
+    let response = call(
+        METHOD_RANK_SYMBOLS,
+        json!({"workspace_id": workspace, "name": "Widgte", "kinds": ["type", "rule"],
+            "under": "src", "limit": 2, "cursor": rank_cursor_text()}),
+    )
+    .unwrap();
+    assert_eq!(
+        response,
+        serde_json::to_value(RankSymbolsResponse::from(&rank_answer())).unwrap()
+    );
+    assert_eq!(response["symbols"][1]["basis"], json!("misspelling"));
+    assert_eq!(response["symbols"][1]["edits"], json!(2));
+    assert_eq!(response["symbols"][0].get("edits"), None);
+    call(
+        METHOD_RANK_SYMBOLS,
+        json!({"workspace_id": workspace, "name": "wdg"}),
+    )
+    .unwrap();
+    assert_eq!(
+        *operations.ranks.lock().unwrap(),
+        vec![
+            (
+                WorkspaceId(WS),
+                RankQuery {
+                    name: "Widgte".into(),
+                    kinds: vec![SymbolKind::Type, SymbolKind::Other("rule".into())],
+                    under: Some(WorkspacePath::new("src").unwrap()),
+                    page: PageRequest {
+                        limit: 2,
+                        after: Some(Cursor {
+                            revision: revision(),
+                            token: "rank.0123456789abcdef.576964676574.".into(),
+                        }),
+                    },
+                }
+            ),
+            (
+                WorkspaceId(WS),
+                RankQuery {
+                    name: "wdg".into(),
+                    kinds: Vec::new(),
+                    under: None,
+                    page: PageRequest {
+                        limit: DEFAULT_SYMBOL_LIMIT,
+                        after: None,
+                    },
+                }
+            ),
+        ]
+    );
+
+    // Refused before reaching the operation.
+    for (method, params) in [
+        (
+            METHOD_SYMBOL_SOURCE,
+            json!({"workspace_id": workspace, "symbol": "h"}),
+        ),
+        (
+            METHOD_SEARCH_TEXT,
+            json!({"workspace_id": workspace, "pattern": ""}),
+        ),
+        (
+            METHOD_SEARCH_TEXT,
+            json!({"workspace_id": workspace, "pattern": "a", "limit": 0}),
+        ),
+        (
+            METHOD_SEARCH_TEXT,
+            json!({"workspace_id": workspace, "pattern": "a", "under": "/x"}),
+        ),
+        (
+            METHOD_RANK_SYMBOLS,
+            json!({"workspace_id": workspace, "name": ""}),
+        ),
+        (
+            METHOD_RANK_SYMBOLS,
+            json!({"workspace_id": workspace, "name": "a", "cursor": "x"}),
+        ),
+    ] {
+        let error = call(method, params.clone()).unwrap_err();
+        assert!(
+            matches!(error.data, ErrorData::InvalidArgument(_)),
+            "{params}: {error:?}"
+        );
+    }
+    assert_eq!(operations.sources.lock().unwrap().len(), 1);
+    assert_eq!(operations.texts.lock().unwrap().len(), 2);
+    assert_eq!(operations.ranks.lock().unwrap().len(), 2);
 }
 
 #[test]
@@ -3278,6 +3641,9 @@ fn the_operation_list_and_dispatch_name_the_same_methods() {
             METHOD_INDEX_COVERAGE,
             METHOD_NEIGHBORS,
             METHOD_TRACE_PATHS,
+            METHOD_SYMBOL_SOURCE,
+            METHOD_SEARCH_TEXT,
+            METHOD_RANK_SYMBOLS,
             METHOD_DEFINITION,
             METHOD_REFERENCES,
             METHOD_DIAGNOSTICS,
@@ -3361,6 +3727,21 @@ fn every_listed_operation_names_its_scope_and_malformed_params_name_none() {
         (
             METHOD_TRACE_PATHS,
             json!({"workspace_id": workspace, "from": "h", "to": "h"}),
+            CallScope::Workspace(WorkspaceId(0xa1)),
+        ),
+        (
+            METHOD_SYMBOL_SOURCE,
+            json!({"workspace_id": workspace, "symbol": "h"}),
+            CallScope::Workspace(WorkspaceId(0xa1)),
+        ),
+        (
+            METHOD_SEARCH_TEXT,
+            json!({"workspace_id": workspace, "pattern": "Widget"}),
+            CallScope::Workspace(WorkspaceId(0xa1)),
+        ),
+        (
+            METHOD_RANK_SYMBOLS,
+            json!({"workspace_id": workspace, "name": "Widget"}),
             CallScope::Workspace(WorkspaceId(0xa1)),
         ),
         (

@@ -1,0 +1,82 @@
+{
+  "coverage": {
+    "complete": false,
+    "gaps": [
+      {
+        "detail": "the file changed on disk after the answer's revision was indexed",
+        "path": "src/moved.toy",
+        "reason": "checkout_changed"
+      }
+    ]
+  },
+  "matches": [
+    {
+      "path": "src/widget.toy",
+      "preview": "# Widget kinds",
+      "preview_column": 1,
+      "range": {
+        "end": 10,
+        "start": 4
+      },
+      "span": {
+        "end": {
+          "column": 9,
+          "line": 1
+        },
+        "start": {
+          "column": 3,
+          "line": 1
+        }
+      }
+    },
+    {
+      "path": "src/widget.toy",
+      "preview": "  Widget.size",
+      "preview_column": 1,
+      "range": {
+        "end": 132,
+        "start": 126
+      },
+      "span": {
+        "end": {
+          "column": 9,
+          "line": 13
+        },
+        "start": {
+          "column": 3,
+          "line": 13
+        }
+      },
+      "symbol": {
+        "body": {
+          "end": 160,
+          "start": 114
+        },
+        "body_lines": {
+          "first": 13,
+          "last": 15
+        },
+        "handle": "ws_00000000000000000000000000002222.1763600000000.120.126.14.src/widget.toyWidget",
+        "kind": "type",
+        "language": "toy",
+        "line": 13,
+        "name": "Widget",
+        "name_range": {
+          "end": 126,
+          "start": 120
+        },
+        "path": "src/widget.toy",
+        "qualified_name": "Widget"
+      }
+    }
+  ],
+  "next_cursor": "ws_00000000000000000000000000002222.1763600000000.text.0123456789abcdef.7372632f7769646765742e746f79.42",
+  "provenance": {
+    "provider": "tree-sitter",
+    "version": "0.1.0"
+  },
+  "revision": {
+    "sequence": "1763600000000",
+    "workspace_id": "ws_00000000000000000000000000002222"
+  }
+}

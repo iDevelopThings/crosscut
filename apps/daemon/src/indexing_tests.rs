@@ -154,6 +154,16 @@ impl SymbolIndex for Interposed {
             .definitions_named(cx, revision, names, limit_each)
     }
 
+    fn definition_names(
+        &self,
+        cx: &RequestContext,
+        revision: WorkspaceRevision,
+        after: Option<&str>,
+        limit: u32,
+    ) -> StoreResult<Vec<String>> {
+        self.store.definition_names(cx, revision, after, limit)
+    }
+
     fn references_to(
         &self,
         cx: &RequestContext,

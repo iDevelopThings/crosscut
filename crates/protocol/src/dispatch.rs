@@ -27,8 +27,9 @@ use crate::semantic::{
 };
 use crate::structural::{
     FileOutlineRequest, FileOutlineResponse, IndexCoverageRequest, IndexCoverageResponse,
-    NeighborsRequest, NeighborsResponse, SearchSymbolsRequest, SearchSymbolsResponse,
-    TracePathsRequest, TracePathsResponse,
+    NeighborsRequest, NeighborsResponse, RankSymbolsRequest, RankSymbolsResponse,
+    SearchSymbolsRequest, SearchSymbolsResponse, SearchTextRequest, SearchTextResponse,
+    SymbolSourceRequest, SymbolSourceResponse, TracePathsRequest, TracePathsResponse,
 };
 
 // The wire methods. `connect`, `disconnect` and `maintain` of the lifecycle are deliberately
@@ -43,6 +44,9 @@ pub const METHOD_FILE_OUTLINE: &str = "graph.file_outline";
 pub const METHOD_INDEX_COVERAGE: &str = "graph.index_coverage";
 pub const METHOD_NEIGHBORS: &str = "graph.neighbors";
 pub const METHOD_TRACE_PATHS: &str = "graph.trace_paths";
+pub const METHOD_SYMBOL_SOURCE: &str = "graph.symbol_source";
+pub const METHOD_SEARCH_TEXT: &str = "graph.search_text";
+pub const METHOD_RANK_SYMBOLS: &str = "graph.rank_symbols";
 pub const METHOD_DEFINITION: &str = "semantic.definition";
 pub const METHOD_REFERENCES: &str = "semantic.references";
 pub const METHOD_DIAGNOSTICS: &str = "semantic.diagnostics";
@@ -63,6 +67,9 @@ pub fn reads_only(method: &str) -> bool {
             | METHOD_INDEX_COVERAGE
             | METHOD_NEIGHBORS
             | METHOD_TRACE_PATHS
+            | METHOD_SYMBOL_SOURCE
+            | METHOD_SEARCH_TEXT
+            | METHOD_RANK_SYMBOLS
             | METHOD_DEFINITION
             | METHOD_REFERENCES
             | METHOD_DIAGNOSTICS
@@ -150,6 +157,36 @@ pub fn visit_operations(visitor: &mut impl OperationVisitor) {
          short by max_depth, max_paths or its own budget is incomplete with one \
          limit_reached gap per bound, saying how much it cut, so no paths and complete means \
          none exist within the depth.",
+    );
+    visitor.operation::<SymbolSourceRequest, SymbolSourceResponse>(
+        METHOD_SYMBOL_SOURCE,
+        "Read one symbol's declaration, named by a handle from graph.search_symbols, an \
+         outline, an edge or a match: its whole text as the file holds it in the workspace's \
+         latest revision, with its byte range and lines, so reading one symbol needs no read \
+         of its file. The handle is found again after edits that moved it, as \
+         graph.neighbors finds it. Reflects every edit made before the call and says whether \
+         it is complete.",
+    );
+    visitor.operation::<SearchTextRequest, SearchTextResponse>(
+        METHOD_SEARCH_TEXT,
+        "Search the text of a workspace's own files for a literal string or a regular \
+         expression, optionally ignoring case or only beneath one directory: the files as \
+         they stand after every edit made before the call, unstaged and untracked ones \
+         included and ignored ones left out, whether or not a language indexes them, but not \
+         files holding NUL bytes. Each match gives its path, byte range, line and column \
+         span, a preview of its line and the innermost symbol it falls in, with a handle. In \
+         path order; a page reads at most 4096 files or 64 MiB, so page with next_cursor \
+         until it is absent before concluding there are no more matches.",
+    );
+    visitor.operation::<RankSymbolsRequest, RankSymbolsResponse>(
+        METHOD_RANK_SYMBOLS,
+        "Find definitions by a name that need not be exact: part of it, the starts of its \
+         camel-case words or a misspelling. Ranks every definition name of the workspace's \
+         latest revision, ignoring case: exact, then prefix, then substring, then \
+         subsequence (its characters in order, scored higher at word starts), then within a \
+         few edits; each symbol states its basis. Optionally only some kinds or beneath one \
+         directory. Says whether it is complete, as graph.search_symbols does. Page with \
+         next_cursor.",
     );
     visitor.operation::<DefinitionRequest, DefinitionResponse>(
         METHOD_DEFINITION,
@@ -247,6 +284,15 @@ pub fn scope_of(method: &str, params: &Value) -> Option<CallScope> {
             .ok()
             .map(|request| CallScope::Workspace(request.workspace_id.0)),
         METHOD_TRACE_PATHS => TracePathsRequest::deserialize(params)
+            .ok()
+            .map(|request| CallScope::Workspace(request.workspace_id.0)),
+        METHOD_SYMBOL_SOURCE => SymbolSourceRequest::deserialize(params)
+            .ok()
+            .map(|request| CallScope::Workspace(request.workspace_id.0)),
+        METHOD_SEARCH_TEXT => SearchTextRequest::deserialize(params)
+            .ok()
+            .map(|request| CallScope::Workspace(request.workspace_id.0)),
+        METHOD_RANK_SYMBOLS => RankSymbolsRequest::deserialize(params)
             .ok()
             .map(|request| CallScope::Workspace(request.workspace_id.0)),
         METHOD_DEFINITION => DefinitionRequest::deserialize(params)
@@ -368,6 +414,24 @@ pub fn dispatch(
             let query = request.query()?;
             let answer = operations.trace_paths(cx, request.workspace_id.0, query)?;
             encode(&TracePathsResponse::from(&answer))
+        }
+        METHOD_SYMBOL_SOURCE => {
+            let request: SymbolSourceRequest = parse(params)?;
+            let handle = request.query()?;
+            let answer = operations.symbol_source(cx, request.workspace_id.0, handle)?;
+            encode(&SymbolSourceResponse::from(&answer))
+        }
+        METHOD_SEARCH_TEXT => {
+            let request: SearchTextRequest = parse(params)?;
+            let query = request.query()?;
+            let answer = operations.search_text(cx, request.workspace_id.0, query)?;
+            encode(&SearchTextResponse::from(&answer))
+        }
+        METHOD_RANK_SYMBOLS => {
+            let request: RankSymbolsRequest = parse(params)?;
+            let query = request.query()?;
+            let answer = operations.rank_symbols(cx, request.workspace_id.0, query)?;
+            encode(&RankSymbolsResponse::from(&answer))
         }
         METHOD_DEFINITION => {
             let request: DefinitionRequest = parse(params)?;
