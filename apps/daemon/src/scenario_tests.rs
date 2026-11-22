@@ -129,8 +129,20 @@ impl Play<'_> {
             match (spec.get("repository"), spec.get("worktree_of")) {
                 (Some(sources), None) => {
                     std::fs::create_dir_all(&root).unwrap();
+                    // A fixture directory, copied to the checkout's root, or `[from, to]` to
+                    // a directory beneath it, as one checkout of several projects has.
                     for source in sources.as_array().expect("repository is a list") {
-                        copy_tree(&fixtures_dir().join(source.as_str().unwrap()), &root);
+                        let (from, to) = match source {
+                            Value::Array(pair) => match pair.as_slice() {
+                                [from, to] => {
+                                    (from.as_str().unwrap(), root.join(to.as_str().unwrap()))
+                                }
+                                _ => panic!("checkout {name}: a repository entry is [from, to]"),
+                            },
+                            from => (from.as_str().unwrap(), root.clone()),
+                        };
+                        std::fs::create_dir_all(&to).unwrap();
+                        copy_tree(&fixtures_dir().join(from), &to);
                     }
                     self.write_files(&root, spec.get("files"));
                     git(&root, &["init", "-q"]);
@@ -775,8 +787,18 @@ fn play_all(language: &str, scratch: &Scratch, compose: impl Fn(&Path, bool) -> 
 /// A daemon of `plugin` keeping its state in `state`; with `servers` false its plugin starts
 /// no server, so where it places each view is observed without running one.
 fn with_primary(plugin: Arc<dyn LanguagePlugin>, state: &Path, servers: bool) -> World {
+    with_plugins(plugin, Vec::new(), state, servers)
+}
+
+/// As [`with_primary`], with `others` composed beside the recorded plugin.
+fn with_plugins(
+    plugin: Arc<dyn LanguagePlugin>,
+    others: Vec<Arc<dyn LanguagePlugin>>,
+    state: &Path,
+    servers: bool,
+) -> World {
     std::fs::create_dir_all(state).unwrap();
-    World::with_primary(state, servers, plugin, Vec::new())
+    World::with_primary(state, servers, plugin, others)
 }
 
 #[test]
@@ -807,6 +829,26 @@ fn csharp_scenarios() {
         play_all("csharp", scratch, |state, servers| {
             with_primary(
                 Arc::new(CSharpPlugin::new(state.join("logs"))),
+                state,
+                servers,
+            )
+        });
+    });
+}
+
+/// One daemon holding all three plugins, as the real one does, for checkouts of several
+/// languages. The C# plugin is the recorded one, so `placement` observes its views; the others
+/// are observed through `semantic.workers`.
+#[test]
+fn mixed_scenarios() {
+    on_one_root("scenarios-mixed", |scratch| {
+        play_all("mixed", scratch, |state, servers| {
+            with_plugins(
+                Arc::new(CSharpPlugin::new(state.join("logs"))),
+                vec![
+                    Arc::new(GoPlugin::new(state.join("logs"))),
+                    Arc::new(TypeScriptPlugin::new(state.join("logs"))),
+                ],
                 state,
                 servers,
             )

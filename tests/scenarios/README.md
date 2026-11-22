@@ -1,13 +1,13 @@
 # Scenarios
 
-`apps/daemon/src/scenario_tests.rs` plays every `<language>/<name>.json` here through `crosscut_protocol::dispatch` on the daemon's real parts, with the real language server, as a client makes its calls. One daemon per language plays all of that language's scenarios at once. This is how behaviour through the daemon is proven ([AGENTS.md](../../AGENTS.md#write-tests-as-scenarios)): a new behaviour is a new scenario or step, not a new Rust test.
+`apps/daemon/src/scenario_tests.rs` plays every `<language>/<name>.json` here through `crosscut_protocol::dispatch` on the daemon's real parts, with the real language server, as a client makes its calls. One daemon per language plays all of that language's scenarios at once; `mixed/` holds scenarios of checkouts of several languages, played on one daemon composing all three plugins (only the C# views are observed by `placement`; the others through `semantic.workers`). This is how behaviour through the daemon is proven ([AGENTS.md](../../AGENTS.md#write-tests-as-scenarios)): a new behaviour is a new scenario or step, not a new Rust test.
 
 A scenario is an object, every key checked so a misspelt one fails:
 
 - `about`: what it proves, and which plan or ADR clause.
 - `own_daemon`: `true` for a daemon of its own, when its steps would disturb the shared one.
 - `servers`: `false` for a daemon of its own whose plugin starts no server, so where each view is placed is observed without running one. A call whose view needs a worker then fails `unavailable`, naming the test double that "starts no server".
-- `checkouts`: by name, each a directory of the scenario's own. `repository` lists directories of `tests/fixtures` to copy in, then `files` adds files and everything is committed. `worktree_of` names a repository to add this worktree to; its `files` are left unstaged. `copy` lists unstaged `[from, to]` copies from `tests/fixtures`, such as an installed `node_modules`.
+- `checkouts`: by name, each a directory of the scenario's own. `repository` lists directories of `tests/fixtures` to copy in (each a name for the checkout's root, or `[from, to]` for a directory beneath it), then `files` adds files and everything is committed. `worktree_of` names a repository to add this worktree to; its `files` are left unstaged. `copy` lists unstaged `[from, to]` copies from `tests/fixtures`, such as an installed `node_modules`.
 - `steps`: run in order. A step may hold several of these keys, done in this order:
   - `open`: a checkout's name. Opens it as a workspace and captures its ID as `$<name>`.
   - `write` (path to text), `replace` (a list of `path`, `replace`, `with`) and `delete` (a list of paths): edits, by path from the scenario's directory, so `b/go.mod`. A `replace` or `delete` that is not a list fails the scenario rather than doing nothing.

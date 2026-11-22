@@ -317,6 +317,7 @@ try {
     $required.Add('scenario_tests::go_scenarios', 0)
     $required.Add('scenario_tests::typescript_scenarios', 0)
     $required.Add('scenario_tests::csharp_scenarios', 0)
+    $required.Add('scenario_tests::mixed_scenarios', 0)
     $required.Add('scenario_tests::a_pattern_matches_what_it_describes_and_names_where_it_does_not', 0)
     $required.Add('source::tests::character_columns_skip_a_byte_order_mark_and_count_scalar_values', 0)
     $required.Add('text::tests::a_server_that_counts_the_mark_is_sent_it_and_counts_it_on_the_first_line_only', 0)

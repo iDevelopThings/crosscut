@@ -1,0 +1,1082 @@
+{
+  "about": "Milestone 6, mixed-language checkouts: one checkout holds a C# project (cs/), a Go module (go/) and a TypeScript package (ts/), and a second worktree of it carries an unstaged change in each language. Each language's definition is asked in both worktrees at once and answered from that worktree's own bytes by that language's server, each project with a view and server of its own; the graph spans the languages and architecture lists each language's package.",
+  "checkouts": {
+    "a": {
+      "repository": [
+        [
+          "overload/baseline",
+          "cs"
+        ],
+        [
+          "go-module/baseline",
+          "go"
+        ],
+        [
+          "typescript-project/baseline",
+          "ts"
+        ]
+      ],
+      "copy": [
+        [
+          "typescript-project/node_modules",
+          "ts/node_modules"
+        ]
+      ]
+    },
+    "b": {
+      "worktree_of": "a",
+      "copy": [
+        [
+          "overload/change",
+          "cs"
+        ],
+        [
+          "go-module/change",
+          "go"
+        ],
+        [
+          "typescript-project/change",
+          "ts"
+        ],
+        [
+          "typescript-project/node_modules",
+          "ts/node_modules"
+        ]
+      ]
+    }
+  },
+  "steps": [
+    {
+      "open": "a"
+    },
+    {
+      "open": "b"
+    },
+    {
+      "about": "The same call in each language, in both worktrees, all at once.",
+      "together": [
+        {
+          "call": "semantic.definition",
+          "params": {
+            "workspace_id": "$a",
+            "path": "cs/Caller.cs",
+            "line": 1,
+            "column": 38
+          },
+          "expect": {
+            "revision": {
+              "workspace_id": "$a"
+            },
+            "coverage": {
+              "complete": true
+            },
+            "definitions": [
+              {
+                "kind": "workspace",
+                "path": "cs/Overloads.cs"
+              }
+            ]
+          }
+        },
+        {
+          "call": "semantic.definition",
+          "params": {
+            "workspace_id": "$b",
+            "path": "cs/Caller.cs",
+            "line": 1,
+            "column": 38
+          },
+          "expect": {
+            "revision": {
+              "workspace_id": "$b"
+            },
+            "coverage": {
+              "complete": true
+            },
+            "definitions": [
+              {
+                "kind": "workspace",
+                "path": "cs/IntegerOverload.cs"
+              }
+            ]
+          }
+        },
+        {
+          "call": "semantic.definition",
+          "params": {
+            "workspace_id": "$a",
+            "path": "go/app/main.go",
+            "line": 14,
+            "column": 44
+          },
+          "expect": {
+            "revision": {
+              "workspace_id": "$a"
+            },
+            "coverage": {
+              "complete": true
+            },
+            "definitions": [
+              {
+                "kind": "workspace",
+                "path": "go/shapes/shapes.go",
+                "lines": {
+                  "first": 4
+                }
+              }
+            ]
+          }
+        },
+        {
+          "call": "semantic.definition",
+          "params": {
+            "workspace_id": "$b",
+            "path": "go/app/main.go",
+            "line": 14,
+            "column": 44
+          },
+          "expect": {
+            "revision": {
+              "workspace_id": "$b"
+            },
+            "coverage": {
+              "complete": true
+            },
+            "definitions": [
+              {
+                "kind": "workspace",
+                "path": "go/shapes/unit.go",
+                "lines": {
+                  "first": 4
+                }
+              }
+            ]
+          }
+        },
+        {
+          "call": "semantic.definition",
+          "params": {
+            "workspace_id": "$a",
+            "path": "ts/src/main.ts",
+            "line": 5,
+            "column": 30
+          },
+          "expect": {
+            "revision": {
+              "workspace_id": "$a"
+            },
+            "coverage": {
+              "complete": true
+            },
+            "definitions": [
+              {
+                "kind": "workspace",
+                "path": "ts/src/math.ts",
+                "lines": {
+                  "first": 1
+                }
+              }
+            ]
+          }
+        },
+        {
+          "call": "semantic.definition",
+          "params": {
+            "workspace_id": "$b",
+            "path": "ts/src/main.ts",
+            "line": 5,
+            "column": 30
+          },
+          "expect": {
+            "revision": {
+              "workspace_id": "$b"
+            },
+            "coverage": {
+              "complete": true
+            },
+            "definitions": [
+              {
+                "kind": "workspace",
+                "path": "ts/src/math.ts",
+                "lines": {
+                  "first": 2
+                }
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "about": "A worker and a view of its own per project, each at the project's own anchor: C# and Go on a shared base, TypeScript on its own checkout.",
+      "call": "semantic.workers",
+      "params": {
+        "workspace_id": "$b"
+      },
+      "expect": {
+        "workers": {
+          "$unordered": [
+            {
+              "language": "csharp",
+              "state": "running",
+              "views": [
+                {
+                  "workspace_id": "$b",
+                  "language": "csharp",
+                  "checkout": "shared_base",
+                  "project": {
+                    "anchor": "cs/Probe.csproj"
+                  }
+                }
+              ]
+            },
+            {
+              "language": "go",
+              "state": "running",
+              "views": [
+                {
+                  "workspace_id": "$b",
+                  "language": "go",
+                  "checkout": "shared_base",
+                  "project": {
+                    "anchor": "go/go.mod"
+                  }
+                }
+              ]
+            },
+            {
+              "language": "typescript",
+              "state": "running",
+              "views": [
+                {
+                  "workspace_id": "$b",
+                  "language": "typescript",
+                  "checkout": "own",
+                  "project": {
+                    "anchor": "ts/tsconfig.json"
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "placement": {
+        "of": "a",
+        "shared": true,
+        "anchor": "cs/Probe.csproj",
+        "started": 1
+      }
+    },
+    {
+      "placement": {
+        "of": "b",
+        "shared": true,
+        "key_as": "a",
+        "anchor": "cs/Probe.csproj"
+      }
+    },
+    {
+      "about": "References in each language from the worktree's own bytes: the int overload, Scale's added caller and the added TypeScript file are B's alone.",
+      "together": [
+        {
+          "call": "semantic.references",
+          "params": {
+            "workspace_id": "$b",
+            "path": "cs/Caller.cs",
+            "line": 1,
+            "column": 38,
+            "include_declaration": true,
+            "limit": 1024
+          },
+          "expect": {
+            "coverage": {
+              "complete": true
+            },
+            "references": {
+              "$unordered": [
+                {
+                  "kind": "workspace",
+                  "path": "cs/Caller.cs",
+                  "lines": {
+                    "first": 1
+                  }
+                },
+                {
+                  "kind": "workspace",
+                  "path": "cs/IntegerOverload.cs",
+                  "lines": {
+                    "first": 3
+                  }
+                }
+              ]
+            },
+            "next_cursor": null
+          }
+        },
+        {
+          "call": "semantic.references",
+          "params": {
+            "workspace_id": "$a",
+            "path": "cs/Caller.cs",
+            "line": 1,
+            "column": 38,
+            "include_declaration": true,
+            "limit": 1024
+          },
+          "expect": {
+            "coverage": {
+              "complete": true
+            },
+            "references": {
+              "$unordered": [
+                {
+                  "kind": "workspace",
+                  "path": "cs/Caller.cs",
+                  "lines": {
+                    "first": 1
+                  }
+                },
+                {
+                  "kind": "workspace",
+                  "path": "cs/Overloads.cs",
+                  "lines": {
+                    "first": 3
+                  }
+                }
+              ]
+            },
+            "next_cursor": null
+          }
+        },
+        {
+          "call": "semantic.references",
+          "params": {
+            "workspace_id": "$b",
+            "path": "go/shapes/shapes.go",
+            "line": 10,
+            "column": 6,
+            "include_declaration": true,
+            "limit": 1024
+          },
+          "expect": {
+            "coverage": {
+              "complete": true
+            },
+            "references": {
+              "$unordered": [
+                {
+                  "kind": "workspace",
+                  "path": "go/app/main.go",
+                  "lines": {
+                    "first": 14
+                  }
+                },
+                {
+                  "kind": "workspace",
+                  "path": "go/app/report.go",
+                  "lines": {
+                    "first": 6
+                  }
+                },
+                {
+                  "kind": "workspace",
+                  "path": "go/shapes/shapes.go",
+                  "lines": {
+                    "first": 10
+                  }
+                }
+              ]
+            },
+            "next_cursor": null
+          }
+        },
+        {
+          "call": "semantic.references",
+          "params": {
+            "workspace_id": "$a",
+            "path": "go/shapes/shapes.go",
+            "line": 13,
+            "column": 6,
+            "include_declaration": true,
+            "limit": 1024
+          },
+          "expect": {
+            "coverage": {
+              "complete": true
+            },
+            "references": {
+              "$unordered": [
+                {
+                  "kind": "workspace",
+                  "path": "go/app/main.go",
+                  "lines": {
+                    "first": 14
+                  }
+                },
+                {
+                  "kind": "workspace",
+                  "path": "go/shapes/shapes.go",
+                  "lines": {
+                    "first": 13
+                  }
+                }
+              ]
+            },
+            "next_cursor": null
+          }
+        },
+        {
+          "call": "semantic.references",
+          "params": {
+            "workspace_id": "$b",
+            "path": "ts/src/math.ts",
+            "line": 2,
+            "column": 17,
+            "include_declaration": true,
+            "limit": 1024
+          },
+          "expect": {
+            "coverage": {
+              "complete": true
+            },
+            "references": {
+              "$unordered": [
+                {
+                  "kind": "workspace",
+                  "path": "ts/src/extra.ts",
+                  "lines": {
+                    "first": 1
+                  }
+                },
+                {
+                  "kind": "workspace",
+                  "path": "ts/src/extra.ts",
+                  "lines": {
+                    "first": 3
+                  }
+                },
+                {
+                  "kind": "workspace",
+                  "path": "ts/src/main.ts",
+                  "lines": {
+                    "first": 1
+                  }
+                },
+                {
+                  "kind": "workspace",
+                  "path": "ts/src/main.ts",
+                  "lines": {
+                    "first": 5
+                  }
+                },
+                {
+                  "kind": "workspace",
+                  "path": "ts/src/math.ts",
+                  "lines": {
+                    "first": 2
+                  }
+                }
+              ]
+            },
+            "next_cursor": null
+          }
+        },
+        {
+          "call": "semantic.references",
+          "params": {
+            "workspace_id": "$a",
+            "path": "ts/src/math.ts",
+            "line": 1,
+            "column": 17,
+            "include_declaration": true,
+            "limit": 1024
+          },
+          "expect": {
+            "coverage": {
+              "complete": true
+            },
+            "references": {
+              "$unordered": [
+                {
+                  "kind": "workspace",
+                  "path": "ts/src/main.ts",
+                  "lines": {
+                    "first": 1
+                  }
+                },
+                {
+                  "kind": "workspace",
+                  "path": "ts/src/main.ts",
+                  "lines": {
+                    "first": 5
+                  }
+                },
+                {
+                  "kind": "workspace",
+                  "path": "ts/src/math.ts",
+                  "lines": {
+                    "first": 1
+                  }
+                }
+              ]
+            },
+            "next_cursor": null
+          }
+        }
+      ]
+    },
+    {
+      "about": "The graph spans the languages: a text search in B finds each language's use of its function, each match in the innermost symbol of its own file's language.",
+      "call": "graph.search_text",
+      "params": {
+        "workspace_id": "$b",
+        "pattern": "Pick\\(|Scale\\(|add\\(",
+        "regex": true
+      },
+      "expect": {
+        "coverage": {
+          "complete": true
+        },
+        "matches": {
+          "$unordered": [
+            {
+              "path": "cs/Caller.cs",
+              "symbol": null
+            },
+            {
+              "path": "cs/IntegerOverload.cs",
+              "symbol": {
+                "language": "csharp",
+                "qualified_name": "Overloads.Pick"
+              }
+            },
+            {
+              "path": "cs/Overloads.cs",
+              "symbol": {
+                "language": "csharp",
+                "qualified_name": "Overloads.Pick"
+              }
+            },
+            {
+              "path": "go/app/main.go",
+              "symbol": {
+                "language": "go",
+                "qualified_name": "main"
+              }
+            },
+            {
+              "path": "go/app/report.go",
+              "symbol": {
+                "language": "go",
+                "qualified_name": "Report"
+              }
+            },
+            {
+              "path": "go/shapes/shapes.go",
+              "symbol": {
+                "language": "go",
+                "qualified_name": "Scale"
+              }
+            },
+            {
+              "path": "ts/src/extra.ts",
+              "symbol": {
+                "language": "typescript",
+                "qualified_name": "doubled"
+              }
+            },
+            {
+              "path": "ts/src/main.ts",
+              "symbol": {
+                "language": "typescript",
+                "qualified_name": "total"
+              }
+            },
+            {
+              "path": "ts/src/math.ts",
+              "symbol": {
+                "language": "typescript",
+                "qualified_name": "add"
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "about": "Change impact lists B's unstaged change in all three languages, and A's nothing.",
+      "call": "graph.change_impact",
+      "params": {
+        "workspace_id": "$b"
+      },
+      "expect": {
+        "files": [
+          {
+            "path": "cs/IntegerOverload.cs",
+            "language": "csharp",
+            "change": "added",
+            "outside_definitions": false
+          },
+          {
+            "path": "go/app/report.go",
+            "language": "go",
+            "change": "added",
+            "outside_definitions": true
+          },
+          {
+            "path": "go/shapes/shapes.go",
+            "language": "go",
+            "change": "modified",
+            "outside_definitions": true
+          },
+          {
+            "path": "go/shapes/unit.go",
+            "language": "go",
+            "change": "added",
+            "outside_definitions": true
+          },
+          {
+            "path": "ts/src/extra.ts",
+            "language": "typescript",
+            "change": "added",
+            "outside_definitions": true
+          },
+          {
+            "path": "ts/src/math.ts",
+            "language": "typescript",
+            "change": "modified",
+            "outside_definitions": true
+          }
+        ],
+        "symbols": {
+          "$unordered": [
+            {
+              "change": "added",
+              "language": "csharp",
+              "qualified_name": "Overloads",
+              "path": "cs/IntegerOverload.cs"
+            },
+            {
+              "change": "added",
+              "language": "csharp",
+              "qualified_name": "Overloads.Pick",
+              "path": "cs/IntegerOverload.cs"
+            },
+            {
+              "change": "added",
+              "language": "go",
+              "qualified_name": "main",
+              "path": "go/app/report.go"
+            },
+            {
+              "change": "added",
+              "language": "go",
+              "qualified_name": "Report",
+              "path": "go/app/report.go"
+            },
+            {
+              "change": "removed",
+              "language": "go",
+              "qualified_name": "Unit",
+              "path": "go/shapes/shapes.go"
+            },
+            {
+              "change": "added",
+              "language": "go",
+              "qualified_name": "shapes",
+              "path": "go/shapes/unit.go"
+            },
+            {
+              "change": "added",
+              "language": "go",
+              "qualified_name": "Unit",
+              "path": "go/shapes/unit.go"
+            },
+            {
+              "change": "added",
+              "language": "typescript",
+              "qualified_name": "doubled",
+              "path": "ts/src/extra.ts"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "call": "graph.change_impact",
+      "params": {
+        "workspace_id": "$a"
+      },
+      "expect": {
+        "files": [],
+        "symbols": [],
+        "callers": []
+      }
+    },
+    {
+      "about": "Architecture lists each language's packages, each worktree's from its own files.",
+      "call": "graph.architecture",
+      "params": {
+        "workspace_id": "$b"
+      },
+      "expect": {
+        "packages": [
+          {
+            "language": "csharp",
+            "root": "cs",
+            "manifest": "cs/Probe.csproj",
+            "files": 3
+          },
+          {
+            "language": "typescript",
+            "root": "ts/src",
+            "files": 3
+          },
+          {
+            "language": "go",
+            "root": "go/app",
+            "files": 2
+          },
+          {
+            "language": "go",
+            "root": "go/shapes",
+            "files": 2
+          }
+        ],
+        "packages_total": 4
+      }
+    },
+    {
+      "call": "graph.architecture",
+      "params": {
+        "workspace_id": "$a"
+      },
+      "expect": {
+        "packages": [
+          {
+            "language": "csharp",
+            "root": "cs",
+            "manifest": "cs/Probe.csproj",
+            "files": 2
+          },
+          {
+            "language": "typescript",
+            "root": "ts/src",
+            "files": 2
+          },
+          {
+            "language": "go",
+            "root": "go/app",
+            "files": 1
+          },
+          {
+            "language": "go",
+            "root": "go/shapes",
+            "files": 1
+          }
+        ],
+        "packages_total": 4
+      }
+    },
+    {
+      "about": "A clean start: no diagnostics in either worktree, in any language.",
+      "together": [
+        {
+          "call": "semantic.diagnostics",
+          "params": {
+            "workspace_id": "$a",
+            "path": "cs/Caller.cs"
+          },
+          "expect": {
+            "diagnostics": [],
+            "coverage": {
+              "complete": true
+            }
+          }
+        },
+        {
+          "call": "semantic.diagnostics",
+          "params": {
+            "workspace_id": "$a",
+            "path": "go/app/main.go"
+          },
+          "expect": {
+            "diagnostics": [],
+            "coverage": {
+              "complete": true
+            }
+          }
+        },
+        {
+          "call": "semantic.diagnostics",
+          "params": {
+            "workspace_id": "$a",
+            "path": "ts/src/main.ts"
+          },
+          "expect": {
+            "diagnostics": [],
+            "coverage": {
+              "complete": true
+            }
+          }
+        },
+        {
+          "call": "semantic.diagnostics",
+          "params": {
+            "workspace_id": "$b",
+            "path": "cs/Caller.cs"
+          },
+          "expect": {
+            "diagnostics": [],
+            "coverage": {
+              "complete": true
+            }
+          }
+        },
+        {
+          "call": "semantic.diagnostics",
+          "params": {
+            "workspace_id": "$b",
+            "path": "go/app/main.go"
+          },
+          "expect": {
+            "diagnostics": [],
+            "coverage": {
+              "complete": true
+            }
+          }
+        },
+        {
+          "call": "semantic.diagnostics",
+          "params": {
+            "workspace_id": "$b",
+            "path": "ts/src/main.ts"
+          },
+          "expect": {
+            "diagnostics": [],
+            "coverage": {
+              "complete": true
+            }
+          }
+        }
+      ]
+    },
+    {
+      "about": "An unstaged edit in each language of B: a wrong argument type in the C# call, a new parameter of Scale in Go, a new parameter of add in TypeScript.",
+      "replace": [
+        {
+          "path": "b/cs/Caller.cs",
+          "replace": "Pick(42)",
+          "with": "Pick(\"x\")"
+        },
+        {
+          "path": "b/go/shapes/shapes.go",
+          "replace": "func Scale(s Square, k float64) float64 { return s.Area() * k }",
+          "with": "func Scale(s Square, k, offset float64) float64 { return s.Area()*k + offset }"
+        },
+        {
+          "path": "b/ts/src/math.ts",
+          "replace": "b: number)",
+          "with": "b: number, c: number)"
+        }
+      ],
+      "together": [
+        {
+          "call": "semantic.diagnostics",
+          "params": {
+            "workspace_id": "$b",
+            "path": "cs/Caller.cs"
+          },
+          "expect": {
+            "diagnostics": [
+              {
+                "location": {
+                  "kind": "workspace",
+                  "path": "cs/Caller.cs"
+                },
+                "message": {
+                  "$contains": "cannot convert from 'string'"
+                }
+              }
+            ],
+            "coverage": {
+              "complete": true
+            }
+          }
+        },
+        {
+          "call": "semantic.diagnostics",
+          "params": {
+            "workspace_id": "$b",
+            "path": "go/app/main.go"
+          },
+          "expect": {
+            "diagnostics": [
+              {
+                "location": {
+                  "kind": "workspace",
+                  "path": "go/app/main.go"
+                },
+                "message": {
+                  "$contains": "not enough arguments in call to shapes.Scale"
+                }
+              }
+            ],
+            "coverage": {
+              "complete": true
+            }
+          }
+        },
+        {
+          "call": "semantic.diagnostics",
+          "params": {
+            "workspace_id": "$b",
+            "path": "ts/src/main.ts"
+          },
+          "expect": {
+            "diagnostics": [
+              {
+                "location": {
+                  "kind": "workspace",
+                  "path": "ts/src/main.ts"
+                },
+                "code": "2554",
+                "message": {
+                  "$starts": "Expected 3 arguments"
+                }
+              }
+            ],
+            "coverage": {
+              "complete": true
+            }
+          }
+        }
+      ]
+    },
+    {
+      "about": "A's files are untouched: the same three calls, clean.",
+      "together": [
+        {
+          "call": "semantic.diagnostics",
+          "params": {
+            "workspace_id": "$a",
+            "path": "cs/Caller.cs"
+          },
+          "expect": {
+            "diagnostics": [],
+            "coverage": {
+              "complete": true
+            }
+          }
+        },
+        {
+          "call": "semantic.diagnostics",
+          "params": {
+            "workspace_id": "$a",
+            "path": "go/app/main.go"
+          },
+          "expect": {
+            "diagnostics": [],
+            "coverage": {
+              "complete": true
+            }
+          }
+        },
+        {
+          "call": "semantic.diagnostics",
+          "params": {
+            "workspace_id": "$a",
+            "path": "ts/src/main.ts"
+          },
+          "expect": {
+            "diagnostics": [],
+            "coverage": {
+              "complete": true
+            }
+          }
+        }
+      ]
+    },
+    {
+      "about": "The graph sees the edits in B, in each language, and A still sees none.",
+      "call": "graph.change_impact",
+      "params": {
+        "workspace_id": "$b"
+      },
+      "expect": {
+        "files": {
+          "$select": {
+            "path": {
+              "$in": [
+                "cs/Caller.cs",
+                "go/shapes/shapes.go",
+                "ts/src/math.ts"
+              ]
+            }
+          },
+          "$are": [
+            {
+              "path": "cs/Caller.cs",
+              "language": "csharp",
+              "change": "modified"
+            },
+            {
+              "path": "go/shapes/shapes.go",
+              "language": "go",
+              "change": "modified"
+            },
+            {
+              "path": "ts/src/math.ts",
+              "language": "typescript",
+              "change": "modified"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "call": "graph.change_impact",
+      "params": {
+        "workspace_id": "$a"
+      },
+      "expect": {
+        "files": [],
+        "symbols": []
+      }
+    },
+    {
+      "about": "Still one server per project: C# and Go each started once on their shared bases, TypeScript on its own checkout.",
+      "call": "semantic.workers",
+      "params": {
+        "workspace_id": "$b"
+      },
+      "expect": {
+        "workers": {
+          "$unordered": [
+            {
+              "language": "csharp",
+              "failures": 0
+            },
+            {
+              "language": "go",
+              "failures": 0
+            },
+            {
+              "language": "typescript",
+              "failures": 0
+            }
+          ]
+        }
+      }
+    },
+    {
+      "placement": {
+        "of": "a",
+        "started": 1
+      }
+    }
+  ]
+}
