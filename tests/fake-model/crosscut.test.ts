@@ -553,3 +553,116 @@ for (const provider of ["claude", "codex"] as const satisfies readonly Provider[
         }
     }, 300_000);
 }
+
+// The edge fixture: one clean source per shipped language, a second Go `register` so the call
+// from `NewCircle` is ambiguous, and a chain `a → b → c → d` with a shortcut `a → c`.
+const edgeCases = resolve(import.meta.dir, "../fixtures/edges/cases.json");
+const structural = resolve(import.meta.dir, "../fixtures/structural");
+
+function neighbors(workspace_id: string, symbol: string, direction: "incoming" | "outgoing"): Step {
+    const input = {workspace_id, symbol, direction};
+    return {
+        call: {name: "mcp__crosscut__graph_neighbors", input},
+        codex: {namespace: "mcp__crosscut", name: "graph_neighbors", input},
+    };
+}
+
+function trace(workspace_id: string, from: string, to: string): Step {
+    const input = {workspace_id, from, to};
+    return {
+        call: {name: "mcp__crosscut__graph_trace_paths", input},
+        codex: {namespace: "mcp__crosscut", name: "graph_trace_paths", input},
+    };
+}
+
+type Edge = {kind: string; confidence: string; candidates: number; name: string;
+    from?: {qualified_name: string} | null; to?: {qualified_name: string; path: string} | null; site: {path: string}};
+
+for (const provider of ["claude", "codex"] as const satisfies readonly Provider[]) {
+    test(`${provider} CLI receives a symbol's candidate and resolved edges and a traced path from the real Crosscut bridge`, async () => {
+        expect(existsSync(bridge)).toBe(true);
+        const scratch = await realpath(await mkdtemp(join(tmpdir(), `crosscut-edges-${provider}-`)));
+        const repo = join(scratch, "repo");
+        const home = join(scratch, "home");
+        const env = {CROSSCUT_HOME: home, CROSSCUT_IDLE_EXIT_SECS: "60"};
+        const cases = JSON.parse(await readFile(edgeCases, "utf8"));
+        for (const source of cases.sources as string[]) await cp(join(structural, source), join(repo, source));
+        await Bun.write(join(repo, cases.duplicate.path), cases.duplicate.text);
+        await Bun.write(join(repo, cases.chain.path), cases.chain.text);
+        git(repo, "init", "-q");
+        git(repo, "config", "core.autocrlf", "false");
+        git(repo, "add", "-A");
+        git(repo, "commit", "-q", "-m", "initial");
+        // The model is scripted, so it is given the handles the daemon returns for this
+        // revision, found first through the direct client.
+        const direct = new CrosscutClient({name: "harness", stateDir: home, crosscut: bridge});
+        let workspace: string;
+        const handles: Record<string, string> = {};
+        {
+            await using connection = await direct.connect();
+            workspace = (await connection.open(repo)).workspace_id;
+            const handle = async (name: string, qualified: string, path: string) => {
+                const found = (await connection.searchSymbols({workspace_id: workspace, name})).symbols
+                    .filter(symbol => symbol.qualified_name === qualified && symbol.path === path);
+                expect(found.length).toBe(1);
+                return found[0]!.handle;
+            };
+            handles.outer = await handle("Circle", cases.container.outer, cases.container.path);
+            handles.caller = await handle(cases.calls[0].caller, cases.calls[0].caller, cases.calls[0].path);
+            handles.a = await handle("a", "a", cases.chain.path);
+            handles.d = await handle("d", "d", cases.chain.path);
+        }
+        const model = startFakeModel({edges: [
+            open(repo),
+            neighbors(workspace, handles.outer, "outgoing"),
+            neighbors(workspace, handles.caller, "outgoing"),
+            trace(workspace, handles.a, handles.d),
+            {text: "Edges received."},
+        ]});
+        try {
+            const final = await runSession({
+                provider, model, script: "edges", serverName: "crosscut",
+                tools: ["workspace_open", "graph_neighbors", "graph_trace_paths"],
+                server: {command: bridge, args: ["mcp"], env},
+            });
+            expect(model.errors).toEqual([]);
+            const calls = model.calls.filter(call => call.provider === provider && call.script === "edges");
+            expect(calls.map(call => call.turn)).toEqual([0, 1, 2, 3, 4]);
+            // The model opens the workspace first, so the checkout is watched while it asks.
+            const [, contained, called, traced] = results(calls[4]);
+
+            // The C# class's outgoing edges include its member by containment, resolved.
+            expect(contained.name).toBe("mcp__crosscut__graph_neighbors");
+            if (provider === "claude") expect(contained.error).toBe(false);
+            const outer = answerOf<{revision: {workspace_id: string}; coverage: unknown; edges: Edge[]}>(contained, "edges");
+            expect(outer.revision?.workspace_id).toBe(workspace);
+            expect(outer.coverage).toEqual({complete: true, gaps: []});
+            const member = outer.edges.filter(edge => edge.to?.qualified_name === cases.container.inner);
+            expect(member.map(edge => [edge.kind, edge.confidence, edge.candidates]))
+                .toEqual([["contains", "resolved", 1]]);
+
+            // `register` is defined twice in Go, so the call from `NewCircle` is a candidate
+            // edge to each definition, and each says it is one of 2.
+            expect(called.name).toBe("mcp__crosscut__graph_neighbors");
+            if (provider === "claude") expect(called.error).toBe(false);
+            const caller = answerOf<{coverage: unknown; edges: Edge[]}>(called, "edges");
+            expect(caller.coverage).toEqual({complete: true, gaps: []});
+            const register = caller.edges.filter(edge => edge.name === cases.calls[0].callee);
+            expect(register.map(edge => [edge.kind, edge.confidence, edge.candidates, edge.to?.path]).sort())
+                .toEqual([["calls", "candidate", 2, cases.duplicate.path], ["calls", "candidate", 2, cases.calls[0].path]]);
+
+            // From `a` to `d`, the shortcut through `c` first, then the path through `b`.
+            expect(traced.name).toBe("mcp__crosscut__graph_trace_paths");
+            if (provider === "claude") expect(traced.error).toBe(false);
+            const paths = answerOf<{coverage: unknown; paths: {edges: Edge[]}[]}>(traced, "paths");
+            expect(paths.coverage).toEqual({complete: true, gaps: []});
+            expect(paths.paths.map(path => path.edges.map(edge => edge.to?.qualified_name)))
+                .toEqual([["c", "d"], ["b", "c", "d"]]);
+            expect(final).toBe("Edges received.");
+        } finally {
+            await model.stop();
+            Bun.spawnSync([bridge, "daemon", "stop"], {env: {...process.env, ...env}});
+            await rm(scratch, {recursive: true, force: true, maxRetries: 6, retryDelay: 150});
+        }
+    }, 90_000);
+}
