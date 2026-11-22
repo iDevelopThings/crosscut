@@ -306,6 +306,17 @@ try {
     $required.Add('edit_tests::a_stale_or_conflicting_plan_writes_nothing_and_a_fresh_one_keeps_every_other_byte', 0)
     $required.Add('edit_tests::a_plan_presented_with_another_repositorys_workspace_is_refused_before_any_write', 0)
     $required.Add('edit_tests::recovery_after_a_stop_mid_apply_finishes_the_plan_and_preserves_an_external_edit', 0)
+    $required.Add('a_daemon_killed_mid_apply_is_recovered_by_the_next_one_on_its_state_directory', 0)
+    # Milestone 4's Unicode positions and configuration-only edits with the real servers
+    # (apps/daemon/src/positions_and_configuration_tests.rs).
+    $required.Add('positions_and_configuration_tests::go_positions_after_non_ascii_text_are_characters_on_the_wire_and_splice_the_right_bytes', 0)
+    $required.Add('positions_and_configuration_tests::typescript_positions_after_non_ascii_text_are_characters_on_the_wire_and_splice_the_right_bytes', 0)
+    $required.Add('positions_and_configuration_tests::csharp_positions_after_non_ascii_text_are_characters_on_the_wire_and_splice_the_right_bytes', 0)
+    $required.Add('positions_and_configuration_tests::csharp_configuration_only_edits_change_the_next_answer_in_that_worktree_only', 0)
+    $required.Add('positions_and_configuration_tests::go_configuration_only_edits_change_the_next_answer_in_that_worktree_only', 0)
+    $required.Add('positions_and_configuration_tests::typescript_configuration_only_edits_change_the_next_answer_in_that_worktree_only', 0)
+    $required.Add('source::tests::character_columns_skip_a_byte_order_mark_and_count_scalar_values', 0)
+    $required.Add('text::tests::a_server_that_counts_the_mark_is_sent_it_and_counts_it_on_the_first_line_only', 0)
     $required.Add('journal::tests::records_read_back_by_state_and_workspace_and_are_removed_whole', 0)
     $required.Add('dispatch_prepares_a_rename_and_applies_a_plan', 0)
     $required.Add('edit::tests::a_splice_keeps_every_other_byte_and_the_files_line_ending', 0)
