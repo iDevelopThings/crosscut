@@ -13,11 +13,18 @@ use crosscut_contracts::semantic::WorkerPolicy;
 use crosscut_contracts::source::{PositionEncoding, WorkspacePath};
 use crosscut_lsp::{
     Arg, ArgPart, DeletedFile, Diagnostics, Extensions, Launch, Listen, LspServer, Notification,
-    Program, ReadyWhen, Sessions, ViewContext,
+    Program, ReadyWhen, Request, Sessions, ViewContext, file_uri,
 };
 use serde_json::{Value, json};
 
 pub struct Gopls;
+
+/// Diagnostics only when asked: on a save, which the worker never sends, or by
+/// `gopls.diagnose_files`, so edits are not analysed in the background. The initial
+/// workspace load still is.
+fn settings() -> Value {
+    json!({ "diagnosticsTrigger": "Save" })
+}
 
 impl LspServer for Gopls {
     fn language(&self) -> LanguageId {
@@ -65,7 +72,8 @@ impl LspServer for Gopls {
     }
 
     fn initialization_options(&self, _: &ViewContext<'_>) -> Value {
-        json!({})
+        // gopls reads its options here before it first asks for its configuration.
+        settings()
     }
 
     fn after_initialized(&self, _: &ViewContext<'_>) -> Vec<Notification> {
@@ -73,9 +81,7 @@ impl LspServer for Gopls {
     }
 
     fn configuration(&self, _: &ViewContext<'_>, section: &str) -> Option<Value> {
-        // Diagnostics follow a save, which the worker sends only when they are asked for, so
-        // edits are not analysed in the background. The initial workspace load still is.
-        (section == "gopls").then(|| json!({ "diagnosticsTrigger": "Save" }))
+        (section == "gopls").then(settings)
     }
 
     fn ready_when(&self) -> ReadyWhen {
@@ -84,7 +90,20 @@ impl LspServer for Gopls {
 
     fn diagnostics(&self) -> Diagnostics {
         // Pull diagnostics are opt-in and described by gopls as not yet robust.
-        Diagnostics::PushAfterSave
+        // `gopls.diagnose_files` diagnoses the file's snapshot and publishes what changed
+        // before it answers (`server/command.go` and `server/diagnostics.go` in v0.24.0), and
+        // it sends no save, which would take an overlay away from `go list` (gate B).
+        Diagnostics::PublishedBeforeAnswer
+    }
+
+    fn diagnostics_requests(&self, view: &ViewContext<'_>, file: &WorkspacePath) -> Vec<Request> {
+        vec![Request {
+            method: "workspace/executeCommand".into(),
+            params: json!({
+                "command": "gopls.diagnose_files",
+                "arguments": [{ "Files": [file_uri(&view.paths.server_path(file))] }],
+            }),
+        }]
     }
 
     fn deleted_file(&self) -> DeletedFile {
@@ -93,10 +112,8 @@ impl LspServer for Gopls {
     }
 
     fn accepts_base_checkout(&self) -> bool {
-        // gopls adds an opened file absent from disk to its package, but only while no
-        // `didSave` names it: a save tells gopls the text is on disk, and the file then leaves
-        // every package (gate B, ADR 0003 §2). `Diagnostics::PushAfterSave` below sends that
-        // save, so a base-checkout view is correct only until diagnostics are asked for.
+        // gopls adds an opened file absent from disk to its package while no `didSave` names
+        // it, and the worker never sends one (gate B, ADR 0003 §2).
         true
     }
 

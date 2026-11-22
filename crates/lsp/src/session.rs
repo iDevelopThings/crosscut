@@ -212,7 +212,7 @@ impl SessionState {
         }
     }
 
-    fn context(&self) -> ViewContext<'_> {
+    pub(crate) fn context(&self) -> ViewContext<'_> {
         ViewContext {
             spec: &self.spec,
             paths: &self.paths,

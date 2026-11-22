@@ -7,16 +7,52 @@
 
 use std::time::Duration;
 
+use crosscut_contracts::evidence::{CoverageGap, GapReason};
 use crosscut_contracts::plugin::LanguageId;
 use crosscut_contracts::semantic::WorkerPolicy;
 use crosscut_contracts::source::{PositionEncoding, WorkspacePath};
 use crosscut_lsp::{
     Arg, DeletedFile, Diagnostics, Extensions, Launch, LspServer, Notification, Program, ReadyWhen,
-    Sessions, ViewContext,
+    Request, Sessions, ViewContext,
 };
 use serde_json::{Value, json};
 
 pub struct TypeScriptLanguageServer;
+
+/// tsserver's synchronous diagnostics commands, each answering for the last change sent.
+/// Suggestions (`suggestionDiagnosticsSync`) are left out, as the compiler leaves them out.
+const DIAGNOSTICS_COMMANDS: &[&str] = &["syntacticDiagnosticsSync", "semanticDiagnosticsSync"];
+
+/// The dependency lists of a `package.json` an install must satisfy. Optional dependencies
+/// may be absent by design.
+const DEPENDENCY_LISTS: &[&str] = &["dependencies", "devDependencies", "peerDependencies"];
+
+/// Missing packages named in a gap before the rest are counted.
+const NAMED: usize = 8;
+
+/// A tsserver diagnostic as a `textDocument/publishDiagnostics` item: tsserver's lines and
+/// offsets count from 1 in UTF-16 code units, the protocol's from 0.
+fn protocol_diagnostic(item: &Value) -> Option<Value> {
+    let point = |at: &Value| -> Option<Value> {
+        Some(json!({
+            "line": at.get("line")?.as_u64()?.checked_sub(1)?,
+            "character": at.get("offset")?.as_u64()?.checked_sub(1)?,
+        }))
+    };
+    let severity = match item.get("category").and_then(Value::as_str) {
+        Some("warning") => 2,
+        Some("message") => 3,
+        Some("suggestion") => 4,
+        _ => 1,
+    };
+    Some(json!({
+        "range": { "start": point(item.get("start")?)?, "end": point(item.get("end")?)? },
+        "severity": severity,
+        "code": item.get("code").cloned().unwrap_or(Value::Null),
+        "source": item.get("source").cloned().unwrap_or_else(|| json!("ts")),
+        "message": item.get("text").cloned().unwrap_or_else(|| json!("")),
+    }))
+}
 
 impl LspServer for TypeScriptLanguageServer {
     fn language(&self) -> LanguageId {
@@ -73,14 +109,75 @@ impl LspServer for TypeScriptLanguageServer {
 
     fn diagnostics(&self) -> Diagnostics {
         // typescript-language-server 4.4.0 publishes without a version, only when a file's
-        // diagnostics change, and answers no pull request. Each publication merges per-kind
-        // lists (syntactic, semantic, suggestion) that a change does not clear, so results
-        // are only ever "last published". Gate C found that the server's
-        // `typescript.tsserverRequest` passthrough to tsserver's synchronous diagnostics
-        // commands answers for the revision just sent; using it is a follow-up in plan.md.
-        Diagnostics::PushUnversioned {
-            settle: Duration::from_secs(2),
+        // diagnostics change, and answers no pull request. Its `typescript.tsserverRequest`
+        // passthrough to tsserver's synchronous commands answers for the change just sent,
+        // for an opened file and one no request opened (gate C).
+        Diagnostics::InAnswer
+    }
+
+    fn diagnostics_requests(&self, view: &ViewContext<'_>, file: &WorkspacePath) -> Vec<Request> {
+        let path = view
+            .paths
+            .server_path(file)
+            .to_string_lossy()
+            .replace('\\', "/");
+        DIAGNOSTICS_COMMANDS
+            .iter()
+            .map(|&command| Request {
+                method: "workspace/executeCommand".into(),
+                params: json!({
+                    "command": "typescript.tsserverRequest",
+                    "arguments": [command, { "file": path }],
+                }),
+            })
+            .collect()
+    }
+
+    /// The passthrough answers with tsserver's response body, or with the whole response.
+    fn diagnostics_in_answer(&self, answer: &Value) -> Vec<Value> {
+        let items = answer.get("body").unwrap_or(answer);
+        items
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(protocol_diagnostic)
+            .collect()
+    }
+
+    /// Packages the checkout's `package.json` declares that its `node_modules` lacks: each
+    /// view reads its own checkout's, and tsserver reports a missing one only as an error in
+    /// the files that import it.
+    fn missing_from_checkout(&self, view: &ViewContext<'_>) -> Vec<CoverageGap> {
+        let root = view.paths.server_root();
+        let Some(manifest) = std::fs::read(root.join("package.json"))
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+        else {
+            return Vec::new();
+        };
+        let mut missing: Vec<&str> = DEPENDENCY_LISTS
+            .iter()
+            .filter_map(|&list| manifest.get(list)?.as_object())
+            .flat_map(|list| list.keys())
+            .map(String::as_str)
+            .filter(|name| !root.join("node_modules").join(name).is_dir())
+            .collect();
+        missing.sort_unstable();
+        missing.dedup();
+        if missing.is_empty() {
+            return Vec::new();
         }
+        let mut named = missing[..missing.len().min(NAMED)].join(", ");
+        if missing.len() > NAMED {
+            named.push_str(&format!(" and {} more", missing.len() - NAMED));
+        }
+        vec![CoverageGap {
+            reason: GapReason::Other,
+            path: WorkspacePath::new("package.json").ok(),
+            detail: format!(
+                "the checkout's node_modules lacks {named}, so their types resolve nowhere; install the packages in this checkout"
+            ),
+        }]
     }
 
     fn deleted_file(&self) -> DeletedFile {
@@ -128,5 +225,39 @@ mod tests {
         assert_eq!(id("tsconfig.json"), None);
         assert_eq!(id("README.md"), None);
         assert_eq!(id("Makefile"), None);
+    }
+
+    /// tsserver counts lines and offsets from 1; the protocol from 0. An answer may be the
+    /// body or the whole response.
+    #[test]
+    fn tsserver_diagnostics_become_protocol_items_counted_from_zero() {
+        let body = json!([{
+            "start": {"line": 5, "offset": 34}, "end": {"line": 5, "offset": 44},
+            "text": "Argument of type 'string' is not assignable", "code": 2345,
+            "category": "error"
+        }, {
+            "start": {"line": 1, "offset": 1}, "end": {"line": 1, "offset": 2},
+            "text": "unused", "code": 6133, "category": "suggestion"
+        }]);
+        let decoded = TypeScriptLanguageServer.diagnostics_in_answer(&json!({"body": body}));
+        assert_eq!(
+            decoded,
+            [
+                json!({"range": {"start": {"line": 4, "character": 33}, "end": {"line": 4, "character": 43}},
+                    "severity": 1, "code": 2345, "source": "ts",
+                    "message": "Argument of type 'string' is not assignable"}),
+                json!({"range": {"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 1}},
+                    "severity": 4, "code": 6133, "source": "ts", "message": "unused"}),
+            ]
+        );
+        assert_eq!(
+            TypeScriptLanguageServer.diagnostics_in_answer(&body),
+            decoded
+        );
+        assert!(
+            TypeScriptLanguageServer
+                .diagnostics_in_answer(&Value::Null)
+                .is_empty()
+        );
     }
 }

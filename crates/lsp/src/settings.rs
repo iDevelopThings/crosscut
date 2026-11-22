@@ -12,6 +12,23 @@ use std::collections::BTreeMap;
 use crosscut_contracts::settings::{SettingValue, SettingsProblem};
 use serde_json::Value;
 
+/// A plugin table without the parts of its `server` block a session answers (`settings` and
+/// `unset`): what acts on a server process, so views whose process tables are equal may share
+/// one. A block left empty acts on nothing, as no block does.
+pub fn process_table(table: &SettingValue) -> SettingValue {
+    let mut table = table.clone();
+    if let SettingValue::Table(entries) = &mut table
+        && let Some(SettingValue::Table(server)) = entries.get_mut(SERVER_KEY)
+    {
+        server.remove("settings");
+        server.remove("unset");
+        if server.is_empty() {
+            entries.remove(SERVER_KEY);
+        }
+    }
+    table
+}
+
 /// A view's `server` block, read from its plugin table. Empty when the table has none.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ServerBlock {

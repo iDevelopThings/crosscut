@@ -1,5 +1,5 @@
 //! Milestone 2's cross-repository isolation cases, through the daemon's real pipe and MCP
-//! server over the shipped C# plugin, its real worker and the Go plugin (section 5 of the
+//! server over the shipped C# plugin, its real worker and the Go plugin with gopls (section 5 of the
 //! plan: "Different sessions, different repositories", "Same language across repositories"
 //! and "Independent lifetimes"). The repositories are small: GameEngine and Tracker stand
 //! for any two. Each connection stands for one agent: a repository's lead, a subagent or a
@@ -42,7 +42,9 @@ struct Daemon {
 
 impl Daemon {
     fn start(scratch: &Scratch) -> Self {
-        let others: Vec<Arc<dyn LanguagePlugin>> = vec![Arc::new(crosscut_lang_go::GoPlugin)];
+        let others: Vec<Arc<dyn LanguagePlugin>> = vec![Arc::new(crosscut_lang_go::GoPlugin::new(
+            scratch.join("logs"),
+        ))];
         let world = World::with_plugins(&scratch.path, true, others);
         let home = scratch.join("home");
         std::fs::create_dir_all(&home).unwrap();
@@ -269,31 +271,41 @@ async fn csharp_agent(client: &mut Mcp, workspace: &str, symbols: &[&str], defin
     }
 }
 
-/// What one Go agent sees: its workspace's symbols, and a typed refusal of each semantic
-/// call, since the Go plugin has no semantic backend yet; never the C# workspace's answer.
+/// `Pick`'s definition from `Caller.go`, retried until complete while gopls loads.
+async fn go_definition(client: &mut Mcp, workspace: &str) -> Value {
+    let deadline = Instant::now() + LOAD;
+    loop {
+        let answer = client
+            .tool(
+                "semantic_definition",
+                json!({"workspace_id": workspace, "path": "Caller.go", "line": 3, "column": 24}),
+            )
+            .await;
+        if answer["coverage"]["complete"] == json!(true) || Instant::now() > deadline {
+            return answer;
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+}
+
+/// What one Go agent sees, each answer at its own workspace's revision: its workspace's
+/// symbols, `Pick` defined in its own `Overloads.go` by gopls, and that file clean; never
+/// the C# workspace's answer.
 async fn go_agent(client: &mut Mcp, workspace: &str) {
     for _ in 0..2 {
         let found = search(client, workspace).await;
         of(&found, workspace);
         assert_eq!(paths(&found["symbols"]), ["Overloads.go"], "{found}");
-        let (failed, answer) = call(
-            client,
-            "semantic_definition",
-            json!({"workspace_id": workspace, "path": "Caller.go", "line": 3, "column": 24}),
-        )
-        .await;
-        assert!(failed, "{answer}");
-        assert_eq!(answer, unavailable("definition"));
-        let (failed, checked) = diagnostics(client, workspace, "Caller.go").await;
-        assert!(failed, "{checked}");
-        assert_eq!(checked, unavailable("diagnostics"));
+        let answer = go_definition(client, workspace).await;
+        of(&answer, workspace);
+        assert_eq!(answer["coverage"]["complete"], json!(true), "{answer}");
+        assert_eq!(paths(&answer["definitions"]), ["Overloads.go"], "{answer}");
+        let (failed, checked) = diagnostics(client, workspace, "Overloads.go").await;
+        assert!(!failed, "{checked}");
+        of(&checked, workspace);
+        assert_eq!(checked["coverage"]["complete"], json!(true), "{checked}");
+        assert_eq!(checked["diagnostics"], json!([]), "{checked}");
     }
-}
-
-/// The Go plugin's own refusal: its file reached its plugin, not another language's.
-fn unavailable(operation: &str) -> Value {
-    json!({"code": "unavailable", "operation": operation,
-        "reason": "Go has no compiler-backed provider in this daemon"})
 }
 
 /// "Different sessions, different repositories": a C# repository and a Go one, each with
@@ -324,7 +336,7 @@ fn two_repositories_sharing_a_symbol_and_its_files_answer_each_session_from_its_
                 go_agent(&mut tracker_subagent, &t),
             );
         });
-        assert_eq!(daemon.starts(), 1, "one worker, for the C# repository");
+        assert_eq!(daemon.starts(), 1, "one C# worker");
     });
 }
 

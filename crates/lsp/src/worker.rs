@@ -916,6 +916,10 @@ impl LspWorker {
         value: T,
     ) -> Answer<T> {
         gaps.extend(state.unsent.values().cloned());
+        gaps.extend(
+            self.server
+                .missing_from_checkout(&view.session.state.context()),
+        );
         // Asked as the answer is made, after the server replied: a change reported while the
         // request ran counts. Never cached with a result.
         let revision = state.snapshot.revision();
@@ -1084,14 +1088,34 @@ impl LspWorker {
                     detail: "project diagnostics cover only the files the server has reported on"
                         .into(),
                 });
-                if self.server.diagnostics() == Diagnostics::Pull {
-                    let mut open: Vec<(&WorkspacePath, &Arc<Text>)> = state.texts.iter().collect();
-                    open.sort_by(|a, b| a.0.as_str().cmp(b.0.as_str()));
+                let mode = self.server.diagnostics();
+                let mut open: Vec<(&WorkspacePath, &Arc<Text>)> = state.texts.iter().collect();
+                open.sort_by(|a, b| a.0.as_str().cmp(b.0.as_str()));
+                if matches!(mode, Diagnostics::Pull | Diagnostics::InAnswer) {
                     for (path, text) in open {
                         let report = self.file_diagnostics(cx, view, state, path, text).await?;
                         found.extend(view.diagnostics(path, text, &report.items));
                         gaps.extend(report.gaps);
                         volatile |= report.volatile;
+                    }
+                } else if mode == Diagnostics::PublishedBeforeAnswer {
+                    // One file's requests diagnose what the server diagnoses for them, and it
+                    // publishes every change it found before answering, so once they have
+                    // answered every file's last publication is current.
+                    if let Some((path, text)) = open.first() {
+                        let report = self.file_diagnostics(cx, view, state, path, text).await?;
+                        gaps.extend(report.gaps);
+                        volatile |= report.volatile;
+                    }
+                    let mut paths = view.session.state.published_paths();
+                    paths.sort_by(|a, b| a.as_str().cmp(b.as_str()));
+                    for path in paths {
+                        let Some(published) = view.session.state.published(&path) else {
+                            continue;
+                        };
+                        if let Lookup::Text(text) = blocking(|| view.lookup(cx, state, &path))? {
+                            found.extend(view.diagnostics(&path, &text, &published.items));
+                        }
                     }
                 } else {
                     // What the server has published since the state was installed, as it
@@ -1192,22 +1216,45 @@ impl LspWorker {
                     volatile: false,
                 })
             }
-            Diagnostics::PushAfterChange | Diagnostics::PushAfterSave => {
-                let after_save = self.server.diagnostics() == Diagnostics::PushAfterSave;
-                let seen = session.publication_count();
-                if after_save {
-                    view.session.connection.notify(
-                        "textDocument/didSave",
-                        json!({"textDocument": {"uri": uri}}),
-                    );
+            mode @ (Diagnostics::PublishedBeforeAnswer | Diagnostics::InAnswer) => {
+                let requests = self.server.diagnostics_requests(&session.context(), path);
+                if requests.is_empty() {
+                    return Err(DomainError::Internal(
+                        "the plugin gives no request for diagnostics".into(),
+                    ));
                 }
+                let mut items = Vec::new();
+                let mut gaps = Vec::new();
+                for request in requests {
+                    let (answer, coverage) = view
+                        .call(cx, Operation::Diagnostics, &request.method, request.params)
+                        .await?;
+                    gaps.extend(coverage);
+                    if mode == Diagnostics::InAnswer {
+                        items.extend(self.server.diagnostics_in_answer(&answer));
+                    }
+                }
+                // The reader records each publication before it hands over the answer that
+                // follows it, so this is the last the server sent before answering.
+                if mode == Diagnostics::PublishedBeforeAnswer {
+                    items = session
+                        .published(path)
+                        .map(|published| published.items)
+                        .unwrap_or_default();
+                }
+                Ok(FileReport {
+                    items,
+                    gaps,
+                    volatile: false,
+                })
+            }
+            Diagnostics::PushAfterChange => {
                 // A publication for the open version, received after the state was installed:
                 // one from before may describe the previous revision at an unchanged version.
                 let fresh = |published: &Published| {
                     published.version.is_some()
                         && published.version == version
                         && published.sequence > state.published_at
-                        && (!after_save || published.sequence > seen)
                 };
                 let deadline = Instant::now() + self.config.diagnostics_wait;
                 loop {

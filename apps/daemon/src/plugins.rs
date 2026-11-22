@@ -8,9 +8,9 @@ use crosscut_contracts::plugin::LanguagePlugin;
 /// Every plugin, its language servers logging beneath `logs`.
 pub fn with_logs(logs: PathBuf) -> Vec<Arc<dyn LanguagePlugin>> {
     vec![
-        Arc::new(crosscut_lang_csharp::CSharpPlugin::new(logs)),
-        Arc::new(crosscut_lang_go::GoPlugin),
-        Arc::new(crosscut_lang_typescript::TypeScriptPlugin),
+        Arc::new(crosscut_lang_csharp::CSharpPlugin::new(logs.clone())),
+        Arc::new(crosscut_lang_go::GoPlugin::new(logs.clone())),
+        Arc::new(crosscut_lang_typescript::TypeScriptPlugin::new(logs)),
     ]
 }
 

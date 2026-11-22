@@ -855,7 +855,7 @@ fn rig_with(fake: &Arc<Fake>, toy: Toy) -> Rig {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn pushed_diagnostics_wait_for_the_opened_version_and_a_save_when_the_server_needs_one() {
+async fn pushed_diagnostics_wait_for_the_opened_version() {
     let root = TempDir::new("push");
     let texts = [("a.toy", "alpha"), ("b.toy", "beta")];
     files(&root, &texts);
@@ -939,13 +939,108 @@ async fn pushed_diagnostics_wait_for_the_opened_version_and_a_save_when_the_serv
         .unwrap();
     assert!(partial_reasons(&report.coverage).contains(&GapReason::Other));
     assert_eq!(report.value.diagnostics.items.len(), 1);
+}
 
-    // After a save: nothing is analysed until the worker sends one.
-    let fake = Fake::new(unscripted);
+/// `Diagnostics::PublishedBeforeAnswer`, a command that diagnoses and publishes: nothing is
+/// analysed and no `didSave` is sent until diagnostics are asked; the plugin's request is
+/// sent for the file, and the last publication before its answer is current whatever version
+/// it carries, a file never published is clean, and the project's are every publication.
+/// `Diagnostics::InAnswer`, synchronous diagnostics commands: the request's answer is the
+/// diagnostics, and a publication is ignored.
+#[tokio::test(flavor = "multi_thread")]
+async fn diagnostics_asked_by_a_request_come_from_its_answer_or_the_publications_before_it() {
+    let root = TempDir::new("requested");
+    let texts = [("a.toy", "alpha"), ("b.toy", "beta")];
+    files(&root, &texts);
+    let a = file_uri(&root.0.join("a.toy"));
+    let a_path = root.0.join("a.toy");
+    let script_a = a.clone();
+    // Publishes for `a.toy` while answering, at a version that is not the opened one, as a
+    // server leaves an unchanged publication alone after an edit.
+    let fake = Fake::new(move |session, method, params| match method {
+        "toy/diagnose" => {
+            if params["file"] == json!(a_path) {
+                session.notify(
+                    "textDocument/publishDiagnostics",
+                    json!({"uri": script_a, "version": 99,
+                    "diagnostics": [{"range": range(0, 0, 0, 5), "severity": 1, "message": "diagnosed"}]}),
+                );
+            }
+            Reply::Result(Value::Null)
+        }
+        _ => Reply::Error(-32601, "unscripted".into()),
+    });
+    let rig1 = Arc::new(rig(
+        &fake,
+        Toy {
+            diagnostics: Diagnostics::PublishedBeforeAnswer,
+            ..Toy::per_view()
+        },
+    ));
+    let view = open_own(
+        &rig1,
+        &root,
+        FakeSnapshot::new(1, &root.0, &texts),
+        Some("a.toy"),
+    )
+    .await;
+    let server = fake.session(0);
+    server.wait_method("textDocument/didOpen");
+    let report = rig1
+        .worker
+        .diagnostics(&cx(), view, DiagnosticScope::File(wp("a.toy")), all())
+        .await
+        .unwrap();
+    assert_eq!(report.coverage, Coverage::Complete);
+    assert_eq!(report.value.diagnostics.items[0].message, "diagnosed");
+    let asked = server.wait_method("toy/diagnose");
+    assert_eq!(asked["params"]["file"], json!(root.0.join("a.toy")));
+    assert!(
+        !server.methods().iter().any(|m| m == "textDocument/didSave"),
+        "a save would tell the server the text is on disk"
+    );
+    let report = rig1
+        .worker
+        .diagnostics(&cx(), view, DiagnosticScope::File(wp("b.toy")), all())
+        .await
+        .unwrap();
+    assert_eq!(
+        report.coverage,
+        Coverage::Complete,
+        "never published is clean"
+    );
+    assert!(report.value.diagnostics.items.is_empty());
+    let report = rig1
+        .worker
+        .diagnostics(&cx(), view, DiagnosticScope::Project, all())
+        .await
+        .unwrap();
+    let messages: Vec<&str> = report
+        .value
+        .diagnostics
+        .items
+        .iter()
+        .map(|d| d.message.as_str())
+        .collect();
+    assert_eq!(messages, ["diagnosed"]);
+
+    let fake = Fake::new(|session, method, params| match method {
+        "toy/diagnose" => {
+            session.notify(
+                "textDocument/publishDiagnostics",
+                json!({"uri": file_uri(std::path::Path::new(params["file"].as_str().unwrap())),
+                "diagnostics": [{"range": range(0, 0, 0, 1), "message": "published"}]}),
+            );
+            Reply::Result(json!({"items": [
+                {"range": range(0, 1, 0, 3), "severity": 2, "code": 2554, "message": "answered"}
+            ]}))
+        }
+        _ => Reply::Error(-32601, "unscripted".into()),
+    });
     let rig2 = Arc::new(rig(
         &fake,
         Toy {
-            diagnostics: Diagnostics::PushAfterSave,
+            diagnostics: Diagnostics::InAnswer,
             ..Toy::per_view()
         },
     ));
@@ -956,25 +1051,70 @@ async fn pushed_diagnostics_wait_for_the_opened_version_and_a_save_when_the_serv
         Some("a.toy"),
     )
     .await;
-    let server = fake.session(0);
-    let version =
-        server.wait_method("textDocument/didOpen")["params"]["textDocument"]["version"].clone();
-    let worker = rig2.worker.clone();
-    let pending = tokio::spawn(async move {
-        worker
-            .diagnostics(&cx(), view, DiagnosticScope::File(wp("a.toy")), all())
-            .await
-    });
-    let saved = server.wait_method("textDocument/didSave");
-    assert_eq!(saved["params"]["textDocument"]["uri"], a);
-    server.notify(
-        "textDocument/publishDiagnostics",
-        json!({"uri": a, "version": version,
-        "diagnostics": [{"range": range(0, 0, 0, 5), "severity": 1, "message": "saved"}]}),
-    );
-    let report = pending.await.unwrap().unwrap();
+    let report = rig2
+        .worker
+        .diagnostics(&cx(), view, DiagnosticScope::File(wp("b.toy")), all())
+        .await
+        .unwrap();
     assert_eq!(report.coverage, Coverage::Complete);
-    assert_eq!(report.value.diagnostics.items[0].severity, Severity::Error);
+    let items = &report.value.diagnostics.items;
+    assert_eq!(items.len(), 1, "{items:?}");
+    assert_eq!(
+        (
+            items[0].message.as_str(),
+            items[0].severity,
+            items[0].code.as_deref()
+        ),
+        ("answered", Severity::Warning, Some("2554"))
+    );
+    assert_eq!(items[0].location.range, ByteRange::new(1, 3).unwrap());
+}
+
+/// `LspServer::missing_from_checkout`: what the checkout lacks is a gap on every answer, and
+/// once installed, gone from the next.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_a_checkout_lacks_is_a_gap_on_each_answer_until_it_is_installed() {
+    let root = TempDir::new("missing");
+    let texts = [("a.toy", "alpha")];
+    files(&root, &texts);
+    let fake = Fake::new(|_, method, _| match method {
+        "textDocument/definition" => Reply::Result(json!([])),
+        _ => Reply::Error(-32601, "unscripted".into()),
+    });
+    let rig = rig(
+        &fake,
+        Toy {
+            needs_modules: true,
+            ..Toy::per_view()
+        },
+    );
+    let view = open_own(
+        &rig,
+        &root,
+        FakeSnapshot::new(1, &root.0, &texts),
+        Some("a.toy"),
+    )
+    .await;
+    let answer = rig
+        .worker
+        .definition(&cx(), view, at("a.toy", 0))
+        .await
+        .unwrap();
+    let Coverage::Partial(gaps) = &answer.coverage else {
+        panic!("a checkout without its packages answers complete: {answer:?}");
+    };
+    assert!(
+        gaps.iter()
+            .any(|g| g.detail == "toy_modules is not installed"),
+        "{gaps:?}"
+    );
+    std::fs::create_dir_all(root.0.join("toy_modules")).unwrap();
+    let answer = rig
+        .worker
+        .definition(&cx(), view, at("a.toy", 0))
+        .await
+        .unwrap();
+    assert_eq!(answer.coverage, Coverage::Complete);
 }
 
 #[tokio::test(flavor = "multi_thread")]

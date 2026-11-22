@@ -284,6 +284,7 @@ dependencies = [
 name = "crosscut-lang-go"
 version = "0.1.0"
 dependencies = [
+ "blake3",
  "crosscut-contracts",
  "crosscut-lsp",
  "serde_json",

@@ -52,7 +52,9 @@ try {
     $required.Add('deleted_base_files_are_shown_the_way_the_plugin_describes', 0)
     $required.Add('a_base_checkout_is_refused_before_anything_starts_when_it_cannot_serve_the_view', 0)
     $required.Add('pulled_diagnostics_are_complete_for_the_revision_and_unavailable_without_a_provider', 0)
-    $required.Add('pushed_diagnostics_wait_for_the_opened_version_and_a_save_when_the_server_needs_one', 0)
+    $required.Add('pushed_diagnostics_wait_for_the_opened_version', 0)
+    $required.Add('diagnostics_asked_by_a_request_come_from_its_answer_or_the_publications_before_it', 0)
+    $required.Add('what_a_checkout_lacks_is_a_gap_on_each_answer_until_it_is_installed', 0)
     $required.Add('unversioned_diagnostics_are_always_partial_whether_stale_or_silent', 0)
     $required.Add('locations_decode_every_uri_form_and_external_unreadable_and_stale_files_are_reported', 0)
     $required.Add('an_own_checkout_view_sends_watched_file_events_for_the_registered_patterns', 0)
@@ -277,6 +279,20 @@ try {
     $required.Add('shipped_tests::an_overlay_editing_a_load_input_reads_its_own_checkout_and_one_editing_editorconfig_shares_the_base', 0)
     $required.Add('shipped_tests::a_checkouts_solution_selects_what_its_view_loads_and_a_changed_table_a_new_fingerprint', 0)
     $required.Add('shipped_tests::the_overload_fixture_answers_each_worktree_from_its_own_fork_of_one_worker', 0)
+    # The Go and TypeScript plugins (ADR 0003 §2): discovery, placement, their servers'
+    # diagnostics, and their routing over the daemon's real parts with gopls and
+    # typescript-language-server (apps/daemon/src/shipped_servers_tests.rs).
+    $required.Add('tests::it_recognizes_go_files_and_offers_definition_references_and_diagnostics', 0)
+    $required.Add('tests::it_recognizes_typescript_files_and_offers_definition_references_and_diagnostics', 0)
+    $required.Add('discovery::tests::embed_directives_give_each_pattern_quoted_or_not_without_its_all_prefix', 0)
+    $required.Add('discovery::tests::an_embed_pattern_is_anchored_at_its_files_directory', 0)
+    $required.Add('discovery::tests::project_files_manifests_and_lockfiles_are_inputs_and_sources_are_not', 0)
+    $required.Add('backend::tests::every_view_joins_the_daemon_of_its_process_configuration_on_the_checkout_its_inputs_allow', 0)
+    $required.Add('server::tests::tsserver_diagnostics_become_protocol_items_counted_from_zero', 0)
+    $required.Add('shipped_servers_tests::the_go_fixture_answers_each_worktree_from_its_own_bytes_in_one_gopls_daemon', 0)
+    $required.Add('shipped_servers_tests::an_edited_go_mod_or_embedded_file_moves_a_go_view_to_its_own_checkout_in_the_same_daemon', 0)
+    $required.Add('shipped_servers_tests::the_typescript_fixture_answers_each_worktree_from_its_own_process_and_checkout', 0)
+    $required.Add('shipped_servers_tests::a_typescript_view_reads_its_own_json_and_reports_packages_its_checkout_lacks', 0)
     # Milestone 2's cross-repository isolation cases through the pipe (apps/daemon/src/isolation_tests.rs).
     $required.Add('isolation_tests::two_repositories_sharing_a_symbol_and_its_files_answer_each_session_from_its_own_workspace', 0)
     $required.Add('isolation_tests::two_csharp_repositories_on_one_tree_each_get_their_own_worker_and_answers', 0)
@@ -579,7 +595,8 @@ try {
                         "$cli CLI receives the workspace, a symbol search, a definition and the typed error from the real Crosscut bridge",
                         "$cli CLI receives a symbol's candidate and resolved edges and a traced path from the real Crosscut bridge",
                         "$cli CLI registers, searches and asks a definition in two divergent worktrees at once on one connection, and a reviewer of B shares its worker",
-                        "$cli CLI registers, searches and asks a definition in a C# and a Go repository on one connection, each answered from its own workspace")) {
+                        "$cli CLI registers, searches and asks a definition in a C# and a Go repository on one connection, each answered from its own workspace",
+                        "$cli CLI asks a definition in the Go and the TypeScript fixture on one connection, each answered by its own language server")) {
                     if (@($passed -ceq $case).Count -ne 1) { throw "Missing passing harness case: $case" }
                 }
             }

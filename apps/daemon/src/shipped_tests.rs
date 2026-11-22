@@ -1,4 +1,5 @@
-//! The shipped C# plugin over the daemon's real parts: Git checkouts, the walk, the indexer,
+//! The shipped C# plugin over the daemon's real parts, and the parts the Go and TypeScript
+//! tests (`shipped_servers_tests.rs`) compose their plugins with: Git checkouts, the walk, the indexer,
 //! the SQLite store, the directory watch, the base checkout store and semantic routing.
 //! Like `plugins.rs`, this file names the plugins it composes, which is why the language
 //! scan exempts it.
@@ -56,9 +57,10 @@ use crate::indexing_tests::{cx, path, patient_watcher};
 
 const CONNECTION: ConnectionId = ConnectionId(1);
 
-/// The real C# plugin, recording each placement. See the module documentation.
+/// A real plugin, the C# one unless a test names another, recording each placement. See the
+/// module documentation.
 pub(crate) struct Recording {
-    inner: CSharpPlugin,
+    inner: Arc<dyn LanguagePlugin>,
     starts_servers: bool,
     /// Set by the GameEngine acceptance: a view on a shared base is served by
     /// [`DedicatedOnBase`] under a key of its own workspace, the oracle the worker's answers
@@ -195,12 +197,23 @@ impl World {
         starts_servers: bool,
         others: Vec<Arc<dyn LanguagePlugin>>,
     ) -> Self {
+        let csharp = Arc::new(CSharpPlugin::new(state.join("logs")));
+        Self::with_primary(state, starts_servers, csharp, others)
+    }
+
+    /// With `primary` recorded instead of the C# plugin, and `others` beside it.
+    pub(crate) fn with_primary(
+        state: &Path,
+        starts_servers: bool,
+        primary: Arc<dyn LanguagePlugin>,
+        others: Vec<Arc<dyn LanguagePlugin>>,
+    ) -> Self {
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .enable_all()
             .build()
             .unwrap();
         let plugin = Arc::new(Recording {
-            inner: CSharpPlugin::new(state.join("logs")),
+            inner: primary,
             starts_servers,
             oracle: AtomicBool::new(false),
             oracles: AtomicUsize::new(0),
@@ -282,7 +295,7 @@ impl World {
         }
     }
 
-    fn open(&self, root: &Path) -> WorkspaceId {
+    pub(crate) fn open(&self, root: &Path) -> WorkspaceId {
         let workspace = self
             .registry
             .open(&cx(), CONNECTION, root)
@@ -293,7 +306,7 @@ impl World {
         workspace
     }
 
-    fn definition(
+    pub(crate) fn definition(
         &self,
         workspace: WorkspaceId,
         file: &str,
@@ -311,7 +324,7 @@ impl World {
     }
 
     /// The last view placed for `workspace`, with its placement.
-    fn placed(&self, workspace: WorkspaceId) -> (ViewSpec, Placement) {
+    pub(crate) fn placed(&self, workspace: WorkspaceId) -> (ViewSpec, Placement) {
         self.plugin
             .placed
             .lock()
@@ -330,7 +343,7 @@ impl Drop for World {
     }
 }
 
-fn write(root: &Path, relative: &str, text: &str) {
+pub(crate) fn write(root: &Path, relative: &str, text: &str) {
     let file = root.join(relative);
     std::fs::create_dir_all(file.parent().unwrap()).unwrap();
     std::fs::write(file, text).unwrap();
@@ -836,7 +849,7 @@ fn position_of(root: &Path, file: &str, needle: &str, offset: u32) -> (u32, u32)
 }
 
 /// A location as both servers name it.
-fn place(location: &AnsweredLocation) -> String {
+pub(crate) fn place(location: &AnsweredLocation) -> String {
     let file = match &location.file {
         ResolvedFile::Workspace(path) => path.as_str().to_owned(),
         ResolvedFile::External(path) => format!("external:{}", path.display()),
@@ -857,7 +870,11 @@ const BASE_LOAD: Duration = Duration::from_secs(6 * 60);
 const SERVER_LOAD: Duration = Duration::from_secs(3 * 60);
 
 /// Retries `call` while its worker is loading, for at most `limit`.
-fn settled<T>(what: &str, limit: Duration, call: impl Fn() -> SemanticResult<T>) -> Answer<T>
+pub(crate) fn settled<T>(
+    what: &str,
+    limit: Duration,
+    call: impl Fn() -> SemanticResult<T>,
+) -> Answer<T>
 where
     T: std::fmt::Debug,
 {
@@ -874,7 +891,7 @@ where
 impl World {
     /// Every reference of the symbol at `line`, `column`, all pages, sorted, with the first
     /// page's coverage.
-    fn all_references(
+    pub(crate) fn all_references(
         &self,
         workspace: WorkspaceId,
         file: &str,
@@ -906,7 +923,7 @@ impl World {
     }
 
     /// The distinct diagnostics of `file` above hidden severity, as `code@range`, sorted.
-    fn file_diagnostics(&self, workspace: WorkspaceId, file: &str) -> Vec<String> {
+    pub(crate) fn file_diagnostics(&self, workspace: WorkspaceId, file: &str) -> Vec<String> {
         let answer = settled("diagnostics", SERVER_LOAD, || {
             self.registry.diagnostics(
                 &cx(),
