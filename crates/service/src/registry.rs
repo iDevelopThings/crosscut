@@ -743,7 +743,7 @@ impl Registry {
     }
 
     /// The indexer and provider structural queries need, when both are composed.
-    fn structure(&self) -> Option<(&Arc<Indexer>, &Arc<dyn GraphProvider>)> {
+    pub(crate) fn structure(&self) -> Option<(&Arc<Indexer>, &Arc<dyn GraphProvider>)> {
         self.indexer.as_ref().zip(self.graph.as_ref())
     }
 
@@ -1422,7 +1422,7 @@ struct Drained {
 
 /// Which workspace-wide gaps a structural answer carries beside the provider's own.
 #[derive(Clone, Copy, Eq, PartialEq)]
-enum Reach {
+pub(crate) enum Reach {
     /// The whole workspace, or a directory of it: also the languages no rules index.
     Workspace,
     /// One file, or every file's text whether or not rules index it: the provider reports
@@ -1437,7 +1437,7 @@ impl Registry {
     /// cursor is checked against the workspace before the revision it names is held. `next`
     /// is the answer's continuation, whose revision stays held for later pages.
     #[allow(clippy::too_many_arguments)]
-    fn structural<T>(
+    pub(crate) fn structural<T>(
         &self,
         cx: &RequestContext,
         workspace: WorkspaceId,

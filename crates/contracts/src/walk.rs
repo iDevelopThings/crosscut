@@ -226,7 +226,17 @@ pub enum GitSide {
     Removed,
 }
 
-/// Why [`SourceReader::changes`] listed nothing.
+/// A commit and some of its files ([`SourceReader::at_commit`]).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct CommitFiles {
+    /// The commit's full object ID, in lowercase hexadecimal.
+    pub commit: String,
+    /// Each asked path's bytes in the commit's tree as a checkout writes them, in the order
+    /// asked; `None` where the tree holds no file at the path.
+    pub files: Vec<Option<Vec<u8>>>,
+}
+
+/// Why [`SourceReader::changes`] or [`SourceReader::at_commit`] answered nothing.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ChangesError {
     /// Git names no commit by the base's text, or the checkout has no commit yet.
@@ -289,4 +299,16 @@ pub trait SourceReader: Send + Sync {
         base: &ChangeBase,
         visit: &mut dyn FnMut(GitChange) -> ControlFlow<()>,
     ) -> Result<(), ChangesError>;
+
+    /// The commit `spec` names, as Git names one (`HEAD`, a branch, an ID), read through the
+    /// repository of the checkout at `checkout`, with the bytes each of `paths` has in its
+    /// tree, converted by Git's filters as [`SourceReader::changes`] converts a base's.
+    /// [`ChangesError::UnknownBase`] when `spec` names no commit, as before the first one.
+    fn at_commit(
+        &self,
+        cx: &RequestContext,
+        checkout: &Path,
+        spec: &str,
+        paths: &[WorkspacePath],
+    ) -> Result<CommitFiles, ChangesError>;
 }

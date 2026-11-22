@@ -27,49 +27,13 @@ use crosscut_contracts::resource::RequestContext;
 use crosscut_contracts::revision::Snapshot;
 use crosscut_contracts::source::{ByteRange, SourceLocation, WorkspacePath};
 use crosscut_contracts::store::{HitCursor, PAGE_LIMIT};
-use imara_diff::{Algorithm, Diff, InternedInput};
 
 use crate::edges::{Gaps, Located, View, answer};
 use crate::graph::StoredGraph;
+use crate::lines::{Lines, changed_lines};
 
 /// Most changed symbols one answer lists.
 pub const MAX_CHANGED_SYMBOLS: usize = 512;
-
-/// The lines, numbered from 0, that each side of a file changed: removed or replaced
-/// before, inserted or replacing after; and where each unchanged line before is after.
-struct Lines {
-    before: Vec<u32>,
-    after: Vec<u32>,
-    kept: Vec<Option<u32>>,
-}
-
-fn changed_lines(before: &[u8], after: &[u8]) -> Lines {
-    let input = InternedInput::new(before, after);
-    let diff = Diff::compute(Algorithm::Histogram, &input);
-    let mut lines = Lines {
-        before: Vec::new(),
-        after: Vec::new(),
-        kept: vec![None; input.before.len()],
-    };
-    let (mut b, mut a) = (0u32, 0u32);
-    for hunk in diff.hunks() {
-        while b < hunk.before.start {
-            lines.kept[b as usize] = Some(a);
-            b += 1;
-            a += 1;
-        }
-        lines.before.extend(hunk.before.clone());
-        lines.after.extend(hunk.after.clone());
-        b = hunk.before.end;
-        a = hunk.after.end;
-    }
-    while (b as usize) < lines.kept.len() {
-        lines.kept[b as usize] = Some(a);
-        b += 1;
-        a += 1;
-    }
-    lines
-}
 
 /// One version's definitions, with their qualified names.
 struct Side<'f> {

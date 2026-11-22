@@ -3323,6 +3323,30 @@ impl AnalysisQueries for Fake {
     }
 }
 
+/// Anchors are proven through dispatch on the daemon's real parts by the scenarios; this
+/// stand-in only completes the operations a transport dispatches to.
+impl crosscut_contracts::anchor::AnchorQueries for Fake {
+    fn create_anchor(
+        &self,
+        _: &RequestContext,
+        workspace: WorkspaceId,
+        _: crosscut_contracts::anchor::AnchorRequest,
+    ) -> GraphResult<crosscut_contracts::anchor::CreatedAnchor> {
+        self.describe(workspace)?;
+        Err(DomainError::InvalidArgument("anchors are not faked".into()))
+    }
+
+    fn resolve_anchors(
+        &self,
+        _: &RequestContext,
+        workspace: WorkspaceId,
+        _: Vec<crosscut_contracts::anchor::Anchor>,
+    ) -> GraphResult<Vec<crosscut_contracts::anchor::AnchorStatus>> {
+        self.describe(workspace)?;
+        Err(DomainError::InvalidArgument("anchors are not faked".into()))
+    }
+}
+
 impl Fake {
     fn describe(&self, workspace: WorkspaceId) -> Result<WorkspaceStatus, DomainError> {
         if workspace == WorkspaceId(WS) {
@@ -5056,6 +5080,16 @@ fn every_listed_operation_names_its_scope_and_malformed_params_name_none() {
         (
             METHOD_WARM,
             json!({"workspace_id": workspace}),
+            CallScope::Workspace(WorkspaceId(0xa1)),
+        ),
+        (
+            METHOD_CREATE_ANCHOR,
+            json!({"workspace_id": workspace, "target": {"kind": "file", "path": "a.toy"}}),
+            CallScope::Workspace(WorkspaceId(0xa1)),
+        ),
+        (
+            METHOD_RESOLVE_ANCHORS,
+            json!({"workspace_id": workspace, "anchors": []}),
             CallScope::Workspace(WorkspaceId(0xa1)),
         ),
     ];

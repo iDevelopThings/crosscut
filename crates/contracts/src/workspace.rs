@@ -3,6 +3,7 @@
 use std::path::{Path, PathBuf};
 
 use crate::analysis::AnalysisQueries;
+use crate::anchor::AnchorQueries;
 use crate::capability::CapabilitySet;
 use crate::edit::{EditOperations, JournalRecord};
 use crate::error::DomainError;
@@ -228,6 +229,7 @@ pub trait Operations:
     WorkspaceLifecycle
     + StructuralQueries
     + AnalysisQueries
+    + AnchorQueries
     + SemanticQueries
     + EditOperations
     + Management
@@ -238,6 +240,7 @@ impl<
     T: WorkspaceLifecycle
         + StructuralQueries
         + AnalysisQueries
+        + AnchorQueries
         + SemanticQueries
         + EditOperations
         + Management,

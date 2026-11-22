@@ -18,6 +18,9 @@ use crate::analysis::{
     ArchitectureRequest, ArchitectureResponse, ChangeImpactRequest, ChangeImpactResponse,
     FanRequest, FanResponse, UnreferencedRequest, UnreferencedResponse,
 };
+use crate::anchor::{
+    CreateAnchorRequest, CreateAnchorResponse, ResolveAnchorsRequest, ResolveAnchorsResponse,
+};
 use crate::edit::{
     ApplyEditRequest, ApplyEditResponse, PrepareRenameRequest, PrepareRenameResponse,
 };
@@ -80,6 +83,8 @@ pub const METHOD_MAINTENANCE_RUN: &str = "maintenance.run";
 pub const METHOD_WORKERS: &str = "semantic.workers";
 pub const METHOD_RESTART_WORKER: &str = "semantic.restart_worker";
 pub const METHOD_WARM: &str = "semantic.warm";
+pub const METHOD_CREATE_ANCHOR: &str = "anchor.create";
+pub const METHOD_RESOLVE_ANCHORS: &str = "anchor.resolve";
 
 /// Whether `method` only reads: it changes no registration, attachment or index, so a client
 /// may run several such calls at once on one connection. An MCP client learns this as the
@@ -112,6 +117,8 @@ pub fn reads_only(method: &str) -> bool {
             | METHOD_WORKSPACE_LIST
             | METHOD_MAINTENANCE_STATUS
             | METHOD_WORKERS
+            | METHOD_CREATE_ANCHOR
+            | METHOD_RESOLVE_ANCHORS
     )
 }
 
@@ -351,7 +358,8 @@ pub fn visit_operations(visitor: &mut impl OperationVisitor) {
 /// Visits every management method [`dispatch`] serves, in a stable order: what an
 /// application managing Crosscut calls through the direct client. Not model tools, so the MCP
 /// catalog leaves them out: releasing, restarting or warming what other sessions use is the
-/// user's decision, and a model's tool list is better without them.
+/// user's decision, and a model's tool list is better without them. The anchor methods are
+/// here too: they serve an application keeping items about the code, not a model.
 pub fn visit_management(visitor: &mut impl OperationVisitor) {
     visitor.operation::<WorkspaceListRequest, WorkspaceListResponse>(
         METHOD_WORKSPACE_LIST,
@@ -384,6 +392,23 @@ pub fn visit_management(visitor: &mut impl OperationVisitor) {
         METHOD_WARM,
         "Open a workspace's semantic views ahead of its first query, one per project its \
          languages discover, at its current revision, and wait for them to open.",
+    );
+    visitor.operation::<CreateAnchorRequest, CreateAnchorResponse>(
+        METHOD_CREATE_ANCHOR,
+        "Anchor an item to a file, a byte range of one, or a symbol (qualified name and \
+         language) in the workspace's latest revision, uncommitted edits included. Returns the \
+         anchor to keep: the commit HEAD names, the hash of its text as Crosscut computes it \
+         (BLAKE3 with CR LF read as LF; a client never hashes), and for a symbol which of the \
+         definitions sharing its name it is. A range of text the commit also holds is kept in \
+         the commit's coordinates.",
+    );
+    visitor.operation::<ResolveAnchorsRequest, ResolveAnchorsResponse>(
+        METHOD_RESOLVE_ANCHORS,
+        "Say where each of up to 256 anchors is at the workspace's latest revision, \
+         uncommitted edits included: live, moved (its text elsewhere: a renamed file, another \
+         place in its file, another file for a symbol), changed (its text differs from its \
+         hash), gone, or ambiguous (several places). A range is mapped from its commit through \
+         the line changes since and confirmed by its hash; a symbol is found again by name.",
     );
 }
 
@@ -498,6 +523,12 @@ pub fn scope_of(method: &str, params: &Value) -> Option<CallScope> {
         METHOD_RESTART_WORKER => RestartWorkerRequest::deserialize(params)
             .ok()
             .map(|_| CallScope::Management),
+        METHOD_CREATE_ANCHOR => CreateAnchorRequest::deserialize(params)
+            .ok()
+            .map(|request| CallScope::Workspace(request.workspace_id.0)),
+        METHOD_RESOLVE_ANCHORS => ResolveAnchorsRequest::deserialize(params)
+            .ok()
+            .map(|request| CallScope::Workspace(request.workspace_id.0)),
         _ => None,
     }
 }
@@ -746,6 +777,18 @@ pub fn dispatch(
             encode(&WarmResponse::from(
                 &operations.warm(cx, request.workspace_id.0)?,
             ))
+        }
+        METHOD_CREATE_ANCHOR => {
+            let request: CreateAnchorRequest = parse(params)?;
+            let target = request.query()?;
+            let answer = operations.create_anchor(cx, request.workspace_id.0, target)?;
+            encode(&CreateAnchorResponse::from(&answer))
+        }
+        METHOD_RESOLVE_ANCHORS => {
+            let request: ResolveAnchorsRequest = parse(params)?;
+            let anchors = request.query()?;
+            let answer = operations.resolve_anchors(cx, request.workspace_id.0, anchors)?;
+            encode(&ResolveAnchorsResponse::from(&answer))
         }
         other => Err(WireError::unknown_method(other)),
     }

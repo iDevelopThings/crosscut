@@ -15,7 +15,7 @@ use crosscut_contracts::analysis::ChangeBase;
 use crosscut_contracts::host::ProbeError;
 use crosscut_contracts::resource::RequestContext;
 use crosscut_contracts::source::WorkspacePath;
-use crosscut_contracts::walk::{ChangesError, GitChange, GitSide};
+use crosscut_contracts::walk::{ChangesError, CommitFiles, GitChange, GitSide};
 use gix::bstr::{BStr, BString, ByteSlice};
 use gix::status::index_worktree::Item as WorktreeItem;
 use gix::status::plumbing::index_as_worktree::{Change, EntryStatus};
@@ -251,4 +251,67 @@ pub(crate) fn changes(
         }
     }
     Ok(())
+}
+
+pub(crate) fn at_commit(
+    cx: &RequestContext,
+    checkout: &Path,
+    spec: &str,
+    paths: &[WorkspacePath],
+) -> Result<CommitFiles, ChangesError> {
+    cx.check()
+        .map_err(|why| ChangesError::Probe(ProbeError::Interrupted(why)))?;
+    let repository = gix::open(checkout).map_err(probe)?;
+    let unknown = |error: &dyn std::fmt::Display| {
+        ChangesError::UnknownBase(format!("`{spec}` names no commit: {error}"))
+    };
+    let commit = repository
+        .rev_parse_single(spec.as_bytes().as_bstr())
+        .map_err(|e| unknown(&e))?
+        .object()
+        .map_err(|e| unknown(&e))?
+        .peel_to_commit()
+        .map_err(|e| unknown(&e))?;
+    let tree = commit.tree().map_err(|e| unknown(&e))?;
+    let mut files = Vec::with_capacity(paths.len());
+    if !paths.is_empty() {
+        // Converted under the checkout's own attributes, as `changes` converts a base.
+        let index = repository.index_or_empty().map_err(probe)?;
+        let attributes = repository
+            .attributes_only(
+                &index,
+                gix::worktree::stack::state::attributes::Source::IdMapping,
+            )
+            .map_err(probe)?
+            .detach();
+        let mut pipeline = gix::filter::Pipeline::new(&repository, attributes).map_err(probe)?;
+        let options = convert_options();
+        let mut buffer = Vec::new();
+        for path in paths {
+            cx.check()
+                .map_err(|why| ChangesError::Probe(ProbeError::Interrupted(why)))?;
+            let entry = tree
+                .lookup_entry_by_path(path.as_str())
+                .map_err(probe)?
+                .filter(|entry| entry.mode().is_blob());
+            files.push(match entry {
+                Some(entry) => Some(
+                    convert(
+                        &repository,
+                        &mut pipeline,
+                        entry.object_id(),
+                        path.as_str().into(),
+                        options,
+                        &mut buffer,
+                    )
+                    .map_err(|e| ChangesError::Probe(ProbeError::Io(format!("{path}: {e}"))))?,
+                ),
+                None => None,
+            });
+        }
+    }
+    Ok(CommitFiles {
+        commit: commit.id.to_hex().to_string(),
+        files,
+    })
 }

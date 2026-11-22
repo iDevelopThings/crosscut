@@ -4,6 +4,7 @@
 //! on the wire. Field names and enum values are snake_case. Language IDs are opaque strings.
 
 pub mod analysis;
+pub mod anchor;
 pub mod dispatch;
 pub mod edit;
 pub mod endpoint;
@@ -17,6 +18,7 @@ pub mod semantic;
 pub mod structural;
 
 pub use analysis::*;
+pub use anchor::*;
 pub use dispatch::{
     CallScope, Calls, METHOD_DEFINITION, METHOD_DIAGNOSTICS, METHOD_GENERATED_TEXT, METHOD_INDEX,
     METHOD_NEIGHBORS, METHOD_OPEN, METHOD_REFERENCES, METHOD_RELEASE, METHOD_SEARCH_SYMBOLS,
@@ -30,8 +32,9 @@ pub use dispatch::{
 };
 pub use dispatch::{METHOD_ARCHITECTURE, METHOD_CHANGE_IMPACT, METHOD_FAN, METHOD_UNREFERENCED};
 pub use dispatch::{
-    METHOD_MAINTENANCE_RUN, METHOD_MAINTENANCE_STATUS, METHOD_RESTART_WORKER, METHOD_WARM,
-    METHOD_WORKERS, METHOD_WORKSPACE_LIST, visit_management,
+    METHOD_CREATE_ANCHOR, METHOD_MAINTENANCE_RUN, METHOD_MAINTENANCE_STATUS,
+    METHOD_RESOLVE_ANCHORS, METHOD_RESTART_WORKER, METHOD_WARM, METHOD_WORKERS,
+    METHOD_WORKSPACE_LIST, visit_management,
 };
 pub use edit::*;
 pub use error::{
