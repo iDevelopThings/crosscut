@@ -2073,9 +2073,8 @@ fn dispatch_runs_references_diagnostics_and_generated_text() {
     let operations = Fake::default();
     let cx = RequestContext::interactive();
     let workspace = WorkspaceIdStr(WorkspaceId(WS));
-    let call = |method: &str, params: Value| {
-        dispatch(&operations, &cx, ConnectionId(1), method, params)
-    };
+    let call =
+        |method: &str, params: Value| dispatch(&operations, &cx, ConnectionId(1), method, params);
     let response = call(
         METHOD_REFERENCES,
         json!({"workspace_id": workspace, "path": "src/main.toy", "line": 4, "column": 9,

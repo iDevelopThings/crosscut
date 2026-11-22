@@ -1358,7 +1358,7 @@ fn an_edit_made_while_a_definition_runs_makes_it_partial_and_the_next_one_comple
 
 // --- references, diagnostics and generated text ---
 
-/// The toy server with pulled diagnostics and generated documents, as the C# worker has.
+/// The toy server with pulled diagnostics and generated documents, as a shipped worker has.
 fn answering() -> Server {
     Server {
         toy: Toy {

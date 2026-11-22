@@ -11,6 +11,7 @@ getrandom = "0.4.3"
 gix = { version = "0.90.0", default-features = false, features = ["attributes", "parallel", "sha1", "sha256"] }
 blake3 = "1.8.7"
 walkdir = "2.5.0"
+which = "8.0.6"
 gix-glob = "0.29.1"
 gix-ignore = "0.24.1"
 serde = { version = "1.0.229", features = ["derive"] }

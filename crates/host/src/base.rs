@@ -1295,10 +1295,8 @@ fn link_repository(
     let Ok(head) = repository.head_commit() else {
         return Ok(());
     };
-    if !head
-        .tree_id()
-        .is_ok_and(|found| found.to_string() == tree.0)
-    {
+    let wanted = gix::ObjectId::from_hex(tree.0.as_bytes()).ok();
+    if head.tree_id().ok().map(|found| found.detach()) != wanted || wanted.is_none() {
         // Another commit is checked out now; steps see no repository rather than the wrong one.
         return Ok(());
     }

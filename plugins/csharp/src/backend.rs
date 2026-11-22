@@ -106,7 +106,12 @@ pub(crate) fn base_spec(view: &ViewSpec, anchor: &WorkspacePath) -> BaseCheckout
         .and_then(|(_, value)| value.parse::<u32>().ok())
         .filter(|&n| n > 0);
     let parallel = threads.map_or_else(|| "-m".to_owned(), |n| format!("-m:{n}"));
-    let mut prepare = vec![step("restore", anchor.as_str(), &["-nologo"], RESTORE_BYTES)];
+    let mut prepare = vec![step(
+        "restore",
+        anchor.as_str(),
+        &["-nologo"],
+        RESTORE_BYTES,
+    )];
     for entry in &table.build {
         prepare.push(step(
             "build",
@@ -331,7 +336,7 @@ mod tests {
     /// restores each `restore` entry, in that order; a pattern runs for each file it matches,
     /// and the project's thread cap reaches the build.
     #[test]
-    fn the_base_builds_then_restores_in_order_expanding_patterns() {
+    fn the_base_restores_its_solution_then_builds_and_restores_each_entry_expanding_patterns() {
         let settings = table(vec![
             ("solution", value(".lsp/Kiln.All.slnx")),
             ("build", strings(&["GameEngine.slnx"])),

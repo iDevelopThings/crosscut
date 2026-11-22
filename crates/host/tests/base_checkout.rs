@@ -789,8 +789,12 @@ fn a_prepare_step_sees_the_repository_of_its_tree_without_touching_the_source() 
 
             // The source moves on; a checkout of its previous tree has no repository.
             let previous = request(&source, whole(vec![cmd("nothing", "rem")]));
-            fs::write(source.join("src").join("main.txt"), "moved
-").unwrap();
+            fs::write(
+                source.join("src").join("main.txt"),
+                "moved
+",
+            )
+            .unwrap();
             git(&source, &["commit", "-q", "-am", "moved"]);
             let old = store.acquire(&cx, previous).await.unwrap();
             assert!(!old.root().join(".git").exists());

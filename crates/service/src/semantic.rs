@@ -223,7 +223,9 @@ impl Semantic {
             &query.path,
             Some(&query.at),
             |worker, view, at| {
-                Box::pin(async move { worker.definition(cx_ref, view, at.expect("asked at")).await })
+                Box::pin(
+                    async move { worker.definition(cx_ref, view, at.expect("asked at")).await },
+                )
             },
         )?;
         let mut lines = Lines::new(&cx, routed.lines.clone());
@@ -817,7 +819,11 @@ impl Semantic {
         loop {
             cx.check().map_err(|why| Failure::Plain(why.into()))?;
             if let Some(reason) = &state.failed {
-                return Err(Failure::Plain(given_up(&entry.plugin, plan.operation, reason)));
+                return Err(Failure::Plain(given_up(
+                    &entry.plugin,
+                    plan.operation,
+                    reason,
+                )));
             }
             if state.generation != running.generation {
                 return Ok(None);
@@ -1492,15 +1498,13 @@ fn position(
     path: &WorkspacePath,
     at: &QueryPosition,
 ) -> Result<SourcePosition, DomainError> {
-    let bytes = snapshot
-        .read(cx, path)
-        .map_err(|error| match error {
-            SnapshotError::NotInRevision(path) => DomainError::InvalidArgument(format!(
-                "{} is not a file of the workspace's latest revision",
-                path.as_str()
-            )),
-            other => snapshot_error(other),
-        })?;
+    let bytes = snapshot.read(cx, path).map_err(|error| match error {
+        SnapshotError::NotInRevision(path) => DomainError::InvalidArgument(format!(
+            "{} is not a file of the workspace's latest revision",
+            path.as_str()
+        )),
+        other => snapshot_error(other),
+    })?;
     let len = u32::try_from(bytes.len())
         .map_err(|_| DomainError::InvalidArgument("the file is too large".into()))?;
     let offset = match *at {

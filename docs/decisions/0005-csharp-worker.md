@@ -125,7 +125,7 @@ The worker runs on the .NET runtime it targets, with workstation non-concurrent 
 - These are fixed estimates until a worker reports its measured cost per base.
 - `WorkerPolicy`: 16 views, 4 concurrent requests, idle stop after 15 minutes. A restart loads from the prepared base without preparing again, and warms again.
 
-Eight GameEngine worktrees on one tree claim 0.25 + 1.75 + 7 × 0.25 = 3.75 GiB of the 4 GiB semantic budget. Worktrees on different trees each get their own base, process and first-view claim. When claims exceed the budget, the service queues new views and stops idle workers as [ADR 0003](0003-semantic-workers.md#decision) decides; another repository's first C# view therefore waits for GameEngine's idle views to be evicted.
+Eight GameEngine worktrees on one tree claim 0.25 + 1.75 + 7 × 0.25 = 3.75 GiB of the 4 GiB semantic budget. A worktree on another tree shares a base while its overlay against it fits a batch, as the indexer chooses ([ADR 0002 §7](0002-identity-transport-and-backends.md#7-index-storage-details)); one further away gets the base of its own tree, with its own process and first-view claim. When claims exceed the budget, the service queues new views and stops idle workers as [ADR 0003](0003-semantic-workers.md#decision) decides; another repository's first C# view therefore waits for GameEngine's idle views to be evicted.
 
 ## Contracts
 
@@ -156,7 +156,7 @@ Eight GameEngine worktrees on one tree claim 0.25 + 1.75 + 7 × 0.25 = 3.75 GiB 
 - On GameEngine, prepared from its `crosscut.toml`: references and diagnostics equal a dedicated server's on a probe that samples do not use (`OperationException.InvalidParams`), in the base and in two worktrees with edits, one of which breaks a dependent project.
 - References of an engine symbol that a sample uses report the sample's project as `NotSearched`; a location in generated code is `Generated`, and its text at that revision is readable, and expired after a sync.
 - A view that edits a `.csproj`, `Directory.Build.props` or a file matching `inputs` is served by the dedicated server on its own checkout; one that edits `.editorconfig` stays on the base and its diagnostics follow the edit.
-- Two worktrees of one repository on different trees get two processes, and a second repository's view waits for or evicts the first's idle views within the budget.
+- Two worktrees of one repository on trees more than a batch of files apart get two processes, and a second repository's view waits for or evicts the first's idle views within the budget.
 - The worker's process tree, BuildHost included, appears in `daemon.usage` under its repository.
 - A base whose load fails reports `Failed` with the reason, and the worker restarts under backoff.
 
