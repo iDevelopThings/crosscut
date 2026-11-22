@@ -23,13 +23,12 @@ use std::time::Duration;
 
 use crate::indexer::{Drain, Indexer};
 use crate::semantic::Semantic;
-use crosscut_contracts::BoxFuture;
 use crosscut_contracts::capability::{Availability, Operation};
 use crosscut_contracts::error::DomainError;
-use crosscut_contracts::evidence::{Coverage, CoverageGap, Cursor, GapReason, Page};
+use crosscut_contracts::evidence::{Coverage, CoverageGap, GapReason, Page, PageRequest};
 use crosscut_contracts::graph::{
-    Edge, GraphProvider, GraphResult, NeighborQuery, StructuralQueries, Symbol, SymbolKind,
-    SymbolQuery, TraceQuery,
+    CoverageReport, Edge, GraphProvider, GraphResult, NeighborQuery, StructuralQueries, Symbol,
+    SymbolKind, SymbolQuery, TraceQuery,
 };
 use crosscut_contracts::host::{CheckoutProbe, ProbeError, ProbedCheckout};
 use crosscut_contracts::plugin::LanguagePlugin;
@@ -43,6 +42,7 @@ use crosscut_contracts::semantic::{
     AnsweredDiagnostics, AnsweredLocation, DefinitionQuery, DiagnosticsQuery, GeneratedTextQuery,
     ReferencesQuery, SemanticQueries, SemanticResult,
 };
+use crosscut_contracts::source::WorkspacePath;
 use crosscut_contracts::store::{
     BATCH_LIMIT, OpenedCursor, PAGE_LIMIT, RegistryRead, RegistryStore, RegistryTransaction,
     RepositoryRecord, StoreError, StoreResult, WorkspaceRecord, root_key,
@@ -884,7 +884,7 @@ impl WorkspaceLifecycle for Registry {
                 .map(|plugin| {
                     let id = plugin.id();
                     let mut capabilities = plugin.capabilities();
-                    let structural = match rules {
+                    let indexed = match rules {
                         Some(rules) => rules
                             .languages
                             .iter()
@@ -901,10 +901,12 @@ impl WorkspaceLifecycle for Registry {
                     };
                     for operation in [
                         Operation::SearchSymbols,
+                        Operation::FileOutline,
+                        Operation::IndexCoverage,
                         Operation::GraphNeighbors,
                         Operation::TracePaths,
                     ] {
-                        capabilities.set(operation, structural.clone());
+                        capabilities.set(operation, indexed.clone());
                     }
                     // A worker given up for this workspace's views makes the operation
                     // unavailable here, with the reason.
@@ -1237,6 +1239,94 @@ struct Drained {
     failed: Option<DomainError>,
 }
 
+/// Which workspace-wide gaps a structural answer carries beside the provider's own.
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum Reach {
+    /// The whole workspace, or a directory of it: also the languages no rules index.
+    Workspace,
+    /// One file, whose own gap the provider reports.
+    File,
+}
+
+impl Registry {
+    /// What every structural query does around its provider call:
+    /// [`WorkspaceLifecycle::resolve`], `check`, the cursor's workspace, one store snapshot
+    /// for the record, a held revision, `call`, then the gaps the provider cannot see. A
+    /// cursor is checked against the workspace before the revision it names is held. `next`
+    /// is the answer's continuation, whose revision stays held for later pages.
+    #[allow(clippy::too_many_arguments)]
+    fn structural<T>(
+        &self,
+        cx: &RequestContext,
+        workspace: WorkspaceId,
+        operation: Operation,
+        page: &PageRequest,
+        reach: Reach,
+        check: impl FnOnce() -> Result<(), DomainError>,
+        call: impl FnOnce(&RequestContext, &dyn GraphProvider, Arc<dyn Snapshot>) -> GraphResult<T>,
+        next: impl FnOnce(&T) -> Option<WorkspaceRevision>,
+    ) -> GraphResult<T> {
+        let Some((indexer, graph)) = self.structure() else {
+            return Err(DomainError::Unavailable {
+                operation,
+                reason: "this daemon was composed without an index".into(),
+            });
+        };
+        let cx = &cx.for_repository(self.resolve(cx, workspace)?.repository);
+        check()?;
+        let at = page.after.as_ref().map(|cursor| cursor.revision);
+        if let Some(at) = at
+            && at.workspace_id != workspace
+        {
+            return Err(DomainError::WrongScope {
+                expected: workspace,
+                actual: at.workspace_id,
+            });
+        }
+        let record = self.record(cx, workspace)?;
+        // A first page reflects every change completed before the call, or says why not; a
+        // later page continues at its first page's revision (ADR 0006 §1).
+        let (snapshot, mut fresh) = match at {
+            None => {
+                let current = indexer.current(cx, record)?;
+                (current.snapshot, current.gaps)
+            }
+            Some(at) => (indexer.snapshot(cx, record, Some(at))?, Vec::new()),
+        };
+        let snapshot: Arc<dyn Snapshot> = Arc::new(snapshot);
+        let held = snapshot.clone();
+        let mut answer = call(cx, &**graph, snapshot)?;
+        // Kept while the snapshot still holds the revision, so no pass collects it between.
+        if let Some(next) = next(&answer.value) {
+            indexer.keep_cursor(next);
+        }
+        drop(held);
+        // Files no rules index have no facts, so the provider cannot see them.
+        let mut gaps = match reach {
+            Reach::File => Vec::new(),
+            Reach::Workspace => indexer.uncovered(workspace).unwrap_or_else(|| {
+                vec![CoverageGap {
+                    reason: GapReason::BackendLoading,
+                    path: None,
+                    detail: "which files no structural rules index is known once this \
+                             daemon's first pass of the workspace ends"
+                        .into(),
+                }]
+            }),
+        };
+        gaps.append(&mut fresh);
+        if !gaps.is_empty() {
+            match &mut answer.coverage {
+                Coverage::Complete => answer.coverage = Coverage::Partial(gaps),
+                Coverage::Partial(found) => found.extend(gaps),
+            }
+        }
+        Ok(answer)
+    }
+}
+
+// The provider answers from the store without waiting on anything else, so its future is
+// driven on the calling thread, which the transport already runs off its runtime.
 impl StructuralQueries for Registry {
     fn search_symbols(
         &self,
@@ -1244,24 +1334,71 @@ impl StructuralQueries for Registry {
         workspace: WorkspaceId,
         query: SymbolQuery,
     ) -> GraphResult<Page<Symbol>> {
-        if let Some(unknown) = query.kinds.iter().find(|kind| !self.defines_kind(kind)) {
-            return Err(DomainError::InvalidArgument(format!(
+        let page = query.page.clone();
+        let kinds = query.kinds.clone();
+        let check = move || match kinds.iter().find(|kind| !self.defines_kind(kind)) {
+            None => Ok(()),
+            Some(unknown) => Err(DomainError::InvalidArgument(format!(
                 "no language defines symbols of kind `{}`; the common kinds are {}",
                 unknown.word(),
                 SymbolKind::BUILT_IN
                     .map(|kind| kind.word().to_owned())
                     .join(", ")
-            )));
-        }
-        let at = query.page.after.as_ref().map(|cursor| cursor.revision);
+            ))),
+        };
         self.structural(
             cx,
             workspace,
             Operation::SearchSymbols,
-            at,
-            &[],
-            |graph, cx, snapshot| graph.search_symbols(cx, snapshot, query),
-            |page| page.next.as_ref(),
+            &page,
+            Reach::Workspace,
+            check,
+            |cx, graph, snapshot| {
+                futures_executor::block_on(graph.search_symbols(cx, snapshot, query))
+            },
+            |page| page.next.as_ref().map(|next| next.revision),
+        )
+    }
+
+    fn file_outline(
+        &self,
+        cx: &RequestContext,
+        workspace: WorkspaceId,
+        path: WorkspacePath,
+        page: PageRequest,
+    ) -> GraphResult<Page<Symbol>> {
+        self.structural(
+            cx,
+            workspace,
+            Operation::FileOutline,
+            &page.clone(),
+            Reach::File,
+            || Ok(()),
+            |cx, graph, snapshot| {
+                futures_executor::block_on(graph.file_outline(cx, snapshot, path, page))
+            },
+            |page| page.next.as_ref().map(|next| next.revision),
+        )
+    }
+
+    fn coverage(
+        &self,
+        cx: &RequestContext,
+        workspace: WorkspaceId,
+        under: Option<WorkspacePath>,
+        gaps: PageRequest,
+    ) -> GraphResult<CoverageReport> {
+        self.structural(
+            cx,
+            workspace,
+            Operation::IndexCoverage,
+            &gaps.clone(),
+            Reach::Workspace,
+            || Ok(()),
+            |cx, graph, snapshot| {
+                futures_executor::block_on(graph.coverage(cx, snapshot, under, gaps))
+            },
+            |report| report.gaps.next.as_ref().map(|next| next.revision),
         )
     }
 
@@ -1271,16 +1408,16 @@ impl StructuralQueries for Registry {
         workspace: WorkspaceId,
         query: NeighborQuery,
     ) -> GraphResult<Page<Edge>> {
-        let at = query.page.after.as_ref().map(|cursor| cursor.revision);
-        let handle = query.symbol.revision;
+        let handle = query.symbol.revision.workspace_id;
         self.structural(
             cx,
             workspace,
             Operation::GraphNeighbors,
-            at,
-            &[handle],
-            |graph, cx, snapshot| graph.neighbors(cx, snapshot, query),
-            |page| page.next.as_ref(),
+            &query.page.clone(),
+            Reach::Workspace,
+            || in_scope(workspace, &[handle]),
+            |cx, graph, snapshot| futures_executor::block_on(graph.neighbors(cx, snapshot, query)),
+            |page| page.next.as_ref().map(|next| next.revision),
         )
     }
 
@@ -1290,90 +1427,37 @@ impl StructuralQueries for Registry {
         workspace: WorkspaceId,
         query: TraceQuery,
     ) -> GraphResult<Vec<Vec<Edge>>> {
-        let handles = [query.from.revision, query.to.revision];
+        let handles = [
+            query.from.revision.workspace_id,
+            query.to.revision.workspace_id,
+        ];
+        let page = PageRequest {
+            limit: 1,
+            after: None,
+        };
         self.structural(
             cx,
             workspace,
             Operation::TracePaths,
-            None,
-            &handles,
-            |graph, cx, snapshot| graph.trace_paths(cx, snapshot, query),
+            &page,
+            Reach::Workspace,
+            || in_scope(workspace, &handles),
+            |cx, graph, snapshot| {
+                futures_executor::block_on(graph.trace_paths(cx, snapshot, query))
+            },
             |_| None,
         )
     }
 }
 
-impl Registry {
-    /// A structural call: [`WorkspaceLifecycle::resolve`], one store snapshot for the record,
-    /// a held revision, then the provider. A cursor (`at`) and every handle are checked
-    /// against the workspace before any revision is held. A first page reflects every change
-    /// completed before the call, or says why not; a later page continues at its first
-    /// page's revision (ADR 0006 §1). The answer's coverage adds the files no rules index.
-    #[allow(clippy::too_many_arguments)]
-    fn structural<T>(
-        &self,
-        cx: &RequestContext,
-        workspace: WorkspaceId,
-        operation: Operation,
-        at: Option<WorkspaceRevision>,
-        handles: &[WorkspaceRevision],
-        ask: impl for<'a> FnOnce(
-            &'a dyn GraphProvider,
-            &'a RequestContext,
-            Arc<dyn Snapshot>,
-        ) -> BoxFuture<'a, GraphResult<T>>,
-        next: impl FnOnce(&T) -> Option<&Cursor>,
-    ) -> GraphResult<T> {
-        let Some((indexer, graph)) = self.structure() else {
-            return Err(DomainError::Unavailable {
-                operation,
-                reason: "this daemon was composed without an index".into(),
-            });
-        };
-        let cx = &cx.for_repository(self.resolve(cx, workspace)?.repository);
-        for revision in at.iter().chain(handles) {
-            if revision.workspace_id != workspace {
-                return Err(DomainError::WrongScope {
-                    expected: workspace,
-                    actual: revision.workspace_id,
-                });
-            }
-        }
-        let record = self.record(cx, workspace)?;
-        let (snapshot, mut fresh) = match at {
-            None => {
-                let current = indexer.current(cx, record)?;
-                (current.snapshot, current.gaps)
-            }
-            Some(at) => (indexer.snapshot(cx, record, Some(at))?, Vec::new()),
-        };
-        let snapshot: Arc<dyn Snapshot> = Arc::new(snapshot);
-        // The provider answers from the store without waiting on anything else, so its future
-        // is driven on this thread, which the transport already runs off its runtime.
-        let held = snapshot.clone();
-        let mut answer = futures_executor::block_on(ask(&**graph, cx, snapshot))?;
-        // Kept while the snapshot still holds the revision, so no pass collects it between.
-        if let Some(next) = next(&answer.value) {
-            indexer.keep_cursor(next.revision);
-        }
-        drop(held);
-        // Files no rules index have no facts, so the provider cannot see them.
-        let mut uncovered = indexer.uncovered(workspace).unwrap_or_else(|| {
-            vec![CoverageGap {
-                reason: GapReason::BackendLoading,
-                path: None,
-                detail: "which files no structural rules index is known once this daemon's                          first pass of the workspace ends"
-                    .into(),
-            }]
-        });
-        uncovered.append(&mut fresh);
-        if !uncovered.is_empty() {
-            match &mut answer.coverage {
-                Coverage::Complete => answer.coverage = Coverage::Partial(uncovered),
-                Coverage::Partial(gaps) => gaps.extend(uncovered),
-            }
-        }
-        Ok(answer)
+/// Refuses a handle of another workspace than the call's, before any revision is held.
+fn in_scope(workspace: WorkspaceId, handles: &[WorkspaceId]) -> Result<(), DomainError> {
+    match handles.iter().find(|actual| **actual != workspace) {
+        None => Ok(()),
+        Some(actual) => Err(DomainError::WrongScope {
+            expected: workspace,
+            actual: *actual,
+        }),
     }
 }
 

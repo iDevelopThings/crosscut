@@ -25,6 +25,8 @@ import {
   type NeighborsRequest,
   type ReferencesRequest,
   type SearchSymbolsRequest,
+  type FileOutlineRequest,
+  type IndexCoverageRequest,
   type TracePathsRequest,
   type WireSymbolKind,
   type WireError,
@@ -490,6 +492,8 @@ describe("stand-in daemons", () => {
       ["workspace.release", "workspace_release.response"],
       ["workspace.index", "workspace_index.response"],
       ["graph.search_symbols", "graph_search_symbols.response"],
+      ["graph.file_outline", "graph_file_outline.response"],
+      ["graph.index_coverage", "graph_index_coverage.response"],
       ["graph.neighbors", "graph_neighbors.response"],
       ["graph.trace_paths", "graph_trace_paths.response"],
       ["semantic.definition", "semantic_definition.response"],
@@ -524,6 +528,14 @@ describe("stand-in daemons", () => {
       expect(await client.index(index.workspace_id)).toEqual(responses.get("workspace.index") as never);
       const search = (await fixture("graph_search_symbols.request")) as SearchSymbolsRequest;
       expect(await client.searchSymbols(search)).toEqual(responses.get("graph.search_symbols") as never);
+      const outline = (await fixture("graph_file_outline.request")) as FileOutlineRequest;
+      const outlined = await client.fileOutline(outline);
+      expect(outlined).toEqual(responses.get("graph.file_outline") as never);
+      expect(outlined.coverage.gaps.map((gap) => gap.reason)).toEqual(["parse_error"]);
+      const covering = (await fixture("graph_index_coverage.request")) as IndexCoverageRequest;
+      const covered = await client.indexCoverage(covering);
+      expect(covered).toEqual(responses.get("graph.index_coverage") as never);
+      expect(covered.gaps.map((gap) => gap.path)).toEqual(["src/broken.toy", "src/new.toy"]);
       // An ambiguous call gives one candidate edge per definition; containment is resolved.
       const neighbors = (await fixture("graph_neighbors.request")) as NeighborsRequest;
       const neighbored = await client.neighbors(neighbors);
@@ -570,6 +582,8 @@ describe("stand-in daemons", () => {
         { method: "workspace.release", params: release },
         { method: "workspace.index", params: index },
         { method: "graph.search_symbols", params: search },
+        { method: "graph.file_outline", params: outline },
+        { method: "graph.index_coverage", params: covering },
         { method: "graph.neighbors", params: neighbors },
         { method: "graph.trace_paths", params: trace },
         { method: "semantic.definition", params: definition },

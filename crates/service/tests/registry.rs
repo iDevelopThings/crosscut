@@ -1868,11 +1868,18 @@ fn an_unknown_toy_language_appears_in_status_with_its_capabilities() {
     let ids: Vec<_> = languages.iter().map(|l| l.id.0.as_str()).collect();
     assert_eq!(ids, ["toy", "toy2"]);
     assert_eq!(languages[0].display_name, "toy language");
-    // Symbol search, neighbors and traces are answered from the index, so the service, not
-    // the plugin, says whether they are available: here, composed without one, they are not.
+    // Symbol search, outlines, coverage, neighbors and traces are answered from the index, so the service, not
+    // the plugin, says whether they are available: here, composed without one, they are not,
+    // though the plugin claims an outline.
+    assert_eq!(
+        Toy::capabilities().get(Operation::FileOutline),
+        Availability::Available
+    );
     let mut expected = Toy::capabilities();
     for operation in [
         Operation::SearchSymbols,
+        Operation::FileOutline,
+        Operation::IndexCoverage,
         Operation::GraphNeighbors,
         Operation::TracePaths,
     ] {
@@ -1884,8 +1891,4 @@ fn an_unknown_toy_language_appears_in_status_with_its_capabilities() {
         );
     }
     assert_eq!(languages[0].capabilities, expected);
-    assert_eq!(
-        languages[0].capabilities.get(Operation::FileOutline),
-        Availability::Available
-    );
 }

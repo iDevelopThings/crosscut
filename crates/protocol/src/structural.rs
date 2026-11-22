@@ -4,8 +4,8 @@ use crosscut_contracts::evidence::{
     Answer, Confidence, Coverage, CoverageGap, Cursor, GapReason, Page, PageRequest,
 };
 use crosscut_contracts::graph::{
-    Direction, Edge, EdgeKind, EdgeTarget, NeighborQuery, Symbol, SymbolHandle, SymbolKind,
-    SymbolQuery, TraceQuery,
+    CoverageReport, Direction, Edge, EdgeKind, EdgeTarget, NeighborQuery, Symbol, SymbolHandle,
+    SymbolKind, SymbolQuery, TraceQuery,
 };
 use crosscut_contracts::scope::WorkspaceRevision;
 use crosscut_contracts::source::{ByteRange, WorkspacePath};
@@ -20,6 +20,9 @@ use crate::id::{WireWorkspaceRevision, WorkspaceIdStr};
 
 /// Symbols per page when a request names no limit.
 pub const DEFAULT_SYMBOL_LIMIT: u32 = 100;
+
+/// Gaps per page of a coverage report when a request names no limit.
+pub const DEFAULT_GAP_LIMIT: u32 = 100;
 
 /// How a search matches `name`.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -194,6 +197,113 @@ pub struct SearchSymbolsResponse {
     pub next_cursor: Option<String>,
 }
 
+/// `graph.file_outline`
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct FileOutlineRequest {
+    pub workspace_id: WorkspaceIdStr,
+    /// The file, a forward-slash path relative to the workspace root.
+    pub path: String,
+    /// Most symbols in the page, 1 to 1024; 100 when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u32>,
+    /// `next_cursor` of the previous page of the same outline.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<String>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct FileOutlineResponse {
+    /// The revision every symbol belongs to.
+    pub revision: WireWorkspaceRevision,
+    pub provenance: WireProvenance,
+    /// Incomplete when the file did not parse throughout or has no facts, so an empty
+    /// outline is never a file without declarations by mistake.
+    pub coverage: WireCoverage,
+    /// The file's definitions, in the order its facts record them.
+    pub symbols: Vec<WireSymbol>,
+    /// Present when the outline has more symbols: pass it as `cursor` to continue.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_cursor: Option<String>,
+}
+
+/// `graph.index_coverage`
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct IndexCoverageRequest {
+    pub workspace_id: WorkspaceIdStr,
+    /// Only gaps in files beneath this directory, a forward-slash path relative to the
+    /// workspace root. The totals are always the whole workspace's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub under: Option<String>,
+    /// Most gaps in the page, 1 to 1024; 100 when absent. A page holds at most 1023.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u32>,
+    /// `next_cursor` of the previous page of the same report.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<String>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct IndexCoverageResponse {
+    /// The revision the report describes.
+    pub revision: WireWorkspaceRevision,
+    pub provenance: WireProvenance,
+    /// Gaps of the whole workspace rather than of one file: languages whose files no rules
+    /// index, or a change to the checkout not yet caught up.
+    pub coverage: WireCoverage,
+    /// Every file in the revision, whether or not structural rules apply to it.
+    pub files: u64,
+    /// Files whose definitions are findable.
+    pub files_indexed: u64,
+    /// Indexed files the parser could not read throughout.
+    pub files_with_parse_errors: u64,
+    /// Files beneath `under` that rules apply to but a lookup may miss, in path order.
+    pub gaps: Vec<WireGap>,
+    /// Present when there are more gaps: pass it as `cursor` to continue.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_cursor: Option<String>,
+}
+
+fn path_param(name: &str, path: &str) -> Result<WorkspacePath, WireError> {
+    WorkspacePath::new(path).map_err(|e| WireError::invalid_params(format!("{name}: {e:?}")))
+}
+
+/// A page request from a request's `limit` and `cursor`.
+fn page_request(
+    limit: Option<u32>,
+    default: u32,
+    cursor: Option<&str>,
+) -> Result<PageRequest, WireError> {
+    let limit = limit.unwrap_or(default);
+    if !(1..=crosscut_contracts::store::PAGE_LIMIT).contains(&limit) {
+        return Err(WireError::invalid_params("limit must be from 1 to 1024"));
+    }
+    let after = cursor.map(decode_cursor).transpose()?;
+    Ok(PageRequest { limit, after })
+}
+
+impl FileOutlineRequest {
+    /// The file and the page, after checking every field.
+    pub fn query(&self) -> Result<(WorkspacePath, PageRequest), WireError> {
+        Ok((
+            path_param("path", &self.path)?,
+            page_request(self.limit, DEFAULT_SYMBOL_LIMIT, self.cursor.as_deref())?,
+        ))
+    }
+}
+
+impl IndexCoverageRequest {
+    /// The directory and the page of gaps, after checking every field.
+    pub fn query(&self) -> Result<(Option<WorkspacePath>, PageRequest), WireError> {
+        Ok((
+            self.under
+                .as_deref()
+                .map(|under| path_param("under", under))
+                .transpose()?,
+            page_request(self.limit, DEFAULT_GAP_LIMIT, self.cursor.as_deref())?,
+        ))
+    }
+}
+
 impl SearchSymbolsRequest {
     /// The domain query, after checking every field.
     pub fn query(&self) -> Result<SymbolQuery, WireError> {
@@ -204,21 +314,12 @@ impl SearchSymbolsRequest {
             WireNameMatch::Exact => NameMatch::Exact(self.name.clone()),
             WireNameMatch::Prefix => NameMatch::Prefix(self.name.clone()),
         };
-        let under = match &self.under {
-            None => None,
-            Some(under) => Some(
-                WorkspacePath::new(under)
-                    .map_err(|e| WireError::invalid_params(format!("under: {e:?}")))?,
-            ),
-        };
-        let limit = self.limit.unwrap_or(DEFAULT_SYMBOL_LIMIT);
-        if !(1..=crosscut_contracts::store::PAGE_LIMIT).contains(&limit) {
-            return Err(WireError::invalid_params("limit must be from 1 to 1024"));
-        }
-        let after = match &self.cursor {
-            None => None,
-            Some(cursor) => Some(decode_cursor(cursor)?),
-        };
+        let under = self
+            .under
+            .as_deref()
+            .map(|under| path_param("under", under))
+            .transpose()?;
+        let page = page_request(self.limit, DEFAULT_SYMBOL_LIMIT, self.cursor.as_deref())?;
         Ok(SymbolQuery {
             name,
             kinds: self
@@ -227,7 +328,7 @@ impl SearchSymbolsRequest {
                 .map(|kind| SymbolKind::from_word(&kind.0))
                 .collect(),
             under,
-            page: PageRequest { limit, after },
+            page,
         })
     }
 }
@@ -644,6 +745,34 @@ impl From<&Answer<Vec<Vec<Edge>>>> for TracePathsResponse {
                     edges: path.iter().map(WireEdge::from).collect(),
                 })
                 .collect(),
+        }
+    }
+}
+
+impl From<&Answer<Page<Symbol>>> for FileOutlineResponse {
+    fn from(answer: &Answer<Page<Symbol>>) -> Self {
+        Self {
+            revision: answer.revision.into(),
+            provenance: provenance(answer),
+            coverage: coverage(&answer.coverage),
+            symbols: answer.value.items.iter().map(WireSymbol::from).collect(),
+            next_cursor: answer.value.next.as_ref().map(encode_cursor),
+        }
+    }
+}
+
+impl From<&Answer<CoverageReport>> for IndexCoverageResponse {
+    fn from(answer: &Answer<CoverageReport>) -> Self {
+        let report = &answer.value;
+        Self {
+            revision: answer.revision.into(),
+            provenance: provenance(answer),
+            coverage: coverage(&answer.coverage),
+            files: report.files,
+            files_indexed: report.files_indexed,
+            files_with_parse_errors: report.files_with_parse_errors,
+            gaps: report.gaps.items.iter().map(gap).collect(),
+            next_cursor: report.gaps.next.as_ref().map(encode_cursor),
         }
     }
 }

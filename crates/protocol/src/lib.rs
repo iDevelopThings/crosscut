@@ -19,6 +19,7 @@ pub use dispatch::{
     METHOD_STATUS, METHOD_TRACE_PATHS, OperationVisitor, dispatch, reads_only, scope_of,
     visit_operations,
 };
+pub use dispatch::{METHOD_FILE_OUTLINE, METHOD_INDEX_COVERAGE};
 pub use error::{
     AmbiguousData, DetailData, ErrorData, InvalidRootData, RPC_INVALID_PARAMS, RPC_INVALID_REQUEST,
     RPC_METHOD_NOT_FOUND, RPC_OPERATION_FAILED, RPC_PARSE_ERROR, ReplacedData, RevisionExpiredData,

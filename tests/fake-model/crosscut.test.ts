@@ -75,6 +75,22 @@ function search(workspace_id: string, name: string): Step {
     };
 }
 
+function outline(workspace_id: string, path: string): Step {
+    const input = {workspace_id, path};
+    return {
+        call: {name: "mcp__crosscut__graph_file_outline", input},
+        codex: {namespace: "mcp__crosscut", name: "graph_file_outline", input},
+    };
+}
+
+function indexCoverage(workspace_id: string): Step {
+    const input = {workspace_id};
+    return {
+        call: {name: "mcp__crosscut__graph_index_coverage", input},
+        codex: {namespace: "mcp__crosscut", name: "graph_index_coverage", input},
+    };
+}
+
 function definition(workspace_id: string, path: string, line: number, column?: number): Step {
     const input = column === undefined ? {workspace_id, path, line} : {workspace_id, path, line, column};
     return {
@@ -107,18 +123,22 @@ for (const provider of ["claude", "codex"] as const satisfies readonly Provider[
         const model = startFakeModel({accept: [
             open(repo), search(workspace, "Widget"), definition(workspace, cases.widgets.a[1], 1),
             open("relative/path"),
+            outline(workspace, cases.widgets.a[0]), indexCoverage(workspace),
             {text: "Crosscut acceptance complete."},
         ]});
         try {
             const final = await runSession({
                 provider, model, script: "accept", serverName: "crosscut",
-                tools: ["workspace_open", "graph_search_symbols", "semantic_definition"],
+                tools: [
+                    "workspace_open", "graph_search_symbols", "semantic_definition",
+                    "graph_file_outline", "graph_index_coverage",
+                ],
                 server: {command: bridge, args: ["mcp"], env},
             });
             expect(model.errors).toEqual([]);
             const calls = model.calls.filter(call => call.provider === provider && call.script === "accept");
-            expect(calls.map(call => call.turn)).toEqual([0, 1, 2, 3, 4]);
-            const [opened, searched, defined, refused] = results(calls[4]);
+            expect(calls.map(call => call.turn)).toEqual([0, 1, 2, 3, 4, 5, 6]);
+            const [opened, searched, defined, refused, outlined, covered] = results(calls[6]);
 
             // The workspace the daemon registered, as the model received it.
             expect(opened.name).toBe("mcp__crosscut__workspace_open");
@@ -161,6 +181,25 @@ for (const provider of ["claude", "codex"] as const satisfies readonly Provider[
             expect(objects(refused.content)[0]).toEqual({code: "invalid_root", reason: "not_absolute"});
             // Codex shows its model the structured content alone, so only Claude's sees the sentence.
             if (provider === "claude") expect(refused.text).toContain("The path is not absolute.");
+
+            // The outline of a file that defines a Widget, and the workspace's coverage, from
+            // the same revision's index, each complete.
+            expect(outlined.name).toBe("mcp__crosscut__graph_file_outline");
+            if (provider === "claude") expect(outlined.error).toBe(false);
+            const outline = objects(outlined.content).find(object => "symbols" in object) ?? {};
+            expect((outline.revision as Record<string, unknown>)?.workspace_id).toBe(workspace);
+            expect(outline.coverage).toEqual({complete: true, gaps: []});
+            const declared = outline.symbols as {name: string, path: string, kind: string}[];
+            expect(declared.every(symbol => symbol.path === cases.widgets.a[0])).toBe(true);
+            expect(declared.map(symbol => symbol.name)).toContain("Widget");
+            expect(covered.name).toBe("mcp__crosscut__graph_index_coverage");
+            if (provider === "claude") expect(covered.error).toBe(false);
+            const report = objects(covered.content).find(object => "files_indexed" in object) ?? {};
+            expect(report.revision).toEqual(outline.revision);
+            expect(report.coverage).toEqual({complete: true, gaps: []});
+            expect(report.gaps).toEqual([]);
+            expect(report.files_indexed).toBeGreaterThan(0);
+            expect(report.files_with_parse_errors).toBe(0);
             expect(final).toBe("Crosscut acceptance complete.");
         } finally {
             await model.stop();

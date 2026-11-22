@@ -201,7 +201,7 @@ impl Harness {
         self.registry.search_symbols(&cx(), workspace, query)
     }
 
-    fn latest(&self, workspace: WorkspaceId) -> u64 {
+    pub(crate) fn latest(&self, workspace: WorkspaceId) -> u64 {
         self.store
             .latest(&cx(), workspace)
             .unwrap()

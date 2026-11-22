@@ -1,7 +1,7 @@
 //! Neighbors and traces over the daemon's real parts, composed as [`search_tests`] composes
 //! them: Git checkouts, the walk, the Tree-sitter extractor with the shipped plugins and the
 //! SQLite store. The sources are the structural fixtures' clean files, one per shipped
-//! language, committed per test; `tests/fixtures/structural/edges.json` names them, the
+//! language, committed per test; `tests/fixtures/edges/cases.json` names them, the
 //! calls each test looks for and the files and edits the tests write.
 //!
 //! [`search_tests`]: crate::search_tests
@@ -27,22 +27,28 @@ fn structural() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/structural")
 }
 
-/// The string at `path` in `edges.json`.
+/// The string at `path` in the cases.
 fn case(path: &[&str]) -> String {
-    let text = std::fs::read_to_string(structural().join("edges.json")).unwrap();
+    let text = std::fs::read_to_string(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/edges/cases.json"),
+    )
+    .unwrap();
     let mut value: serde_json::Value = serde_json::from_str(&text).unwrap();
     for key in path {
         value = value[key].take();
     }
     value
         .as_str()
-        .unwrap_or_else(|| panic!("edges.json has no string at {path:?}"))
+        .unwrap_or_else(|| panic!("the cases have no string at {path:?}"))
         .to_owned()
 }
 
-/// The entries of the array at `key` in `edges.json`.
+/// The entries of the array at `key` in the cases.
 fn cases(key: &str) -> Vec<serde_json::Value> {
-    let text = std::fs::read_to_string(structural().join("edges.json")).unwrap();
+    let text = std::fs::read_to_string(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/edges/cases.json"),
+    )
+    .unwrap();
     let value: serde_json::Value = serde_json::from_str(&text).unwrap();
     value[key].as_array().unwrap().clone()
 }

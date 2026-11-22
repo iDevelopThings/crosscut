@@ -21,6 +21,10 @@ import {
   type DaemonStatus,
   type DaemonUsage,
   type DefinitionRequest,
+  type FileOutlineRequest,
+  type FileOutlineResponse,
+  type IndexCoverageRequest,
+  type IndexCoverageResponse,
   type DefinitionResponse,
   type DiagnosticsRequest,
   type DiagnosticsResponse,
@@ -494,6 +498,24 @@ export class CrosscutConnection implements AsyncDisposable {
    */
   searchSymbols(request: SearchSymbolsRequest, options?: CallOptions): Promise<SearchSymbolsResponse> {
     return this.call("graph.search_symbols", request, options);
+  }
+
+  /**
+   * The declarations of one file in the workspace's latest indexed revision
+   * (`graph.file_outline`), with their kinds and ranges. A file that did not parse throughout,
+   * or has no facts, answers incomplete with the reason; pass `next_cursor` back as `cursor`
+   * for the next page.
+   */
+  fileOutline(request: FileOutlineRequest, options?: CallOptions): Promise<FileOutlineResponse> {
+    return this.call("graph.file_outline", request, options);
+  }
+
+  /**
+   * What the workspace's latest indexed revision covers (`graph.index_coverage`): its totals,
+   * a page of the files a structural answer may miss beneath `under`, and workspace-wide gaps.
+   */
+  indexCoverage(request: IndexCoverageRequest, options?: CallOptions): Promise<IndexCoverageResponse> {
+    return this.call("graph.index_coverage", request, options);
   }
 
   /**

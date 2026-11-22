@@ -38,7 +38,7 @@ struct Fixture {
     bytes: Vec<u8>,
 }
 
-fn root() -> PathBuf {
+pub(crate) fn root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/structural")
 }
 
@@ -103,7 +103,7 @@ fn extract(
 }
 
 /// Row and column, from one, of a byte offset: stable when a checkout converts line endings.
-fn position(bytes: &[u8], at: u32) -> String {
+pub(crate) fn position(bytes: &[u8], at: u32) -> String {
     let before = &bytes[..at as usize];
     let row = before.iter().filter(|&&b| b == b'\n').count() + 1;
     let column = before.len()

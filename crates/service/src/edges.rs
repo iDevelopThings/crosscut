@@ -12,7 +12,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use crosscut_contracts::error::DomainError;
-use crosscut_contracts::evidence::{Confidence, CoverageGap, Cursor, GapReason, Page};
+use crosscut_contracts::evidence::{Confidence, Coverage, CoverageGap, Cursor, GapReason, Page};
 use crosscut_contracts::graph::{
     Direction, Edge, EdgeKind, EdgeTarget, FileFacts, GraphResult, NeighborQuery, Symbol,
     SymbolHandle, TraceQuery,
@@ -24,7 +24,9 @@ use crosscut_contracts::scope::WorkspaceRevision;
 use crosscut_contracts::source::{SourceLocation, WorkspacePath};
 use crosscut_contracts::store::{BATCH_LIMIT, HitCursor, PAGE_LIMIT, SymbolIndex};
 
-use crate::graph::{StoredGraph, foreign, hit_cursor, symbol_of_hit, token_of};
+use crate::graph::{
+    EDGES_TOKEN, StoredGraph, containers_of, foreign_cursor, symbol_of_hit, token_of,
+};
 
 /// Most definitions of one name an edge counts as its candidates. A name with more makes the
 /// answer partial.
@@ -53,10 +55,10 @@ pub(crate) fn neighbors(
     let at = view.locate(&query.symbol)?;
     let limit = query.page.limit.clamp(1, PAGE_LIMIT) as usize;
     let mut gaps = Gaps::default();
-    // A cursor names its direction and its symbol, so one of another neighbors call is
-    // refused rather than read as a position among other edges.
+    // A cursor names its operation, direction and symbol, so one of another call is refused
+    // rather than read as a position among other edges.
     let mark = format!(
-        "{}{}.",
+        "{EDGES_TOKEN}{}{}.",
         match query.direction {
             Direction::Incoming => 'i',
             Direction::Outgoing => 'o',
@@ -65,14 +67,18 @@ pub(crate) fn neighbors(
     );
     let position = match token {
         None => None,
-        Some(token) => Some(token.strip_prefix(mark.as_str()).ok_or_else(foreign)?),
+        Some(token) => Some(
+            token
+                .strip_prefix(mark.as_str())
+                .ok_or_else(foreign_cursor)?,
+        ),
     };
     let wanted = |kind: EdgeKind| query.kinds.is_empty() || query.kinds.contains(&kind);
     let (items, next) = match query.direction {
         Direction::Outgoing => {
             let from = match position {
                 None => 0,
-                Some(position) => position.parse().map_err(|_| foreign())?,
+                Some(position) => position.parse().map_err(|_| foreign_cursor())?,
             };
             let (items, next) = view.outgoing(&at, &wanted, from, limit, &mut gaps)?;
             (items, next.map(|next| next.to_string()))
@@ -82,7 +88,9 @@ pub(crate) fn neighbors(
             let after = match position {
                 None => None,
                 Some("") => Some(None),
-                Some(position) => Some(Some(hit_cursor(position)?)),
+                Some(position) => Some(Some(HitCursor(
+                    hex::decode(position).map_err(|_| foreign_cursor())?,
+                ))),
             };
             let (items, next) =
                 view.incoming(&at, &query.kinds, &wanted, after, limit, &mut gaps)?;
@@ -95,7 +103,26 @@ pub(crate) fn neighbors(
         revision: view.revision,
         token: format!("{mark}{position}"),
     });
-    graph.answer(cx, snapshot, None, gaps.0, Page { items, next })
+    answer(graph, cx, snapshot, gaps, Page { items, next })
+}
+
+/// An answer at the snapshot's revision: the store's gaps for the whole view, since an edge
+/// may come from any file, then the operation's own.
+fn answer<T>(
+    graph: &StoredGraph,
+    cx: &RequestContext,
+    snapshot: &dyn Snapshot,
+    gaps: Gaps,
+    value: T,
+) -> GraphResult<T> {
+    let mut coverage = graph.coverage_of(cx, snapshot, None)?;
+    if !gaps.0.is_empty() {
+        match &mut coverage {
+            Coverage::Complete => coverage = Coverage::Partial(gaps.0),
+            Coverage::Partial(found) => found.extend(gaps.0),
+        }
+    }
+    Ok(graph.answer(snapshot.revision(), coverage, value))
 }
 
 /// [`TraceQuery`]'s paths, breadth first so shorter paths come first. A path visits a symbol
@@ -168,7 +195,7 @@ pub(crate) fn trace(
     if let Some(detail) = cut {
         gaps.push(GapReason::LimitReached, detail);
     }
-    graph.answer(cx, snapshot, None, gaps.0, found)
+    answer(graph, cx, snapshot, gaps, found)
 }
 
 fn target(edge: &Edge) -> Option<SymbolHandle> {
@@ -310,14 +337,7 @@ impl<'a> View<'a> {
     fn symbol(&self, path: &WorkspacePath, file: &File, index: u32) -> Symbol {
         let definitions = &file.facts.definitions;
         let definition = &definitions[index as usize];
-        let mut containers = Vec::new();
-        let mut up = definition.container;
-        while let Some(at) = up {
-            let container = &definitions[at as usize];
-            containers.push(container.name.clone());
-            up = container.container;
-        }
-        containers.reverse();
+        let containers = containers_of(definitions, definition);
         Symbol {
             handle: SymbolHandle {
                 revision: self.revision,
