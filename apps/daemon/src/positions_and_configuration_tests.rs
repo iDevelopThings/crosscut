@@ -14,6 +14,9 @@
 //!   severity (the view staying on the shared base) and a `.csproj` property, a Go `go.mod`
 //!   version and a `crosscut.toml` build tag, a TypeScript `tsconfig.json` `strict` flip.
 //!
+//! Each test holds `edit_tests::serial`, so the file adds one server load to the suite's
+//! machine at a time.
+//!
 //! The fixtures are `tests/fixtures/overload`, `go-module` and `typescript-project`, copied
 //! with a few files of each test's own and committed.
 
@@ -28,6 +31,7 @@ use crosscut_protocol::{
 };
 use serde_json::{Value, json};
 
+use crate::edit_tests::serial;
 use crate::indexing_tests::cx;
 use crate::indexing_tests::git_scratch::{Scratch, add_worktree, for_each_root, git};
 use crate::shipped_servers_tests::{copy_tree, fixture, go_world, install, typescript_world};
@@ -265,6 +269,7 @@ fn go_case() -> Case {
 
 #[test]
 fn go_positions_after_non_ascii_text_are_characters_on_the_wire_and_splice_the_right_bytes() {
+    let _serial = serial();
     for_each_root("unicode-go", |scratch| {
         let world = go_world(scratch);
         let case = go_case();
@@ -301,6 +306,7 @@ fn typescript_case() -> Case {
 #[test]
 fn typescript_positions_after_non_ascii_text_are_characters_on_the_wire_and_splice_the_right_bytes()
 {
+    let _serial = serial();
     for_each_root("unicode-typescript", |scratch| {
         let world = typescript_world(scratch);
         let case = typescript_case();
@@ -339,6 +345,7 @@ fn csharp_case() -> Case {
 
 #[test]
 fn csharp_positions_after_non_ascii_text_are_characters_on_the_wire_and_splice_the_right_bytes() {
+    let _serial = serial();
     for_each_root("unicode-csharp", |scratch| {
         let world = World::new(&scratch.path, true);
         let case = csharp_case();
@@ -400,6 +407,7 @@ const LINT: &str = "internal static class Lint\n{\n    public static void M()\n 
 /// the warning an error, from B's own checkout. A answers the warning every time.
 #[test]
 fn csharp_configuration_only_edits_change_the_next_answer_in_that_worktree_only() {
+    let _serial = serial();
     for_each_root("configuration-csharp", |scratch| {
         let world = World::new(&scratch.path, true);
         let (main, other) = repository(
@@ -474,6 +482,7 @@ const USES_MODE: &str = "package main\n\nvar _ string = mode()\n";
 /// tagged file instead of the untagged one, in B alone.
 #[test]
 fn go_configuration_only_edits_change_the_next_answer_in_that_worktree_only() {
+    let _serial = serial();
     for_each_root("configuration-go", |scratch| {
         let world = go_world(scratch);
         let (main, other) = repository(
@@ -524,6 +533,7 @@ const LOOSE: &str = "export function identity(x) {\n  return x;\n}\n";
 /// from B's next answer, and turning it back on brings it back; A keeps it throughout.
 #[test]
 fn typescript_configuration_only_edits_change_the_next_answer_in_that_worktree_only() {
+    let _serial = serial();
     for_each_root("configuration-typescript", |scratch| {
         let world = typescript_world(scratch);
         let (main, other) = repository(
