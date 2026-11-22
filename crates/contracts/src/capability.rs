@@ -12,10 +12,13 @@ pub enum Operation {
     References,
     Diagnostics,
     PrepareRename,
+    Hover,
+    Implementations,
+    CallHierarchy,
 }
 
 impl Operation {
-    pub const ALL: [Operation; 9] = [
+    pub const ALL: [Operation; 12] = [
         Operation::SearchSymbols,
         Operation::FileOutline,
         Operation::GraphNeighbors,
@@ -25,6 +28,9 @@ impl Operation {
         Operation::References,
         Operation::Diagnostics,
         Operation::PrepareRename,
+        Operation::Hover,
+        Operation::Implementations,
+        Operation::CallHierarchy,
     ];
 }
 

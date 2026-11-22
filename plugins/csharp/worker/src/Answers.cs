@@ -178,10 +178,335 @@ static class Answers
             $"{generated.ProjectPath} has no generated document {generated.HintName} from {generated.Generator}");
     }
 
+    /// What the symbol at `position` is: its declaration as one C# line in a fenced block,
+    /// then its documentation comment's summary and returns, as markdown; the range is the
+    /// token asked about. Null when no symbol is there.
+    public static async Task<Lsp.Hover?> Hover(
+        Fork fork, string path, Lsp.Position position, List<Gap> gaps, CancellationToken cancel)
+    {
+        var found = await At(fork, path, position, gaps, cancel);
+        if (found is not var (document, offset, symbol) || symbol is null)
+            return null;
+        var prefix = symbol.Kind switch
+        {
+            SymbolKind.Local => "(local variable) ",
+            SymbolKind.Parameter => "(parameter) ",
+            SymbolKind.RangeVariable => "(range variable) ",
+            _ => "",
+        };
+        var markdown = $"```csharp\n{prefix}{symbol.ToDisplayString(Declaration)}\n```";
+        if (Documentation(symbol, cancel) is { Length: > 0 } documentation)
+            markdown += "\n\n" + documentation;
+        var root = await document.GetSyntaxRootAsync(cancel);
+        var text = await document.GetTextAsync(cancel);
+        var token = root!.FindToken(offset);
+        return new Lsp.Hover
+        {
+            Contents = new Lsp.MarkedStringsOrMarkupContent(new Lsp.MarkupContent
+            {
+                Kind = Lsp.MarkupKind.Markdown,
+                Value = markdown,
+            }),
+            Range = Range(text.Lines.GetLinePositionSpan(token.Span)),
+        };
+    }
+
+    /// A declaration as C# writes it, qualified by its containing types and namespaces.
+    static readonly SymbolDisplayFormat Declaration = new(
+        globalNamespaceStyle: SymbolDisplayGlobalNamespaceStyle.Omitted,
+        typeQualificationStyle: SymbolDisplayTypeQualificationStyle.NameAndContainingTypesAndNamespaces,
+        genericsOptions: SymbolDisplayGenericsOptions.IncludeTypeParameters
+            | SymbolDisplayGenericsOptions.IncludeTypeConstraints
+            | SymbolDisplayGenericsOptions.IncludeVariance,
+        memberOptions: SymbolDisplayMemberOptions.IncludeAccessibility
+            | SymbolDisplayMemberOptions.IncludeModifiers
+            | SymbolDisplayMemberOptions.IncludeType
+            | SymbolDisplayMemberOptions.IncludeParameters
+            | SymbolDisplayMemberOptions.IncludeContainingType
+            | SymbolDisplayMemberOptions.IncludeExplicitInterface
+            | SymbolDisplayMemberOptions.IncludeConstantValue
+            | SymbolDisplayMemberOptions.IncludeRef,
+        delegateStyle: SymbolDisplayDelegateStyle.NameAndSignature,
+        parameterOptions: SymbolDisplayParameterOptions.IncludeType
+            | SymbolDisplayParameterOptions.IncludeName
+            | SymbolDisplayParameterOptions.IncludeModifiers
+            | SymbolDisplayParameterOptions.IncludeDefaultValue
+            | SymbolDisplayParameterOptions.IncludeExtensionThis
+            | SymbolDisplayParameterOptions.IncludeOptionalBrackets,
+        propertyStyle: SymbolDisplayPropertyStyle.ShowReadWriteDescriptor,
+        localOptions: SymbolDisplayLocalOptions.IncludeType
+            | SymbolDisplayLocalOptions.IncludeConstantValue
+            | SymbolDisplayLocalOptions.IncludeModifiers,
+        kindOptions: SymbolDisplayKindOptions.IncludeTypeKeyword
+            | SymbolDisplayKindOptions.IncludeNamespaceKeyword,
+        miscellaneousOptions: SymbolDisplayMiscellaneousOptions.UseSpecialTypes
+            | SymbolDisplayMiscellaneousOptions.EscapeKeywordIdentifiers
+            | SymbolDisplayMiscellaneousOptions.IncludeNullableReferenceTypeModifier);
+
+    /// The summary and returns of a symbol's documentation comment, as markdown: a `cref`
+    /// becomes its name in code, and whitespace within a paragraph one space.
+    static string Documentation(ISymbol symbol, CancellationToken cancel)
+    {
+        var xml = symbol.GetDocumentationCommentXml(expandIncludes: true, cancellationToken: cancel);
+        if (string.IsNullOrWhiteSpace(xml))
+            return "";
+        System.Xml.Linq.XElement element;
+        try
+        {
+            element = System.Xml.Linq.XElement.Parse(xml);
+        }
+        catch (System.Xml.XmlException)
+        {
+            return "";
+        }
+        string Prose(System.Xml.Linq.XElement? part)
+        {
+            if (part is null)
+                return "";
+            var text = string.Concat(part.Nodes().Select(node => node switch
+            {
+                System.Xml.Linq.XText plain => plain.Value,
+                System.Xml.Linq.XElement { Name.LocalName: "see" or "seealso" } see =>
+                    $"`{Referenced(see)}`",
+                System.Xml.Linq.XElement { Name.LocalName: "paramref" or "typeparamref" } named => $"`{(string?)named.Attribute("name")}`",
+                System.Xml.Linq.XElement { Name.LocalName: "c" } code => $"`{code.Value}`",
+                System.Xml.Linq.XElement other => other.Value,
+                _ => "",
+            }));
+            return System.Text.RegularExpressions.Regex.Replace(text, @"\s+", " ").Trim();
+        }
+        static string Referenced(System.Xml.Linq.XElement see) =>
+            (string?)see.Attribute("cref") is { } cref ? cref[(cref.IndexOf(':') + 1)..]
+            : (string?)see.Attribute("langword") ?? see.Value;
+        var summary = Prose(element.Element("summary"));
+        var returns = Prose(element.Element("returns"));
+        return returns.Length == 0 ? summary : $"{summary}\n\nReturns: {returns}".Trim();
+    }
+
+    /// The implementations of the interface, abstract or virtual member or type at
+    /// `position`: the types implementing an interface, the classes deriving from a class, and
+    /// the members implementing an interface member or overriding a member, transitively.
+    /// Abstract members are left out, since none of them is a body that runs. Gaps as for
+    /// `References`.
+    public static async Task<List<Lsp.Location>> Implementations(
+        Fork fork, string path, Lsp.Position position, List<Gap> gaps, CancellationToken cancel)
+    {
+        var symbol = await SymbolAt(fork, path, position, gaps, cancel);
+        var locations = new List<Lsp.Location>();
+        if (symbol is null)
+            return locations;
+        var solution = fork.Solution;
+        foreach (var project in solution.Projects)
+            gaps.AddRange(fork.Base.Analyzers(project).Gaps);
+        var definition = (await SymbolFinder.FindSourceDefinitionAsync(symbol, solution, cancel) ?? symbol).OriginalDefinition;
+        var found = new List<ISymbol>();
+        switch (definition)
+        {
+            case INamedTypeSymbol { TypeKind: TypeKind.Interface } type:
+                found.AddRange(await SymbolFinder.FindImplementationsAsync(type, solution, transitive: true, cancellationToken: cancel));
+                break;
+            case INamedTypeSymbol { TypeKind: TypeKind.Class, IsSealed: false } type:
+                found.AddRange(await SymbolFinder.FindDerivedClassesAsync(type, solution, transitive: true, cancellationToken: cancel));
+                break;
+            case IMethodSymbol or IPropertySymbol or IEventSymbol when definition.ContainingType?.TypeKind == TypeKind.Interface:
+                foreach (var implementation in await SymbolFinder.FindImplementationsAsync(definition, solution, cancellationToken: cancel))
+                {
+                    found.Add(implementation);
+                    found.AddRange(await SymbolFinder.FindOverridesAsync(implementation, solution, cancellationToken: cancel));
+                }
+                break;
+            case IMethodSymbol or IPropertySymbol or IEventSymbol when definition.IsAbstract || definition.IsVirtual || definition.IsOverride:
+                found.AddRange(await SymbolFinder.FindOverridesAsync(definition, solution, cancellationToken: cancel));
+                break;
+        }
+        NotSearched(fork.Base, solution, definition, gaps);
+        var members = found
+            .Where(s => s is INamedTypeSymbol || !s.IsAbstract)
+            .Distinct(SymbolEqualityComparer.Default);
+        foreach (var member in members)
+        {
+            foreach (var location in member!.Locations.Where(l => l.IsInSource))
+            {
+                if (await Location(solution, location, cancel) is { } place)
+                    locations.Add(place);
+            }
+        }
+        return locations;
+    }
+
+    /// The method, property or event at `position`, at its source declaration, as one call
+    /// hierarchy item; none when the symbol there is not one or is declared outside the
+    /// solution's source.
+    public static async Task<List<Lsp.CallHierarchyItem>> PrepareCalls(
+        Fork fork, string path, Lsp.Position position, List<Gap> gaps, CancellationToken cancel)
+    {
+        var items = new List<Lsp.CallHierarchyItem>();
+        if (await Callable(fork, path, position, gaps, cancel) is { } symbol
+            && await Item(fork.Solution, symbol, cancel) is { } item)
+        {
+            items.Add(item);
+        }
+        return items;
+    }
+
+    /// The direct callers of the item, each with the places in it that name the item: a call
+    /// through an interface or a base member the item implements or overrides is the caller
+    /// of that member, not of this one. Gaps as for `References`.
+    public static async Task<List<Lsp.CallHierarchyIncomingCall>> IncomingCalls(
+        Fork fork, string path, Lsp.Position position, List<Gap> gaps, CancellationToken cancel)
+    {
+        var calls = new List<Lsp.CallHierarchyIncomingCall>();
+        if (await Callable(fork, path, position, gaps, cancel) is not { } symbol)
+            return calls;
+        var solution = fork.Solution;
+        foreach (var project in solution.Projects)
+            gaps.AddRange(fork.Base.Analyzers(project).Gaps);
+        NotSearched(fork.Base, solution, symbol, gaps);
+        foreach (var caller in await SymbolFinder.FindCallersAsync(symbol, solution, cancel))
+        {
+            if (!caller.IsDirect || await Item(solution, caller.CallingSymbol, cancel) is not { } from)
+                continue;
+            var ranges = new List<Lsp.Range>();
+            foreach (var location in caller.Locations.Where(l => l.IsInSource))
+            {
+                if (await Location(solution, location, cancel) is { } place)
+                    ranges.Add(place.Range);
+            }
+            calls.Add(new Lsp.CallHierarchyIncomingCall { From = from, FromRanges = new Lsp.Container<Lsp.Range>(ranges) });
+        }
+        return calls;
+    }
+
+    /// The methods and constructors the item's bodies call, each with the names that call
+    /// it. A callee declared outside the solution's source has no item, so it is a gap that
+    /// names it rather than a call.
+    public static async Task<List<Lsp.CallHierarchyOutgoingCall>> OutgoingCalls(
+        Fork fork, string path, Lsp.Position position, List<Gap> gaps, CancellationToken cancel)
+    {
+        var calls = new List<Lsp.CallHierarchyOutgoingCall>();
+        if (await Callable(fork, path, position, gaps, cancel) is not { } symbol)
+            return calls;
+        var solution = fork.Solution;
+        var sites = new Dictionary<ISymbol, List<Location>>(SymbolEqualityComparer.Default);
+        var order = new List<ISymbol>();
+        foreach (var reference in symbol.DeclaringSyntaxReferences)
+        {
+            if (solution.GetDocument(reference.SyntaxTree) is not { } document)
+                continue;
+            var model = await document.GetSemanticModelAsync(cancel);
+            var node = await reference.GetSyntaxAsync(cancel);
+            foreach (var call in node.DescendantNodes())
+            {
+                var (target, name) = call switch
+                {
+                    Microsoft.CodeAnalysis.CSharp.Syntax.InvocationExpressionSyntax invocation =>
+                        (model!.GetSymbolInfo(invocation, cancel).Symbol, NameOf(invocation.Expression)),
+                    Microsoft.CodeAnalysis.CSharp.Syntax.ObjectCreationExpressionSyntax creation =>
+                        (model!.GetSymbolInfo(creation, cancel).Symbol, (SyntaxNode)creation.Type),
+                    Microsoft.CodeAnalysis.CSharp.Syntax.ImplicitObjectCreationExpressionSyntax creation =>
+                        (model!.GetSymbolInfo(creation, cancel).Symbol, creation),
+                    _ => (null, null),
+                };
+                if (target is not IMethodSymbol { MethodKind: not MethodKind.DelegateInvoke } method || name is null)
+                    continue;
+                var callee = (method.ReducedFrom ?? method).OriginalDefinition;
+                if (!sites.TryGetValue(callee, out var places))
+                {
+                    sites[callee] = places = [];
+                    order.Add(callee);
+                }
+                places.Add(name.GetLocation());
+            }
+        }
+        var outside = new List<string>();
+        foreach (var callee in order)
+        {
+            if (await Item(solution, callee, cancel) is not { } to)
+            {
+                outside.Add(callee.ToDisplayString());
+                continue;
+            }
+            var ranges = new List<Lsp.Range>();
+            foreach (var place in sites[callee])
+            {
+                if (await Location(solution, place, cancel) is { } location)
+                    ranges.Add(location.Range);
+            }
+            calls.Add(new Lsp.CallHierarchyOutgoingCall { To = to, FromRanges = new Lsp.Container<Lsp.Range>(ranges) });
+        }
+        if (outside.Count > 0)
+        {
+            gaps.Add(new Gap(Gap.Other, path,
+                $"calls to {outside.Count} methods declared outside the solution's source are not listed: {string.Join(", ", outside)}"));
+        }
+        return calls;
+    }
+
+    /// The name a call names its callee by: the member of `a.B()`, else the expression.
+    static SyntaxNode NameOf(Microsoft.CodeAnalysis.CSharp.Syntax.ExpressionSyntax expression) => expression switch
+    {
+        Microsoft.CodeAnalysis.CSharp.Syntax.MemberAccessExpressionSyntax access => access.Name,
+        Microsoft.CodeAnalysis.CSharp.Syntax.MemberBindingExpressionSyntax binding => binding.Name,
+        _ => expression,
+    };
+
+    /// The method, property or event at `position`, at its source definition.
+    static async Task<ISymbol?> Callable(
+        Fork fork, string path, Lsp.Position position, List<Gap> gaps, CancellationToken cancel)
+    {
+        var symbol = await SymbolAt(fork, path, position, gaps, cancel);
+        if (symbol is null)
+            return null;
+        var definition = (await SymbolFinder.FindSourceDefinitionAsync(symbol, fork.Solution, cancel) ?? symbol).OriginalDefinition;
+        return definition is IMethodSymbol or IPropertySymbol or IEventSymbol
+            && definition.Locations.Any(location => location.IsInSource)
+            ? definition
+            : null;
+    }
+
+    /// A call hierarchy item: the symbol's name at its first source declaration, its whole
+    /// declaration as the range, and its container as the detail. None for a symbol declared
+    /// outside the solution's source.
+    static async Task<Lsp.CallHierarchyItem?> Item(Solution solution, ISymbol symbol, CancellationToken cancel)
+    {
+        var name = symbol.Locations.FirstOrDefault(location => location.IsInSource);
+        if (name is null || await Location(solution, name, cancel) is not { } selection)
+            return null;
+        var whole = symbol.DeclaringSyntaxReferences.FirstOrDefault(reference => reference.SyntaxTree == name.SourceTree);
+        var range = whole is not null
+            && await Location(solution, Microsoft.CodeAnalysis.Location.Create(whole.SyntaxTree, whole.Span), cancel) is { } declared
+            ? declared.Range
+            : selection.Range;
+        return new Lsp.CallHierarchyItem
+        {
+            Name = symbol is IMethodSymbol { MethodKind: MethodKind.Constructor or MethodKind.StaticConstructor }
+                ? symbol.ContainingType.Name
+                : symbol.Name,
+            Kind = symbol switch
+            {
+                IMethodSymbol { MethodKind: MethodKind.Constructor or MethodKind.StaticConstructor } => Lsp.SymbolKind.Constructor,
+                IMethodSymbol { MethodKind: MethodKind.LocalFunction } => Lsp.SymbolKind.Function,
+                IPropertySymbol => Lsp.SymbolKind.Property,
+                IEventSymbol => Lsp.SymbolKind.Event,
+                _ => Lsp.SymbolKind.Method,
+            },
+            Detail = symbol.ContainingType?.ToDisplayString(),
+            Uri = selection.Uri,
+            Range = range,
+            SelectionRange = selection.Range,
+        };
+    }
+
     /// The document at `path` and the symbol at `position` in it. A file no loaded project
     /// holds is a gap, as is a project that did not load or whose analyzers or generators
     /// did not, since either could have changed the answer.
     static async Task<ISymbol?> SymbolAt(
+        Fork fork, string path, Lsp.Position position, List<Gap> gaps, CancellationToken cancel) =>
+        await At(fork, path, position, gaps, cancel) is var (_, _, symbol) ? symbol : null;
+
+    /// As `SymbolAt`, with the document and the offset; null when no loaded project holds the
+    /// file.
+    static async Task<(Document Document, int Offset, ISymbol? Symbol)?> At(
         Fork fork, string path, Lsp.Position position, List<Gap> gaps, CancellationToken cancel)
     {
         gaps.AddRange(fork.Base.FailedProjects);
@@ -193,7 +518,8 @@ static class Answers
         }
         gaps.AddRange(fork.Base.Analyzers(document.Project).Gaps);
         var text = await document.GetTextAsync(cancel);
-        return await SymbolFinder.FindSymbolAtPositionAsync(document, Offset(text, position), cancel);
+        var offset = Offset(text, position);
+        return (document, offset, await SymbolFinder.FindSymbolAtPositionAsync(document, offset, cancel));
     }
 
     /// The document at `path` a position is read in. A linked file is a document of several

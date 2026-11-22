@@ -31,8 +31,8 @@ base load.
 **initialize.** `initializationOptions: {"solution": "<path>"}`, absolute or relative to
 `rootUri`; `.sln`, `.slnx` and `.slnf` open as solutions, anything else as a project. A session
 naming a different solution than the process serves gets InvalidParams (-32602). The result has
-`positionEncoding: "utf-16"`, incremental `textDocumentSync` with open/close, and definition and
-references providers. `textDocument/diagnostic` (identifier `crosscut-csharp`, selector
+`positionEncoding: "utf-16"`, incremental `textDocumentSync` with open/close, and definition,
+references, rename, hover, implementation and call hierarchy providers. `textDocument/diagnostic` (identifier `crosscut-csharp`, selector
 `{language: "csharp"}`, inter-file dependencies) is registered dynamically when the client
 advertises `textDocument.diagnostic.dynamicRegistration`, statically otherwise.
 
@@ -55,8 +55,20 @@ file is read in the project whose directory holds the file (the deepest, then th
 project path), not in whichever project the solution lists first.
 
 **Locations.** Definition answers `Location | Location[]` (one location is sent bare, as LSP
-allows); references answer `Location[]`. File URIs are spelled as `crosscut_lsp::file_uri`
-spells them.
+allows); references and implementations answer `Location[]`. File URIs are spelled as
+`crosscut_lsp::file_uri` spells them.
+
+**Hover** is markdown: the symbol's declaration in a `csharp` fence (a local, parameter or range
+variable prefixed as one), then its documentation comment's `summary` and `returns`, with `cref`,
+`paramref` and `c` as code; the range is the token asked about. **Implementations** are the
+types implementing an interface, the classes deriving from a class, and the members implementing
+an interface member or overriding a member, transitively, without abstract members.
+**Call hierarchy** prepares the method, property or event at the position at its source
+definition; incoming calls are its direct callers (a call through an interface or base member it
+implements is that member's), each with the names that call it; outgoing calls are the methods and
+constructors its bodies invoke, by the name invoked. A callee declared outside the solution's
+source has no item and is an `other` gap naming it. Incoming and outgoing calls re-read the
+item's symbol at its `uri` and `selectionRange` start, so `data` is not used.
 
 **`$/crosscut/coverage`**, sent before the response to the request it describes, only when there
 is a gap:

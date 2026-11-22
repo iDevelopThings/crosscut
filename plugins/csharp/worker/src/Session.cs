@@ -160,6 +160,50 @@ sealed class Session : IDisposable
                         cancel);
                 },
                 (_, _) => new ReferenceRegistrationOptions { DocumentSelector = all })
+            .OnHover((request, cancel) =>
+                {
+                    var path = PathOf(request.TextDocument.Uri);
+                    return Answer<Hover?>(
+                        (fork, gaps, token) => Answers.Hover(fork, path, request.Position, gaps, token),
+                        cancel);
+                },
+                (_, _) => new HoverRegistrationOptions { DocumentSelector = all })
+            .OnImplementation((request, cancel) =>
+                {
+                    var path = PathOf(request.TextDocument.Uri);
+                    return Answer<LocationOrLocationLinks?>(
+                        async (fork, gaps, token) => new LocationOrLocationLinks(
+                            (await Answers.Implementations(fork, path, request.Position, gaps, token))
+                            .Select(location => new LocationOrLocationLink(location))),
+                        cancel);
+                },
+                (_, _) => new ImplementationRegistrationOptions { DocumentSelector = all })
+            .OnCallHierarchy(
+                (request, _, cancel) =>
+                {
+                    var path = PathOf(request.TextDocument.Uri);
+                    return Answer<Container<CallHierarchyItem>?>(
+                        async (fork, gaps, token) => new Container<CallHierarchyItem>(
+                            await Answers.PrepareCalls(fork, path, request.Position, gaps, token)),
+                        cancel);
+                },
+                (request, _, cancel) =>
+                {
+                    var path = PathOf(request.Item.Uri);
+                    return Answer<Container<CallHierarchyIncomingCall>?>(
+                        async (fork, gaps, token) => new Container<CallHierarchyIncomingCall>(
+                            await Answers.IncomingCalls(fork, path, request.Item.SelectionRange.Start, gaps, token)),
+                        cancel);
+                },
+                (request, _, cancel) =>
+                {
+                    var path = PathOf(request.Item.Uri);
+                    return Answer<Container<CallHierarchyOutgoingCall>?>(
+                        async (fork, gaps, token) => new Container<CallHierarchyOutgoingCall>(
+                            await Answers.OutgoingCalls(fork, path, request.Item.SelectionRange.Start, gaps, token)),
+                        cancel);
+                },
+                (_, _) => new CallHierarchyRegistrationOptions { DocumentSelector = all })
             .OnRename((request, cancel) =>
                 {
                     var path = PathOf(request.TextDocument.Uri);

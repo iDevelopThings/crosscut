@@ -372,6 +372,62 @@ public sealed class WorkerTests(SharedWorker shared)
         Assert.Equal(start + "Missing".Length, (int)missing["range"]!["end"]!["character"]!);
     }
 
+    /// The worker's own choices in hover, implementations and call hierarchy, which the
+    /// daemon's scenarios rely on: a parameter's hover says it is one; an abstract member is
+    /// no implementation; a call through an interface is not a caller of the implementing
+    /// member; a callee outside the solution's source is a gap naming it, not a call.
+    [Fact]
+    public async Task Calls_are_direct_and_callees_outside_the_source_are_a_gap()
+    {
+        await using var a = await shared.SessionAsync();
+        string[] lines =
+        [
+            "interface IShape { double Area(); }",
+            "abstract class Polygon : IShape { public abstract double Area(); }",
+            "sealed class Circle : IShape { public double Area() => 3.0; }",
+            "static class Report",
+            "{",
+            "    public static double Total(IShape shape) => shape.Area() + new Circle().Area() + System.Math.Abs(1.0);",
+            "}",
+        ];
+        await Open(a, "Shapes.cs", string.Join("\n", lines) + "\n");
+        Position At(int line, string text, int nth = 0)
+        {
+            var at = -1;
+            for (var i = 0; i <= nth; i++)
+                at = lines[line].IndexOf(text, at + 1, StringComparison.Ordinal);
+            return new Position(line, at);
+        }
+
+        var hover = await a.CallAsync("textDocument/hover", Ask(At(5, "shape", 1)));
+        Assert.StartsWith("```csharp\n(parameter) IShape shape\n```", (string?)hover!["contents"]!["value"]);
+
+        Assert.Equal([("Shapes.cs", 2)], Places(Wire.Locations(await a.CallAsync("textDocument/implementation", Ask(At(0, "Area"))))));
+
+        var circleArea = Assert.Single((await a.CallAsync("textDocument/prepareCallHierarchy", Ask(At(2, "Area"))))!.AsArray())!;
+        var incoming = Assert.Single((await a.CallAsync("callHierarchy/incomingCalls", new JsonObject { ["item"] = circleArea.DeepClone() }))!.AsArray())!;
+        Assert.Equal("Total", (string?)incoming["from"]!["name"]);
+        var site = Assert.Single(incoming["fromRanges"]!.AsArray())!;
+        Assert.Equal(At(5, "Area", 1), new Position((int)site["start"]!["line"]!, (int)site["start"]!["character"]!));
+
+        var totalItem = Assert.Single((await a.CallAsync("textDocument/prepareCallHierarchy", Ask(At(5, "Total"))))!.AsArray())!;
+        var outgoing = await a.RequestAsync("callHierarchy/outgoingCalls", new JsonObject { ["item"] = totalItem.DeepClone() },
+            TestContext.Current.CancellationToken);
+        Assert.Equal(
+            [("Area", "Circle"), ("Area", "IShape"), ("Circle", "Circle")],
+            outgoing["result"]!.AsArray().Select(call => ((string)call!["to"]!["name"]!, (string)call["to"]!["detail"]!)).Order().ToArray());
+        var gap = Assert.Single(Coverage(a, outgoing)!["gaps"]!.AsArray())!;
+        Assert.Contains("System.Math.Abs(double)", (string?)gap["detail"]);
+
+        JsonObject Ask(Position at) => new()
+        {
+            ["textDocument"] = Wire.Document(Base.Uri("Shapes.cs")),
+            ["position"] = Wire.Position(at.Line, at.Character),
+        };
+    }
+
+    readonly record struct Position(int Line, int Character);
+
     /// The coverage notification for a response, or null if none was sent.
     static JsonNode? Coverage(LspClient client, JsonObject response)
     {

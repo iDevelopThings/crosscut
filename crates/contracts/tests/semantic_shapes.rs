@@ -401,6 +401,36 @@ impl SemanticWorker for FakeWorker {
         })
     }
 
+    fn hover<'a>(
+        &'a self,
+        _: &'a RequestContext,
+        _: ViewId,
+        _: SourcePosition,
+    ) -> BoxFuture<'a, SemanticResult<Option<crosscut_contracts::semantic::Hover>>> {
+        Box::pin(async { Err(unoffered(Operation::Hover)) })
+    }
+
+    fn implementations<'a>(
+        &'a self,
+        _: &'a RequestContext,
+        _: ViewId,
+        _: SourcePosition,
+        _: PageRequest,
+    ) -> BoxFuture<'a, SemanticResult<Page<ResolvedLocation>>> {
+        Box::pin(async { Err(unoffered(Operation::Implementations)) })
+    }
+
+    fn call_hierarchy<'a>(
+        &'a self,
+        _: &'a RequestContext,
+        _: ViewId,
+        _: SourcePosition,
+        _: crosscut_contracts::semantic::CallDirection,
+        _: PageRequest,
+    ) -> BoxFuture<'a, SemanticResult<crosscut_contracts::semantic::CallHierarchy>> {
+        Box::pin(async { Err(unoffered(Operation::CallHierarchy)) })
+    }
+
     fn generated_text<'a>(
         &'a self,
         _: &'a RequestContext,
@@ -883,4 +913,11 @@ fn a_path_map_returns_view_paths_beneath_its_root_and_external_files_elsewhere()
         map.resolve(Path::new(r"C:\Program Files\toolchain\lib\core.toylib")),
         outside(r"C:\Program Files\toolchain\lib\core.toylib")
     );
+}
+
+fn unoffered(operation: Operation) -> DomainError {
+    DomainError::Unavailable {
+        operation,
+        reason: "the fake does not offer it".into(),
+    }
 }

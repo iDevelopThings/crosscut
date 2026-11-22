@@ -63,6 +63,8 @@ try {
     $required.Add('a_rename_becomes_file_operations_bound_to_the_revisions_content', 0)
     $required.Add('a_file_a_rename_moves_that_the_answer_leaves_out_joins_its_operations', 0)
     $required.Add('a_new_name_the_plugin_refuses_is_invalid_argument_and_never_sent', 0)
+    $required.Add('an_operation_the_server_does_not_offer_is_unavailable_and_never_sent', 0)
+    $required.Add('markup::tests::leading_code_blocks_are_the_signature_and_the_rest_the_documentation', 0)
     $required.Add('reference_pages_continue_only_with_a_cursor_from_the_same_call_and_revision', 0)
     $required.Add('identical_requests_share_one_server_call_and_requests_on_a_file_share_one_document', 0)
     $required.Add('a_sync_that_cannot_read_its_revision_changes_nothing_and_can_be_retried', 0)
@@ -229,6 +231,7 @@ try {
     # Semantic routing (ADR 0003): the composed service over a scripted server (apps/daemon/src/semantic_tests.rs).
     $required.Add('dispatch_runs_a_definition_by_line_or_by_offset', 0)
     $required.Add('dispatch_runs_references_diagnostics_and_generated_text', 0)
+    $required.Add('dispatch_runs_hover_implementations_and_call_hierarchy', 0)
     $required.Add('semantic_tests::references_and_diagnostics_answer_each_worktree_from_its_own_bytes_as_they_stand', 0)
     $required.Add('semantic_tests::a_generated_locations_text_is_readable_at_its_revision_and_expires_after_a_sync', 0)
     $required.Add('semantic_tests::sixteen_views_over_eight_worktrees_and_two_repositories_share_a_worker_that_holds_eight', 0)
@@ -273,7 +276,7 @@ try {
     $required.Add('tests::the_settings_table_takes_a_solution_builds_restores_inputs_and_the_server_block', 0)
     # The C# plugin (ADR 0005 §2-4): placement and sharing keys, prepare steps and its two
     # servers. Its routing over the daemon's real parts is in tests/scenarios/csharp.
-    $required.Add('tests::it_recognizes_its_files_and_offers_definition_references_and_diagnostics', 0)
+    $required.Add('tests::it_recognizes_its_files_and_offers_the_language_server_answers', 0)
     $required.Add('backend::tests::views_share_a_process_only_when_their_table_agrees_on_what_acts_on_it', 0)
     $required.Add('backend::tests::a_fork_key_starts_the_csharp_worker_and_an_own_key_the_dedicated_server', 0)
     $required.Add('backend::tests::the_base_restores_its_solution_then_builds_and_restores_each_entry_expanding_patterns', 0)
@@ -281,8 +284,8 @@ try {
     # The Go and TypeScript plugins (ADR 0003 §2): discovery, placement and their servers'
     # diagnostics. Their routing over the daemon's real parts with gopls and
     # typescript-language-server is in tests/scenarios/go and tests/scenarios/typescript.
-    $required.Add('tests::it_recognizes_go_files_and_offers_definition_references_diagnostics_and_rename', 0)
-    $required.Add('tests::it_recognizes_typescript_files_and_offers_definition_references_diagnostics_and_rename', 0)
+    $required.Add('tests::it_recognizes_go_files_and_offers_the_language_server_answers', 0)
+    $required.Add('tests::it_recognizes_typescript_files_and_offers_the_language_server_answers', 0)
     $required.Add('discovery::tests::embed_directives_give_each_pattern_quoted_or_not_without_its_all_prefix', 0)
     $required.Add('discovery::tests::an_embed_pattern_is_anchored_at_its_files_directory', 0)
     $required.Add('discovery::tests::project_files_manifests_and_lockfiles_are_inputs_and_sources_are_not', 0)
@@ -610,7 +613,8 @@ try {
                 'A_position_past_the_end_of_its_line_is_clamped',
                 'Positions_and_ranges_count_utf16_code_units_after_a_non_bmp_character',
                 'Warming_covers_every_project_four_at_most_at_once_and_waits_for_requests_in_flight',
-                'A_linked_file_is_read_in_the_project_whose_directory_holds_it')) {
+                'A_linked_file_is_read_in_the_project_whose_directory_holds_it',
+                'Calls_are_direct_and_callees_outside_the_source_are_a_gap')) {
             if (@($passed -ceq $case).Count -ne 1) { throw "Missing passing C# worker case: $case" }
         }
     }

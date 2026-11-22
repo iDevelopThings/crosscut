@@ -1,0 +1,578 @@
+{
+  "about": "Milestone 5's language-server answers for C#, through the C# worker on one shared base: hover gives a member's declaration and its documentation summary; implementations are the types and the non-abstract members implementing an interface or overriding an abstract member, transitively; the call hierarchy gives the exact callers and callees of a method with their call sites. Worktree b adds the unstaged Pick(int) overload, so Total and the top-level program call it there: b's callees of Total name it, and Pick(long) has no callers in b while it has two in a.",
+  "checkouts": {
+    "a": {
+      "repository": [
+        "overload/baseline"
+      ],
+      "files": {
+        "Shapes.cs": [
+          "/// <summary>A shape with an area.</summary>\n",
+          "public interface IShape\n",
+          "{\n",
+          "    /// <summary>The shape's area.</summary>\n",
+          "    double Area();\n",
+          "}\n",
+          "\n",
+          "public abstract class Polygon : IShape\n",
+          "{\n",
+          "    public abstract double Area();\n",
+          "}\n",
+          "\n",
+          "public sealed class Square : Polygon\n",
+          "{\n",
+          "    public override double Area() => 1.0;\n",
+          "}\n",
+          "\n",
+          "public sealed class Circle : IShape\n",
+          "{\n",
+          "    public double Area() => 3.0;\n",
+          "}\n",
+          "\n",
+          "public static class Report\n",
+          "{\n",
+          "    /// <summary>Sums the areas of <paramref name=\"shapes\"/>.</summary>\n",
+          "    public static double Total(IShape[] shapes)\n",
+          "    {\n",
+          "        var sum = 0.0;\n",
+          "        foreach (var shape in shapes)\n",
+          "            sum += shape.Area();\n",
+          "        return sum + Overloads.Pick(1).Length;\n",
+          "    }\n",
+          "}\n"
+        ]
+      }
+    },
+    "b": {
+      "worktree_of": "a",
+      "copy": [
+        [
+          "overload/change",
+          "."
+        ]
+      ]
+    }
+  },
+  "steps": [
+    {
+      "open": "a"
+    },
+    {
+      "open": "b"
+    },
+    {
+      "about": "A method's declaration and its documentation summary, about the name asked.",
+      "call": "semantic.hover",
+      "params": {
+        "workspace_id": "$a",
+        "path": "Shapes.cs",
+        "line": 26,
+        "column": 26
+      },
+      "expect": {
+        "revision": {
+          "workspace_id": "$a"
+        },
+        "coverage": {
+          "complete": true
+        },
+        "hover": {
+          "signature": "public static double Report.Total(IShape[] shapes)",
+          "documentation": "Sums the areas of `shapes`.",
+          "range": {
+            "kind": "workspace",
+            "path": "Shapes.cs",
+            "span": {
+              "start": {
+                "line": 26,
+                "column": 26
+              },
+              "end": {
+                "line": 26,
+                "column": 31
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "about": "A blank line names nothing: no hover, and complete.",
+      "call": "semantic.hover",
+      "params": {
+        "workspace_id": "$a",
+        "path": "Shapes.cs",
+        "line": 7,
+        "column": 1
+      },
+      "expect": {
+        "coverage": {
+          "complete": true
+        },
+        "hover": null
+      }
+    },
+    {
+      "about": "The types implementing an interface, a derived class of an implementer included.",
+      "call": "semantic.implementations",
+      "params": {
+        "workspace_id": "$a",
+        "path": "Shapes.cs",
+        "line": 2,
+        "column": 18
+      },
+      "expect": {
+        "coverage": {
+          "complete": true
+        },
+        "implementations": [
+          {
+            "kind": "workspace",
+            "path": "Shapes.cs",
+            "lines": {
+              "first": 8
+            },
+            "span": {
+              "start": {
+                "line": 8,
+                "column": 23
+              }
+            }
+          },
+          {
+            "kind": "workspace",
+            "path": "Shapes.cs",
+            "lines": {
+              "first": 13
+            },
+            "span": {
+              "start": {
+                "line": 13,
+                "column": 21
+              }
+            }
+          },
+          {
+            "kind": "workspace",
+            "path": "Shapes.cs",
+            "lines": {
+              "first": 18
+            },
+            "span": {
+              "start": {
+                "line": 18,
+                "column": 21
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "about": "The members implementing an interface member: the abstract one is no body that runs.",
+      "call": "semantic.implementations",
+      "params": {
+        "workspace_id": "$a",
+        "path": "Shapes.cs",
+        "line": 5,
+        "column": 12
+      },
+      "expect": {
+        "coverage": {
+          "complete": true
+        },
+        "implementations": [
+          {
+            "kind": "workspace",
+            "path": "Shapes.cs",
+            "lines": {
+              "first": 15
+            },
+            "span": {
+              "start": {
+                "line": 15,
+                "column": 28
+              }
+            }
+          },
+          {
+            "kind": "workspace",
+            "path": "Shapes.cs",
+            "lines": {
+              "first": 20
+            },
+            "span": {
+              "start": {
+                "line": 20,
+                "column": 19
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "about": "The overrides of an abstract member.",
+      "call": "semantic.implementations",
+      "params": {
+        "workspace_id": "$a",
+        "path": "Shapes.cs",
+        "line": 10,
+        "column": 28
+      },
+      "expect": {
+        "coverage": {
+          "complete": true
+        },
+        "implementations": [
+          {
+            "kind": "workspace",
+            "path": "Shapes.cs",
+            "lines": {
+              "first": 15
+            },
+            "span": {
+              "start": {
+                "line": 15,
+                "column": 28
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "about": "Total's callees in each worktree at once: the interface member it calls through, and the Pick overload each binds.",
+      "together": [
+        {
+          "call": "semantic.call_hierarchy",
+          "params": {
+            "workspace_id": "$a",
+            "path": "Shapes.cs",
+            "line": 26,
+            "column": 26,
+            "direction": "outgoing"
+          },
+          "expect": {
+            "revision": {
+              "workspace_id": "$a"
+            },
+            "coverage": {
+              "complete": true
+            },
+            "item": {
+              "name": "Total",
+              "kind": "method",
+              "location": {
+                "kind": "workspace",
+                "path": "Shapes.cs",
+                "lines": {
+                  "first": 26
+                },
+                "span": {
+                  "start": {
+                    "line": 26,
+                    "column": 26
+                  }
+                }
+              }
+            },
+            "calls": {
+              "$unordered": [
+                {
+                  "item": {
+                    "name": "Area",
+                    "kind": "method",
+                    "location": {
+                      "kind": "workspace",
+                      "path": "Shapes.cs",
+                      "lines": {
+                        "first": 5
+                      },
+                      "span": {
+                        "start": {
+                          "line": 5,
+                          "column": 12
+                        }
+                      }
+                    }
+                  },
+                  "sites": [
+                    {
+                      "kind": "workspace",
+                      "path": "Shapes.cs",
+                      "lines": {
+                        "first": 30
+                      },
+                      "span": {
+                        "start": {
+                          "line": 30,
+                          "column": 26
+                        }
+                      }
+                    }
+                  ]
+                },
+                {
+                  "item": {
+                    "name": "Pick",
+                    "kind": "method",
+                    "location": {
+                      "kind": "workspace",
+                      "path": "Overloads.cs",
+                      "lines": {
+                        "first": 3
+                      },
+                      "span": {
+                        "start": {
+                          "line": 3,
+                          "column": 26
+                        }
+                      }
+                    }
+                  },
+                  "sites": [
+                    {
+                      "kind": "workspace",
+                      "path": "Shapes.cs",
+                      "lines": {
+                        "first": 31
+                      },
+                      "span": {
+                        "start": {
+                          "line": 31,
+                          "column": 32
+                        }
+                      }
+                    }
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "call": "semantic.call_hierarchy",
+          "params": {
+            "workspace_id": "$b",
+            "path": "Shapes.cs",
+            "line": 26,
+            "column": 26,
+            "direction": "outgoing"
+          },
+          "expect": {
+            "revision": {
+              "workspace_id": "$b"
+            },
+            "coverage": {
+              "complete": true
+            },
+            "calls": {
+              "$unordered": [
+                {
+                  "item": {
+                    "name": "Area",
+                    "kind": "method",
+                    "location": {
+                      "kind": "workspace",
+                      "path": "Shapes.cs",
+                      "lines": {
+                        "first": 5
+                      },
+                      "span": {
+                        "start": {
+                          "line": 5,
+                          "column": 12
+                        }
+                      }
+                    }
+                  },
+                  "sites": [
+                    {
+                      "kind": "workspace",
+                      "path": "Shapes.cs",
+                      "lines": {
+                        "first": 30
+                      },
+                      "span": {
+                        "start": {
+                          "line": 30,
+                          "column": 26
+                        }
+                      }
+                    }
+                  ]
+                },
+                {
+                  "item": {
+                    "name": "Pick",
+                    "kind": "method",
+                    "location": {
+                      "kind": "workspace",
+                      "path": "IntegerOverload.cs",
+                      "lines": {
+                        "first": 3
+                      },
+                      "span": {
+                        "start": {
+                          "line": 3,
+                          "column": 26
+                        }
+                      }
+                    }
+                  },
+                  "sites": [
+                    {
+                      "kind": "workspace",
+                      "path": "Shapes.cs",
+                      "lines": {
+                        "first": 31
+                      },
+                      "span": {
+                        "start": {
+                          "line": 31,
+                          "column": 32
+                        }
+                      }
+                    }
+                  ]
+                }
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "about": "Pick(long)'s callers in a: the top-level program and Total, each with its call site.",
+      "call": "semantic.call_hierarchy",
+      "params": {
+        "workspace_id": "$a",
+        "path": "Overloads.cs",
+        "line": 3,
+        "column": 26,
+        "direction": "incoming"
+      },
+      "expect": {
+        "coverage": {
+          "complete": true
+        },
+        "item": {
+          "name": "Pick",
+          "kind": "method",
+          "location": {
+            "kind": "workspace",
+            "path": "Overloads.cs",
+            "lines": {
+              "first": 3
+            },
+            "span": {
+              "start": {
+                "line": 3,
+                "column": 26
+              }
+            }
+          }
+        },
+        "calls": {
+          "$unordered": [
+            {
+              "item": {
+                "location": {
+                  "kind": "workspace",
+                  "path": "Caller.cs"
+                }
+              },
+              "sites": [
+                {
+                  "kind": "workspace",
+                  "path": "Caller.cs",
+                  "lines": {
+                    "first": 1
+                  },
+                  "span": {
+                    "start": {
+                      "line": 1,
+                      "column": 36
+                    }
+                  }
+                }
+              ]
+            },
+            {
+              "item": {
+                "name": "Total",
+                "kind": "method",
+                "location": {
+                  "kind": "workspace",
+                  "path": "Shapes.cs",
+                  "lines": {
+                    "first": 26
+                  },
+                  "span": {
+                    "start": {
+                      "line": 26,
+                      "column": 26
+                    }
+                  }
+                }
+              },
+              "sites": [
+                {
+                  "kind": "workspace",
+                  "path": "Shapes.cs",
+                  "lines": {
+                    "first": 31
+                  },
+                  "span": {
+                    "start": {
+                      "line": 31,
+                      "column": 32
+                    }
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "about": "In b both calls bind Pick(int), so Pick(long) has no callers there.",
+      "call": "semantic.call_hierarchy",
+      "params": {
+        "workspace_id": "$b",
+        "path": "Overloads.cs",
+        "line": 3,
+        "column": 26,
+        "direction": "incoming"
+      },
+      "expect": {
+        "revision": {
+          "workspace_id": "$b"
+        },
+        "coverage": {
+          "complete": true
+        },
+        "item": {
+          "name": "Pick",
+          "kind": "method",
+          "location": {
+            "kind": "workspace",
+            "path": "Overloads.cs",
+            "lines": {
+              "first": 3
+            },
+            "span": {
+              "start": {
+                "line": 3,
+                "column": 26
+              }
+            }
+          }
+        },
+        "calls": []
+      }
+    }
+  ]
+}

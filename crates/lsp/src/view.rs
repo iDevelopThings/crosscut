@@ -27,7 +27,7 @@ use crosscut_contracts::source::{ContentId, SourcePosition, WorkspacePath};
 use serde_json::{Value, json};
 use tokio::sync::OnceCell;
 
-use crate::jsonrpc::{CallError, INTERNAL_ERROR, NOT_ANSWERED};
+use crate::jsonrpc::{CallError, INTERNAL_ERROR, METHOD_NOT_FOUND, NOT_ANSWERED};
 use crate::session::Session;
 use crate::text::Text;
 use crate::uri::{GENERATED, uri_path};
@@ -435,13 +435,19 @@ impl View {
             .await
             .map_err(|error| match error {
                 CallError::Interrupted(why) => why.into(),
-                // A rename the server refuses, such as a new name that is not an identifier or
-                // a position with nothing to rename. Servers differ in the code: one answers
-                // 0, others -32602. A failure inside the server or a dropped request is not a
-                // refusal.
+                // A position or a rename the server refuses, such as a new name that is not an
+                // identifier, or a position with nothing to rename, hover or call. Servers
+                // differ: one answers such a position with nothing, another with an error, in
+                // code 0 or -32602. A failure inside the server, a method it lacks or a
+                // dropped request is not a refusal.
                 CallError::Server(refused)
-                    if operation == Operation::PrepareRename
-                        && refused.code != INTERNAL_ERROR
+                    if matches!(
+                        operation,
+                        Operation::PrepareRename
+                            | Operation::Hover
+                            | Operation::Implementations
+                            | Operation::CallHierarchy
+                    ) && ![INTERNAL_ERROR, METHOD_NOT_FOUND].contains(&refused.code)
                         && !NOT_ANSWERED.contains(&refused.code) =>
                 {
                     DomainError::InvalidArgument(refused.message)
@@ -501,30 +507,50 @@ impl View {
         generated: &HashMap<String, (GeneratedDocument, Arc<Text>)>,
         gaps: &mut Vec<CoverageGap>,
     ) -> Result<Vec<ResolvedLocation>, DomainError> {
+        let items = location_items(result);
+        let found = self.locate_each(cx, state, &items, generated, gaps)?;
+        Ok(found.into_iter().flatten().collect())
+    }
+
+    /// Each `(uri, range)` as a location, in order: `None` for one that could not be
+    /// resolved, with its gap, or that lies in a file the view has deleted.
+    pub(crate) fn locate_each(
+        &self,
+        cx: &RequestContext,
+        state: &ViewState,
+        items: &[(&str, &Value)],
+        generated: &HashMap<String, (GeneratedDocument, Arc<Text>)>,
+        gaps: &mut Vec<CoverageGap>,
+    ) -> Result<Vec<Option<ResolvedLocation>>, DomainError> {
         let mut texts: HashMap<PathBuf, Option<Arc<Text>>> = HashMap::new();
-        let mut out = Vec::new();
-        for (uri, range) in location_items(result) {
+        let mut out = Vec::with_capacity(items.len());
+        for &(uri, range) in items {
             if self.generated_documents() && uri.starts_with(GENERATED) {
                 let Some((document, text)) = generated.get(uri) else {
+                    out.push(None);
                     continue;
                 };
                 match text.range(range, self.session.counting) {
-                    Some(range) => out.push(ResolvedLocation {
+                    Some(range) => out.push(Some(ResolvedLocation {
                         file: ResolvedFile::Generated(document.clone()),
                         range,
-                    }),
-                    None => gaps.push(gap(
-                        GapReason::Other,
-                        &document.project,
-                        &format!(
-                            "the server returned a range outside the generated document {}: {range}",
-                            document.hint_name
-                        ),
-                    )),
+                    })),
+                    None => {
+                        out.push(None);
+                        gaps.push(gap(
+                            GapReason::Other,
+                            &document.project,
+                            &format!(
+                                "the server returned a range outside the generated document {}: {range}",
+                                document.hint_name
+                            ),
+                        ));
+                    }
                 }
                 continue;
             }
             let Some(path) = uri_path(uri) else {
+                out.push(None);
                 gaps.push(CoverageGap {
                     reason: GapReason::Other,
                     path: None,
@@ -541,18 +567,24 @@ impl View {
                     text
                 }
             };
-            let Some(text) = text else { continue };
+            let Some(text) = text else {
+                out.push(None);
+                continue;
+            };
             match text.range(range, self.session.counting) {
-                Some(range) => out.push(ResolvedLocation { file, range }),
-                None => gaps.push(CoverageGap {
-                    reason: GapReason::Other,
-                    path: match &file {
-                        ResolvedFile::Workspace(inside) => Some(inside.clone()),
-                        ResolvedFile::External(_) => None,
-                        ResolvedFile::Generated(document) => Some(document.project.clone()),
-                    },
-                    detail: format!("the server returned a range outside the file: {range}"),
-                }),
+                Some(range) => out.push(Some(ResolvedLocation { file, range })),
+                None => {
+                    out.push(None);
+                    gaps.push(CoverageGap {
+                        reason: GapReason::Other,
+                        path: match &file {
+                            ResolvedFile::Workspace(inside) => Some(inside.clone()),
+                            ResolvedFile::External(_) => None,
+                            ResolvedFile::Generated(document) => Some(document.project.clone()),
+                        },
+                        detail: format!("the server returned a range outside the file: {range}"),
+                    });
+                }
             }
         }
         Ok(out)

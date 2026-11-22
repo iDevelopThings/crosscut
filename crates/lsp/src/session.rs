@@ -404,6 +404,8 @@ pub(crate) struct Session {
     pub state: Arc<SessionState>,
     pub counting: Counting,
     pub server_info: (String, String),
+    /// The `...Provider` capabilities `initialize` declared, other than `false` or `null`.
+    providers: HashSet<String>,
     /// When each document was last opened or changed, for settling unversioned diagnostics.
     pub changed: Mutex<HashMap<WorkspacePath, Instant>>,
 }
@@ -440,6 +442,15 @@ impl Session {
                 }));
             }
         };
+        let providers = capabilities
+            .as_object()
+            .into_iter()
+            .flatten()
+            .filter(|(key, value)| {
+                key.ends_with("Provider") && !matches!(value, Value::Null | Value::Bool(false))
+            })
+            .map(|(key, _)| key.clone())
+            .collect();
         // A statically declared pull-diagnostics provider counts as a registration.
         if capabilities.get("diagnosticProvider").is_some() {
             state.registrations.lock().unwrap().insert(
@@ -485,8 +496,15 @@ impl Session {
                 mark: server.byte_order_mark(),
             },
             server_info: (name, version),
+            providers,
             changed: Mutex::default(),
         })
+    }
+
+    /// Whether the server answers `method`: it declared `provider` in `initialize`, or
+    /// registered the method since.
+    pub(crate) fn offers(&self, provider: &str, method: &str) -> bool {
+        self.providers.contains(provider) || !self.state.registrations_of(method).is_empty()
     }
 
     pub(crate) fn uri(&self, path: &WorkspacePath) -> String {
@@ -544,6 +562,9 @@ fn client_capabilities(encoding: PositionEncoding) -> Value {
             "definition": {"linkSupport": true},
             "references": {},
             "rename": {"prepareSupport": false},
+            "hover": {"contentFormat": ["markdown", "plaintext"]},
+            "implementation": {"linkSupport": true},
+            "callHierarchy": {},
             "publishDiagnostics": {"versionSupport": true},
             "diagnostic": {"dynamicRegistration": true},
         },

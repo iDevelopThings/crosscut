@@ -3,8 +3,10 @@
 use crosscut_contracts::evidence::{Answer, Page, PageRequest, Provenance};
 use crosscut_contracts::scope::WorkspaceRevision;
 use crosscut_contracts::semantic::{
-    AnsweredDiagnostics, AnsweredLocation, DefinitionQuery, DiagnosticScope, DiagnosticsQuery,
-    GeneratedDocument, GeneratedTextQuery, QueryPosition, ReferencesQuery, ResolvedFile, Severity,
+    AnsweredCallHierarchy, AnsweredCallItem, AnsweredDiagnostics, AnsweredHover, AnsweredLocation,
+    CallDirection, CallHierarchyQuery, DefinitionQuery, DiagnosticScope, DiagnosticsQuery,
+    GeneratedDocument, GeneratedTextQuery, HoverQuery, ImplementationsQuery, QueryPosition,
+    ReferencesQuery, ResolvedFile, Severity,
 };
 use crosscut_contracts::source::WorkspacePath;
 use schemars::JsonSchema;
@@ -13,8 +15,8 @@ use serde::{Deserialize, Serialize};
 use crate::error::WireError;
 use crate::id::{ContextIdStr, WireWorkspaceRevision, WorkspaceIdStr};
 use crate::structural::{
-    WireCoverage, WireLines, WireProvenance, WireRange, WireSpan, coverage, decode_cursor,
-    encode_cursor, range, span,
+    WireCoverage, WireLines, WireProvenance, WireRange, WireSpan, WireSymbolKind, coverage,
+    decode_cursor, encode_cursor, range, span,
 };
 
 /// Locations or diagnostics per page when a request names no limit.
@@ -237,6 +239,177 @@ pub struct GeneratedTextResponse {
     pub text: String,
 }
 
+/// `semantic.hover`: the position as `semantic.definition` names it.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct HoverRequest {
+    pub workspace_id: WorkspaceIdStr,
+    /// Forward-slash path relative to the workspace root.
+    pub path: String,
+    /// The line, numbered from 1.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 1))]
+    pub line: Option<u32>,
+    /// The character within `line`, numbered from 1 and counted as a location's `span`
+    /// counts them; 1 when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 1))]
+    pub column: Option<u32>,
+    /// A byte offset in the file, instead of `line`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub offset: Option<u32>,
+}
+
+/// What the provider says about a symbol.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct WireHover {
+    /// The symbol's declaration, type or signature, as the provider writes it: the code
+    /// blocks its text begins with.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signature: Option<String>,
+    /// The rest of its text, the symbol's documentation, as markdown.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub documentation: Option<String>,
+    /// The source the text is about, when the provider names it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub range: Option<WireLocation>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct HoverResponse {
+    /// The revision the answer is for.
+    pub revision: WireWorkspaceRevision,
+    pub provenance: WireProvenance,
+    /// The project the file was interpreted in, when the provider names one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<ContextIdStr>,
+    pub coverage: WireCoverage,
+    /// Absent, with complete coverage, when the provider says nothing about the position.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hover: Option<WireHover>,
+}
+
+/// `semantic.implementations`: the position as `semantic.definition` names it.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ImplementationsRequest {
+    pub workspace_id: WorkspaceIdStr,
+    /// Forward-slash path relative to the workspace root.
+    pub path: String,
+    /// The line, numbered from 1.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 1))]
+    pub line: Option<u32>,
+    /// The character within `line`, numbered from 1 and counted as a location's `span`
+    /// counts them; 1 when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 1))]
+    pub column: Option<u32>,
+    /// A byte offset in the file, instead of `line`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub offset: Option<u32>,
+    /// Most locations in the page, 1 to 1024; 100 when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u32>,
+    /// `next_cursor` of the previous page of the same query, valid while the workspace
+    /// stays at its revision.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<String>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ImplementationsResponse {
+    /// The revision the answer is for.
+    pub revision: WireWorkspaceRevision,
+    pub provenance: WireProvenance,
+    /// The project the file was interpreted in, when the provider names one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<ContextIdStr>,
+    /// What the search reached, as for `semantic.references`.
+    pub coverage: WireCoverage,
+    /// Each implementation's name where it is declared.
+    pub implementations: Vec<WireLocation>,
+    /// Present when there are more: pass it as `cursor` to continue.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_cursor: Option<String>,
+}
+
+/// Which calls `semantic.call_hierarchy` lists.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum WireCallDirection {
+    /// The functions that call it.
+    Incoming,
+    /// The functions it calls.
+    Outgoing,
+}
+
+/// `semantic.call_hierarchy`: the position as `semantic.definition` names it.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct CallHierarchyRequest {
+    pub workspace_id: WorkspaceIdStr,
+    /// Forward-slash path relative to the workspace root.
+    pub path: String,
+    /// The line, numbered from 1.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 1))]
+    pub line: Option<u32>,
+    /// The character within `line`, numbered from 1 and counted as a location's `span`
+    /// counts them; 1 when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 1))]
+    pub column: Option<u32>,
+    /// A byte offset in the file, instead of `line`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub offset: Option<u32>,
+    pub direction: WireCallDirection,
+    /// Most calls in the page, 1 to 1024; 100 when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u32>,
+    /// `next_cursor` of the previous page of the same query, valid while the workspace
+    /// stays at its revision.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<String>,
+}
+
+/// A function in a call hierarchy.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct WireCallItem {
+    pub name: String,
+    pub kind: WireSymbolKind,
+    /// What the provider adds to the name, such as its container or signature.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+    /// Its name where it is declared: ask `semantic.call_hierarchy` here to go a level on.
+    pub location: WireLocation,
+}
+
+/// One function at the other end of the calls, and where they are.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct WireCall {
+    pub item: WireCallItem,
+    /// The calls: for incoming ones in `item`, the caller; for outgoing ones in the
+    /// function asked about.
+    pub sites: Vec<WireLocation>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct CallHierarchyResponse {
+    /// The revision the answer is for.
+    pub revision: WireWorkspaceRevision,
+    pub provenance: WireProvenance,
+    /// The project the file was interpreted in, when the provider names one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<ContextIdStr>,
+    pub coverage: WireCoverage,
+    /// The function at the position. Absent, with no calls and complete coverage, when
+    /// nothing callable is there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub item: Option<WireCallItem>,
+    pub calls: Vec<WireCall>,
+    /// Present when there are more: pass it as `cursor` to continue.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_cursor: Option<String>,
+}
+
 pub(crate) fn workspace_path(name: &str, text: &str) -> Result<WorkspacePath, WireError> {
     WorkspacePath::new(text).map_err(|e| WireError::invalid_params(format!("{name}: {e:?}")))
 }
@@ -309,6 +482,42 @@ impl DiagnosticsRequest {
         Ok(DiagnosticsQuery {
             path: workspace_path("path", &self.path)?,
             whole_project: self.scope == WireDiagnosticsScope::Project,
+            page: page(self.limit, self.cursor.as_ref())?,
+        })
+    }
+}
+
+impl HoverRequest {
+    /// The domain query, after checking every field.
+    pub fn query(&self) -> Result<HoverQuery, WireError> {
+        Ok(HoverQuery {
+            path: workspace_path("path", &self.path)?,
+            at: position(self.offset, self.line, self.column)?,
+        })
+    }
+}
+
+impl ImplementationsRequest {
+    /// The domain query, after checking every field.
+    pub fn query(&self) -> Result<ImplementationsQuery, WireError> {
+        Ok(ImplementationsQuery {
+            path: workspace_path("path", &self.path)?,
+            at: position(self.offset, self.line, self.column)?,
+            page: page(self.limit, self.cursor.as_ref())?,
+        })
+    }
+}
+
+impl CallHierarchyRequest {
+    /// The domain query, after checking every field.
+    pub fn query(&self) -> Result<CallHierarchyQuery, WireError> {
+        Ok(CallHierarchyQuery {
+            path: workspace_path("path", &self.path)?,
+            at: position(self.offset, self.line, self.column)?,
+            direction: match self.direction {
+                WireCallDirection::Incoming => CallDirection::Incoming,
+                WireCallDirection::Outgoing => CallDirection::Outgoing,
+            },
             page: page(self.limit, self.cursor.as_ref())?,
         })
     }
@@ -424,6 +633,67 @@ impl From<&Answer<AnsweredDiagnostics>> for DiagnosticsResponse {
                 })
                 .collect(),
             next_cursor: next_cursor(&report.diagnostics),
+        }
+    }
+}
+
+impl From<&Answer<Option<AnsweredHover>>> for HoverResponse {
+    fn from(answer: &Answer<Option<AnsweredHover>>) -> Self {
+        Self {
+            revision: answer.revision.into(),
+            provenance: provenance(&answer.provenance),
+            project_id: answer.provenance.project.map(ContextIdStr),
+            coverage: coverage(&answer.coverage),
+            hover: answer.value.as_ref().map(|hover| WireHover {
+                signature: hover.signature.clone(),
+                documentation: hover.documentation.clone(),
+                range: hover.range.as_ref().map(location),
+            }),
+        }
+    }
+}
+
+impl From<&Answer<Page<AnsweredLocation>>> for ImplementationsResponse {
+    fn from(answer: &Answer<Page<AnsweredLocation>>) -> Self {
+        Self {
+            revision: answer.revision.into(),
+            provenance: provenance(&answer.provenance),
+            project_id: answer.provenance.project.map(ContextIdStr),
+            coverage: coverage(&answer.coverage),
+            implementations: answer.value.items.iter().map(location).collect(),
+            next_cursor: next_cursor(&answer.value),
+        }
+    }
+}
+
+fn call_item(item: &AnsweredCallItem) -> WireCallItem {
+    WireCallItem {
+        name: item.name.clone(),
+        kind: (&item.kind).into(),
+        detail: item.detail.clone(),
+        location: location(&item.location),
+    }
+}
+
+impl From<&Answer<AnsweredCallHierarchy>> for CallHierarchyResponse {
+    fn from(answer: &Answer<AnsweredCallHierarchy>) -> Self {
+        let found = &answer.value;
+        Self {
+            revision: answer.revision.into(),
+            provenance: provenance(&answer.provenance),
+            project_id: answer.provenance.project.map(ContextIdStr),
+            coverage: coverage(&answer.coverage),
+            item: found.item.as_ref().map(call_item),
+            calls: found
+                .calls
+                .items
+                .iter()
+                .map(|call| WireCall {
+                    item: call_item(&call.item),
+                    sites: call.sites.iter().map(location).collect(),
+                })
+                .collect(),
+            next_cursor: next_cursor(&found.calls),
         }
     }
 }

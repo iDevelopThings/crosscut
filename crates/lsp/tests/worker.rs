@@ -16,8 +16,8 @@ use crosscut_contracts::resource::{CpuClass, RequestContext};
 use crosscut_contracts::revision::{FileChange, RevisionDelta, Snapshot, TreeId};
 use crosscut_contracts::scope::{WorkspaceId, WorkspaceRevision};
 use crosscut_contracts::semantic::{
-    DiagnosticScope, GeneratedDocument, Readiness, ResolvedFile, SemanticWorker, Severity, ViewId,
-    ViewSource,
+    CallDirection, DiagnosticScope, GeneratedDocument, Readiness, ResolvedFile, SemanticWorker,
+    Severity, ViewId, ViewSource,
 };
 use crosscut_contracts::settings::SettingValue;
 use crosscut_contracts::source::{ByteRange, SourcePosition};
@@ -3071,4 +3071,75 @@ async fn open_plain(rig: &Rig, root: &TempDir) -> Result<ViewId, DomainError> {
             ViewSource::Own(quiet()),
         )
         .await
+}
+
+/// An operation the server neither declared in `initialize` nor registered since is refused
+/// as unavailable before anything is sent, a provider declared `false` included; one it
+/// registers later is asked.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_operation_the_server_does_not_offer_is_unavailable_and_never_sent() {
+    let root = TempDir::new("offers");
+    files(&root, &[("a.toy", "call me")]);
+    let target = root.0.join("a.toy");
+    let fake = Fake::new(move |_, method, _| match method {
+        "textDocument/implementation" => Reply::Result(json!([
+            {"uri": file_uri(&target), "range": range(0, 5, 0, 7)},
+        ])),
+        "textDocument/hover" => Reply::Result(json!({"contents": "hover"})),
+        "textDocument/prepareCallHierarchy" => Reply::Result(json!([])),
+        _ => Reply::Error(-32601, "unscripted".into()),
+    });
+    *fake.initialize.lock().unwrap() = json!({"capabilities": {"hoverProvider": false}});
+    let rig = rig(&fake, Toy::per_view());
+    let view = open_own(
+        &rig,
+        &root,
+        FakeSnapshot::new(1, &root.0, &[("a.toy", "call me")]),
+        None,
+    )
+    .await;
+    let unavailable = |error: DomainError, wanted: Operation, method: &str| match error {
+        DomainError::Unavailable { operation, reason } => {
+            assert_eq!(operation, wanted);
+            assert!(reason.contains(method), "{reason}");
+        }
+        other => panic!("{other:?}"),
+    };
+    let worker = &rig.worker;
+    unavailable(
+        worker.hover(&cx(), view, at("a.toy", 0)).await.unwrap_err(),
+        Operation::Hover,
+        "textDocument/hover",
+    );
+    unavailable(
+        worker
+            .implementations(&cx(), view, at("a.toy", 0), all())
+            .await
+            .unwrap_err(),
+        Operation::Implementations,
+        "textDocument/implementation",
+    );
+    unavailable(
+        worker
+            .call_hierarchy(&cx(), view, at("a.toy", 0), CallDirection::Incoming, all())
+            .await
+            .unwrap_err(),
+        Operation::CallHierarchy,
+        "textDocument/prepareCallHierarchy",
+    );
+    let server = fake.session(0);
+    let asked = |method: &str| server.methods().iter().any(|sent| sent == method);
+    assert!(!asked("textDocument/hover") && !asked("textDocument/implementation"));
+    assert!(!asked("textDocument/prepareCallHierarchy"));
+
+    server.ask(
+        "client/registerCapability",
+        json!({"registrations": [{"id": "i", "method": "textDocument/implementation"}]}),
+    );
+    let found = worker
+        .implementations(&cx(), view, at("a.toy", 0), all())
+        .await
+        .unwrap();
+    assert_eq!(found.value.items.len(), 1);
+    assert_eq!(found.value.items[0].range, ByteRange::new(5, 7).unwrap());
 }

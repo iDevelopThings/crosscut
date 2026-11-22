@@ -97,6 +97,126 @@
       ],
       "type": "object"
     },
+    "CallHierarchyRequest": {
+      "description": "`semantic.call_hierarchy`: the position as `semantic.definition` names it.",
+      "properties": {
+        "column": {
+          "description": "The character within `line`, numbered from 1 and counted as a location's `span`\ncounts them; 1 when absent.",
+          "format": "uint32",
+          "minimum": 1,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "cursor": {
+          "description": "`next_cursor` of the previous page of the same query, valid while the workspace\nstays at its revision.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "direction": {
+          "$ref": "#/$defs/WireCallDirection"
+        },
+        "limit": {
+          "description": "Most calls in the page, 1 to 1024; 100 when absent.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "line": {
+          "description": "The line, numbered from 1.",
+          "format": "uint32",
+          "minimum": 1,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "offset": {
+          "description": "A byte offset in the file, instead of `line`.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "path": {
+          "description": "Forward-slash path relative to the workspace root.",
+          "type": "string"
+        },
+        "workspace_id": {
+          "$ref": "#/$defs/WorkspaceIdStr"
+        }
+      },
+      "required": [
+        "workspace_id",
+        "path",
+        "direction"
+      ],
+      "type": "object"
+    },
+    "CallHierarchyResponse": {
+      "properties": {
+        "calls": {
+          "items": {
+            "$ref": "#/$defs/WireCall"
+          },
+          "type": "array"
+        },
+        "coverage": {
+          "$ref": "#/$defs/WireCoverage"
+        },
+        "item": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/WireCallItem"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The function at the position. Absent, with no calls and complete coverage, when\nnothing callable is there."
+        },
+        "next_cursor": {
+          "description": "Present when there are more: pass it as `cursor` to continue.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "project_id": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ContextIdStr"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The project the file was interpreted in, when the provider names one."
+        },
+        "provenance": {
+          "$ref": "#/$defs/WireProvenance"
+        },
+        "revision": {
+          "$ref": "#/$defs/WireWorkspaceRevision",
+          "description": "The revision the answer is for."
+        }
+      },
+      "required": [
+        "revision",
+        "provenance",
+        "coverage",
+        "calls"
+      ],
+      "type": "object"
+    },
     "ContextIdStr": {
       "pattern": "^ctx_[0-9a-f]{32}$",
       "type": "string"
@@ -1135,6 +1255,199 @@
       ],
       "type": "object"
     },
+    "HoverRequest": {
+      "description": "`semantic.hover`: the position as `semantic.definition` names it.",
+      "properties": {
+        "column": {
+          "description": "The character within `line`, numbered from 1 and counted as a location's `span`\ncounts them; 1 when absent.",
+          "format": "uint32",
+          "minimum": 1,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "line": {
+          "description": "The line, numbered from 1.",
+          "format": "uint32",
+          "minimum": 1,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "offset": {
+          "description": "A byte offset in the file, instead of `line`.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "path": {
+          "description": "Forward-slash path relative to the workspace root.",
+          "type": "string"
+        },
+        "workspace_id": {
+          "$ref": "#/$defs/WorkspaceIdStr"
+        }
+      },
+      "required": [
+        "workspace_id",
+        "path"
+      ],
+      "type": "object"
+    },
+    "HoverResponse": {
+      "properties": {
+        "coverage": {
+          "$ref": "#/$defs/WireCoverage"
+        },
+        "hover": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/WireHover"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Absent, with complete coverage, when the provider says nothing about the position."
+        },
+        "project_id": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ContextIdStr"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The project the file was interpreted in, when the provider names one."
+        },
+        "provenance": {
+          "$ref": "#/$defs/WireProvenance"
+        },
+        "revision": {
+          "$ref": "#/$defs/WireWorkspaceRevision",
+          "description": "The revision the answer is for."
+        }
+      },
+      "required": [
+        "revision",
+        "provenance",
+        "coverage"
+      ],
+      "type": "object"
+    },
+    "ImplementationsRequest": {
+      "description": "`semantic.implementations`: the position as `semantic.definition` names it.",
+      "properties": {
+        "column": {
+          "description": "The character within `line`, numbered from 1 and counted as a location's `span`\ncounts them; 1 when absent.",
+          "format": "uint32",
+          "minimum": 1,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "cursor": {
+          "description": "`next_cursor` of the previous page of the same query, valid while the workspace\nstays at its revision.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "limit": {
+          "description": "Most locations in the page, 1 to 1024; 100 when absent.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "line": {
+          "description": "The line, numbered from 1.",
+          "format": "uint32",
+          "minimum": 1,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "offset": {
+          "description": "A byte offset in the file, instead of `line`.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "path": {
+          "description": "Forward-slash path relative to the workspace root.",
+          "type": "string"
+        },
+        "workspace_id": {
+          "$ref": "#/$defs/WorkspaceIdStr"
+        }
+      },
+      "required": [
+        "workspace_id",
+        "path"
+      ],
+      "type": "object"
+    },
+    "ImplementationsResponse": {
+      "properties": {
+        "coverage": {
+          "$ref": "#/$defs/WireCoverage",
+          "description": "What the search reached, as for `semantic.references`."
+        },
+        "implementations": {
+          "description": "Each implementation's name where it is declared.",
+          "items": {
+            "$ref": "#/$defs/WireLocation"
+          },
+          "type": "array"
+        },
+        "next_cursor": {
+          "description": "Present when there are more: pass it as `cursor` to continue.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "project_id": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ContextIdStr"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The project the file was interpreted in, when the provider names one."
+        },
+        "provenance": {
+          "$ref": "#/$defs/WireProvenance"
+        },
+        "revision": {
+          "$ref": "#/$defs/WireWorkspaceRevision",
+          "description": "The revision the answer is for."
+        }
+      },
+      "required": [
+        "revision",
+        "provenance",
+        "coverage",
+        "implementations"
+      ],
+      "type": "object"
+    },
     "IndexCoverageRequest": {
       "description": "`graph.index_coverage`",
       "properties": {
@@ -2168,6 +2481,69 @@
         }
       ]
     },
+    "WireCall": {
+      "description": "One function at the other end of the calls, and where they are.",
+      "properties": {
+        "item": {
+          "$ref": "#/$defs/WireCallItem"
+        },
+        "sites": {
+          "description": "The calls: for incoming ones in `item`, the caller; for outgoing ones in the\nfunction asked about.",
+          "items": {
+            "$ref": "#/$defs/WireLocation"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "item",
+        "sites"
+      ],
+      "type": "object"
+    },
+    "WireCallDirection": {
+      "description": "Which calls `semantic.call_hierarchy` lists.",
+      "oneOf": [
+        {
+          "const": "incoming",
+          "description": "The functions that call it.",
+          "type": "string"
+        },
+        {
+          "const": "outgoing",
+          "description": "The functions it calls.",
+          "type": "string"
+        }
+      ]
+    },
+    "WireCallItem": {
+      "description": "A function in a call hierarchy.",
+      "properties": {
+        "detail": {
+          "description": "What the provider adds to the name, such as its container or signature.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "kind": {
+          "$ref": "#/$defs/WireSymbolKind"
+        },
+        "location": {
+          "$ref": "#/$defs/WireLocation",
+          "description": "Its name where it is declared: ask `semantic.call_hierarchy` here to go a level on."
+        },
+        "name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "kind",
+        "location"
+      ],
+      "type": "object"
+    },
     "WireCandidate": {
       "additionalProperties": false,
       "properties": {
@@ -2477,6 +2853,37 @@
         }
       ]
     },
+    "WireHover": {
+      "description": "What the provider says about a symbol.",
+      "properties": {
+        "documentation": {
+          "description": "The rest of its text, the symbol's documentation, as markdown.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "range": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/WireLocation"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The source the text is about, when the provider names it."
+        },
+        "signature": {
+          "description": "The symbol's declaration, type or signature, as the provider writes it: the code\nblocks its text begins with.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
     "WireIndexCounts": {
       "properties": {
         "files": {
@@ -2761,7 +3168,10 @@
         "definition",
         "references",
         "diagnostics",
-        "prepare_rename"
+        "prepare_rename",
+        "hover",
+        "implementations",
+        "call_hierarchy"
       ],
       "type": "string"
     },
@@ -3243,6 +3653,36 @@
         "$ref": "#/$defs/GeneratedTextResponse"
       },
       "summary": "Read the text of a generated location's document, which exists on no disk: name the file the locating answer was asked about, the location's project, generator and hint_name, and the answer's revision. Its range is a byte range in this text. Once the workspace has moved past that revision the call answers revision_expired; ask the locating query again."
+    },
+    {
+      "method": "semantic.hover",
+      "request": {
+        "$ref": "#/$defs/HoverRequest"
+      },
+      "response": {
+        "$ref": "#/$defs/HoverResponse"
+      },
+      "summary": "What the language's compiler-backed provider says about the symbol at a position: its declaration, type or signature as `signature`, and its documentation as markdown, with the range it is about. Name the position as semantic.definition does. The answer reflects every edit made before the call; no hover, complete, means the provider has nothing to say there."
+    },
+    {
+      "method": "semantic.implementations",
+      "request": {
+        "$ref": "#/$defs/ImplementationsRequest"
+      },
+      "response": {
+        "$ref": "#/$defs/ImplementationsResponse"
+      },
+      "summary": "Find the implementations of the interface, abstract or virtual member, or type, at a position, resolved by the language's compiler-backed provider for this workspace: the types that implement an interface and the members that implement or override a member. Name the position as semantic.definition does. Exact, unlike the graph's candidate implements edges; a project the search did not reach is a gap. Page with next_cursor while the revision holds."
+    },
+    {
+      "method": "semantic.call_hierarchy",
+      "request": {
+        "$ref": "#/$defs/CallHierarchyRequest"
+      },
+      "response": {
+        "$ref": "#/$defs/CallHierarchyResponse"
+      },
+      "summary": "List the exact calls into (incoming: its callers) or out of (outgoing: its callees) the function at a position, one level deep, as the language's compiler-backed provider resolves them for this workspace: each call names the function at its other end, where it is declared, and the call sites. graph.neighbors gives the index's candidate calls edges instead, quickly and without a provider. Name the position as semantic.definition does; ask again at a call's item location to go a level on. Page with next_cursor while the revision holds."
     },
     {
       "method": "semantic.prepare_rename",

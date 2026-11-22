@@ -165,6 +165,9 @@ async fn tools_are_the_protocol_operations_with_their_request_schemas() {
             "semantic_references",
             "semantic_diagnostics",
             "semantic_generated_text",
+            "semantic_hover",
+            "semantic_implementations",
+            "semantic_call_hierarchy",
             "semantic_prepare_rename",
             "edit_apply"
         ]
@@ -200,6 +203,9 @@ async fn tools_are_the_protocol_operations_with_their_request_schemas() {
             "semantic_references",
             "semantic_diagnostics",
             "semantic_generated_text",
+            "semantic_hover",
+            "semantic_implementations",
+            "semantic_call_hierarchy",
             "semantic_prepare_rename"
         ]
     );

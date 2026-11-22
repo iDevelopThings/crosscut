@@ -49,10 +49,12 @@ use crosscut_contracts::resource::{ProcessHost, RequestContext, WorkClass};
 use crosscut_contracts::revision::{FileChange, RevisionDelta, Snapshot, SnapshotError};
 use crosscut_contracts::scope::{ProjectContextId, WorkspaceId, WorkspaceRevision};
 use crosscut_contracts::semantic::{
-    AnsweredDiagnostic, AnsweredDiagnostics, AnsweredLocation, CheckoutActivity, CheckoutChoice,
-    DefinitionQuery, DiagnosticScope, DiagnosticsQuery, GeneratedTextQuery, Placement,
-    QueryPosition, Readiness, ReferencesQuery, ResolvedFile, ResolvedLocation, SemanticResult,
-    SemanticWorker, ViewBase, ViewId, ViewSource, ViewSpec, WorkerKey, WorkerPolicy,
+    AnsweredCall, AnsweredCallHierarchy, AnsweredCallItem, AnsweredDiagnostic, AnsweredDiagnostics,
+    AnsweredHover, AnsweredLocation, CallHierarchyQuery, CallItem, CheckoutActivity,
+    CheckoutChoice, DefinitionQuery, DiagnosticScope, DiagnosticsQuery, GeneratedTextQuery,
+    HoverQuery, ImplementationsQuery, Placement, QueryPosition, Readiness, ReferencesQuery,
+    ResolvedFile, ResolvedLocation, SemanticResult, SemanticWorker, ViewBase, ViewId, ViewSource,
+    ViewSpec, WorkerKey, WorkerPolicy,
 };
 use crosscut_contracts::settings::{SettingValue, SettingsReader};
 use crosscut_contracts::source::{CharPosition, LineIndex, SourcePosition, WorkspacePath};
@@ -350,6 +352,133 @@ impl Semantic {
                     })
                     .collect(),
                 next: report.diagnostics.next.clone(),
+            },
+        };
+        Ok(routed.finish(value))
+    }
+
+    /// What the backend says about the symbol at `query`, for a workspace the caller has
+    /// validated.
+    pub fn hover(
+        &self,
+        cx: &RequestContext,
+        record: WorkspaceRecord,
+        query: HoverQuery,
+    ) -> SemanticResult<Option<AnsweredHover>> {
+        let cx = cx.for_repository(record.repository);
+        let cx_ref = &cx;
+        let routed = self.routed(
+            &cx,
+            record,
+            Operation::Hover,
+            &query.path,
+            Some(&query.at),
+            |worker, view, at| {
+                Box::pin(async move { worker.hover(cx_ref, view, at.expect("asked at")).await })
+            },
+        )?;
+        let mut lines = Lines::new(&cx, routed.lines.clone());
+        let value = routed.answer.value.clone().map(|hover| AnsweredHover {
+            signature: hover.signature,
+            documentation: hover.documentation,
+            range: hover.range.map(|range| lines.locate(range)),
+        });
+        Ok(routed.finish(value))
+    }
+
+    /// The implementations at `query`, a page at a time, for a workspace the caller has
+    /// validated.
+    pub fn implementations(
+        &self,
+        cx: &RequestContext,
+        record: WorkspaceRecord,
+        query: ImplementationsQuery,
+    ) -> SemanticResult<Page<AnsweredLocation>> {
+        owned_cursor(record.id, &query.page)?;
+        let cx = cx.for_repository(record.repository);
+        let cx_ref = &cx;
+        let page = &query.page;
+        let routed = self.routed(
+            &cx,
+            record,
+            Operation::Implementations,
+            &query.path,
+            Some(&query.at),
+            |worker, view, at| {
+                let page = page.clone();
+                Box::pin(async move {
+                    worker
+                        .implementations(cx_ref, view, at.expect("asked at"), page)
+                        .await
+                })
+            },
+        )?;
+        let mut lines = Lines::new(&cx, routed.lines.clone());
+        let found = &routed.answer.value;
+        let value = Page {
+            items: found
+                .items
+                .iter()
+                .cloned()
+                .map(|location| lines.locate(location))
+                .collect(),
+            next: found.next.clone(),
+        };
+        Ok(routed.finish(value))
+    }
+
+    /// The function at `query` and a page of its calls in the direction asked, for a
+    /// workspace the caller has validated.
+    pub fn call_hierarchy(
+        &self,
+        cx: &RequestContext,
+        record: WorkspaceRecord,
+        query: CallHierarchyQuery,
+    ) -> SemanticResult<AnsweredCallHierarchy> {
+        owned_cursor(record.id, &query.page)?;
+        let cx = cx.for_repository(record.repository);
+        let cx_ref = &cx;
+        let (direction, page) = (query.direction, &query.page);
+        let routed = self.routed(
+            &cx,
+            record,
+            Operation::CallHierarchy,
+            &query.path,
+            Some(&query.at),
+            |worker, view, at| {
+                let page = page.clone();
+                Box::pin(async move {
+                    worker
+                        .call_hierarchy(cx_ref, view, at.expect("asked at"), direction, page)
+                        .await
+                })
+            },
+        )?;
+        let mut lines = Lines::new(&cx, routed.lines.clone());
+        let found = &routed.answer.value;
+        let item = found
+            .item
+            .as_ref()
+            .map(|item| answered_item(&mut lines, item));
+        let calls = found
+            .calls
+            .items
+            .iter()
+            .map(|call| AnsweredCall {
+                item: answered_item(&mut lines, &call.item),
+                sites: call
+                    .sites
+                    .iter()
+                    .cloned()
+                    .map(|site| lines.locate(site))
+                    .collect(),
+            })
+            .collect();
+        let value = AnsweredCallHierarchy {
+            item,
+            calls: Page {
+                items: calls,
+                next: found.calls.next.clone(),
             },
         };
         Ok(routed.finish(value))
@@ -1340,6 +1469,15 @@ impl<'c> Lines<'c> {
             file: location.file,
             range: location.range,
         }
+    }
+}
+
+fn answered_item(lines: &mut Lines<'_>, item: &CallItem) -> AnsweredCallItem {
+    AnsweredCallItem {
+        name: item.name.clone(),
+        kind: item.kind.clone(),
+        detail: item.detail.clone(),
+        location: lines.locate(item.location.clone()),
     }
 }
 

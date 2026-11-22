@@ -24,6 +24,9 @@ import {
   type EditPlanIdStr,
   type GeneratedTextRequest,
   type PrepareRenameRequest,
+  type HoverRequest,
+  type ImplementationsRequest,
+  type CallHierarchyRequest,
   type NeighborsRequest,
   type ReferencesRequest,
   type SearchSymbolsRequest,
@@ -502,6 +505,9 @@ describe("stand-in daemons", () => {
       ["semantic.references", "semantic_references.response"],
       ["semantic.diagnostics", "semantic_diagnostics.response"],
       ["semantic.generated_text", "semantic_generated_text.response"],
+      ["semantic.hover", "semantic_hover.response"],
+      ["semantic.implementations", "semantic_implementations.response"],
+      ["semantic.call_hierarchy", "semantic_call_hierarchy.response"],
       ["semantic.prepare_rename", "semantic_prepare_rename.response"],
       ["edit.apply", "edit_apply.response"],
       ["daemon.status", "daemon_status.response"],
@@ -577,6 +583,18 @@ describe("stand-in daemons", () => {
       expect(diagnosed.diagnostics.map((diagnostic) => diagnostic.severity)).toEqual(["error", "warning"]);
       const generated = (await fixture("semantic_generated_text.request")) as GeneratedTextRequest;
       expect(await client.generatedText(generated)).toEqual(responses.get("semantic.generated_text") as never);
+      const hover = (await fixture("semantic_hover.request")) as HoverRequest;
+      const hovered = await client.hover(hover);
+      expect(hovered).toEqual(responses.get("semantic.hover") as never);
+      expect(hovered.hover?.signature).toBe("int Widget.Size");
+      const implementations = (await fixture("semantic_implementations.request")) as ImplementationsRequest;
+      expect(await client.implementations(implementations)).toEqual(
+        responses.get("semantic.implementations") as never,
+      );
+      const calls = (await fixture("semantic_call_hierarchy.request")) as CallHierarchyRequest;
+      const called = await client.callHierarchy(calls);
+      expect(called).toEqual(responses.get("semantic.call_hierarchy") as never);
+      expect(called.calls.map((call) => [call.item.name, call.sites.length])).toEqual([["Clamp", 2]]);
       const rename = (await fixture("semantic_prepare_rename.request")) as PrepareRenameRequest;
       const prepared = await client.prepareRename(rename);
       expect(prepared).toEqual(responses.get("semantic.prepare_rename") as never);
@@ -602,6 +620,9 @@ describe("stand-in daemons", () => {
         { method: "semantic.references", params: references },
         { method: "semantic.diagnostics", params: diagnostics },
         { method: "semantic.generated_text", params: generated },
+        { method: "semantic.hover", params: hover },
+        { method: "semantic.implementations", params: implementations },
+        { method: "semantic.call_hierarchy", params: calls },
         { method: "semantic.prepare_rename", params: rename },
         { method: "edit.apply", params: apply },
         { method: "daemon.status", params: undefined },

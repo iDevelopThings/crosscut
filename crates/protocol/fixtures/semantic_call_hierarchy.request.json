@@ -1,0 +1,7 @@
+{
+  "direction": "outgoing",
+  "limit": 1,
+  "line": 4,
+  "path": "src/main.toy",
+  "workspace_id": "ws_00000000000000000000000000002222"
+}

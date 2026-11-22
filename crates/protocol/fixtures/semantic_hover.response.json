@@ -1,0 +1,41 @@
+{
+  "coverage": {
+    "complete": true,
+    "gaps": []
+  },
+  "hover": {
+    "documentation": "The widget's size.",
+    "range": {
+      "kind": "workspace",
+      "lines": {
+        "first": 13,
+        "last": 13
+      },
+      "path": "src/widget.toy",
+      "range": {
+        "end": 126,
+        "start": 120
+      },
+      "span": {
+        "end": {
+          "column": 14,
+          "line": 13
+        },
+        "start": {
+          "column": 8,
+          "line": 13
+        }
+      }
+    },
+    "signature": "int Widget.Size"
+  },
+  "project_id": "ctx_00000000000000000000000000000051",
+  "provenance": {
+    "provider": "toy-server",
+    "version": "2.0"
+  },
+  "revision": {
+    "sequence": "1763600000000",
+    "workspace_id": "ws_00000000000000000000000000002222"
+  }
+}

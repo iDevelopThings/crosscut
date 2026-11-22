@@ -194,6 +194,9 @@ pub enum WireOperation {
     References,
     Diagnostics,
     PrepareRename,
+    Hover,
+    Implementations,
+    CallHierarchy,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -391,6 +394,9 @@ impl From<Operation> for WireOperation {
             Operation::References => Self::References,
             Operation::Diagnostics => Self::Diagnostics,
             Operation::PrepareRename => Self::PrepareRename,
+            Operation::Hover => Self::Hover,
+            Operation::Implementations => Self::Implementations,
+            Operation::CallHierarchy => Self::CallHierarchy,
         }
     }
 }
