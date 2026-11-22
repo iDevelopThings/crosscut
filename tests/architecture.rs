@@ -237,6 +237,10 @@ fn core_crates_do_not_name_a_language() {
         "apps/daemon/src/edit_tests.rs",
         "apps/daemon/src/restart_tests.rs",
         "apps/daemon/src/scenario_tests.rs",
+        // Graph reads and analyses over the shipped plugins' real rules, naming their files.
+        "apps/daemon/src/read_bounds_tests.rs",
+        "apps/daemon/src/analysis_layer_tests.rs",
+        "apps/daemon/src/analysis_scale_tests.rs",
         // The real daemon binary renaming in a Go fixture, whose server it names.
         "apps/daemon/tests/edit_recovery.rs",
         // This file defines the forbidden words and literals, and its controls contain them.
