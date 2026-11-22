@@ -67,6 +67,8 @@ For changes to the Claude or Codex integration, extend the [scripted harness](te
 
 Reproduce a reported bug through the public operation before fixing it. For routing, persistence, scheduling and edit changes, run the affected public multi-worktree or multi-repository fixture as it becomes available. If the change first enables an acceptance scenario, implement its executable check in that change. The C# compiler oracle only establishes fixture behavior.
 
+Prove behavior on small fixtures that `check.ps1` runs. A large real repository such as GameEngine is for manual comparison and measurement only. Build it once, in one persistent scratch location inside your worktree that every run reuses. Never build it per worktree or per run; when another tree needs build output, copy it from the existing build. Find and fix a defect it reveals on a small fixture, then rerun the large repository once to confirm.
+
 Run `.\scripts\check.ps1` from the checkout root plus the relevant milestone checks. Record exact commands, observed outcomes and any checks unavailable in the current environment. Back performance claims with the same recorded workload before and after, including the cost to other repositories. When a milestone advances, update the handoff in `plan.md` with the evidence and next open assignment.
 
 For each acceptance criterion, report the observed result and its reproducer, or mark it **open** with the reason. Verify the intended tests actually executed. A stub, ignored fixture, mocked provider or empty-success fallback cannot substantiate a claim about a real provider. For example, the C# oracle proves overload selection. Proving Crosscut routing also requires concurrent calls through the shared MCP connection.
