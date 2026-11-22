@@ -77,6 +77,10 @@ import {
   type SearchTextResponse,
   type SymbolSourceRequest,
   type SymbolSourceResponse,
+  type CreateAnchorRequest,
+  type CreateAnchorResponse,
+  type ResolveAnchorsRequest,
+  type ResolveAnchorsResponse,
   type StatusResponse,
   type TracePathsRequest,
   type TracePathsResponse,
@@ -734,6 +738,28 @@ export class CrosscutConnection implements AsyncDisposable {
    */
   symbolSource(request: SymbolSourceRequest, options?: CallOptions): Promise<SymbolSourceResponse> {
     return this.call("graph.symbol_source", request, options);
+  }
+
+  /**
+   * Anchors an item to a file, a byte range of one, or a symbol by qualified name and language
+   * (`anchor.create`), at the workspace's latest revision, uncommitted edits included. Keep the
+   * returned `anchor` as it is: it holds the commit `HEAD` named, the hash Crosscut computed
+   * of its text (never compute one yourself), and for a symbol which definition of its name it
+   * is. A name several definitions share is refused, naming each, unless `path` and `ordinal`
+   * pick one. A direct-mode method, never an MCP tool.
+   */
+  createAnchor(request: CreateAnchorRequest, options?: CallOptions): Promise<CreateAnchorResponse> {
+    return this.call("anchor.create", request, options);
+  }
+
+  /**
+   * Where each of up to 256 anchors is now in this workspace (`anchor.resolve`), its
+   * uncommitted edits included, in the order given: `live`, `moved` (its text elsewhere),
+   * `changed` (its text differs from its hash), `gone`, or `ambiguous` with its `places`. Each
+   * worktree answers for its own files. A direct-mode method, never an MCP tool.
+   */
+  resolveAnchors(request: ResolveAnchorsRequest, options?: CallOptions): Promise<ResolveAnchorsResponse> {
+    return this.call("anchor.resolve", request, options);
   }
 
   /**

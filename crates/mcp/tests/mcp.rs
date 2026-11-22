@@ -192,7 +192,8 @@ async fn tools_are_the_protocol_operations_with_their_request_schemas() {
     }
     let mut managed = Managed(Vec::new());
     crosscut_protocol::visit_management(&mut managed);
-    assert_eq!(managed.0.len(), 6);
+    assert_eq!(managed.0.len(), 8);
+    assert!(managed.0.iter().any(|m| m == "anchor_resolve"));
     assert!(
         managed.0.iter().all(|m| !names.contains(&m.as_str())),
         "{names:?}"

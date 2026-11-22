@@ -16,6 +16,7 @@ import {
   isAttachmentIdStr,
   isRepositoryIdStr,
   isWorkspaceIdStr,
+  MANAGEMENT_METHODS,
   type AttachmentIdStr,
   type ClientOptions,
   type DaemonUsage,
@@ -641,6 +642,65 @@ describe("the real daemon", () => {
       expect(ran.last_cycle?.failure ?? null).toBeNull();
       expect(ran.last_ended_at_ms).toBeGreaterThan(0);
       expect((await crosscut.maintenance())!.cycles).toBe(ran.cycles);
+    },
+    SLOW,
+  );
+
+  test(
+    "an application anchors a symbol and a range, and resolves them after the code moves",
+    async () => {
+      const dir = await home("anchors");
+      const repo = await repository(dir, "repo");
+      const before = "package shapes\n\nfunc Area(s float64) float64 { return s * s }\n\nfunc Side() float64 { return 1 }\n";
+      await Bun.write(join(repo, "go.mod"), "module example.com/anchors\n\ngo 1.22\n");
+      await Bun.write(join(repo, "shapes.go"), before);
+      // Git checks the commit out with CR LF, as on a machine with core.autocrlf; the working
+      // file an agent writes has LF.
+      await Bun.$`git -C ${repo} config core.autocrlf true`.quiet();
+      await Bun.$`git -C ${repo} add -A`.quiet();
+      await Bun.$`git -C ${repo} -c user.name=t -c user.email=t@example.com commit -q -m base`.quiet();
+      const checkedOut = before.replaceAll("\n", "\r\n");
+      await using client = await crosscutOf(dir, "ts-coordinator").connect();
+      const { workspace_id } = await client.open(repo);
+      await client.index(workspace_id);
+
+      const symbol = await client.createAnchor({
+        workspace_id,
+        target: { kind: "symbol", qualified_name: "Area", language: "go" },
+      });
+      expect(symbol.anchor).toMatchObject({ kind: "symbol", path: "shapes.go", name: "Area", ordinal: 0 });
+      expect(symbol.shared_by).toBe(1);
+      expect(symbol.location.symbol?.name).toBe("Area");
+      const side = before.indexOf("func Side");
+      const range = await client.createAnchor({
+        workspace_id,
+        target: { kind: "range", path: "shapes.go", range: { start: side, end: before.length } },
+      });
+      // Kept in the commit's coordinates, which its CR LF lines shift. Crosscut hashes the text;
+      // the client only keeps what it is given.
+      expect(range.anchor).toMatchObject({
+        kind: "range",
+        range: { start: checkedOut.indexOf("func Side"), end: checkedOut.length },
+      });
+      expect("uncommitted" in range.anchor).toBe(false);
+      if (range.anchor.kind !== "range") throw new Error("not a range");
+      expect(range.anchor.hash).toMatch(/^blake3:[0-9a-f]{64}$/);
+      expect(range.anchor.commit).toMatch(/^[0-9a-f]{40}$/);
+
+      // A line inserted above and Area's body edited, uncommitted.
+      const after = before.replace("package shapes\n", "package shapes\n\n// Shapes.\n").replace("s * s", "s * s * 1");
+      await Bun.write(join(repo, "shapes.go"), after);
+      await client.index(workspace_id);
+      const resolved = await client.resolveAnchors({ workspace_id, anchors: [symbol.anchor, range.anchor] });
+      expect(resolved.anchors.map((a) => a.status)).toEqual(["changed", "live"]);
+      const live = resolved.anchors[1]!;
+      if (live.status !== "live") throw new Error("not live");
+      expect(live.location.range).toEqual({ start: after.indexOf("func Side"), end: after.length });
+      expect(live.location.lines).toEqual({ first: 7, last: 7 });
+      expect(resolved.coverage.complete).toBe(true);
+      // Direct-mode methods: the MCP catalog never lists them.
+      expect(MANAGEMENT_METHODS).toContain("anchor.create");
+      expect(MANAGEMENT_METHODS).toContain("anchor.resolve");
     },
     SLOW,
   );

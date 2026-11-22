@@ -21,8 +21,8 @@ use crosscut_contracts::resource::RequestContext;
 use crosscut_contracts::revision::TreeId;
 use crosscut_contracts::source::{ContentId, WorkspacePath};
 use crosscut_contracts::walk::{
-    ChangesError, FileStat, GitChange, Selection, SourceBytes, SourceReader, TreeEvent, TreeFile,
-    WalkGap, WalkGapReason,
+    ChangesError, CommitFiles, FileStat, GitChange, Selection, SourceBytes, SourceReader,
+    TreeEvent, TreeFile, WalkGap, WalkGapReason,
 };
 use gix::bstr::ByteSlice;
 use gix::filter::plumbing::driver::apply::Delay;
@@ -106,6 +106,16 @@ impl SourceReader for GitSourceReader {
         visit: &mut dyn FnMut(GitChange) -> ControlFlow<()>,
     ) -> Result<(), ChangesError> {
         crate::changes::changes(cx, checkout, base, visit)
+    }
+
+    fn at_commit(
+        &self,
+        cx: &RequestContext,
+        checkout: &Path,
+        spec: &str,
+        paths: &[WorkspacePath],
+    ) -> Result<CommitFiles, ChangesError> {
+        crate::changes::at_commit(cx, checkout, spec, paths)
     }
 }
 

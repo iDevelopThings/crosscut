@@ -421,6 +421,55 @@
       "pattern": "^ctx_[0-9a-f]{32}$",
       "type": "string"
     },
+    "CreateAnchorRequest": {
+      "additionalProperties": false,
+      "properties": {
+        "target": {
+          "$ref": "#/$defs/WireAnchorTarget"
+        },
+        "workspace_id": {
+          "$ref": "#/$defs/WorkspaceIdStr"
+        }
+      },
+      "required": [
+        "workspace_id",
+        "target"
+      ],
+      "type": "object"
+    },
+    "CreateAnchorResponse": {
+      "properties": {
+        "anchor": {
+          "$ref": "#/$defs/WireAnchor"
+        },
+        "coverage": {
+          "$ref": "#/$defs/WireCoverage"
+        },
+        "location": {
+          "$ref": "#/$defs/WireAnchorLocation"
+        },
+        "provenance": {
+          "$ref": "#/$defs/WireProvenance"
+        },
+        "revision": {
+          "$ref": "#/$defs/WireWorkspaceRevision"
+        },
+        "shared_by": {
+          "description": "For a symbol, how many definitions in the workspace share its qualified name and\nlanguage; the anchor's `path` and `ordinal` say which one it is.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "revision",
+        "provenance",
+        "coverage",
+        "anchor",
+        "location"
+      ],
+      "type": "object"
+    },
     "DaemonConfig": {
       "additionalProperties": false,
       "description": "`daemon.config`: what the daemon read from its environment when it started.",
@@ -2763,6 +2812,54 @@
       "pattern": "^repo_[0-9a-f]{32}$",
       "type": "string"
     },
+    "ResolveAnchorsRequest": {
+      "additionalProperties": false,
+      "properties": {
+        "anchors": {
+          "description": "At most 256, each as `anchor.create` gave it.",
+          "items": {
+            "$ref": "#/$defs/WireAnchor"
+          },
+          "type": "array"
+        },
+        "workspace_id": {
+          "$ref": "#/$defs/WorkspaceIdStr"
+        }
+      },
+      "required": [
+        "workspace_id",
+        "anchors"
+      ],
+      "type": "object"
+    },
+    "ResolveAnchorsResponse": {
+      "properties": {
+        "anchors": {
+          "description": "One per anchor asked, in order.",
+          "items": {
+            "$ref": "#/$defs/WireAnchorStatus"
+          },
+          "type": "array"
+        },
+        "coverage": {
+          "$ref": "#/$defs/WireCoverage",
+          "description": "Incomplete when a file changed on disk since the revision, an anchor's commit is\nunknown here, or a bound cut a search."
+        },
+        "provenance": {
+          "$ref": "#/$defs/WireProvenance"
+        },
+        "revision": {
+          "$ref": "#/$defs/WireWorkspaceRevision"
+        }
+      },
+      "required": [
+        "revision",
+        "provenance",
+        "coverage",
+        "anchors"
+      ],
+      "type": "object"
+    },
     "RestartWorkerRequest": {
       "additionalProperties": false,
       "description": "`semantic.restart_worker`",
@@ -3352,6 +3449,328 @@
           },
           "required": [
             "kind"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "WireAnchor": {
+      "description": "An anchor, kept by the client and handed back to `anchor.resolve` in any worktree of its\nrepository.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "commit": {
+              "description": "The commit `HEAD` named when it was made: 40 or 64 lowercase hex digits.",
+              "type": "string"
+            },
+            "kind": {
+              "const": "file",
+              "type": "string"
+            },
+            "path": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "commit",
+            "path"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "commit": {
+              "type": "string"
+            },
+            "hash": {
+              "description": "`blake3:` and 64 hex digits, over the text with each CR LF read as LF.",
+              "type": "string"
+            },
+            "kind": {
+              "const": "range",
+              "type": "string"
+            },
+            "path": {
+              "type": "string"
+            },
+            "range": {
+              "$ref": "#/$defs/WireRange",
+              "description": "Bytes of the commit's version of the file, unless `uncommitted`."
+            },
+            "uncommitted": {
+              "description": "The text was not the commit's when it was made: `range` is in the working file\nas it stood, and it is found again by its text alone.",
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "kind",
+            "commit",
+            "path",
+            "range",
+            "hash"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "commit": {
+              "type": "string"
+            },
+            "hash": {
+              "description": "Of the definition's whole text, its `body`.",
+              "type": "string"
+            },
+            "kind": {
+              "const": "symbol",
+              "type": "string"
+            },
+            "language": {
+              "type": "string"
+            },
+            "name": {
+              "description": "Its own name.",
+              "type": "string"
+            },
+            "ordinal": {
+              "description": "Its place among the definitions of `qualified_name` in `path`, from 0.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "path": {
+              "description": "The file it was defined in then.",
+              "type": "string"
+            },
+            "qualified_name": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "commit",
+            "path",
+            "name",
+            "qualified_name",
+            "language",
+            "ordinal",
+            "hash"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "WireAnchorLocation": {
+      "description": "Where an anchor is at the answer's revision.",
+      "properties": {
+        "lines": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/WireLines"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "path": {
+          "type": "string"
+        },
+        "range": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/WireRange"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Bytes of the working file; absent for a file anchor."
+        },
+        "symbol": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/WireSymbol"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The definition, for a symbol anchor, with a handle for the graph's other calls."
+        }
+      },
+      "required": [
+        "path"
+      ],
+      "type": "object"
+    },
+    "WireAnchorStatus": {
+      "description": "One anchor at the answer's revision.",
+      "oneOf": [
+        {
+          "description": "Where the changes since its commit put it, its text unchanged.",
+          "properties": {
+            "location": {
+              "$ref": "#/$defs/WireAnchorLocation"
+            },
+            "status": {
+              "const": "live",
+              "type": "string"
+            }
+          },
+          "required": [
+            "status",
+            "location"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Its text unchanged, but elsewhere: a renamed file, a range found at another place in\nits file, a symbol defined in another file. Keep the anchor; this is where it is.",
+          "properties": {
+            "location": {
+              "$ref": "#/$defs/WireAnchorLocation"
+            },
+            "status": {
+              "const": "moved",
+              "type": "string"
+            }
+          },
+          "required": [
+            "status",
+            "location"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Its text is no longer the hashed one; `location` is where it is now.",
+          "properties": {
+            "location": {
+              "$ref": "#/$defs/WireAnchorLocation"
+            },
+            "status": {
+              "const": "changed",
+              "type": "string"
+            }
+          },
+          "required": [
+            "status",
+            "location"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "status": {
+              "const": "gone",
+              "type": "string"
+            }
+          },
+          "required": [
+            "status"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Several places hold it and nothing tells which.",
+          "properties": {
+            "places": {
+              "items": {
+                "$ref": "#/$defs/WireAnchorLocation"
+              },
+              "type": "array"
+            },
+            "status": {
+              "const": "ambiguous",
+              "type": "string"
+            }
+          },
+          "required": [
+            "status",
+            "places"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "WireAnchorTarget": {
+      "description": "What to anchor, in the workspace's latest revision.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "A file: live while its path exists, moved when Git would see it renamed.",
+          "properties": {
+            "kind": {
+              "const": "file",
+              "type": "string"
+            },
+            "path": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "path"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Bytes of a working file, as `body` and `name_range` count them: half open, not empty.",
+          "properties": {
+            "kind": {
+              "const": "range",
+              "type": "string"
+            },
+            "path": {
+              "type": "string"
+            },
+            "range": {
+              "$ref": "#/$defs/WireRange"
+            }
+          },
+          "required": [
+            "kind",
+            "path",
+            "range"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "A definition by qualified name and language, a heading included. When several share\nthe name, `path`, then `ordinal` (its place among those of the name in that file,\nfrom 0, in file order), say which; without them the call is refused, naming each.",
+          "properties": {
+            "kind": {
+              "const": "symbol",
+              "type": "string"
+            },
+            "language": {
+              "type": "string"
+            },
+            "ordinal": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "path": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "qualified_name": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "qualified_name",
+            "language"
           ],
           "type": "object"
         }
@@ -5614,6 +6033,26 @@
         "$ref": "#/$defs/WarmResponse"
       },
       "summary": "Open a workspace's semantic views ahead of its first query, one per project its languages discover, at its current revision, and wait for them to open."
+    },
+    {
+      "method": "anchor.create",
+      "request": {
+        "$ref": "#/$defs/CreateAnchorRequest"
+      },
+      "response": {
+        "$ref": "#/$defs/CreateAnchorResponse"
+      },
+      "summary": "Anchor an item to a file, a byte range of one, or a symbol (qualified name and language) in the workspace's latest revision, uncommitted edits included. Returns the anchor to keep: the commit HEAD names, the hash of its text as Crosscut computes it (BLAKE3 with CR LF read as LF; a client never hashes), and for a symbol which of the definitions sharing its name it is. A range of text the commit also holds is kept in the commit's coordinates."
+    },
+    {
+      "method": "anchor.resolve",
+      "request": {
+        "$ref": "#/$defs/ResolveAnchorsRequest"
+      },
+      "response": {
+        "$ref": "#/$defs/ResolveAnchorsResponse"
+      },
+      "summary": "Say where each of up to 256 anchors is at the workspace's latest revision, uncommitted edits included: live, moved (its text elsewhere: a renamed file, another place in its file, another file for a symbol), changed (its text differs from its hash), gone, or ambiguous (several places). A range is mapped from its commit through the line changes since and confirmed by its hash; a symbol is found again by name."
     }
   ],
   "messages": {

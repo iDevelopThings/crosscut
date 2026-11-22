@@ -838,6 +838,16 @@ impl SourceReader for HeldReader {
     ) -> Result<(), ChangesError> {
         self.inner.changes(cx, checkout, base, visit)
     }
+
+    fn at_commit(
+        &self,
+        cx: &RequestContext,
+        checkout: &Path,
+        spec: &str,
+        paths: &[WorkspacePath],
+    ) -> Result<crosscut_contracts::walk::CommitFiles, ChangesError> {
+        self.inner.at_commit(cx, checkout, spec, paths)
+    }
 }
 
 #[test]

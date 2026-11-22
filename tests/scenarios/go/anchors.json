@@ -1,0 +1,182 @@
+{
+  "about": "Anchors (plan milestone 6, ADR 0002 §2): files, ranges and symbols anchored at the baseline commit with Crosscut's hash, then resolved per worktree. In a: lines inserted above (live, shifted), an edited line and an edited function (changed), a range made over uncommitted lines above kept in the commit's coordinates; after a commit, a function moved to another file (moved), a line moved within its file (moved), a file renamed with git mv (moved), a file deleted (gone), a symbol deleted (gone), and a function copied twice (ambiguous). b, a second worktree of the same repository, keeps its own unstaged edit and answers for its own files throughout.",
+  "servers": false,
+  "checkouts": {
+    "a": {
+      "repository": ["go-module/baseline"],
+      "files": {
+        "shapes/notes.go": ["package shapes\n", "\n", "func Half(x float64) float64 { return x / 2 }\n", "\n", "func Twice(x float64) float64 { return x * 2 }\n", "\n", "func Third(x float64) float64 { return x / 3 }\n", "\n", "// End.\n"],
+        "shapes/gone.go": ["package shapes\n", "\n", "// Gone holds lines no other file has.\n", "func GoneOne() int { return 11 }\n", "func GoneTwo() int { return 22 }\n", "func GoneThree() int { return 33 }\n"]
+      }
+    },
+    "b": {"worktree_of": "a"}
+  },
+  "steps": [
+    {"open": "a"},
+    {"open": "b"},
+
+    {"about": "A file anchor: the commit HEAD names, no hash.",
+     "call": "anchor.create", "params": {"workspace_id": "$a", "target": {"kind": "file", "path": "shapes/notes.go"}},
+     "expect": {"anchor": {"kind": "file", "commit": "$any", "path": "shapes/notes.go", "hash": null},
+                "location": {"path": "shapes/notes.go", "range": null}, "coverage": {"complete": true}},
+     "capture": {"fa": "/anchor", "c0": "/anchor/commit"}},
+    {"call": "anchor.create", "params": {"workspace_id": "$a", "target": {"kind": "file", "path": "app/main.go"}},
+     "expect": {"anchor": {"commit": "$c0"}}, "capture": {"fm": "/anchor"}},
+    {"call": "anchor.create", "params": {"workspace_id": "$a", "target": {"kind": "file", "path": "shapes/gone.go"}},
+     "capture": {"fg": "/anchor"}},
+
+    {"about": "Ranges: whole lines of notes.go and gone.go, committed, so kept as given.",
+     "call": "anchor.create", "params": {"workspace_id": "$a", "target": {"kind": "range", "path": "shapes/notes.go", "range": {"start": 16, "end": 62}}},
+     "expect": {"anchor": {"kind": "range", "commit": "$c0", "path": "shapes/notes.go", "range": {"start": 16, "end": 62}, "uncommitted": null, "hash": {"$starts": "blake3:"}},
+                "location": {"path": "shapes/notes.go", "range": {"start": 16, "end": 62}, "lines": {"first": 3, "last": 3}}},
+     "capture": {"rh": "/anchor"}},
+    {"call": "anchor.create", "params": {"workspace_id": "$a", "target": {"kind": "range", "path": "shapes/notes.go", "range": {"start": 63, "end": 110}}},
+     "capture": {"rt": "/anchor"}},
+    {"call": "anchor.create", "params": {"workspace_id": "$a", "target": {"kind": "range", "path": "shapes/notes.go", "range": {"start": 111, "end": 158}}},
+     "expect": {"location": {"lines": {"first": 7, "last": 7}}},
+     "capture": {"r3": "/anchor", "r3hash": "/anchor/hash"}},
+    {"call": "anchor.create", "params": {"workspace_id": "$a", "target": {"kind": "range", "path": "shapes/gone.go", "range": {"start": 88, "end": 121}}},
+     "capture": {"rg": "/anchor"}},
+
+    {"about": "Symbols by qualified name and language: which definition, and how many share the name.",
+     "call": "anchor.create", "params": {"workspace_id": "$a", "target": {"kind": "symbol", "qualified_name": "Square.Area", "language": "go"}},
+     "expect": {"anchor": {"kind": "symbol", "commit": "$c0", "path": "shapes/shapes.go", "name": "Area", "qualified_name": "Square.Area", "language": "go", "ordinal": 0, "hash": {"$starts": "blake3:"}},
+                "location": {"path": "shapes/shapes.go", "lines": {"first": 10, "last": 10}, "symbol": {"name": "Area", "kind": "method"}},
+                "shared_by": 1},
+     "capture": {"sa": "/anchor"}},
+    {"call": "anchor.create", "params": {"workspace_id": "$a", "target": {"kind": "symbol", "qualified_name": "Scale", "language": "go"}},
+     "capture": {"ss": "/anchor"}},
+    {"call": "anchor.create", "params": {"workspace_id": "$a", "target": {"kind": "symbol", "qualified_name": "Half", "language": "go"}},
+     "expect": {"anchor": {"path": "shapes/notes.go", "ordinal": 0}, "shared_by": 1},
+     "capture": {"sh": "/anchor"}},
+
+    {"about": "Refusals: a name nothing defines, a range past the end, a hash Crosscut never gave, an ordinal without a path.",
+     "call": "anchor.create", "params": {"workspace_id": "$a", "target": {"kind": "symbol", "qualified_name": "Nope", "language": "go"}},
+     "error": {"code": "invalid_argument", "detail": {"$contains": "names no go definition"}}},
+    {"call": "anchor.create", "params": {"workspace_id": "$a", "target": {"kind": "range", "path": "shapes/notes.go", "range": {"start": 150, "end": 999}}},
+     "error": {"code": "invalid_argument", "detail": {"$contains": "past the end"}}},
+    {"call": "anchor.create", "params": {"workspace_id": "$a", "target": {"kind": "symbol", "qualified_name": "Half", "language": "go", "ordinal": 0}},
+     "error": {"code": "invalid_argument", "detail": {"$contains": "name its path"}}},
+    {"call": "anchor.resolve", "params": {"workspace_id": "$a", "anchors": [{"kind": "range", "commit": "$c0", "path": "shapes/notes.go", "range": {"start": 16, "end": 62}, "hash": "md5:00"}]},
+     "error": {"code": "invalid_argument"}},
+
+    {"about": "At most 256 anchors a call.",
+     "call": "anchor.resolve", "params": {"workspace_id": "$a", "anchors": ["$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa", "$fa"]},
+     "error": {"code": "invalid_argument", "detail": {"$contains": "at most 256"}}},
+
+    {"about": "Unchanged: every anchor is live in both worktrees.",
+     "call": "anchor.resolve", "params": {"workspace_id": "$a", "anchors": ["$fa", "$fm", "$fg", "$rh", "$rt", "$r3", "$rg", "$sa", "$ss", "$sh"]},
+     "expect": {"anchors": [
+       {"status": "live", "location": {"path": "shapes/notes.go"}},
+       {"status": "live", "location": {"path": "app/main.go"}},
+       {"status": "live", "location": {"path": "shapes/gone.go"}},
+       {"status": "live", "location": {"path": "shapes/notes.go", "range": {"start": 16, "end": 62}, "lines": {"first": 3, "last": 3}}},
+       {"status": "live", "location": {"range": {"start": 63, "end": 110}}},
+       {"status": "live", "location": {"range": {"start": 111, "end": 158}}},
+       {"status": "live", "location": {"path": "shapes/gone.go", "range": {"start": 88, "end": 121}, "lines": {"first": 5, "last": 5}}},
+       {"status": "live", "location": {"path": "shapes/shapes.go", "symbol": {"qualified_name": "Square.Area"}}},
+       {"status": "live", "location": {"symbol": {"name": "Scale"}}},
+       {"status": "live", "location": {"path": "shapes/notes.go", "symbol": {"name": "Half"}}}
+     ], "coverage": {"complete": true}}},
+    {"call": "anchor.resolve", "params": {"workspace_id": "$b", "anchors": ["$fa", "$fm", "$fg", "$rh", "$rt", "$r3", "$rg", "$sa", "$ss", "$sh"]},
+     "expect": {"anchors": [
+       {"status": "live"}, {"status": "live"}, {"status": "live"}, {"status": "live"}, {"status": "live"},
+       {"status": "live"}, {"status": "live"}, {"status": "live"}, {"status": "live"}, {"status": "live"}
+     ]}},
+
+    {"about": "Unstaged edits. a: two lines inserted above, Twice's line and Square.Area edited. b: Scale edited. Each worktree answers for its own.",
+     "replace": [
+       {"path": "a/shapes/notes.go", "replace": "package shapes\n", "with": "// Inserted.\n\npackage shapes\n"},
+       {"path": "a/shapes/notes.go", "replace": "return x * 2", "with": "return x * 4"},
+       {"path": "a/shapes/shapes.go", "replace": "return s.Side * s.Side }", "with": "return s.Side * s.Side * 1 }"},
+       {"path": "b/shapes/shapes.go", "replace": "return s.Area() * k }", "with": "return s.Area() * k * 1 }"}
+     ],
+     "call": "anchor.resolve", "params": {"workspace_id": "$a", "anchors": ["$fa", "$fm", "$fg", "$rh", "$rt", "$r3", "$rg", "$sa", "$ss", "$sh"]},
+     "expect": {"anchors": [
+       {"status": "live"},
+       {"status": "live"},
+       {"status": "live"},
+       {"status": "live", "location": {"range": {"start": 30, "end": 76}, "lines": {"first": 5, "last": 5}}},
+       {"status": "changed", "location": {"range": {"start": 77, "end": 124}, "lines": {"first": 7, "last": 7}}},
+       {"status": "live", "location": {"range": {"start": 125, "end": 172}, "lines": {"first": 9, "last": 9}}},
+       {"status": "live"},
+       {"status": "changed", "location": {"path": "shapes/shapes.go", "symbol": {"qualified_name": "Square.Area"}}},
+       {"status": "live", "location": {"symbol": {"name": "Scale"}}},
+       {"status": "live", "location": {"symbol": {"name": "Half"}, "lines": {"first": 5, "last": 5}}}
+     ]}},
+    {"call": "anchor.resolve", "params": {"workspace_id": "$b", "anchors": ["$fa", "$fm", "$fg", "$rh", "$rt", "$r3", "$rg", "$sa", "$ss", "$sh"]},
+     "expect": {"anchors": [
+       {"status": "live"}, {"status": "live"}, {"status": "live"},
+       {"status": "live", "location": {"range": {"start": 16, "end": 62}}},
+       {"status": "live", "location": {"range": {"start": 63, "end": 110}}},
+       {"status": "live"}, {"status": "live"},
+       {"status": "live", "location": {"symbol": {"qualified_name": "Square.Area"}}},
+       {"status": "changed", "location": {"path": "shapes/shapes.go", "symbol": {"name": "Scale"}, "lines": {"first": 13, "last": 13}}},
+       {"status": "live"}
+     ]}},
+
+    {"about": "A range made over committed text below uncommitted lines is kept in the commit's coordinates; one over b's own uncommitted line says so, is live in b and changed in a.",
+     "call": "anchor.create", "params": {"workspace_id": "$a", "target": {"kind": "range", "path": "shapes/notes.go", "range": {"start": 125, "end": 172}}},
+     "expect": {"anchor": {"commit": "$c0", "range": {"start": 111, "end": 158}, "uncommitted": null, "hash": "$r3hash"},
+                "location": {"range": {"start": 125, "end": 172}, "lines": {"first": 9, "last": 9}}}},
+    {"call": "anchor.create", "params": {"workspace_id": "$b", "target": {"kind": "range", "path": "shapes/shapes.go", "range": {"start": 276, "end": 344}}},
+     "expect": {"anchor": {"commit": "$c0", "range": {"start": 276, "end": 344}, "uncommitted": true}},
+     "capture": {"ub": "/anchor"}},
+    {"call": "anchor.resolve", "params": {"workspace_id": "$b", "anchors": ["$ub"]},
+     "expect": {"anchors": [{"status": "live", "location": {"range": {"start": 276, "end": 344}, "lines": {"first": 13, "last": 13}}}]}},
+    {"call": "anchor.resolve", "params": {"workspace_id": "$a", "anchors": ["$ub"]},
+     "expect": {"anchors": [{"status": "changed", "location": {"path": "shapes/shapes.go"}}]}},
+
+    {"about": "a commits its edits: anchors still map from their own commit.",
+     "run": {"in": "a", "command": ["git", "commit", "-q", "-am", "edits"]},
+     "call": "anchor.resolve", "params": {"workspace_id": "$a", "anchors": ["$rh", "$rt", "$sa"]},
+     "expect": {"anchors": [
+       {"status": "live", "location": {"range": {"start": 30, "end": 76}}},
+       {"status": "changed", "location": {"range": {"start": 77, "end": 124}}},
+       {"status": "changed"}
+     ]}},
+
+    {"about": "a moves Half to its own file, moves Third's line to the top, renames app/main.go, deletes gone.go and deletes Scale.",
+     "write": {"a/shapes/half.go": ["package shapes\n", "\n", "func Half(x float64) float64 { return x / 2 }\n"]},
+     "replace": [
+       {"path": "a/shapes/notes.go", "replace": "func Half(x float64) float64 { return x / 2 }\n\n", "with": ""},
+       {"path": "a/shapes/notes.go", "replace": "func Third(x float64) float64 { return x / 3 }\n\n", "with": ""},
+       {"path": "a/shapes/notes.go", "replace": "// Inserted.\n", "with": "func Third(x float64) float64 { return x / 3 }\n\n// Inserted.\n"},
+       {"path": "a/shapes/shapes.go", "replace": "// Scale multiplies a square's area.\nfunc Scale(s Square, k float64) float64 { return s.Area() * k }\n", "with": ""}
+     ],
+     "delete": ["a/shapes/gone.go"],
+     "run": {"in": "a", "command": ["git", "mv", "app/main.go", "app/entry.go"]},
+     "call": "anchor.resolve", "params": {"workspace_id": "$a", "anchors": ["$fa", "$fm", "$fg", "$rh", "$rt", "$r3", "$rg", "$sa", "$ss", "$sh"]},
+     "expect": {"anchors": [
+       {"status": "live", "location": {"path": "shapes/notes.go"}},
+       {"status": "moved", "location": {"path": "app/entry.go", "range": null}},
+       {"status": "gone"},
+       {"status": "gone"},
+       {"status": "changed", "location": {"path": "shapes/notes.go", "lines": {"first": 7, "last": 7}}},
+       {"status": "moved", "location": {"path": "shapes/notes.go", "range": {"start": 0, "end": 47}, "lines": {"first": 1, "last": 1}}},
+       {"status": "gone"},
+       {"status": "changed", "location": {"symbol": {"qualified_name": "Square.Area"}}},
+       {"status": "gone"},
+       {"status": "moved", "location": {"path": "shapes/half.go", "lines": {"first": 3, "last": 3}, "symbol": {"name": "Half"}}}
+     ]}},
+
+    {"about": "Half copied to a second file: the anchor matches both, and naming it needs a path.",
+     "write": {"a/shapes/half2.go": ["package shapes\n", "\n", "func Half(x float64) float64 { return x / 2 }\n"]},
+     "call": "anchor.resolve", "params": {"workspace_id": "$a", "anchors": ["$sh"]},
+     "expect": {"anchors": [{"status": "ambiguous", "places": {"$unordered": [
+       {"path": "shapes/half.go", "symbol": {"name": "Half"}},
+       {"path": "shapes/half2.go", "symbol": {"name": "Half"}}
+     ]}}]}},
+    {"call": "anchor.create", "params": {"workspace_id": "$a", "target": {"kind": "symbol", "qualified_name": "Half", "language": "go"}},
+     "error": {"code": "invalid_argument", "detail": {"$contains": "names 2 go definitions"}}},
+    {"call": "anchor.create", "params": {"workspace_id": "$a", "target": {"kind": "symbol", "qualified_name": "Half", "language": "go", "path": "shapes/half2.go"}},
+     "expect": {"anchor": {"path": "shapes/half2.go", "ordinal": 0}, "shared_by": 2}},
+
+    {"about": "b still answers for its own files: nothing a did reaches it.",
+     "call": "anchor.resolve", "params": {"workspace_id": "$b", "anchors": ["$fa", "$fm", "$fg", "$rh", "$rt", "$r3", "$rg", "$sa", "$ss", "$sh"]},
+     "expect": {"anchors": [
+       {"status": "live"}, {"status": "live", "location": {"path": "app/main.go"}}, {"status": "live"}, {"status": "live"}, {"status": "live"},
+       {"status": "live"}, {"status": "live"}, {"status": "live"}, {"status": "changed"}, {"status": "live", "location": {"path": "shapes/notes.go"}}
+     ]}}
+  ]
+}

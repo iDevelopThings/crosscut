@@ -4,6 +4,7 @@
 //! A language is an opaque value its plugin declares. Nothing here lists or branches on languages.
 
 pub mod analysis;
+pub mod anchor;
 pub mod capability;
 pub mod edit;
 pub mod error;

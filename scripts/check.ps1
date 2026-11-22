@@ -226,6 +226,8 @@ try {
     $required.Add('every_search_through_mcp_finds_the_name_written_just_before_it_in_a_linked_worktree', 0)
     $required.Add('view_collection::holding_an_old_revision_keeps_it_whole_and_collects_every_revision_after_it_but_the_latest', 0)
     $required.Add('symbol_index::definition_names_list_each_name_of_the_view_once_in_fold_order_in_pages_of_any_limit', 0)
+    $required.Add('anchors::tests::line_endings_do_not_change_the_hash_and_other_bytes_do', 0)
+    $required.Add('anchors::tests::a_range_moves_with_its_unchanged_lines_and_widens_over_changed_ones', 0)
     $required.Add('read_bounds_tests::a_text_search_page_stops_at_its_file_or_byte_bound_and_its_cursor_walks_on_to_the_end', 0)
     $required.Add('read_bounds_tests::a_ranked_search_over_more_names_than_its_bound_ranks_the_first_and_says_so', 0)
     $required.Add('read_bounds_tests::a_ranked_page_stops_after_its_bound_of_names_and_its_cursor_walks_on_to_the_end', 0)
@@ -703,6 +705,7 @@ try {
                     "a subscriber is told of connections, workspaces and index passes once each is visible",
                     "the daemon reports the configuration its environment set, its memory budget and its log's tail",
                     "maintenance runs on demand and reports a retired workspace awaiting draining",
+                    "an application anchors a symbol and a range, and resolves them after the code moves",
                     "a daemon asked by a client of another version to replace itself refuses with its process and exits",
                     "a client asked to replace a daemon of another version waits for it to exit and starts its own")) {
                 if (@($passed -ceq $case).Count -ne 1) { throw "Missing passing client case: $case" }

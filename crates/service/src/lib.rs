@@ -3,6 +3,7 @@
 //! Use provider interfaces from contracts. The daemon composition root supplies concrete implementations.
 
 mod analysis;
+mod anchors;
 pub mod changes;
 mod edges;
 pub mod edit;
@@ -10,6 +11,7 @@ pub mod graph;
 mod impact;
 pub mod indexer;
 pub mod inputs;
+mod lines;
 pub mod maintenance;
 pub(crate) mod reads;
 pub mod registry;
