@@ -160,7 +160,7 @@ fn an_outline_lists_each_files_declarations_and_a_file_that_does_not_parse_is_a_
         assert_eq!(gaps[0].path, Some(path("README.md")));
         // A path the revision does not hold is refused, not answered as an empty file.
         assert!(matches!(
-            outline(&harness, a, "src/none.go", page(10, None)).unwrap_err(),
+            outline(&harness, a, "src/none", page(10, None)).unwrap_err(),
             DomainError::InvalidArgument(_)
         ));
     });
