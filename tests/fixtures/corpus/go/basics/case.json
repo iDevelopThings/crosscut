@@ -15,7 +15,7 @@
       },
       "search": {
         "Area": [
-          "Method Area@shapes.go:11"
+          "Method Circle.Area@shapes.go:11"
         ],
         "square": [
           "Function square@shapes.go:15"
@@ -23,45 +23,25 @@
       },
       "neighbors": {
         "out shapes.go#Total": [
-          "Total@shapes.go:19 -Calls-> Area@shapes.go:11 (1) at 20:22-20:26",
+          "Total@shapes.go:19 -Calls-> Circle.Area@shapes.go:11 (1) at 20:22-20:26",
           "Total@shapes.go:19 -Calls-> NewCircle@shapes.go:7 (1) at 20:9-20:18"
         ],
         "in shapes.go#square": [
-          "Area@shapes.go:11 -Calls-> square@shapes.go:15 (1) at 12:16-12:22"
+          "Circle.Area@shapes.go:11 -Calls-> square@shapes.go:15 (1) at 12:16-12:22"
         ],
         "out shapes.go#Circle": [
-          "Circle@shapes.go:3 -Contains-> Area@shapes.go:11 (1, resolved) at 11:18-11:22",
+          "Circle@shapes.go:3 -Contains-> Circle.Area@shapes.go:11 (1, resolved) at 11:18-11:22",
           "Circle@shapes.go:3 -Contains-> Circle.Radius@shapes.go:4 (1, resolved) at 4:2-4:8"
         ]
       },
       "traces": {
         "shapes.go#Total -> shapes.go#square 3 8": [
-          "Total@shapes.go:19 > Area@shapes.go:11 > square@shapes.go:15"
+          "Total@shapes.go:19 > Circle.Area@shapes.go:11 > square@shapes.go:15"
         ]
       },
       "coverage": [
         "files 1 indexed 1 parse_errors 0"
       ]
     }
-  ],
-  "misses": {
-    "step 1 outline shapes.go": {
-      "reason": "a Go method is not contained in its receiver type, so its qualified name lacks the type and two types' methods share one name",
-      "tree_sitter": [
-        "def Module shapes at 1:9 lines 1-1 in -",
-        "def Type Circle at 3:6 lines 3-5 in -",
-        "def Field Circle.Radius at 4:2 lines 4-4 in Circle",
-        "def Function NewCircle at 7:6 lines 7-9 in -",
-        "def Method Area at 11:18 lines 11-13 in -",
-        "def Function square at 15:6 lines 15-17 in -",
-        "def Function Total at 19:6 lines 19-21 in -"
-      ]
-    },
-    "step 1 neighbors out shapes.go#Circle": {
-      "reason": "a Go method is not contained in its receiver type, so its qualified name lacks the type and two types' methods share one name",
-      "tree_sitter": [
-        "Circle@shapes.go:3 -Contains-> Circle.Radius@shapes.go:4 (1, resolved) at 4:2-4:8"
-      ]
-    }
-  }
+  ]
 }

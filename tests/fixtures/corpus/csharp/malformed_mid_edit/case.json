@@ -30,7 +30,8 @@
       "neighbors": {
         "out Shapes.cs#Demo.Circle.Area": [
           "Demo.Circle.Area@Shapes.cs:7 -Calls-> Demo.Circle.Square@Shapes.cs:11 (1) at 7:36-7:42",
-          "gap ParseError Shapes.cs"
+          "gap ParseError Shapes.cs",
+          "Demo.Circle.Area@Shapes.cs:7 -References-> Demo.Circle.Radius@Shapes.cs:5 (1) at 7:43-7:49"
         ],
         "in Shapes.cs#Demo.Circle.Square": [
           "Demo.Circle.Area@Shapes.cs:7 -Calls-> Demo.Circle.Square@Shapes.cs:11 (1) at 7:36-7:42",
@@ -86,6 +87,7 @@
       "reason": "error recovery: the half-typed declaration swallows the declarations after it until the edit is finished, so they are not defined",
       "tree_sitter": [
         "Demo.Circle.Area@Shapes.cs:7 -Calls-> ?Square (0) at 7:36-7:42",
+        "Demo.Circle.Area@Shapes.cs:7 -References-> Demo.Circle.Radius@Shapes.cs:5 (1) at 7:43-7:49",
         "gap ParseError Shapes.cs"
       ]
     },

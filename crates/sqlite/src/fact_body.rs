@@ -4,13 +4,14 @@
 //! body       = version:u8  count definition*  count reference*  count range*
 //! definition = string symbol-kind range range varint lines option
 //!                                         (name, kind, name, body, name line, body lines, container)
-//! reference  = string edge-kind range option                 (name, kind, range, enclosing)
+//! reference  = string edge-kind range option reach    (name, kind, range, enclosing, reach)
 //! range      = varint start  varint length                   (end = start + length)
 //! lines      = varint first  varint count                    (last = first + count)
 //! option     = varint 0 for None, n + 1 for Some(n)
 //! string     = varint byte-length, UTF-8 bytes
 //! symbol-kind = varint code; code OTHER is followed by a string
 //! edge-kind  = varint code
+//! reach      = varint code
 //! ```
 //!
 //! Varints are unsigned LEB128 in their shortest form. A range is stored as start and length,
@@ -20,12 +21,14 @@
 //! checking that the remaining bytes can hold that many elements. The codes are part of the
 //! format: a change to them, or to the layout, is a new version.
 
-use crosscut_contracts::graph::{DefinitionFact, EdgeKind, FileFacts, ReferenceFact, SymbolKind};
+use crosscut_contracts::graph::{
+    DefinitionFact, EdgeKind, FileFacts, Reach, ReferenceFact, SymbolKind,
+};
 use crosscut_contracts::source::{ByteRange, LineSpan};
 use crosscut_contracts::store::{FACT_ROW_LIMIT, StoreError, StoreResult};
 
 /// The layout this build writes and the only one it reads.
-pub(crate) const VERSION: u8 = 2;
+pub(crate) const VERSION: u8 = 3;
 
 /// Code of [`SymbolKind::Other`]; the built-in kinds are 0 to 9.
 const OTHER: u64 = 10;
@@ -33,8 +36,8 @@ const OTHER: u64 = 10;
 /// Fewest bytes each element can occupy, which bounds how many a body of a given length can
 /// hold: a definition is an empty name, a kind, two ranges, a line, lines and an option.
 const MIN_DEFINITION: usize = 1 + 1 + 2 + 2 + 1 + 2 + 1;
-/// An empty name, a kind, a range and an option.
-const MIN_REFERENCE: usize = 1 + 1 + 2 + 1;
+/// An empty name, a kind, a range, an option and a reach.
+const MIN_REFERENCE: usize = 1 + 1 + 2 + 1 + 1;
 const MIN_RANGE: usize = 2;
 
 fn symbol_code(kind: &SymbolKind) -> u64 {
@@ -93,6 +96,7 @@ pub(crate) fn encode(facts: &FileFacts) -> StoreResult<Vec<u8>> {
         out.varint(edge_code(reference.kind));
         out.range(reference.range)?;
         out.option(reference.enclosing);
+        out.varint(reach_code(reference.reach));
     }
     out.count(facts.error_ranges.len());
     for range in &facts.error_ranges {
@@ -189,6 +193,7 @@ pub(crate) fn decode(bytes: &[u8]) -> StoreResult<FileFacts> {
             kind: edge_kind(input.varint()?)?,
             range: input.range()?,
             enclosing: input.option()?,
+            reach: reach(input.varint()?)?,
         });
     }
     let count = input.count(MIN_RANGE)?;
@@ -246,6 +251,21 @@ fn edge_kind(code: u64) -> StoreResult<EdgeKind> {
         4 => EdgeKind::Implements,
         5 => EdgeKind::Contains,
         other => return Err(corrupt(format!("unknown edge kind code {other}"))),
+    })
+}
+
+fn reach_code(reach: Reach) -> u64 {
+    match reach {
+        Reach::Any => 0,
+        Reach::Member => 1,
+    }
+}
+
+fn reach(code: u64) -> StoreResult<Reach> {
+    Ok(match code {
+        0 => Reach::Any,
+        1 => Reach::Member,
+        other => return Err(corrupt(format!("unknown reach code {other}"))),
     })
 }
 
@@ -425,6 +445,7 @@ mod tests {
             kind,
             range: range(10, 12),
             enclosing,
+            reach: Reach::Any,
         }
     }
 
@@ -504,6 +525,7 @@ mod tests {
                 kind: EdgeKind::Contains,
                 range: range(u32::MAX - 1, u32::MAX),
                 enclosing: Some(0),
+                reach: Reach::Member,
             }],
             error_ranges: vec![range(u32::MAX, u32::MAX), range(0, u32::MAX)],
         };
@@ -613,7 +635,7 @@ mod tests {
             }
             w.count(references);
             for _ in 0..references {
-                w.0.extend_from_slice(&[0, 0, 0, 0, 0]);
+                w.0.extend_from_slice(&[0, 0, 0, 0, 0, 0]);
             }
             w.count(0);
             w.0
@@ -667,6 +689,7 @@ mod tests {
                 vec![VERSION, 1, 0, 10, 0x7f, 0, 0, 0, 0],
             ),
             ("unknown edge kind", vec![VERSION, 0, 1, 0, 6, 0, 0, 0, 0]),
+            ("unknown reach", vec![VERSION, 0, 1, 0, 1, 0, 0, 0, 2, 0]),
             (
                 "range end beyond u32::MAX",
                 vec![VERSION, 0, 0, 1, 0xff, 0xff, 0xff, 0xff, 0x0f, 1],

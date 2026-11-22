@@ -18,7 +18,7 @@ const GRAMMAR_CRATE: &str = "tree-sitter-go";
 const GRAMMAR_VERSION: &str = "0.25.0";
 const TAGS_QUERY: &str = include_str!("../queries/tags.scm");
 /// Bump when `queries/tags.scm` changes.
-const RULES_VERSION: u32 = 1;
+const RULES_VERSION: u32 = 2;
 const EXTENSIONS: &[&str] = &[".go"];
 /// Vendored modules: Go source, but not this module's, and other tools may read it.
 const OWN_FILES: &[&str] = &["vendor"];
@@ -52,6 +52,7 @@ impl LanguagePlugin for GoPlugin {
             grammar_version: GRAMMAR_VERSION.to_owned(),
             tags_query: TAGS_QUERY.to_owned(),
             rules_version: RULES_VERSION,
+            implements_by_method_set: true,
         }]
     }
 

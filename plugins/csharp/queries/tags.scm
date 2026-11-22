@@ -50,7 +50,8 @@
     (qualified_name name: (generic_name (identifier) @name))
   ]) @reference.calls
 
-; C# does not say in the syntax whether a base is a class or an interface.
+; C# does not say in the syntax whether a base is a class or an interface; an interface base
+; of a class or struct is an implementation (`StructuralRules::tags_query`).
 (base_list
   [
     (identifier) @name
@@ -119,6 +120,15 @@
   (#match? @name "^\\p{Lu}"))
 ((member_access_expression expression: (member_access_expression name: (identifier) @name)) @reference.references
   (#match? @name "^\\p{Lu}"))
+
+; A member reached through a value, `this`, `ref` or `in`, such as `v.X`. A call's member is
+; a call, and a static receiver a reference, which take the site.
+(member_access_expression name: (identifier) @name) @reference.member
+; A bare name in the member-naming convention, such as `X` in `Length() => X`, may be a member
+; of the enclosing type. A local or parameter of that spelling matches no member, or the
+; wrong one as a name-matched candidate.
+((identifier) @name @reference.member
+  (#match? @name "^[\\p{Lu}_]"))
 
 (using_directive
   !name

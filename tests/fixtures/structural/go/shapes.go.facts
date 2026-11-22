@@ -14,6 +14,7 @@ def Method Area at 37:18 lines 37-39 in -
 def Function register at 41:6 lines 41-44 in -
 ref Imports fmt at 4:3 in -
 ref Imports math at 5:5 in -
+ref References member Pi at 9:14 in Pi
 ref References Shape at 11:27 in registry
 ref References Shape at 14:15 in defaultShape
 ref Inherits Stringer at 20:6 in Shape
@@ -23,5 +24,9 @@ ref References Circle at 31:28 in NewCircle
 ref References Circle at 32:8 in NewCircle
 ref Calls register at 33:2 in NewCircle
 ref References Circle at 37:10 in Area
+ref Contains Circle at 37:10 in Area
+ref References member Pi at 38:11 in Area
+ref References member Radius at 38:18 in Area
+ref References member Radius at 38:29 in Area
 ref References Shape at 41:30 in register
 ref Calls Println at 43:6 in register

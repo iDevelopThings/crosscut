@@ -428,6 +428,76 @@ fn a_trace_gives_the_paths_within_its_depth_and_says_when_a_bound_cut_it() {
     });
 }
 
+/// A trace a bound cuts many times says so once per bound, with how much it cut: `start`
+/// calls three names that each have more definitions than an edge lists, each of which calls
+/// on, and `goal`. At depth 1 the path to `goal` is found, the names give one gap between
+/// them and every path that could have gone on gives one gap between them.
+#[test]
+fn a_trace_lists_one_gap_per_bound_with_how_much_it_cut() {
+    for_each_root("edges-trace-gaps", |scratch| {
+        let harness = Harness::new(scratch);
+        let root = checkout(&scratch.join("a"));
+        let mut text = String::from(
+            "package shapes
+
+func leaf() {}
+
+func goal() {}
+
+",
+        );
+        text.push_str(
+            "func start() {
+	var x T0
+	x.m1()
+	x.m2()
+	x.m3()
+	goal()
+}
+",
+        );
+        for t in 0..10 {
+            text.push_str(&format!(
+                "
+type T{t} struct{{}}
+"
+            ));
+            for m in 1..=3 {
+                text.push_str(&format!(
+                    "
+func (T{t}) m{m}() {{ leaf() }}
+"
+                ));
+            }
+        }
+        std::fs::write(root.join("go/crowded.go"), text).unwrap();
+        let ws = harness.open(&root);
+        let [start, goal] = ["start", "goal"].map(|name| find(&harness, ws, "go/crowded.go", name));
+        let found = trace(&harness, ws, &start, &goal, 1, 8).unwrap();
+        assert_eq!(found.value.len(), 1);
+        let Coverage::Partial(gaps) = &found.coverage else {
+            panic!("a cut trace is partial");
+        };
+        let cuts: Vec<&str> = gaps
+            .iter()
+            .filter(|gap| gap.reason == GapReason::LimitReached)
+            .map(|gap| gap.detail.as_str())
+            .collect();
+        assert_eq!(cuts.len(), 2, "{cuts:#?}");
+        assert!(
+            cuts.iter()
+                .any(|detail| detail.starts_with("3 names have more than 8 definitions")),
+            "{cuts:#?}"
+        );
+        // Eight candidates of each of three names went on.
+        assert!(
+            cuts.iter()
+                .any(|detail| detail.contains("max_depth, 1 edges, where 24 paths went on")),
+            "{cuts:#?}"
+        );
+    });
+}
+
 /// Once a declaration is deleted, the next revision has none of its edges, and its handle
 /// names nothing.
 #[test]

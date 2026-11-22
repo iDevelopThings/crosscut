@@ -39,6 +39,9 @@
           "Circle@shapes.ts:5 -Implements-> Shape@shapes.ts:1 (1) at 5:25-5:30",
           "Square@shapes.ts:11 -Implements-> Shape@shapes.ts:1 (1) at 11:25-11:30",
           "measure@shapes.ts:17 -References-> Shape@shapes.ts:1 (1) at 17:32-17:37"
+        ],
+        "out shapes.ts#Circle.area": [
+          "Circle.area@shapes.ts:6 -Implements-> Shape.area@shapes.ts:2 (1) at 6:3-6:7"
         ]
       }
     }
@@ -54,9 +57,11 @@
       ]
     },
     "step 1 neighbors in shapes.ts#Shape.area": {
-      "reason": "name match only: a call through the interface also gives each implementation as a candidate, where the compiler resolves the interface method; no implementation edges: an implementing method is not linked to the interface method it implements",
+      "reason": "name match only: a call through the interface also gives each implementation as a candidate, where the compiler resolves the interface method",
       "tree_sitter": [
+        "Circle.area@shapes.ts:6 -Implements-> Shape.area@shapes.ts:2 (1) at 6:3-6:7",
         "Shape@shapes.ts:1 -Contains-> Shape.area@shapes.ts:2 (1, resolved) at 2:3-2:7",
+        "Square.area@shapes.ts:12 -Implements-> Shape.area@shapes.ts:2 (1) at 12:3-12:7",
         "measure@shapes.ts:17 -Calls-> Shape.area@shapes.ts:2 (3) at 18:16-18:20"
       ]
     }

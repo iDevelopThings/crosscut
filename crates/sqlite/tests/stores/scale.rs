@@ -13,7 +13,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use crosscut_contracts::graph::{DefinitionFact, EdgeKind, FileFacts, ReferenceFact, SymbolKind};
+use crosscut_contracts::graph::{
+    DefinitionFact, EdgeKind, FileFacts, Reach, ReferenceFact, SymbolKind,
+};
 use crosscut_contracts::revision::{FileChange, FileEntry};
 use crosscut_contracts::scope::WorkspaceId;
 use crosscut_contracts::source::ByteRange;
@@ -103,6 +105,7 @@ fn facts(rng: &mut Rng) -> FileFacts {
                 kind: EdgeKind::Calls,
                 range: r(i * 20 + 5),
                 enclosing: Some(i % DEFS),
+                reach: Reach::Any,
             })
             .collect(),
         error_ranges: Vec::new(),

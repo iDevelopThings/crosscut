@@ -36,30 +36,5 @@
         ]
       }
     }
-  ],
-  "misses": {
-    "step 1 neighbors out vec.ts#byValue": {
-      "reason": "no field references: a field read or written through a value, a pointer, ref, in or this is not a reference",
-      "tree_sitter": [
-        "byValue@vec.ts:9 -Calls-> Vec.length@vec.ts:4 (1) at 10:12-10:18",
-        "byValue@vec.ts:9 -References-> Vec@vec.ts:1 (1) at 9:28-9:31"
-      ]
-    },
-    "step 1 neighbors out vec.ts#assign": {
-      "reason": "no field references: a field read or written through a value, a pointer, ref, in or this is not a reference",
-      "tree_sitter": [
-        "assign@vec.ts:13 -References-> Vec@vec.ts:1 (1) at 13:27-13:30"
-      ]
-    },
-    "step 1 neighbors out vec.ts#Vec.length": {
-      "reason": "no field references: a field read or written through a value, a pointer, ref, in or this is not a reference",
-      "tree_sitter": []
-    },
-    "step 1 neighbors in vec.ts#Vec.x": {
-      "reason": "no field references: a field read or written through a value, a pointer, ref, in or this is not a reference",
-      "tree_sitter": [
-        "Vec@vec.ts:1 -Contains-> Vec.x@vec.ts:2 (1, resolved) at 2:3-2:4"
-      ]
-    }
-  }
+  ]
 }

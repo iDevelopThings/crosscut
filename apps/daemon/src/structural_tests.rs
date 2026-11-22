@@ -14,7 +14,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use crosscut_contracts::graph::{
-    ExtractError, ExtractInput, ExtractionProfile, FactExtractor, FileFacts, ProfileChoice,
+    ExtractError, ExtractInput, ExtractionProfile, FactExtractor, FileFacts, ProfileChoice, Reach,
 };
 use crosscut_contracts::plugin::LanguagePlugin;
 use crosscut_contracts::resource::{CancelSignal, Interruption, RequestContext};
@@ -162,8 +162,12 @@ fn render(bytes: &[u8], facts: &FileFacts) -> String {
         );
         writeln!(
             out,
-            "ref {:?} {} at {} in {}",
+            "ref {:?}{} {} at {} in {}",
             reference.kind,
+            match reference.reach {
+                Reach::Any => "",
+                Reach::Member => " member",
+            },
             reference.name,
             position(bytes, range.start),
             name_of(reference.enclosing)

@@ -32,11 +32,15 @@ def Method implicit at 60:23 lines 60-60 in Money
 def Method CompareTo at 62:25 lines 62-67 in Money
 ref Imports System at 1:7 in -
 ref Imports System.Collections.Generic at 2:7 in -
+ref References member System at 3:15 in Names
+ref References member Collections at 3:22 in Names
+ref References member Generic at 3:34 in Names
 ref References List at 3:42 in Names
 ref References IShape at 13:34 in Changed
 ref Inherits Base at 19:27 in Circle
 ref References Circle at 19:32 in Circle
 ref Inherits IShape at 19:41 in Circle
+ref References member radius at 26:18 in Circle
 ref Calls Log at 27:13 in Circle
 ref Calls List at 33:28 in Area
 ref References IShape at 33:33 in Area
@@ -46,6 +50,7 @@ ref References Helpers at 34:34 in Area
 ref Calls Make at 34:42 in Area
 ref References Point at 34:47 in Area
 ref References Math at 35:20 in Area
+ref References member PI at 35:25 in Area
 ref Calls Square at 35:30 in Area
 ref References Console at 38:49 in Log
 ref Calls WriteLine at 38:57 in Log
@@ -56,6 +61,7 @@ ref References Changed at 47:22 in Moved
 ref References Changed at 48:22 in Resized
 ref References Circle at 49:48 in this
 ref References Name at 49:56 in this
+ref References member Length at 49:61 in this
 ref References Pair at 50:23 in +
 ref References Pair at 50:39 in +
 ref References Pair at 50:47 in +
@@ -69,6 +75,7 @@ ref Implements IComparable at 62:13 in CompareTo
 ref References Gadget at 64:22 in CompareTo
 ref References Widget at 64:41 in CompareTo
 ref References Ñame at 64:56 in CompareTo
+ref References member Length at 64:62 in CompareTo
 ref References Money at 65:30 in CompareTo
 ref References System at 66:20 in CompareTo
 ref References IO at 66:27 in CompareTo

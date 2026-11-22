@@ -2845,7 +2845,7 @@
       "response": {
         "$ref": "#/$defs/NeighborsResponse"
       },
-      "summary": "List the edges into (incoming: callers, references, the containing definition) or out of (outgoing: callees, references, contained definitions) one symbol, named by a handle from graph.search_symbols or an edge, in the workspace's latest revision. Edges are matched by name: a candidate edge's target is one of `candidates` same-named definitions, so more than 1 means ambiguous; containment is resolved. Each edge gives its site's path and byte range. The answer reflects every edit made before the call and says whether it is complete. Page with next_cursor."
+      "summary": "List the edges into (incoming: callers, references, the containing definition) or out of (outgoing: callees, references, contained definitions) one symbol, named by a handle from graph.search_symbols or an edge, in the workspace's latest revision. Edges are matched by name: a candidate edge's target is one of `candidates` same-named definitions, so more than 1 means ambiguous; containment is resolved, but for a member declared in another file than its type. References include fields and properties read or written through a value. Implementations are implements edges: of a type to its interfaces, and of a method to the interface method it implements. Each edge gives its site's path and byte range. The answer reflects every edit made before the call and says whether it is complete. Page with next_cursor."
     },
     {
       "method": "graph.trace_paths",
@@ -2855,7 +2855,7 @@
       "response": {
         "$ref": "#/$defs/TracePathsResponse"
       },
-      "summary": "Find call and reference paths from one symbol to another, both named by handles, shortest first, each at most max_depth edges, in the workspace's latest revision. Edges are name-matched candidates, as graph.neighbors gives them. A trace cut short by max_depth, max_paths or its own budget is incomplete with a limit_reached gap, so no paths and complete means none exist within the depth."
+      "summary": "Find call and reference paths from one symbol to another, both named by handles, shortest first, each at most max_depth edges, in the workspace's latest revision. Edges are name-matched candidates, as graph.neighbors gives them, but for a method's implements edge to an interface method, which a trace does not follow. A trace cut short by max_depth, max_paths or its own budget is incomplete with one limit_reached gap per bound, saying how much it cut, so no paths and complete means none exist within the depth."
     },
     {
       "method": "semantic.definition",

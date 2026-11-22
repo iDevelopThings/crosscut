@@ -24,6 +24,21 @@
 ; `var ( ... )` groups its specs in a list; `const ( ... )` does not.
 (source_file (var_declaration (var_spec_list (var_spec name: (identifier) @name) @definition.variable)))
 
+; A method belongs to its receiver's type, which is declared outside it.
+(method_declaration
+  receiver: (parameter_list
+    (parameter_declaration
+      type: [
+        (type_identifier) @name
+        (pointer_type (type_identifier) @name)
+        (generic_type type: (type_identifier) @name)
+        (pointer_type (generic_type type: (type_identifier) @name))
+      ]))) @reference.contains
+
+; A field or method reached through a value or a pointer, such as `v.X`. A call's selector
+; is a call, which takes the site.
+(selector_expression field: (field_identifier) @name) @reference.member
+
 (call_expression
   function: [
     (identifier) @name

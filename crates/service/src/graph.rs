@@ -4,6 +4,7 @@
 //! Symbol search, file outlines, coverage reports, neighbors and traces are served; neighbors
 //! and traces are in [`crate::edges`]. No operation is refused yet.
 
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use crosscut_contracts::BoxFuture;
@@ -12,9 +13,10 @@ use crosscut_contracts::evidence::{
     Answer, Coverage, CoverageGap, Cursor, GapReason, Page, PageRequest, Provenance, ProviderInfo,
 };
 use crosscut_contracts::graph::{
-    CoverageReport, DefinitionFact, Edge, GraphProvider, GraphResult, NeighborQuery, Symbol,
-    SymbolHandle, SymbolQuery, TraceQuery,
+    CoverageReport, Edge, GraphProvider, GraphResult, NeighborQuery, Symbol, SymbolHandle,
+    SymbolQuery, TraceQuery,
 };
+use crosscut_contracts::plugin::{LanguageId, LanguagePlugin};
 use crosscut_contracts::resource::RequestContext;
 use crosscut_contracts::revision::Snapshot;
 use crosscut_contracts::scope::WorkspaceRevision;
@@ -50,32 +52,40 @@ pub(crate) fn token_of(
     }
 }
 
-/// The names of the definitions `definition` is inside, outermost first.
-pub(crate) fn containers_of(
-    definitions: &[DefinitionFact],
-    definition: &DefinitionFact,
-) -> Vec<String> {
-    let mut names = Vec::new();
-    let mut at = definition.container;
-    // The store refuses a container that is not an earlier definition of the same file.
-    while let Some(container) = at.and_then(|index| definitions.get(index as usize)) {
-        names.push(container.name.clone());
-        at = container.container;
-    }
-    names.reverse();
-    names
-}
-
 /// Answers from the stored index.
 pub struct StoredGraph {
     pub(crate) symbols: Arc<dyn SymbolIndex>,
     provider: ProviderInfo,
+    /// The languages whose rules say a type implements an interface by having its methods
+    /// ([`StructuralRules::implements_by_method_set`]).
+    ///
+    /// [`StructuralRules::implements_by_method_set`]: crosscut_contracts::graph::StructuralRules::implements_by_method_set
+    pub(crate) method_sets: HashSet<LanguageId>,
 }
 
 impl StoredGraph {
-    /// `provider` names what extracted the facts, for every answer's provenance.
-    pub fn new(symbols: Arc<dyn SymbolIndex>, provider: ProviderInfo) -> Self {
-        Self { symbols, provider }
+    /// `provider` names what extracted the facts, for every answer's provenance. `plugins`
+    /// are those whose rules extracted them, for how each language's edges are read.
+    pub fn new(
+        symbols: Arc<dyn SymbolIndex>,
+        provider: ProviderInfo,
+        plugins: &[Arc<dyn LanguagePlugin>],
+    ) -> Self {
+        let method_sets = plugins
+            .iter()
+            .filter(|plugin| {
+                plugin
+                    .structural_rules()
+                    .iter()
+                    .any(|rules| rules.implements_by_method_set)
+            })
+            .map(|plugin| plugin.id())
+            .collect();
+        Self {
+            symbols,
+            provider,
+            method_sets,
+        }
     }
 
     pub(crate) fn answer<T>(
@@ -185,25 +195,24 @@ impl StoredGraph {
         let definitions = &facts.definitions;
         let start = start.min(definitions.len());
         let end = definitions.len().min(start.saturating_add(limit));
+        let mut chains = facts.containers();
         let items = definitions[start..end]
             .iter()
-            .map(|definition| {
-                let containers = containers_of(definitions, definition);
-                Symbol {
-                    handle: SymbolHandle {
-                        revision,
-                        path: path.clone(),
-                        name_range: definition.name_range,
-                        qualified_name: SymbolHandle::qualify(&containers, &definition.name),
-                    },
-                    name: definition.name.clone(),
-                    containers,
-                    kind: definition.kind.clone(),
-                    language: profile.language.clone(),
-                    body: definition.body_range,
-                    name_line: definition.name_line,
-                    body_lines: definition.body_lines,
-                }
+            .zip(chains.drain(start..end))
+            .map(|(definition, containers)| Symbol {
+                handle: SymbolHandle {
+                    revision,
+                    path: path.clone(),
+                    name_range: definition.name_range,
+                    qualified_name: SymbolHandle::qualify(&containers, &definition.name),
+                },
+                name: definition.name.clone(),
+                containers,
+                kind: definition.kind.clone(),
+                language: profile.language.clone(),
+                body: definition.body_range,
+                name_line: definition.name_line,
+                body_lines: definition.body_lines,
             })
             .collect();
         let next = (end < definitions.len()).then(|| Cursor {

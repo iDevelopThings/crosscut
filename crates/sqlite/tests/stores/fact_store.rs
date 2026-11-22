@@ -3,7 +3,7 @@
 use std::time::Instant;
 
 use crosscut_contracts::graph::{
-    DefinitionFact, EdgeKind, FactKey, FileFacts, ReferenceFact, SymbolKind,
+    DefinitionFact, EdgeKind, FactKey, FileFacts, Reach, ReferenceFact, SymbolKind,
 };
 use crosscut_contracts::plugin::LanguageId;
 use crosscut_contracts::revision::{FileChange, FileEntry};
@@ -53,6 +53,7 @@ fn facts(tag: &str, definitions: usize, references: usize) -> FileFacts {
                 kind: EdgeKind::Calls,
                 range: range(20, 25),
                 enclosing: (definitions > 0).then_some(0),
+                reach: Reach::Any,
             })
             .collect(),
         error_ranges: Vec::new(),

@@ -24,7 +24,7 @@ use std::fmt::Debug;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-use crosscut_contracts::graph::{EdgeKind, SymbolKind};
+use crosscut_contracts::graph::{EdgeKind, Reach, SymbolKind};
 use crosscut_contracts::scope::{
     CheckoutKind, NestedKind, RepositoryId, RepositoryKind, Timestamp, WorkspaceId,
 };
@@ -274,6 +274,10 @@ impl TextCode for EdgeKind {
     ];
 }
 
+impl TextCode for Reach {
+    const CODES: &'static [(Self, &'static str)] = &[(Self::Any, "any"), (Self::Member, "member")];
+}
+
 /// Every symbol kind but `Other`, which [`symbol_kind_from_code`] searches.
 pub(crate) const BUILT_IN_SYMBOL_KINDS: [SymbolKind; 10] = SymbolKind::BUILT_IN;
 
@@ -454,6 +458,8 @@ mod tests {
         assert_codes_round_trip::<NestedKind>(&conn);
         assert_codes_round_trip::<EdgeKind>(&conn);
         assert_eq!(EdgeKind::CODES.len(), 6, "every edge kind has a code");
+        assert_codes_round_trip::<Reach>(&conn);
+        assert_eq!(Reach::CODES.len(), 2, "every reach has a code");
     }
 
     #[test]

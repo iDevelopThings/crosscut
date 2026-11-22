@@ -164,6 +164,7 @@ impl Harness {
                 name: "tree-sitter".into(),
                 version: "test".into(),
             },
+            &plugins,
         );
         let registry = Registry::new(
             Arc::new(GitCheckoutProbe::new()),

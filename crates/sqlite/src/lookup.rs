@@ -159,6 +159,7 @@ impl Shape for RefRow {
         "x.range_start",
         "x.range_end",
         "x.enclosing",
+        "x.reach",
     ];
 
     fn decode(c: &mut Columns<'_, '_>) -> rusqlite::Result<Self> {

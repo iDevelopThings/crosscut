@@ -15,7 +15,7 @@
 
 use std::sync::LazyLock;
 
-use crosscut_contracts::graph::{DefinitionFact, EdgeKind, FileFacts, ReferenceFact};
+use crosscut_contracts::graph::{DefinitionFact, EdgeKind, FileFacts, Reach, ReferenceFact};
 use crosscut_contracts::source::{ByteRange, LineSpan};
 use crosscut_contracts::store::{
     IndexCursor, IndexProgress, IndexTarget, PAGE_LIMIT, POSTING_ROW_BATCH, StoreError, StoreResult,
@@ -76,8 +76,14 @@ impl Shape for DefinitionFact {
 
 impl Shape for ReferenceFact {
     const TABLE: &'static str = "refs";
-    const COLUMNS: &'static [&'static str] =
-        &["name", "kind", "range_start", "range_end", "enclosing"];
+    const COLUMNS: &'static [&'static str] = &[
+        "name",
+        "kind",
+        "range_start",
+        "range_end",
+        "enclosing",
+        "reach",
+    ];
 
     fn decode(c: &mut Columns<'_, '_>) -> rusqlite::Result<Self> {
         Ok(Self {
@@ -88,6 +94,7 @@ impl Shape for ReferenceFact {
                 end: c.next()?,
             },
             enclosing: c.next()?,
+            reach: c.next::<Code<Reach>>()?.0,
         })
     }
 }
@@ -196,6 +203,7 @@ impl Shape for RefPosting {
         "range_start",
         "range_end",
         "enclosing",
+        "reach",
     ];
 
     fn decode(c: &mut Columns<'_, '_>) -> rusqlite::Result<Self> {
@@ -213,6 +221,7 @@ impl Shape for RefPosting {
                     end: c.next()?,
                 },
                 enclosing: c.next()?,
+                reach: c.next::<Code<Reach>>()?.0,
             },
         })
     }
@@ -230,6 +239,7 @@ impl Record for RefPosting {
         u32,
         u32,
         Option<u32>,
+        Code<Reach>,
     );
 
     fn values(&self) -> Self::Values<'_> {
@@ -243,6 +253,7 @@ impl Record for RefPosting {
             r.range.start,
             r.range.end,
             r.enclosing,
+            Code(r.reach),
         )
     }
 }
@@ -320,7 +331,7 @@ pub(crate) fn statements() -> Vec<(&'static str, String)> {
 
 /// Writes one posting row per definition and reference of `facts`, for entry `file`.
 fn write_postings(tx: &Transaction<'_>, map: i64, file: i64, facts: FileFacts) -> StoreResult<()> {
-    let containers = containers(&facts.definitions);
+    let containers = facts.containers().into_iter().map(Containers);
     for ((idx, definition), containers) in (0..).zip(facts.definitions).zip(containers) {
         let row = DefPosting {
             map,
@@ -341,27 +352,6 @@ fn write_postings(tx: &Transaction<'_>, map: i64, file: i64, facts: FileFacts) -
         rows::write(tx, &INSERT_REF, &row)?;
     }
     Ok(())
-}
-
-/// Each definition's containers, outermost first: its container's, then its container. A
-/// stored record's container comes before what it holds, so that one is already built.
-fn containers(definitions: &[DefinitionFact]) -> Vec<Containers> {
-    let mut built: Vec<Containers> = Vec::with_capacity(definitions.len());
-    for definition in definitions {
-        let chain = match definition.container.and_then(|at| {
-            let at = at as usize;
-            Some((built.get(at)?, &definitions[at].name))
-        }) {
-            Some((outer, name)) => {
-                let mut names = outer.0.clone();
-                names.push(name.clone());
-                Containers(names)
-            }
-            None => Containers::default(),
-        };
-        built.push(chain);
-    }
-    built
 }
 
 /// Deletes the posting rows `facts` gave entry `file`, each by its primary key.

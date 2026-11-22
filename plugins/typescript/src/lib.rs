@@ -19,7 +19,7 @@ const GRAMMAR_VERSION: &str = "0.23.2";
 const TAGS_QUERY: &str = include_str!("../queries/tags.scm");
 const JSX_QUERY: &str = include_str!("../queries/jsx.scm");
 /// Bump when either query changes.
-const RULES_VERSION: u32 = 1;
+const RULES_VERSION: u32 = 2;
 const EXTENSIONS: &[&str] = &[".ts", ".tsx", ".mts", ".cts"];
 const TREES: &[&str] = &["node_modules", "dist"];
 
@@ -54,6 +54,7 @@ impl LanguagePlugin for TypeScriptPlugin {
                 grammar_version: GRAMMAR_VERSION.to_owned(),
                 tags_query: TAGS_QUERY.to_owned(),
                 rules_version: RULES_VERSION,
+                implements_by_method_set: false,
             },
             StructuralRules {
                 dialect: "tsx".to_owned(),
@@ -65,6 +66,7 @@ impl LanguagePlugin for TypeScriptPlugin {
 {JSX_QUERY}"
                 ),
                 rules_version: RULES_VERSION,
+                implements_by_method_set: false,
             },
         ]
     }

@@ -40,11 +40,14 @@ ref References Shape at 15:14 in current
 ref Inherits Base at 21:38 in Figure
 ref Implements Shape at 21:54 in Figure
 ref Calls join at 25:36 in describe
+ref References member label at 25:46 in describe
 ref Calls String at 25:53 in describe
 ref Calls area at 25:65 in describe
 ref Inherits Figure at 28:29 in Circle
 ref References Radius at 29:31 in radius
+ref References member PI at 30:32 in area
 ref Calls square at 30:37 in area
+ref References member radius at 30:49 in area
 ref Calls Circle at 36:20 in circle
 ref Imports ./all at 40:16 in -
 ref References Kind at 41:10 in -

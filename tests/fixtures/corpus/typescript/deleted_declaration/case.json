@@ -11,7 +11,8 @@
           "total@shapes.ts:17 -Calls-> Circle@shapes.ts:1 (1) at 18:14-18:20"
         ],
         "out shapes.ts#Circle.area": [
-          "Circle.area@shapes.ts:8 -Calls-> square@shapes.ts:13 (1) at 9:19-9:25"
+          "Circle.area@shapes.ts:8 -Calls-> square@shapes.ts:13 (1) at 9:19-9:25",
+          "Circle.area@shapes.ts:8 -References-> Circle.radius@shapes.ts:2 (1) at 9:31-9:37"
         ]
       }
     },
