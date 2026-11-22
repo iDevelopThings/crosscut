@@ -640,6 +640,85 @@ for (const provider of ["claude", "codex"] as const satisfies readonly Provider[
     }, 300_000);
 }
 
+/** The gopls daemons in the daemon's tree, by process ID: each `gopls.exe` not started by another. */
+async function goplsProcesses(direct: CrosscutClient): Promise<number[]> {
+    const processes = (await direct.usage())?.processes ?? [];
+    const gopls = processes.filter(process => process.name === "gopls.exe");
+    return gopls.filter(process => !gopls.some(other => other.pid === process.parent_pid)).map(process => process.pid);
+}
+
+for (const provider of ["claude", "codex"] as const satisfies readonly Provider[]) {
+    test(`${provider} CLI asks a Go definition, the language server is killed and an edit made, and the next call is answered by a restarted server`, async () => {
+        expect(existsSync(bridge)).toBe(true);
+        const scratch = await realpath(await mkdtemp(join(tmpdir(), `crosscut-restart-${provider}-`)));
+        const go = join(scratch, "go");
+        const home = join(scratch, "home");
+        const env = {CROSSCUT_HOME: home, CROSSCUT_IDLE_EXIT_SECS: "60"};
+        await cp(join(goFixture, "baseline"), go, {recursive: true});
+        git(go, "init", "-q");
+        git(go, "config", "core.autocrlf", "false");
+        git(go, "add", "-A");
+        git(go, "commit", "-q", "-m", "baseline");
+        const unit = {path: "app/main.go", ...await positionOf(join(go, "app/main.go"), "shapes.Unit()", 7)};
+        const direct = new CrosscutClient({name: "harness", stateDir: home, crosscut: bridge});
+        const connection = await direct.connect();
+        let model: ReturnType<typeof startFakeModel> | undefined;
+        let killed: number[] = [];
+        try {
+            const workspace = (await connection.open(go)).workspace_id;
+            await settle(connection, workspace, unit, go);
+            // Between the two calls: the daemon's gopls dies, and `Unit` moves down a line in a
+            // change nobody staged.
+            const kill = async () => {
+                killed = await goplsProcesses(direct);
+                expect(killed.length).toBe(1);
+                for (const pid of killed) Bun.spawnSync(["taskkill", "/F", "/T", "/PID", String(pid)]);
+                const shapes = join(go, "shapes/shapes.go");
+                await Bun.write(shapes, (await readFile(shapes, "utf8")).replace("// Unit", "\n// Unit"));
+            };
+            model = startFakeModel({"restart": [
+                definition(workspace, unit.path, unit.line, unit.column),
+                {...definition(workspace, unit.path, unit.line, unit.column), before: kill},
+                {text: "Answered before and after the restart."},
+            ]});
+            const final = await runSession({provider, model, script: "restart", serverName: "crosscut",
+                tools: ["semantic_definition"], server: {command: bridge, args: ["mcp"], env}});
+            expect(model.errors).toEqual([]);
+            const calls = model.calls.filter(call => call.provider === provider && call.script === "restart");
+            expect(calls.map(call => call.turn)).toEqual([0, 1, 2]);
+            const [first, second] = results(calls[2]);
+            const answers = [first, second].map(result => {
+                expect(result.name).toBe("mcp__crosscut__semantic_definition");
+                expect(result.input).toEqual({workspace_id: workspace, ...unit});
+                if (provider === "claude") expect(result.error).toBe(false);
+                return answerOf<Definition & {provenance: {provider: string};
+                    definitions: {lines?: {first: number}}[]}>(result, "definitions");
+            });
+            expect(answers[0].coverage).toEqual({complete: true, gaps: []});
+            // The restarted server may still be loading as it answers, which the answer says.
+            const reasons = (answers[1].coverage.gaps as {reason: string}[]).map(gap => gap.reason);
+            expect(reasons.filter(reason => reason !== "backend_loading")).toEqual([]);
+            expect(answers[1].coverage.complete).toBe(reasons.length === 0);
+            for (const [answer, line] of [[answers[0], 4], [answers[1], 5]] as const) {
+                expect(answer.revision.workspace_id).toBe(workspace);
+                expect(answer.provenance.provider).toBe("gopls");
+                expect(answer.definitions.map(location => [location.kind, location.path, location.lines?.first]))
+                    .toEqual([["workspace", "shapes/shapes.go", line]]);
+            }
+            expect(BigInt(answers[1].revision.sequence)).toBeGreaterThan(BigInt(answers[0].revision.sequence));
+            const restarted = await goplsProcesses(direct);
+            expect(restarted.length).toBe(1);
+            expect(killed).not.toContain(restarted[0]);
+            expect(final).toBe("Answered before and after the restart.");
+        } finally {
+            await model?.stop();
+            await connection.close();
+            Bun.spawnSync([bridge, "daemon", "stop"], {env: {...process.env, ...env}});
+            await rm(scratch, {recursive: true, force: true, maxRetries: 6, retryDelay: 150});
+        }
+    }, 300_000);
+}
+
 // The edge fixture: one clean source per shipped language, a second Go `register` so the call
 // from `NewCircle` is ambiguous, and a chain `a → b → c → d` with a shortcut `a → c`.
 const edgeCases = resolve(import.meta.dir, "../fixtures/edges/cases.json");

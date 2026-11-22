@@ -75,6 +75,11 @@ const DAEMON_ATTEMPTS: u32 = 3;
 /// How many entries the worker looks through for a document to open in a view with none.
 const DOCUMENT_SEARCH: u32 = 8 * 512;
 
+/// Numbers every server process's log directory across the daemon: two workers of one
+/// server, or a worker started again after a stop, must not share one, since a server that
+/// finds its log file held open by another may refuse to start.
+static NEXT_LOG: AtomicU64 = AtomicU64::new(1);
+
 /// Stderr kept for failure reasons.
 const STDERR_TAIL: usize = 4096;
 
@@ -246,7 +251,6 @@ pub struct LspWorker {
     config: WorkerConfig,
     views: Mutex<Views>,
     next_view: AtomicU64,
-    next_log: AtomicU64,
     daemon: tokio::sync::Mutex<Option<Arc<Daemon>>>,
     stopped: Arc<watch::Sender<Option<String>>>,
     shutting_down: Arc<AtomicBool>,
@@ -265,7 +269,6 @@ impl LspWorker {
             config,
             views: Mutex::default(),
             next_view: AtomicU64::new(1),
-            next_log: AtomicU64::new(1),
             daemon: tokio::sync::Mutex::new(None),
             stopped: Arc::new(watch::channel(None).0),
             shutting_down: Arc::new(AtomicBool::new(false)),
@@ -339,7 +342,7 @@ impl LspWorker {
                             .to_string(),
                     ),
                     ArgPart::LogDirectory => {
-                        let n = self.next_log.fetch_add(1, Ordering::Relaxed);
+                        let n = NEXT_LOG.fetch_add(1, Ordering::Relaxed);
                         let dir = self
                             .config
                             .log_root

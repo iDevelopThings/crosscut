@@ -37,6 +37,7 @@ try {
     $required.Add('text::tests::a_byte_order_mark_shifts_offsets_but_is_not_sent', 0)
     $required.Add('requests_correlate_out_of_order_and_an_interrupted_request_is_cancelled_at_the_server', 0)
     $required.Add('a_daemon_serves_each_view_its_own_session_and_restarts_when_its_port_was_taken', 0)
+    $required.Add('every_process_of_a_daemon_gets_a_log_directory_of_its_own', 0)
     $required.Add('a_views_server_block_reaches_its_process_and_its_configuration_answers', 0)
     $required.Add('a_bundled_server_is_started_from_beside_the_daemon_or_reported_missing', 0)
     $required.Add('generated_text_for_a_revision_the_view_moved_past_is_expired', 0)
@@ -239,6 +240,7 @@ try {
     $required.Add('semantic_tests::one_repositorys_burst_does_not_hold_up_another_repositorys_call_on_a_shared_worker', 0)
     $required.Add('semantic_tests::a_server_that_crashes_on_every_start_is_given_up_after_a_bounded_number_of_restarts', 0)
     $required.Add('semantic_tests::a_server_that_stops_is_restarted_and_its_views_reopened', 0)
+    $required.Add('semantic_tests::a_given_up_server_is_tried_again_after_a_wait_and_serves_once_installed', 0)
     $required.Add('semantic_tests::a_worker_restarted_after_its_idle_stop_finds_its_base_checkout_prepared', 0)
     $required.Add('semantic_tests::an_edit_made_while_a_definition_runs_makes_it_partial_and_the_next_one_complete_once_the_view_syncs', 0)
     $required.Add('a_malformed_search_is_refused_before_it_reaches_the_operation', 0)
@@ -297,6 +299,12 @@ try {
     $required.Add('shipped_servers_tests::a_typescript_view_reads_its_own_json_and_reports_packages_its_checkout_lacks', 0)
     $required.Add('shipped_servers_tests::a_go_rename_across_packages_applies_in_each_worktree_and_never_touches_the_base', 0)
     $required.Add('shipped_servers_tests::a_typescript_rename_across_files_applies_in_each_worktree_from_its_own_bytes', 0)
+    # Provider restart, cancellation and stale diagnostics with the real C# worker, gopls and
+    # typescript-language-server (apps/daemon/src/restart_tests.rs).
+    $required.Add('restart_tests::a_killed_gopls_daemon_restarts_and_answers_each_view_at_its_current_revision', 0)
+    $required.Add('restart_tests::a_killed_typescript_server_restarts_its_view_alone_at_the_current_revision', 0)
+    $required.Add('restart_tests::a_killed_csharp_worker_restarts_and_answers_its_views_at_the_current_revision', 0)
+    $required.Add('restart_tests::a_cancelled_call_cancels_its_server_request_and_frees_its_slot_while_its_sharer_is_answered', 0)
     $required.Add('server::tests::a_tsserver_rename_of_a_module_moves_its_file_keeping_the_extension', 0)
     $required.Add('server::tests::a_new_name_is_an_identifier_or_for_a_moved_module_a_file_name', 0)
     # Milestone 2's cross-repository isolation cases through the pipe (apps/daemon/src/isolation_tests.rs).
@@ -614,6 +622,7 @@ try {
                         "$cli CLI registers, searches and asks a definition in two divergent worktrees at once on one connection, and a reviewer of B shares its worker",
                         "$cli CLI registers, searches and asks a definition in a C# and a Go repository on one connection, each answered from its own workspace",
                         "$cli CLI asks a definition in the Go and the TypeScript fixture on one connection, each answered by its own language server",
+                        "$cli CLI asks a Go definition, the language server is killed and an edit made, and the next call is answered by a restarted server",
                         "$cli CLI previews and applies a C# and a Go rename through the real Crosscut bridge, and its next search sees each new name")) {
                     if (@($passed -ceq $case).Count -ne 1) { throw "Missing passing harness case: $case" }
                 }

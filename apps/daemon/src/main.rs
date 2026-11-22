@@ -25,6 +25,8 @@ mod outline_tests;
 mod pipe;
 mod plugins;
 #[cfg(test)]
+mod restart_tests;
+#[cfg(test)]
 mod search_tests;
 #[cfg(test)]
 mod semantic_tests;
@@ -33,6 +35,8 @@ mod server;
 mod shipped_servers_tests;
 #[cfg(test)]
 mod shipped_tests;
+#[cfg(test)]
+mod spawned;
 #[cfg(test)]
 mod structural_tests;
 
