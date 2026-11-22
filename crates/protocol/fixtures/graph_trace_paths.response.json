@@ -38,6 +38,7 @@
           "kind": "calls",
           "name": "run",
           "site": {
+            "line": 4,
             "path": "src/main.toy",
             "range": {
               "end": 33,
@@ -93,6 +94,7 @@
           "kind": "calls",
           "name": "draw",
           "site": {
+            "line": 9,
             "path": "src/main.toy",
             "range": {
               "end": 84,

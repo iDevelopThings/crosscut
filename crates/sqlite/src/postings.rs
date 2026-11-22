@@ -81,6 +81,7 @@ impl Shape for ReferenceFact {
         "kind",
         "range_start",
         "range_end",
+        "line",
         "enclosing",
         "reach",
     ];
@@ -93,6 +94,7 @@ impl Shape for ReferenceFact {
                 start: c.next()?,
                 end: c.next()?,
             },
+            line: c.next()?,
             enclosing: c.next()?,
             reach: c.next::<Code<Reach>>()?.0,
         })
@@ -202,6 +204,7 @@ impl Shape for RefPosting {
         "kind",
         "range_start",
         "range_end",
+        "line",
         "enclosing",
         "reach",
     ];
@@ -220,6 +223,7 @@ impl Shape for RefPosting {
                     start: c.next()?,
                     end: c.next()?,
                 },
+                line: c.next()?,
                 enclosing: c.next()?,
                 reach: c.next::<Code<Reach>>()?.0,
             },
@@ -238,6 +242,7 @@ impl Record for RefPosting {
         Code<EdgeKind>,
         u32,
         u32,
+        u32,
         Option<u32>,
         Code<Reach>,
     );
@@ -252,6 +257,7 @@ impl Record for RefPosting {
             Code(r.kind),
             r.range.start,
             r.range.end,
+            r.line,
             r.enclosing,
             Code(r.reach),
         )

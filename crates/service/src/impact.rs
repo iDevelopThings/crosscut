@@ -21,11 +21,13 @@ use crosscut_contracts::analysis::{
 };
 use crosscut_contracts::error::DomainError;
 use crosscut_contracts::evidence::{Confidence, GapReason};
-use crosscut_contracts::graph::{Edge, EdgeKind, EdgeTarget, FileFacts, GraphResult, SymbolHandle};
+use crosscut_contracts::graph::{
+    Edge, EdgeKind, EdgeTarget, FileFacts, GraphResult, SiteLocation, SymbolHandle,
+};
 use crosscut_contracts::plugin::LanguageId;
 use crosscut_contracts::resource::RequestContext;
 use crosscut_contracts::revision::Snapshot;
-use crosscut_contracts::source::{ByteRange, SourceLocation, WorkspacePath};
+use crosscut_contracts::source::{ByteRange, WorkspacePath};
 use crosscut_contracts::store::{HitCursor, PAGE_LIMIT};
 
 use crate::edges::{Gaps, Located, View, answer};
@@ -469,9 +471,10 @@ impl StoredGraph {
                     (Some(index), Some(file)) => Some(view.symbol(&hit.path, &file, index)),
                     _ => None,
                 };
-                let site = SourceLocation {
+                let site = SiteLocation {
                     path: hit.path.clone(),
                     range: reference.range,
+                    line: reference.line,
                 };
                 let candidates = if hit.language == removed.language {
                     &own

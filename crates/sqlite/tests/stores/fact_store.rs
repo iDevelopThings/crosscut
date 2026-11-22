@@ -52,6 +52,7 @@ fn facts(tag: &str, definitions: usize, references: usize) -> FileFacts {
                 name: format!("{tag}_ref{n}"),
                 kind: EdgeKind::Calls,
                 range: range(20, 25),
+                line: 2,
                 enclosing: (definitions > 0).then_some(0),
                 reach: Reach::Any,
             })

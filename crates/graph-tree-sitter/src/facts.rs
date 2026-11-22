@@ -230,6 +230,7 @@ fn collect(
                 name: text,
                 kind,
                 range: name_range,
+                line: lines.line(name_range.start),
                 enclosing: None,
                 reach,
             }),
@@ -501,6 +502,7 @@ mod tests {
             name: "x".into(),
             kind: EdgeKind::Calls,
             range: ByteRange::new(at, at + 1).unwrap(),
+            line: 0,
             enclosing: None,
             reach: Reach::Any,
         };

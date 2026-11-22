@@ -228,6 +228,7 @@ CREATE TABLE refs (
     kind TEXT NOT NULL,
     range_start INTEGER NOT NULL,
     range_end INTEGER NOT NULL,
+    line INTEGER NOT NULL,
     enclosing INTEGER,
     reach TEXT NOT NULL,
     PRIMARY KEY (map, name, file, idx)

@@ -158,6 +158,7 @@ impl Shape for RefRow {
         "x.kind",
         "x.range_start",
         "x.range_end",
+        "x.line",
         "x.enclosing",
         "x.reach",
     ];

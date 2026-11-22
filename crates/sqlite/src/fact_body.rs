@@ -4,7 +4,8 @@
 //! body       = version:u8  count definition*  count reference*  count range*
 //! definition = string symbol-kind range range varint lines option
 //!                                         (name, kind, name, body, name line, body lines, container)
-//! reference  = string edge-kind range option reach    (name, kind, range, enclosing, reach)
+//! reference  = string edge-kind range varint option reach
+//!                                         (name, kind, range, line, enclosing, reach)
 //! range      = varint start  varint length                   (end = start + length)
 //! lines      = varint first  varint count                    (last = first + count)
 //! option     = varint 0 for None, n + 1 for Some(n)
@@ -28,7 +29,7 @@ use crosscut_contracts::source::{ByteRange, LineSpan};
 use crosscut_contracts::store::{FACT_ROW_LIMIT, StoreError, StoreResult};
 
 /// The layout this build writes and the only one it reads.
-pub(crate) const VERSION: u8 = 3;
+pub(crate) const VERSION: u8 = 4;
 
 /// Code of [`SymbolKind::Other`]; the built-in kinds are 0 to 9.
 const OTHER: u64 = 10;
@@ -36,8 +37,8 @@ const OTHER: u64 = 10;
 /// Fewest bytes each element can occupy, which bounds how many a body of a given length can
 /// hold: a definition is an empty name, a kind, two ranges, a line, lines and an option.
 const MIN_DEFINITION: usize = 1 + 1 + 2 + 2 + 1 + 2 + 1;
-/// An empty name, a kind, a range, an option and a reach.
-const MIN_REFERENCE: usize = 1 + 1 + 2 + 1 + 1;
+/// An empty name, a kind, a range, a line, an option and a reach.
+const MIN_REFERENCE: usize = 1 + 1 + 2 + 1 + 1 + 1;
 const MIN_RANGE: usize = 2;
 
 fn symbol_code(kind: &SymbolKind) -> u64 {
@@ -95,6 +96,7 @@ pub(crate) fn encode(facts: &FileFacts) -> StoreResult<Vec<u8>> {
         out.string(&reference.name);
         out.varint(edge_code(reference.kind));
         out.range(reference.range)?;
+        out.varint(u64::from(reference.line));
         out.option(reference.enclosing);
         out.varint(reach_code(reference.reach));
     }
@@ -116,7 +118,7 @@ fn estimate(facts: &FileFacts) -> usize {
         + facts.references.iter().map(|r| r.name.len()).sum::<usize>();
     16 + names
         + facts.definitions.len() * 16
-        + facts.references.len() * 8
+        + facts.references.len() * 9
         + facts.error_ranges.len() * 4
 }
 
@@ -192,6 +194,7 @@ pub(crate) fn decode(bytes: &[u8]) -> StoreResult<FileFacts> {
             name: input.string()?,
             kind: edge_kind(input.varint()?)?,
             range: input.range()?,
+            line: input.u32()?,
             enclosing: input.option()?,
             reach: reach(input.varint()?)?,
         });
@@ -444,6 +447,7 @@ mod tests {
             name: name.into(),
             kind,
             range: range(10, 12),
+            line: 1,
             enclosing,
             reach: Reach::Any,
         }
@@ -524,6 +528,7 @@ mod tests {
                 name: "y".into(),
                 kind: EdgeKind::Contains,
                 range: range(u32::MAX - 1, u32::MAX),
+                line: u32::MAX,
                 enclosing: Some(0),
                 reach: Reach::Member,
             }],
@@ -635,7 +640,7 @@ mod tests {
             }
             w.count(references);
             for _ in 0..references {
-                w.0.extend_from_slice(&[0, 0, 0, 0, 0, 0]);
+                w.0.extend_from_slice(&[0, 0, 0, 0, 0, 0, 0]);
             }
             w.count(0);
             w.0
@@ -689,7 +694,7 @@ mod tests {
                 vec![VERSION, 1, 0, 10, 0x7f, 0, 0, 0, 0],
             ),
             ("unknown edge kind", vec![VERSION, 0, 1, 0, 6, 0, 0, 0, 0]),
-            ("unknown reach", vec![VERSION, 0, 1, 0, 1, 0, 0, 0, 2, 0]),
+            ("unknown reach", vec![VERSION, 0, 1, 0, 1, 0, 0, 0, 0, 2, 0]),
             (
                 "range end beyond u32::MAX",
                 vec![VERSION, 0, 0, 1, 0xff, 0xff, 0xff, 0xff, 0x0f, 1],
@@ -706,7 +711,11 @@ mod tests {
             ),
             (
                 "index beyond u32::MAX",
-                vec![VERSION, 0, 1, 0, 0, 0, 0, 0x81, 0x80, 0x80, 0x80, 0x10, 0],
+                vec![VERSION, 0, 1, 0, 0, 0, 0, 0, 0x81, 0x80, 0x80, 0x80, 0x10, 0],
+            ),
+            (
+                "reference line beyond u32::MAX",
+                vec![VERSION, 0, 1, 0, 0, 0, 0, 0x80, 0x80, 0x80, 0x80, 0x10, 0, 0, 0],
             ),
             (
                 "container that names no definition",
@@ -718,7 +727,7 @@ mod tests {
             ),
             (
                 "enclosing that names no definition",
-                vec![VERSION, 0, 1, 0, 0, 0, 0, 1, 0],
+                vec![VERSION, 0, 1, 0, 0, 0, 0, 0, 1, 0, 0],
             ),
             ("unreadable ranges past the row limit", {
                 let mut w = Writer(vec![VERSION, 0, 0]);

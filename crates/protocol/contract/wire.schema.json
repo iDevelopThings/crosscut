@@ -5465,6 +5465,12 @@
     "WireSite": {
       "description": "Where an edge was found.",
       "properties": {
+        "line": {
+          "description": "The line `range` starts on, numbered from 1, so the site can be cited without reading\nthe file.",
+          "format": "uint32",
+          "minimum": 1,
+          "type": "integer"
+        },
         "path": {
           "description": "Forward-slash path relative to the workspace root.",
           "type": "string"
@@ -5475,7 +5481,8 @@
       },
       "required": [
         "path",
-        "range"
+        "range",
+        "line"
       ],
       "type": "object"
     },

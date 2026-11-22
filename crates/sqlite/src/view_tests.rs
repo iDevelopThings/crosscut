@@ -62,6 +62,7 @@ fn facts(defs: u32, refs: u32, name: impl Fn(u32) -> String) -> FileFacts {
                 name: name(i),
                 kind: EdgeKind::Calls,
                 range: range(i * 4 + 2),
+                line: i,
                 enclosing: None,
                 reach: Reach::Any,
             })

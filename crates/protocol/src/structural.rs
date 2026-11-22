@@ -5,8 +5,8 @@ use crosscut_contracts::evidence::{
 };
 use crosscut_contracts::graph::{
     CoverageReport, Direction, Edge, EdgeKind, EdgeTarget, NeighborQuery, RankBasis, RankQuery,
-    RankedSymbol, Symbol, SymbolHandle, SymbolKind, SymbolQuery, SymbolSource, TextMatch,
-    TextQuery, TraceQuery,
+    RankedSymbol, SiteLocation, Symbol, SymbolHandle, SymbolKind, SymbolQuery, SymbolSource,
+    TextMatch, TextQuery, TraceQuery,
 };
 use crosscut_contracts::scope::WorkspaceRevision;
 use crosscut_contracts::source::{ByteRange, CharPosition, CharSpan, WorkspacePath};
@@ -598,6 +598,20 @@ pub struct WireSite {
     /// Forward-slash path relative to the workspace root.
     pub path: String,
     pub range: WireRange,
+    /// The line `range` starts on, numbered from 1, so the site can be cited without reading
+    /// the file.
+    #[schemars(range(min = 1))]
+    pub line: u32,
+}
+
+impl From<&SiteLocation> for WireSite {
+    fn from(site: &SiteLocation) -> Self {
+        Self {
+            path: site.path.as_str().to_owned(),
+            range: range(site.range),
+            line: site.line.saturating_add(1),
+        }
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -635,10 +649,7 @@ impl From<&Edge> for WireEdge {
                 Confidence::Resolved => WireConfidence::Resolved,
             },
             candidates: edge.candidates,
-            site: WireSite {
-                path: edge.site.path.as_str().to_owned(),
-                range: range(edge.site.range),
-            },
+            site: WireSite::from(&edge.site),
         }
     }
 }
