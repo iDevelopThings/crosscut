@@ -5,13 +5,15 @@
 //! of its text. Resolving it in a workspace says where it is at the workspace's revision,
 //! uncommitted edits included: still there ([`AnchorStatus::Live`]), elsewhere with the same
 //! text ([`AnchorStatus::Moved`]), there with other text ([`AnchorStatus::Changed`]), nowhere
-//! ([`AnchorStatus::Gone`]), or in several places that cannot be told apart
-//! ([`AnchorStatus::Ambiguous`]). The service computes every hash; a client never does.
+//! ([`AnchorStatus::Gone`]), in several places that cannot be told apart
+//! ([`AnchorStatus::Ambiguous`]), or not placed at all ([`AnchorStatus::Unlocated`]), with a
+//! coverage gap naming the anchor and why. The service computes every hash; a client never
+//! does.
 
 use crate::graph::{GraphResult, Symbol};
 use crate::plugin::LanguageId;
 use crate::resource::RequestContext;
-use crate::scope::WorkspaceId;
+use crate::scope::{RepositoryId, WorkspaceId};
 use crate::source::{ByteRange, LineSpan, WorkspacePath};
 
 /// Most anchors one resolution takes.
@@ -51,6 +53,9 @@ pub enum AnchorRequest {
 /// An anchor, as the client keeps it.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Anchor {
+    /// The repository it was made in; resolving it in a workspace of another repository
+    /// places it nowhere ([`AnchorStatus::Unlocated`]).
+    pub repository: RepositoryId,
     /// The commit `HEAD` named when it was made.
     pub commit: CommitId,
     /// The file, as it was then: the one a symbol was defined in.
@@ -65,9 +70,10 @@ pub enum AnchorTarget {
     Range {
         /// In the commit's version of the file, unless `uncommitted`.
         range: ByteRange,
-        /// The text was not the commit's when the anchor was made, so `range` is in the
-        /// working file as it stood then and the anchor is found again by its text alone.
-        uncommitted: bool,
+        /// Present when the text was not the commit's when the anchor was made: `range` is
+        /// then in the working file as it stood then, and the anchor is found again by its
+        /// text laid out in this shape.
+        uncommitted: Option<RangeShape>,
         hash: TextHash,
     },
     Symbol {
@@ -80,6 +86,18 @@ pub enum AnchorTarget {
         /// Of the definition's whole text.
         hash: TextHash,
     },
+}
+
+/// How a range's text lies on its lines, so it can be looked for on other lines.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub struct RangeShape {
+    /// The byte column it starts at on its first line.
+    pub column: u32,
+    /// How many lines after the first it reaches onto.
+    pub lines: u32,
+    /// The byte column it ends at on its last line; `None` when it ends with that line's
+    /// line break included.
+    pub end_column: Option<u32>,
 }
 
 /// Where an anchor is at a revision.
@@ -116,6 +134,10 @@ pub enum AnchorStatus {
     Gone,
     /// Several places hold it and nothing tells which.
     Ambiguous(Vec<AnchorLocation>),
+    /// It could not be placed: it belongs to another repository, its commit is unknown and
+    /// its text is not where it was, or a bound stopped the search. A coverage gap names
+    /// the anchor and the reason.
+    Unlocated,
 }
 
 /// Anchors as transports see them, under the rules of

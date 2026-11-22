@@ -3455,7 +3455,7 @@
       ]
     },
     "WireAnchor": {
-      "description": "An anchor, kept by the client and handed back to `anchor.resolve` in any worktree of its\nrepository.",
+      "description": "An anchor, kept by the client and handed back to `anchor.resolve` in any worktree of its\nrepository. In a workspace of another repository it resolves `unlocated`.",
       "oneOf": [
         {
           "additionalProperties": false,
@@ -3470,10 +3470,15 @@
             },
             "path": {
               "type": "string"
+            },
+            "repository_id": {
+              "$ref": "#/$defs/RepositoryIdStr",
+              "description": "The repository it was made in."
             }
           },
           "required": [
             "kind",
+            "repository_id",
             "commit",
             "path"
           ],
@@ -3500,13 +3505,24 @@
               "$ref": "#/$defs/WireRange",
               "description": "Bytes of the commit's version of the file, unless `uncommitted`."
             },
+            "repository_id": {
+              "$ref": "#/$defs/RepositoryIdStr"
+            },
             "uncommitted": {
-              "description": "The text was not the commit's when it was made: `range` is in the working file\nas it stood, and it is found again by its text alone.",
-              "type": "boolean"
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/WireRangeShape"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Present when the text was not the commit's when it was made: `range` is in the\nworking file as it stood, and it is found again by its text laid out this way."
             }
           },
           "required": [
             "kind",
+            "repository_id",
             "commit",
             "path",
             "range",
@@ -3547,10 +3563,14 @@
             },
             "qualified_name": {
               "type": "string"
+            },
+            "repository_id": {
+              "$ref": "#/$defs/RepositoryIdStr"
             }
           },
           "required": [
             "kind",
+            "repository_id",
             "commit",
             "path",
             "name",
@@ -3690,6 +3710,19 @@
           "required": [
             "status",
             "places"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "It could not be placed: it was made in another repository, its commit is unknown\nhere and its text is not where it was, or a bound stopped the search. A coverage gap\nnames the anchor, by its place in the request, and the reason.",
+          "properties": {
+            "status": {
+              "const": "unlocated",
+              "type": "string"
+            }
+          },
+          "required": [
+            "status"
           ],
           "type": "object"
         }
@@ -5162,6 +5195,38 @@
       "required": [
         "start",
         "end"
+      ],
+      "type": "object"
+    },
+    "WireRangeShape": {
+      "additionalProperties": false,
+      "description": "How an uncommitted range's text lies on its lines.",
+      "properties": {
+        "column": {
+          "description": "The byte column it starts at on its first line.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "end_column": {
+          "description": "The byte column it ends at on its last line; absent when it ends with that line's\nline break.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "lines": {
+          "description": "How many lines after the first it reaches onto.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "column",
+        "lines"
       ],
       "type": "object"
     },

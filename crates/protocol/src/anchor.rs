@@ -7,7 +7,7 @@
 
 use crosscut_contracts::anchor::{
     Anchor, AnchorLocation, AnchorRequest, AnchorStatus, AnchorTarget, CommitId, CreatedAnchor,
-    TextHash,
+    RangeShape, TextHash,
 };
 use crosscut_contracts::evidence::Answer;
 use crosscut_contracts::plugin::LanguageId;
@@ -16,7 +16,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::error::WireError;
-use crate::id::{WireWorkspaceRevision, WorkspaceIdStr};
+use crate::id::{RepositoryIdStr, WireWorkspaceRevision, WorkspaceIdStr};
 use crate::structural::{
     WireCoverage, WireLines, WireProvenance, WireRange, WireSymbol, coverage, path_param,
     provenance, range,
@@ -50,29 +50,47 @@ pub struct CreateAnchorRequest {
     pub target: WireAnchorTarget,
 }
 
+/// How an uncommitted range's text lies on its lines.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct WireRangeShape {
+    /// The byte column it starts at on its first line.
+    pub column: u32,
+    /// How many lines after the first it reaches onto.
+    pub lines: u32,
+    /// The byte column it ends at on its last line; absent when it ends with that line's
+    /// line break.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub end_column: Option<u32>,
+}
+
 /// An anchor, kept by the client and handed back to `anchor.resolve` in any worktree of its
-/// repository.
+/// repository. In a workspace of another repository it resolves `unlocated`.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum WireAnchor {
     File {
+        /// The repository it was made in.
+        repository_id: RepositoryIdStr,
         /// The commit `HEAD` named when it was made: 40 or 64 lowercase hex digits.
         commit: String,
         path: String,
     },
     Range {
+        repository_id: RepositoryIdStr,
         commit: String,
         path: String,
         /// Bytes of the commit's version of the file, unless `uncommitted`.
         range: WireRange,
-        /// The text was not the commit's when it was made: `range` is in the working file
-        /// as it stood, and it is found again by its text alone.
-        #[serde(default, skip_serializing_if = "is_false")]
-        uncommitted: bool,
+        /// Present when the text was not the commit's when it was made: `range` is in the
+        /// working file as it stood, and it is found again by its text laid out this way.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        uncommitted: Option<WireRangeShape>,
         /// `blake3:` and 64 hex digits, over the text with each CR LF read as LF.
         hash: String,
     },
     Symbol {
+        repository_id: RepositoryIdStr,
         commit: String,
         /// The file it was defined in then.
         path: String,
@@ -144,6 +162,10 @@ pub enum WireAnchorStatus {
     Ambiguous {
         places: Vec<WireAnchorLocation>,
     },
+    /// It could not be placed: it was made in another repository, its commit is unknown
+    /// here and its text is not where it was, or a bound stopped the search. A coverage gap
+    /// names the anchor, by its place in the request, and the reason.
+    Unlocated,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -155,10 +177,6 @@ pub struct ResolveAnchorsResponse {
     pub coverage: WireCoverage,
     /// One per anchor asked, in order.
     pub anchors: Vec<WireAnchorStatus>,
-}
-
-fn is_false(value: &bool) -> bool {
-    !*value
 }
 
 fn is_zero(value: &u32) -> bool {
@@ -248,27 +266,39 @@ impl TryFrom<&WireAnchor> for Anchor {
 
     fn try_from(wire: &WireAnchor) -> Result<Self, WireError> {
         Ok(match wire {
-            WireAnchor::File { commit: at, path } => Anchor {
+            WireAnchor::File {
+                repository_id,
+                commit: at,
+                path,
+            } => Anchor {
+                repository: repository_id.0,
                 commit: commit(at)?,
                 path: path_param("path", path)?,
                 target: AnchorTarget::File,
             },
             WireAnchor::Range {
+                repository_id,
                 commit: at,
                 path,
                 range,
                 uncommitted,
                 hash: text,
             } => Anchor {
+                repository: repository_id.0,
                 commit: commit(at)?,
                 path: path_param("path", path)?,
                 target: AnchorTarget::Range {
                     range: byte_range("range", *range)?,
-                    uncommitted: *uncommitted,
+                    uncommitted: uncommitted.map(|shape| RangeShape {
+                        column: shape.column,
+                        lines: shape.lines,
+                        end_column: shape.end_column,
+                    }),
                     hash: hash(text)?,
                 },
             },
             WireAnchor::Symbol {
+                repository_id,
                 commit: at,
                 path,
                 name,
@@ -277,6 +307,7 @@ impl TryFrom<&WireAnchor> for Anchor {
                 ordinal,
                 hash: text,
             } => Anchor {
+                repository: repository_id.0,
                 commit: commit(at)?,
                 path: path_param("path", path)?,
                 target: AnchorTarget::Symbol {
@@ -293,19 +324,29 @@ impl TryFrom<&WireAnchor> for Anchor {
 
 impl From<&Anchor> for WireAnchor {
     fn from(anchor: &Anchor) -> Self {
+        let repository_id = RepositoryIdStr(anchor.repository);
         let commit = anchor.commit.0.clone();
         let path = anchor.path.as_str().to_owned();
         match &anchor.target {
-            AnchorTarget::File => WireAnchor::File { commit, path },
+            AnchorTarget::File => WireAnchor::File {
+                repository_id,
+                commit,
+                path,
+            },
             AnchorTarget::Range {
                 range: at,
                 uncommitted,
                 hash,
             } => WireAnchor::Range {
+                repository_id,
                 commit,
                 path,
                 range: range(*at),
-                uncommitted: *uncommitted,
+                uncommitted: uncommitted.map(|shape| WireRangeShape {
+                    column: shape.column,
+                    lines: shape.lines,
+                    end_column: shape.end_column,
+                }),
                 hash: hash_text(hash),
             },
             AnchorTarget::Symbol {
@@ -315,6 +356,7 @@ impl From<&Anchor> for WireAnchor {
                 ordinal,
                 hash,
             } => WireAnchor::Symbol {
+                repository_id,
                 commit,
                 path,
                 name: name.clone(),
@@ -365,6 +407,7 @@ impl From<&AnchorStatus> for WireAnchorStatus {
                 location: at.into(),
             },
             AnchorStatus::Gone => Self::Gone,
+            AnchorStatus::Unlocated => Self::Unlocated,
             AnchorStatus::Ambiguous(places) => Self::Ambiguous {
                 places: places.iter().map(Into::into).collect(),
             },

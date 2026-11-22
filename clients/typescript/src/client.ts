@@ -743,7 +743,7 @@ export class CrosscutConnection implements AsyncDisposable {
   /**
    * Anchors an item to a file, a byte range of one, or a symbol by qualified name and language
    * (`anchor.create`), at the workspace's latest revision, uncommitted edits included. Keep the
-   * returned `anchor` as it is: it holds the commit `HEAD` named, the hash Crosscut computed
+   * returned `anchor` as it is: it holds its repository, the commit `HEAD` named, the hash Crosscut computed
    * of its text (never compute one yourself), and for a symbol which definition of its name it
    * is. A name several definitions share is refused, naming each, unless `path` and `ordinal`
    * pick one. A direct-mode method, never an MCP tool.
@@ -755,8 +755,9 @@ export class CrosscutConnection implements AsyncDisposable {
   /**
    * Where each of up to 256 anchors is now in this workspace (`anchor.resolve`), its
    * uncommitted edits included, in the order given: `live`, `moved` (its text elsewhere),
-   * `changed` (its text differs from its hash), `gone`, or `ambiguous` with its `places`. Each
-   * worktree answers for its own files. A direct-mode method, never an MCP tool.
+   * `changed` (its text differs from its hash), `gone`, `ambiguous` with its `places`, or
+   * `unlocated` (another repository's, an unknown commit, a bound), with a coverage gap naming it.
+   * Each worktree answers for its own files. A direct-mode method, never an MCP tool.
    */
   resolveAnchors(request: ResolveAnchorsRequest, options?: CallOptions): Promise<ResolveAnchorsResponse> {
     return this.call("anchor.resolve", request, options);

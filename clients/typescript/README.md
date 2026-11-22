@@ -61,15 +61,16 @@ A `CrosscutClient` names one daemon by its state directory (`stateDir`, and the 
 
 ## Anchors
 
-`connection.createAnchor({ workspace_id, target })` anchors an item to a `file`, a `range` (bytes of a working file) or a `symbol` (`qualified_name` and `language`, a heading included) at the workspace's latest revision. Keep the returned `anchor` object as it is: it holds the commit `HEAD` named, `path`, and for a range or symbol the `hash` of its text, which Crosscut computes (`blake3:` and 64 hex digits, BLAKE3 over the bytes with each CR LF read as LF) so a client never hashes text. A range the commit also holds is kept in the commit's coordinates; one over uncommitted text is `uncommitted` and is found again by its text. A name several definitions share is refused, naming each, unless `path` and `ordinal` (its place among those of the name in the file) pick one; `shared_by` says how many share it.
+`connection.createAnchor({ workspace_id, target })` anchors an item to a `file`, a `range` (bytes of a working file) or a `symbol` (`qualified_name` and `language`, a heading included) at the workspace's latest revision. Keep the returned `anchor` object as it is: it holds the repository it was made in, the commit `HEAD` named, `path`, and for a range or symbol the `hash` of its text, which Crosscut computes (`blake3:` and 64 hex digits, BLAKE3 over the bytes with each CR LF read as LF) so a client never hashes text. A range the commit also holds is kept in the commit's coordinates; one over uncommitted text carries `uncommitted`, its shape on its lines, and is found again by its text laid out that way. A name several definitions share is refused, naming each, unless `path` and `ordinal` (its place among those of the name in the file) pick one; `shared_by` says how many share it.
 
 `connection.resolveAnchors({ workspace_id, anchors })` answers, for up to 256 anchors in order, where each is in that workspace now, its uncommitted edits included, so two worktrees answer for their own files:
 
 - `live`: where the changes since its commit put it, its text unchanged, with its `location` now;
-- `moved`: its text unchanged but elsewhere: a file renamed (a file added since the commit holding at least half the missing file's lines), a range found at another line of its file, a symbol now defined in another file;
-- `changed`: its text differs from its hash, with where it is now;
+- `moved`: its text unchanged but elsewhere: a file renamed (a file added since the commit holding at least half the missing file's lines), a range whose lines were deleted found at another line of its file, a symbol now defined in another file;
+- `changed`: its text differs from its hash, with where it is now (a range whose lines the diff still places is changed there, even when another line holds its old text);
 - `gone`: its file, its lines or its symbol no longer exist;
-- `ambiguous`: several `places` hold it.
+- `ambiguous`: several `places` hold it;
+- `unlocated`: nothing places it: it was made in another repository, its commit is unknown here and its text is not where it was, or a bound stopped the search. A gap in `coverage` names it, `anchor N` by its place in the request, with the reason.
 
 A file anchor is live while its path exists. A symbol's `location.symbol` has a handle for the graph's other calls. These are direct-mode methods, never MCP tools (`MANAGEMENT_METHODS` lists them).
 - Checkout discovery, index state and language servers stay in the daemon.

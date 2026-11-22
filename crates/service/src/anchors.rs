@@ -3,30 +3,43 @@
 //! An anchor's text is hashed by [`hash_text`]: BLAKE3 over its bytes with each `\r\n` read
 //! as `\n`. A range anchor's text is its bytes, a symbol's its definition's whole body.
 //!
-//! Making one records the commit `HEAD` names. A range is kept in that commit's version of
-//! its file when the diff from the working file maps it there and the text there is the same;
-//! otherwise it is uncommitted, kept as the working file had it.
+//! Making one records the repository and the commit `HEAD` names. A range is kept in that
+//! commit's version of its file when the diff from the working file maps it there and the
+//! text there is the same; otherwise it is uncommitted, kept as the working file had it with
+//! the shape it has on its lines ([`RangeShape`]).
 //!
-//! Resolving one, at the workspace's revision:
+//! Resolving one, at the workspace's revision, each status as honest as the evidence: an
+//! anchor of another repository, or one that a bound or an unknown commit leaves without a
+//! place, is unlocated, with a gap naming it by its place in the request.
 //!
 //! - A file anchor is live while its path is in the view. Otherwise it is moved when a file
 //!   added since its commit holds at least half of its lines ([`RENAME_SIMILARITY`], as Git's
 //!   rename detection defaults to half), ambiguous when several do equally, and gone if none.
+//!   Only additions are listed, at most [`MAX_CHANGED_FILES`], since at most
+//!   [`RENAME_SEARCHES`] commits a call; a missing file none of them explains when the list
+//!   was cut, or when its commit is unknown, is unlocated.
 //! - A range anchor is read in its file, or the file it was renamed to as above. Its range
 //!   is mapped from the commit's version to the working file through the line diff
 //!   ([`crate::lines`]): its ends move with the unchanged lines they are on; otherwise each
 //!   of its lines goes where it is unchanged or, changed, to the line of its hunk most like it
 //!   (at least half its words, and each the other's likeliest), and the range spans where
-//!   they went. Its hash at the mapped
-//!   range makes it live, or moved when the file was renamed. Otherwise its text is looked
-//!   for at the same column of every line of the file: found once it is moved, more often
-//!   ambiguous. Not found, it is changed at the mapped range, or gone when none of its lines
-//!   went anywhere. An uncommitted range is mapped to itself.
+//!   they went. When every line went somewhere, it is there: live (moved when the file was
+//!   renamed) if its hash matches, changed if not; its text elsewhere does not move it. When
+//!   some of its lines were deleted, its text is looked for at the same column of every line
+//!   of the file, preferring a place inside where the rest went: found once it is moved, more
+//!   often ambiguous, not found it is changed where the rest went. When all were deleted, the
+//!   same search finds it moved or ambiguous, or it is gone. The search hashes at most
+//!   [`SEARCH_BYTES`] a call.
+//! - An uncommitted range is live where it was while its text is there; otherwise its text
+//!   is looked for laid out in its shape, moved where found once, and unlocated where not.
+//!   A committed range whose commit is unknown here is live where its text still is, and
+//!   otherwise unlocated.
 //! - A symbol anchor is found again by name, as a handle is: the definitions of its
-//!   qualified name in its language. Of those in its file, the one whose text still hashes
-//!   alike is live; else one elsewhere whose text does is moved (several are ambiguous);
-//!   else the one in its file at its ordinal (or the only one) is changed; else the only one
-//!   elsewhere is changed, several are ambiguous, and none is gone.
+//!   qualified name in its language. Of those in its file whose text still hashes alike, the
+//!   one at its ordinal or the only one is live, and several elsewhere in the file are
+//!   ambiguous; else one elsewhere whose text does is moved (several are ambiguous); else the
+//!   one in its file at its ordinal (or the only one) is changed; else the only one elsewhere
+//!   is changed, several are ambiguous, and none is gone.
 
 use std::collections::HashMap;
 use std::ops::Range;
@@ -35,7 +48,7 @@ use std::sync::Arc;
 use crosscut_contracts::analysis::ChangeBase;
 use crosscut_contracts::anchor::{
     Anchor, AnchorLocation, AnchorQueries, AnchorRequest, AnchorStatus, AnchorTarget, CommitId,
-    CreatedAnchor, MAX_ANCHORS, TextHash,
+    CreatedAnchor, MAX_ANCHORS, RangeShape, TextHash,
 };
 use crosscut_contracts::capability::Operation;
 use crosscut_contracts::error::DomainError;
@@ -46,12 +59,12 @@ use crosscut_contracts::graph::{GraphProvider, GraphResult, Symbol, SymbolQuery}
 use crosscut_contracts::plugin::LanguageId;
 use crosscut_contracts::resource::RequestContext;
 use crosscut_contracts::revision::{Snapshot, SnapshotError};
-use crosscut_contracts::scope::WorkspaceId;
+use crosscut_contracts::scope::{RepositoryId, WorkspaceId};
 use crosscut_contracts::source::{ByteRange, LineSpan, WorkspacePath};
 use crosscut_contracts::store::{NameMatch, PAGE_LIMIT};
-use crosscut_contracts::walk::{ChangesError, CommitFiles};
+use crosscut_contracts::walk::{ChangesError, CommitFiles, GitChange, GitSide};
 
-use crate::changes::ChangedSide;
+use crate::changes::{ChangedSide, MAX_CHANGED_FILES};
 use crate::indexer::Indexer;
 use crate::lines::{Lines, changed_lines};
 use crate::registry::{Reach, Registry};
@@ -70,7 +83,7 @@ pub const SYMBOL_CANDIDATES: usize = 64;
 /// Most places an ambiguous anchor lists.
 pub const AMBIGUOUS_PLACES: usize = 8;
 
-/// Most bytes the search for a moved range hashes in one file.
+/// Most bytes one call hashes looking for moved ranges, across all of its anchors.
 pub const SEARCH_BYTES: usize = 64 << 20;
 
 /// The hash of an anchor's text: BLAKE3 over `bytes` with each `\r\n` read as `\n`.
@@ -237,8 +250,9 @@ impl Shape {
 enum Mapped {
     /// Both ends on unchanged lines.
     Exact(ByteRange),
-    /// An end on a changed line, moved to the edge of what replaced it.
-    Near(ByteRange),
+    /// An end on a changed line, moved to the edge of what replaced it. `whole` when every
+    /// line of the range went somewhere, unchanged or paired with a line like it.
+    Near { at: ByteRange, whole: bool },
     /// Every line of it was deleted.
     Deleted,
 }
@@ -272,10 +286,14 @@ fn map_range(before: &Text, after: &Text, lines: &Lines, range: ByteRange) -> Ma
     let (Some(low), Some(high)) = (went.iter().min(), went.iter().max()) else {
         return Mapped::Deleted;
     };
+    let whole = went.len() as u32 == last - first + 1;
     let start = start.unwrap_or_else(|_| after.start(*low));
     let end = end.unwrap_or_else(|_| after.line_end(*high));
     if start < end {
-        Mapped::Near(ByteRange { start, end })
+        Mapped::Near {
+            at: ByteRange { start, end },
+            whole,
+        }
     } else {
         Mapped::Deleted
     }
@@ -378,14 +396,44 @@ fn symbol_location(symbol: &Symbol) -> AnchorLocation {
     }
 }
 
+/// What is left of a call's search for moved text, in bytes to hash ([`SEARCH_BYTES`] at
+/// first), shared by every anchor of the call.
+struct Budget(usize);
+
+impl Budget {
+    /// Spends `cost` when that much is left.
+    fn take(&mut self, cost: usize) -> bool {
+        if cost > self.0 {
+            return false;
+        }
+        self.0 -= cost;
+        true
+    }
+}
+
 /// Files by path, `None` where there is none.
 type Files = HashMap<WorkspacePath, Option<Arc<Text>>>;
 
-/// The files added since a commit.
-type Added = Vec<(WorkspacePath, Arc<Text>)>;
+/// The files added since a commit, and whether more were added than were listed.
+struct Added {
+    files: Vec<(WorkspacePath, Arc<Text>)>,
+    cut: bool,
+}
 
-/// What one call has read: working files, each commit's files, the files added since a
-/// commit, the gaps met and the first graph answer's provenance and coverage.
+/// Where a file missing from the view went.
+#[derive(Clone)]
+enum Renamed {
+    /// The files added since its commit that keep most of its lines, the best first; none
+    /// when it was deleted.
+    Found(Vec<(WorkspacePath, Arc<Text>)>),
+    /// Nothing can tell, for this reason.
+    Unknown(String),
+}
+
+/// What one call has read and worked out, each once: working files, each commit's files,
+/// the files added since a commit, each anchored file's diff from its commit and where a
+/// missing one went. With them, the gaps met, the first graph answer's provenance and
+/// coverage, and what is left of the search budget.
 struct Call<'a> {
     cx: &'a RequestContext,
     indexer: &'a Indexer,
@@ -393,7 +441,12 @@ struct Call<'a> {
     snapshot: Arc<dyn Snapshot>,
     texts: HashMap<WorkspacePath, Option<Arc<Text>>>,
     commits: HashMap<CommitId, Option<Files>>,
-    added: HashMap<CommitId, Option<Added>>,
+    added: HashMap<CommitId, Result<Arc<Added>, String>>,
+    diffs: HashMap<(CommitId, WorkspacePath), Arc<Lines>>,
+    renames: HashMap<(CommitId, WorkspacePath), Renamed>,
+    budget: Budget,
+    /// The place in the request of the anchor being resolved, by which gaps name it.
+    current: usize,
     gaps: Vec<CoverageGap>,
     graph_answer: Option<(Provenance, Coverage)>,
 }
@@ -413,6 +466,10 @@ impl<'a> Call<'a> {
             texts: HashMap::new(),
             commits: HashMap::new(),
             added: HashMap::new(),
+            diffs: HashMap::new(),
+            renames: HashMap::new(),
+            budget: Budget(SEARCH_BYTES),
+            current: 0,
             gaps: Vec::new(),
             graph_answer: None,
         }
@@ -424,6 +481,13 @@ impl<'a> Call<'a> {
             path: path.cloned(),
             detail,
         });
+    }
+
+    /// An anchor that could not be placed, with a gap naming it by its place in the request.
+    fn unlocated(&mut self, anchor: &Anchor, reason: GapReason, why: &str) -> AnchorStatus {
+        let detail = format!("anchor {} (`{}`): {why}", self.current, anchor.path);
+        self.gap(reason, Some(&anchor.path), detail);
+        AnchorStatus::Unlocated
     }
 
     /// The working file at the revision, `None` when the view lacks it or its bytes changed
@@ -496,8 +560,8 @@ impl<'a> Call<'a> {
                     GapReason::Other,
                     None,
                     format!(
-                        "{why}; anchors made at it are found by their text alone, and renames \
-                         since are not followed"
+                        "{why}; anchors made at it are placed only where their text still is, \
+                         and renames since are not followed"
                     ),
                 );
                 self.commits.insert(commit.clone(), None);
@@ -507,85 +571,129 @@ impl<'a> Call<'a> {
         Ok(())
     }
 
-    fn committed(&self, commit: &CommitId, path: &WorkspacePath) -> Option<Arc<Text>> {
-        self.commits.get(commit)?.as_ref()?.get(path)?.clone()
-    }
-
-    /// The files added since `commit` the view holds, listed once per commit, at most
-    /// [`RENAME_SEARCHES`] commits a call; `None` past that, which is then a gap.
-    fn added_since(&mut self, commit: &CommitId) -> Result<Option<Added>, DomainError> {
-        if let Some(added) = self.added.get(commit) {
-            return Ok(added.clone());
-        }
-        if self.added.len() >= RENAME_SEARCHES || matches!(self.commits.get(commit), Some(None)) {
-            if self.added.len() >= RENAME_SEARCHES {
-                self.gap(
-                    GapReason::LimitReached,
-                    None,
-                    format!(
-                        "renames are followed since at most {RENAME_SEARCHES} commits a call; \
-                         a moved file of an anchor made at {} is gone",
-                        commit.0
-                    ),
-                );
-            }
-            return Ok(None);
-        }
-        let base = ChangeBase::Commit(commit.0.clone());
-        let changed =
-            match self
-                .indexer
-                .changed_bytes(self.cx, &*self.snapshot, &base, &mut self.gaps)
-            {
-                Ok(changed) => changed,
-                Err(DomainError::InvalidArgument(why)) => {
-                    self.gap(GapReason::Other, None, why);
-                    self.added.insert(commit.clone(), None);
-                    return Ok(None);
-                }
-                Err(error) => return Err(error),
-            };
-        let added: Vec<(WorkspacePath, Arc<Text>)> = changed
-            .into_iter()
-            .filter(|change| change.before.is_none())
-            .filter_map(|change| match change.after {
-                ChangedSide::Worktree(_, bytes) => Some((change.path, Arc::new(Text::new(bytes)))),
-                _ => None,
-            })
-            .collect();
-        for (path, text) in &added {
-            self.texts.insert(path.clone(), Some(text.clone()));
-        }
-        self.added.insert(commit.clone(), Some(added.clone()));
-        Ok(Some(added))
-    }
-
-    /// Where `path` of `commit` is now, when the view lacks it: the files added since that
-    /// keep most of its lines, at least [`RENAME_SIMILARITY`] of them, the best first.
-    fn renamed(
+    /// The diff from `before`, `path` at `commit`, to `now`, worked out once a call.
+    fn line_diff(
         &mut self,
         commit: &CommitId,
         path: &WorkspacePath,
-    ) -> Result<Vec<(WorkspacePath, Arc<Text>)>, DomainError> {
-        let Some(before) = self.committed(commit, path) else {
-            return Ok(Vec::new());
+        before: &Text,
+        now: &Text,
+    ) -> Arc<Lines> {
+        self.diffs
+            .entry((commit.clone(), path.clone()))
+            .or_insert_with(|| Arc::new(diff(before, now)))
+            .clone()
+    }
+
+    /// The files added since `commit` the view holds, at most [`MAX_CHANGED_FILES`], listed
+    /// once per commit and for at most [`RENAME_SEARCHES`] commits a call. Past that, or for
+    /// a commit Git does not know, why nothing is listed.
+    fn added_since(
+        &mut self,
+        commit: &CommitId,
+    ) -> Result<Result<Arc<Added>, String>, DomainError> {
+        if let Some(added) = self.added.get(commit) {
+            return Ok(added.clone());
+        }
+        if self.added.len() >= RENAME_SEARCHES {
+            return Ok(Err(format!(
+                "renames are followed since at most {RENAME_SEARCHES} commits a call, and this \
+                 call met more, so where its file went is not looked for"
+            )));
+        }
+        let base = ChangeBase::Commit(commit.0.clone());
+        let mut gaps = Vec::new();
+        // Only additions can be where a missing file went; other changes are not listed, so
+        // they cannot crowd one out.
+        let added = |change: &GitChange| {
+            change.before.is_none() && !matches!(change.after, GitSide::Removed)
         };
-        let Some(added) = self.added_since(commit)? else {
-            return Ok(Vec::new());
+        let listed = self
+            .indexer
+            .changed_bytes(self.cx, &*self.snapshot, &base, &mut gaps, &added);
+        let added = match listed {
+            Ok((changed, cut)) => {
+                // The cut is said per anchor it leaves unplaced.
+                self.gaps.extend(
+                    gaps.into_iter()
+                        .filter(|gap| !matches!(gap.reason, GapReason::LimitReached)),
+                );
+                let files: Vec<(WorkspacePath, Arc<Text>)> = changed
+                    .into_iter()
+                    .filter_map(|change| match change.after {
+                        ChangedSide::Worktree(_, bytes) => {
+                            Some((change.path, Arc::new(Text::new(bytes))))
+                        }
+                        _ => None,
+                    })
+                    .collect();
+                for (path, text) in &files {
+                    self.texts.insert(path.clone(), Some(text.clone()));
+                }
+                Ok(Arc::new(Added { files, cut }))
+            }
+            Err(DomainError::InvalidArgument(why)) => Err(why),
+            Err(error) => return Err(error),
+        };
+        self.added.insert(commit.clone(), added.clone());
+        Ok(added)
+    }
+
+    /// Where `path` of `commit` is now, when the view lacks it, worked out once a call: the
+    /// files added since that keep most of its lines, at least [`RENAME_SIMILARITY`] of them.
+    fn renamed(&mut self, commit: &CommitId, path: &WorkspacePath) -> Result<Renamed, DomainError> {
+        let key = (commit.clone(), path.clone());
+        if let Some(known) = self.renames.get(&key) {
+            return Ok(known.clone());
+        }
+        let found = self.find_renamed(commit, path)?;
+        self.renames.insert(key, found.clone());
+        Ok(found)
+    }
+
+    fn find_renamed(
+        &mut self,
+        commit: &CommitId,
+        path: &WorkspacePath,
+    ) -> Result<Renamed, DomainError> {
+        let before = match self.commits.get(commit) {
+            Some(Some(files)) => files.get(path).cloned().flatten(),
+            _ => {
+                return Ok(Renamed::Unknown(
+                    "its file is not in the view and its commit is unknown here, so where the \
+                     file went cannot be told"
+                        .into(),
+                ));
+            }
+        };
+        // A file its commit lacked was never committed: nothing says where it went.
+        let Some(before) = before else {
+            return Ok(Renamed::Found(Vec::new()));
+        };
+        let added = match self.added_since(commit)? {
+            Ok(added) => added,
+            Err(why) => return Ok(Renamed::Unknown(why)),
         };
         let mut best: Vec<(WorkspacePath, Arc<Text>)> = Vec::new();
         let mut score = RENAME_SIMILARITY;
-        for (candidate, text) in added {
+        for (candidate, text) in &added.files {
             self.cx.check()?;
-            let similarity = diff(&before, &text).similarity();
+            let similarity = diff(&before, text).similarity();
             if similarity > score {
                 score = similarity;
-                best = vec![(candidate, text)];
+                best = vec![(candidate.clone(), text.clone())];
             } else if similarity == score && (score > RENAME_SIMILARITY || best.is_empty()) {
-                best.push((candidate, text));
+                best.push((candidate.clone(), text.clone()));
             }
         }
-        Ok(best)
+        if best.is_empty() && added.cut {
+            return Ok(Renamed::Unknown(format!(
+                "its file is not in the view, more than {MAX_CHANGED_FILES} files were added \
+                 since its commit, and none of the first {MAX_CHANGED_FILES} in path order is \
+                 it renamed"
+            )));
+        }
+        Ok(Renamed::Found(best))
     }
 
     /// The definitions of `qualified_name` in `language` at the revision, by path and then
@@ -665,6 +773,13 @@ impl<'a> Call<'a> {
         }
     }
 
+    /// The repository of the workspace, which every anchor made here names.
+    fn repository(&self) -> Result<RepositoryId, DomainError> {
+        self.cx
+            .origin
+            .ok_or_else(|| DomainError::Internal("an anchor call names no repository".into()))
+    }
+
     /// The answer at the revision, with the first graph answer's provenance and coverage,
     /// or the graph's empty coverage report's when no symbol was looked up.
     fn answer<T>(mut self, value: T) -> GraphResult<T> {
@@ -706,6 +821,7 @@ impl<'a> Call<'a> {
                 let head = self.head(&[])?;
                 Ok(CreatedAnchor {
                     anchor: Anchor {
+                        repository: self.repository()?,
                         commit: CommitId(head.commit),
                         path: path.clone(),
                         target: AnchorTarget::File,
@@ -753,13 +869,21 @@ impl<'a> Call<'a> {
                 _ => None,
             }
         });
+        // Text the commit lacks is looked for again by how it lies on its lines.
+        let shape = Shape::of(&text, range);
+        let uncommitted = committed.is_none().then_some(RangeShape {
+            column: shape.column,
+            lines: shape.last - shape.first,
+            end_column: shape.end,
+        });
         Ok(CreatedAnchor {
             anchor: Anchor {
+                repository: self.repository()?,
                 commit: CommitId(head.commit),
                 path: path.clone(),
                 target: AnchorTarget::Range {
                     range: committed.unwrap_or(range),
-                    uncommitted: committed.is_none(),
+                    uncommitted,
                     hash,
                 },
             },
@@ -848,6 +972,7 @@ impl<'a> Call<'a> {
         let head = self.head(&[])?;
         Ok(CreatedAnchor {
             anchor: Anchor {
+                repository: self.repository()?,
                 commit: CommitId(head.commit),
                 path: symbol.handle.path.clone(),
                 target: AnchorTarget::Symbol {
@@ -864,10 +989,13 @@ impl<'a> Call<'a> {
     }
 
     fn resolve(&mut self, anchors: &[Anchor]) -> Result<Vec<AnchorStatus>, DomainError> {
+        let repository = self.repository()?;
         // Each commit's files once, before any anchor is weighed.
         let mut by_commit: HashMap<&CommitId, Vec<WorkspacePath>> = HashMap::new();
         for anchor in anchors {
-            if !matches!(anchor.target, AnchorTarget::Symbol { .. }) {
+            if anchor.repository == repository
+                && !matches!(anchor.target, AnchorTarget::Symbol { .. })
+            {
                 by_commit
                     .entry(&anchor.commit)
                     .or_default()
@@ -880,8 +1008,17 @@ impl<'a> Call<'a> {
             self.at_commit(commit, &paths)?;
         }
         let mut statuses = Vec::with_capacity(anchors.len());
-        for anchor in anchors {
+        for (at, anchor) in anchors.iter().enumerate() {
             self.cx.check()?;
+            self.current = at;
+            if anchor.repository != repository {
+                statuses.push(self.unlocated(
+                    anchor,
+                    GapReason::Other,
+                    "it was made in another repository than this workspace's",
+                ));
+                continue;
+            }
             statuses.push(match &anchor.target {
                 AnchorTarget::File => self.resolve_file(anchor)?,
                 AnchorTarget::Range {
@@ -907,17 +1044,19 @@ impl<'a> Call<'a> {
         if self.exists(&anchor.path)? {
             return Ok(AnchorStatus::Live(file_location(&anchor.path)));
         }
-        let renamed = self.renamed(&anchor.commit, &anchor.path)?;
-        Ok(match renamed.as_slice() {
-            [] => AnchorStatus::Gone,
-            [(path, _)] => AnchorStatus::Moved(file_location(path)),
-            several => AnchorStatus::Ambiguous(
-                several
-                    .iter()
-                    .take(AMBIGUOUS_PLACES)
-                    .map(|(path, _)| file_location(path))
-                    .collect(),
-            ),
+        Ok(match self.renamed(&anchor.commit, &anchor.path)? {
+            Renamed::Unknown(why) => self.unlocated(anchor, GapReason::LimitReached, &why),
+            Renamed::Found(found) => match found.as_slice() {
+                [] => AnchorStatus::Gone,
+                [(path, _)] => AnchorStatus::Moved(file_location(path)),
+                several => AnchorStatus::Ambiguous(
+                    several
+                        .iter()
+                        .take(AMBIGUOUS_PLACES)
+                        .map(|(path, _)| file_location(path))
+                        .collect(),
+                ),
+            },
         })
     }
 
@@ -925,93 +1064,159 @@ impl<'a> Call<'a> {
         &mut self,
         anchor: &Anchor,
         range: ByteRange,
-        uncommitted: bool,
+        uncommitted: Option<RangeShape>,
         hash: TextHash,
     ) -> Result<AnchorStatus, DomainError> {
-        let before = if uncommitted {
-            None
-        } else {
-            self.committed(&anchor.commit, &anchor.path)
-        };
         // The file now: its own path, or the one it was renamed to.
         let (path, now, renamed) = match self.text(&anchor.path)? {
             Some(now) => (anchor.path.clone(), now, false),
             None if self.exists(&anchor.path)? => {
-                // Its bytes changed on disk since the revision, which the gap says.
-                return Ok(AnchorStatus::Changed(file_location(&anchor.path)));
+                return Ok(self.unlocated(
+                    anchor,
+                    GapReason::CheckoutChanged,
+                    "its file changed on disk after the revision was indexed",
+                ));
             }
-            None => {
-                let renamed = self.renamed(&anchor.commit, &anchor.path)?;
-                match renamed.into_iter().next() {
+            None => match self.renamed(&anchor.commit, &anchor.path)? {
+                Renamed::Unknown(why) => {
+                    return Ok(self.unlocated(anchor, GapReason::LimitReached, &why));
+                }
+                Renamed::Found(found) => match found.into_iter().next() {
                     Some((path, now)) => (path, now, true),
                     None => return Ok(AnchorStatus::Gone),
-                }
-            }
+                },
+            },
         };
-        let mapped = match &before {
-            Some(before) if before.bytes == now.bytes => Mapped::Exact(range),
-            Some(before) => {
-                let lines = diff(before, &now);
-                map_range(before, &now, &lines, range)
-            }
-            None if range.end <= now.len() => Mapped::Exact(range),
-            None => Mapped::Near(ByteRange {
-                start: range.start.min(now.len()),
-                end: now.len(),
-            }),
-        };
-        if let Mapped::Exact(at) = mapped
-            && hash_text(now.slice(at)) == hash
-        {
-            let place = location(&path, &now, at);
-            return Ok(if renamed {
-                AnchorStatus::Moved(place)
+        let place = |at: ByteRange| location(&path, &now, at);
+        let kept = |at: ByteRange| {
+            if renamed {
+                AnchorStatus::Moved(place(at))
             } else {
-                AnchorStatus::Live(place)
+                AnchorStatus::Live(place(at))
+            }
+        };
+        let holds_text = |at: ByteRange| now.holds(at) && hash_text(now.slice(at)) == hash;
+        let many = |found: &[ByteRange]| {
+            AnchorStatus::Ambiguous(found.iter().map(|at| place(*at)).collect())
+        };
+        let width = range.end - range.start;
+
+        // Never committed: nothing maps it, so it is where its text is, laid out as it was.
+        if let Some(shape) = uncommitted {
+            if !renamed && holds_text(range) {
+                return Ok(AnchorStatus::Live(place(range)));
+            }
+            let shape = Shape {
+                first: 0,
+                column: shape.column,
+                last: shape.lines,
+                end: shape.end_column,
+            };
+            return Ok(match self.find(&now, shape, width, hash) {
+                None => self.unlocated(anchor, GapReason::LimitReached, SPENT),
+                Some(found) => match found.as_slice() {
+                    [] => self.unlocated(
+                        anchor,
+                        GapReason::Other,
+                        "its text was never committed and is nowhere in its file now, so \
+                         nothing says where it went",
+                    ),
+                    [one] => AnchorStatus::Moved(place(*one)),
+                    several => many(several),
+                },
             });
         }
-        // Its text elsewhere in the file: laid at the column it started at on each line.
-        let shape = match &before {
-            Some(before) => Shape::of(before, range),
-            None => Shape::of(&now, clamp(range, now.len())),
+
+        // The commit's version of the file, which the diff maps from.
+        let before = match self.commits.get(&anchor.commit) {
+            Some(Some(files)) => files.get(&anchor.path).cloned().flatten(),
+            _ => None,
         };
-        let found = self.find(&path, &now, shape, range.end - range.start, hash);
-        Ok(match (found.as_slice(), mapped) {
-            ([one], _) => AnchorStatus::Moved(location(&path, &now, *one)),
-            ([], Mapped::Exact(at) | Mapped::Near(at)) => {
-                AnchorStatus::Changed(location(&path, &now, at))
+        let Some(before) = before else {
+            if !renamed && holds_text(range) {
+                return Ok(AnchorStatus::Live(place(range)));
             }
-            ([], Mapped::Deleted) => AnchorStatus::Gone,
-            (several, _) => AnchorStatus::Ambiguous(
-                several
-                    .iter()
-                    .map(|at| location(&path, &now, *at))
-                    .collect(),
-            ),
+            return Ok(self.unlocated(
+                anchor,
+                GapReason::Other,
+                "its commit's version of the file is unknown here and its text is not at its \
+                 range, so nothing maps it",
+            ));
+        };
+        let mapped = if before.bytes == now.bytes {
+            Mapped::Exact(range)
+        } else {
+            let lines = self.line_diff(&anchor.commit, &anchor.path, &before, &now);
+            map_range(&before, &now, &lines, range)
+        };
+        let shape = Shape::of(&before, range);
+        Ok(match mapped {
+            // The diff puts it here: it is here, changed or not.
+            Mapped::Exact(at) | Mapped::Near { at, whole: true } => {
+                if holds_text(at) {
+                    kept(at)
+                } else {
+                    AnchorStatus::Changed(place(at))
+                }
+            }
+            // Some of its lines were deleted: its text may be whole elsewhere, and is taken
+            // where the diff puts what is left of it first.
+            Mapped::Near { at, whole: false } => {
+                if holds_text(at) {
+                    kept(at)
+                } else {
+                    match self.find(&now, shape, width, hash) {
+                        None => {
+                            let detail = format!(
+                                "anchor {} (`{}`): {SPENT}; it is changed where its lines went",
+                                self.current, anchor.path
+                            );
+                            self.gap(GapReason::LimitReached, Some(&anchor.path), detail);
+                            AnchorStatus::Changed(place(at))
+                        }
+                        Some(found) => {
+                            match found
+                                .iter()
+                                .find(|hit| hit.start >= at.start && hit.end <= at.end)
+                            {
+                                Some(inside) => kept(*inside),
+                                None => match found.as_slice() {
+                                    [] => AnchorStatus::Changed(place(at)),
+                                    [one] => AnchorStatus::Moved(place(*one)),
+                                    several => many(several),
+                                },
+                            }
+                        }
+                    }
+                }
+            }
+            // Every line of it was deleted: its text whole elsewhere is where it went.
+            Mapped::Deleted => match self.find(&now, shape, width, hash) {
+                None => self.unlocated(anchor, GapReason::LimitReached, SPENT),
+                Some(found) => match found.as_slice() {
+                    [] => AnchorStatus::Gone,
+                    [one] => AnchorStatus::Moved(place(*one)),
+                    several => many(several),
+                },
+            },
         })
     }
 
     /// The ranges of `shape` on the lines of `text` whose text hashes to `hash`, at most
-    /// [`AMBIGUOUS_PLACES`]. A file whose search would hash more than [`SEARCH_BYTES`] (about
-    /// `width` bytes on each line) is a gap.
+    /// [`AMBIGUOUS_PLACES`]; `None` when the call's [`Budget`] has not the bytes left (about
+    /// `width` on each line).
     fn find(
         &mut self,
-        path: &WorkspacePath,
         text: &Text,
         shape: Shape,
         width: u32,
         hash: TextHash,
-    ) -> Vec<ByteRange> {
-        if (width as usize).saturating_mul(text.starts.len()) > SEARCH_BYTES {
-            self.gap(
-                GapReason::LimitReached,
-                Some(path),
-                format!(
-                    "the anchored text is not looked for elsewhere in a file this large: more \
-                     than {SEARCH_BYTES} bytes to hash"
-                ),
-            );
-            return Vec::new();
+    ) -> Option<Vec<ByteRange>> {
+        if !self
+            .budget
+            .take((width as usize).saturating_mul(text.starts.len()))
+        {
+            return None;
         }
         let mut found = Vec::new();
         for line in 0..text.line_count() {
@@ -1025,7 +1230,7 @@ impl<'a> Call<'a> {
                 }
             }
         }
-        found
+        Some(found)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1043,21 +1248,6 @@ impl<'a> Call<'a> {
         for symbol in &found {
             alike.push(self.symbol_hash(symbol)? == Some(hash));
         }
-        let in_file: Vec<usize> = (0..found.len())
-            .filter(|at| found[*at].handle.path == anchor.path)
-            .collect();
-        let same: Vec<usize> = in_file.iter().copied().filter(|at| alike[*at]).collect();
-        if let Some(at) = same
-            .iter()
-            .copied()
-            .find(|at| ordinal_in(&found, &found[*at]) == ordinal)
-            .or(same.first().copied())
-        {
-            return Ok(AnchorStatus::Live(symbol_location(&found[at])));
-        }
-        let elsewhere: Vec<usize> = (0..found.len())
-            .filter(|at| found[*at].handle.path != anchor.path && alike[*at])
-            .collect();
         let many = |ats: &[usize]| {
             AnchorStatus::Ambiguous(
                 ats.iter()
@@ -1066,6 +1256,27 @@ impl<'a> Call<'a> {
                     .collect(),
             )
         };
+        let in_file: Vec<usize> = (0..found.len())
+            .filter(|at| found[*at].handle.path == anchor.path)
+            .collect();
+        // In its file with its text: the one at its ordinal, the only one, or, of several
+        // and none at its ordinal, nothing tells which.
+        let same: Vec<usize> = in_file.iter().copied().filter(|at| alike[*at]).collect();
+        if let Some(at) = same
+            .iter()
+            .copied()
+            .find(|at| ordinal_in(&found, &found[*at]) == ordinal)
+        {
+            return Ok(AnchorStatus::Live(symbol_location(&found[at])));
+        }
+        match same.as_slice() {
+            [] => {}
+            [one] => return Ok(AnchorStatus::Live(symbol_location(&found[*one]))),
+            several => return Ok(many(several)),
+        }
+        let elsewhere: Vec<usize> = (0..found.len())
+            .filter(|at| found[*at].handle.path != anchor.path && alike[*at])
+            .collect();
         match elsewhere.as_slice() {
             [one] => return Ok(AnchorStatus::Moved(symbol_location(&found[*one]))),
             [] => {}
@@ -1090,6 +1301,10 @@ impl<'a> Call<'a> {
     }
 }
 
+/// Why a range was not looked for elsewhere.
+const SPENT: &str = "the call's search for moved text is spent, so its text is not looked for \
+                     elsewhere in its file";
+
 /// A definition's place among those of `found` in its file, which are in file order.
 fn ordinal_in(found: &[Symbol], symbol: &Symbol) -> u32 {
     found
@@ -1097,15 +1312,6 @@ fn ordinal_in(found: &[Symbol], symbol: &Symbol) -> u32 {
         .filter(|s| s.handle.path == symbol.handle.path)
         .position(|s| s.handle.name_range == symbol.handle.name_range)
         .unwrap_or(0) as u32
-}
-
-/// `range` within a text of `len` bytes, not empty unless the text is.
-fn clamp(range: ByteRange, len: u32) -> ByteRange {
-    let end = range.end.min(len);
-    ByteRange {
-        start: range.start.min(end.saturating_sub(1)),
-        end,
-    }
 }
 
 fn not_in_view(path: &WorkspacePath) -> DomainError {
@@ -1191,6 +1397,14 @@ mod tests {
     }
 
     #[test]
+    fn the_search_budget_is_shared_by_every_anchor_of_a_call() {
+        let mut budget = Budget(SEARCH_BYTES);
+        assert!(budget.take(SEARCH_BYTES / 2));
+        assert!(budget.take(SEARCH_BYTES / 2));
+        assert!(!budget.take(1));
+    }
+
+    #[test]
     fn line_endings_do_not_change_the_hash_and_other_bytes_do() {
         assert_eq!(hash_text(b"a\r\nb\r\n"), hash_text(b"a\nb\n"));
         assert_ne!(hash_text(b"a\nb\n"), hash_text(b"a\nb"));
@@ -1202,8 +1416,16 @@ mod tests {
         let lines = diff(&b, &a);
         match map_range(&b, &a, &lines, range(at.start, at.end)) {
             Mapped::Exact(r) => Some((true, r.start..r.end)),
-            Mapped::Near(r) => Some((false, r.start..r.end)),
+            Mapped::Near { at: r, .. } => Some((false, r.start..r.end)),
             Mapped::Deleted => None,
+        }
+    }
+
+    fn whole(before: &str, after: &str, at: Range<u32>) -> Option<bool> {
+        let (b, a) = (text(before), text(after));
+        match map_range(&b, &a, &diff(&b, &a), range(at.start, at.end)) {
+            Mapped::Near { whole, .. } => Some(whole),
+            _ => None,
         }
     }
 
@@ -1241,5 +1463,12 @@ mod tests {
         assert_eq!(hash_text(b"bb\r\n"), hash_text(b"bb\n"));
         // A range ending at the end of a file without a final newline.
         assert_eq!(mapped("a\nbb", "z\na\nbb", 2..4), Some((true, 4..6)));
+        // Every line edited in place went somewhere; of two lines, one deleted beside one
+        // edited did not.
+        assert_eq!(whole("a\nbb x\nc\n", "a\nbb y\nc\n", 2..7), Some(true));
+        assert_eq!(
+            whole("a\nx = 1\ny = f(2)\nc\n", "a\ny = f(3)\nc\n", 2..17),
+            Some(false)
+        );
     }
 }

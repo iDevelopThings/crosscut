@@ -52,7 +52,8 @@ impl Indexer {
     ) -> Result<ChangeSet, DomainError> {
         let parts = self.parts();
         let mut set = ChangeSet::default();
-        for change in self.changed_bytes(cx, snapshot, base, &mut set.gaps)? {
+        let (changed, _) = self.changed_bytes(cx, snapshot, base, &mut set.gaps, &|_| true)?;
+        for change in changed {
             cx.check()?;
             let path = change.path;
             let after = match change.after {
@@ -86,23 +87,28 @@ impl Indexer {
         Ok(set)
     }
 
-    /// The files in which the checkout of `snapshot` differs from `base`, at most
-    /// [`MAX_CHANGED_FILES`], with their bytes on each side; a file whose two sides hold the
-    /// same bytes is left out. What could not be listed or read is added to `gaps`. A base
-    /// Git names no commit by is [`DomainError::InvalidArgument`].
+    /// The files in which the checkout of `snapshot` differs from `base` that `keep` takes,
+    /// at most [`MAX_CHANGED_FILES`] of them, with their bytes on each side, and whether more
+    /// were left out; a file whose two sides hold the same bytes is left out. What could not
+    /// be listed or read is added to `gaps`. A base Git names no commit by is
+    /// [`DomainError::InvalidArgument`].
     pub(crate) fn changed_bytes(
         &self,
         cx: &RequestContext,
         snapshot: &dyn Snapshot,
         base: &ChangeBase,
         gaps: &mut Vec<CoverageGap>,
-    ) -> Result<Vec<ChangedBytes>, DomainError> {
+        keep: &dyn Fn(&GitChange) -> bool,
+    ) -> Result<(Vec<ChangedBytes>, bool), DomainError> {
         let parts = self.parts();
         let mut listed: Vec<GitChange> = Vec::new();
         let mut more = false;
         let outcome = parts
             .reader
             .changes(cx, snapshot.root(), base, &mut |change| {
+                if !keep(&change) {
+                    return ControlFlow::Continue(());
+                }
                 if listed.len() == MAX_CHANGED_FILES {
                     more = true;
                     return ControlFlow::Break(());
@@ -168,7 +174,7 @@ impl Indexer {
                 after,
             });
         }
-        Ok(files)
+        Ok((files, more))
     }
 
     /// `bytes` of `path` with the facts the walk's rules give them: the first plugin that
