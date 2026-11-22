@@ -239,6 +239,7 @@ CREATE TABLE stats (
     size INTEGER NOT NULL,
     modified_ticks INTEGER NOT NULL,
     changed_ticks INTEGER NOT NULL,
+    taken_ticks INTEGER NOT NULL,
     content BLOB NOT NULL CHECK (length(content) = 32),
     PRIMARY KEY (workspace, path)
 ) STRICT, WITHOUT ROWID;

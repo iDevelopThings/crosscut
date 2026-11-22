@@ -32,8 +32,14 @@ struct StatRow {
 /// The columns of a stat record without its workspace, which the lookup already knows.
 impl Shape for StatRecord {
     const TABLE: &'static str = "stats";
-    const COLUMNS: &'static [&'static str] =
-        &["path", "size", "modified_ticks", "changed_ticks", "content"];
+    const COLUMNS: &'static [&'static str] = &[
+        "path",
+        "size",
+        "modified_ticks",
+        "changed_ticks",
+        "taken_ticks",
+        "content",
+    ];
 
     fn decode(c: &mut Columns<'_, '_>) -> rusqlite::Result<Self> {
         Ok(Self {
@@ -41,6 +47,7 @@ impl Shape for StatRecord {
             size: c.next::<Bits64>()?.0,
             modified_ticks: c.next::<Bits64>()?.0,
             changed_ticks: c.next::<Bits64>()?.0,
+            taken_ticks: c.next::<Bits64>()?.0,
             content: c.next::<Hash32>()?.into(),
         })
     }
@@ -55,6 +62,7 @@ impl Shape for StatRow {
         "size",
         "modified_ticks",
         "changed_ticks",
+        "taken_ticks",
         "content",
     ];
 
@@ -69,7 +77,7 @@ impl Shape for StatRow {
 impl Record for StatRow {
     const KEY: &'static [&'static str] = &["workspace", "path"];
 
-    type Values<'a> = (Id, &'a str, Bits64, Bits64, Bits64, Hash32);
+    type Values<'a> = (Id, &'a str, Bits64, Bits64, Bits64, Bits64, Hash32);
 
     fn values(&self) -> Self::Values<'_> {
         (
@@ -78,6 +86,7 @@ impl Record for StatRow {
             Bits64(self.record.size),
             Bits64(self.record.modified_ticks),
             Bits64(self.record.changed_ticks),
+            Bits64(self.record.taken_ticks),
             Hash32::from(self.record.content),
         )
     }

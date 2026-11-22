@@ -24,6 +24,27 @@ pub struct FileStat {
     pub changed_ticks: u64,
 }
 
+/// How far before the moment its stat was taken a file's last write must be for the stat to
+/// prove its bytes: 31.25 ms, in 100 ns ticks. NTFS and ReFS stamp a write with the system
+/// time as of the last clock interrupt, which advances once per timer period: 15.625 ms by
+/// default and never coarser, finer only while some process raises the timer resolution. A
+/// second write in the same period gets the same stamps, so a file stamped within one period
+/// of its stat can still change without its stat changing, as Git treats a racy index entry.
+/// Two periods leave room for an interrupt that is served late.
+pub const RACY_MARGIN_TICKS: u64 = 312_500;
+
+impl FileStat {
+    /// Whether this stat, taken at `taken_ticks` (100 ns ticks since 1601 by the system's
+    /// precise clock), cannot prove the file's bytes: its last write or metadata change is not
+    /// [`RACY_MARGIN_TICKS`] before it, so a later write could have left every value as it is.
+    pub fn racy(&self, taken_ticks: u64) -> bool {
+        self.modified_ticks
+            .max(self.changed_ticks)
+            .saturating_add(RACY_MARGIN_TICKS)
+            > taken_ticks
+    }
+}
+
 /// A file of the walked tree. Its content is learned by reading it: a Git index entry that
 /// looks clean does not prove the bytes, since a file checked out under earlier line-ending
 /// settings stays clean to Git's stat check after they change (ADR 0002 §7).
@@ -190,6 +211,10 @@ pub struct SourceBytes {
     /// The file's stat before and after the read, which were equal, so a stat cache may map
     /// it to `content`. A file written during the read is read again.
     pub stat: FileStat,
+    /// When `stat` was taken, after the read, in 100 ns ticks since 1601 by the system's
+    /// precise clock. A stat cache trusts `stat` only once it is not
+    /// [racy](FileStat::racy) at this time.
+    pub stat_taken_ticks: u64,
 }
 
 /// One file of a Git tree, with the bytes a fresh checkout of the tree writes for it.

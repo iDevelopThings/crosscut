@@ -897,7 +897,8 @@ pub trait SymbolIndex: Send + Sync {
 // Stat cache
 // ---------------------------------------------------------------------------------------
 
-/// What a file looked like when it was last hashed. Unchanged values mean unchanged bytes.
+/// What a file looked like when it was last hashed. Unchanged values mean unchanged bytes,
+/// unless the stat was [racy](crate::walk::FileStat::racy) when it was taken.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct StatRecord {
     pub path: WorkspacePath,
@@ -907,7 +908,23 @@ pub struct StatRecord {
     /// Metadata change time in 100 ns ticks, which a tool that restores timestamps cannot
     /// set back. Zero where the filesystem does not report it.
     pub changed_ticks: u64,
+    /// When the stat was taken, in 100 ns ticks since 1601
+    /// ([`SourceBytes::stat_taken_ticks`](crate::walk::SourceBytes::stat_taken_ticks)).
+    pub taken_ticks: u64,
     pub content: ContentId,
+}
+
+impl StatRecord {
+    /// Whether `stat`, just read from the file, proves it still holds `content`: its values
+    /// are the recorded ones and they were not racy when recorded. A racy record is read
+    /// again on the next pass, which records the stat anew, so a file stays racy only until
+    /// a pass reads it a timer period after its last write.
+    pub fn proves(&self, stat: &crate::walk::FileStat) -> bool {
+        self.size == stat.size
+            && self.modified_ticks == stat.modified_ticks
+            && self.changed_ticks == stat.changed_ticks
+            && !stat.racy(self.taken_ticks)
+    }
 }
 
 /// What lets an indexing pass avoid re-reading files: a stat cache per workspace. Every

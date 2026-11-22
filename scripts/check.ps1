@@ -209,6 +209,7 @@ try {
     $required.Add('a_walk_of_paths_lists_what_the_whole_walk_lists_beneath_each_path', 0)
     $required.Add('a_walk_records_the_repository_state_files_it_depends_on', 0)
     $required.Add('freshness_tests::touching_a_file_runs_one_pass_that_publishes_nothing_and_the_next_query_runs_none', 0)
+    $required.Add('freshness_tests::two_same_size_writes_within_one_tick_are_both_indexed', 0)
     $required.Add('freshness_tests::a_burst_of_fifty_edits_costs_one_or_two_passes_and_the_query_sees_every_edit', 0)
     $required.Add('freshness_tests::renames_unignores_and_walk_pattern_edits_are_seen_by_the_next_query', 0)
     $required.Add('freshness_tests::a_rename_that_changes_only_case_leaves_nothing_at_the_old_spelling', 0)

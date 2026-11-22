@@ -76,8 +76,7 @@ use crosscut_contracts::store::{
     StoreError, StoreResult, Sweep, SweepCursor, SymbolIndex, ViewStore, WorkspaceRecord,
 };
 use crosscut_contracts::walk::{
-    FileStat, Selection, SourceReader, StateFile, TreeEvent, TreeWalker, WalkEvent, WalkSummary,
-    WalkedFile,
+    Selection, SourceReader, StateFile, TreeEvent, TreeWalker, WalkEvent, WalkSummary, WalkedFile,
 };
 use crosscut_contracts::workspace::{IndexReport, IndexStatus, PassPhase, PassProgress};
 
@@ -1209,7 +1208,7 @@ impl Indexer {
             for (file, cached) in chunk.iter().zip(cached) {
                 let extraction = self.profile(file.language.as_ref(), &file.path);
                 let (content, size) = match cached {
-                    Some(stat) if same_stat(&stat, &file.stat) => (stat.content, stat.size),
+                    Some(stat) if stat.proves(&file.stat) => (stat.content, stat.size),
                     _ => match p.reader.read(cx, &absolute(&record.root, &file.path)) {
                         Ok(Some(read)) => {
                             report.hashed += 1;
@@ -1218,6 +1217,7 @@ impl Indexer {
                                 size: read.stat.size,
                                 modified_ticks: read.stat.modified_ticks,
                                 changed_ticks: read.stat.changed_ticks,
+                                taken_ticks: read.stat_taken_ticks,
                                 content: read.content,
                             });
                             let size = read.bytes.len() as u64;
@@ -1355,10 +1355,7 @@ impl Indexer {
                 let Some(stat) = p.reader.stat(&at).ok().flatten() else {
                     continue;
                 };
-                if cached
-                    .as_ref()
-                    .is_some_and(|cached| same_stat(cached, &stat))
-                {
+                if cached.as_ref().is_some_and(|cached| cached.proves(&stat)) {
                     continue;
                 }
                 match p.reader.read(cx, &at) {
@@ -1369,6 +1366,7 @@ impl Indexer {
                             size: read.stat.size,
                             modified_ticks: read.stat.modified_ticks,
                             changed_ticks: read.stat.changed_ticks,
+                            taken_ticks: read.stat_taken_ticks,
                             content: read.content,
                         });
                     }
@@ -2325,12 +2323,6 @@ fn diff(
         changes.push(change);
     }
     Ok(Some(changes))
-}
-
-fn same_stat(cached: &StatRecord, stat: &FileStat) -> bool {
-    cached.size == stat.size
-        && cached.modified_ticks == stat.modified_ticks
-        && cached.changed_ticks == stat.changed_ticks
 }
 
 /// What a tree base built from `summary`'s checkouts is made from: the root's tree when it

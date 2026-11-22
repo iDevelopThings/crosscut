@@ -28,7 +28,7 @@ use crosscut_contracts::resource::{CancelSignal, RequestContext};
 use crosscut_contracts::scope::{ConnectionId, WorkspaceId};
 use crosscut_contracts::source::WorkspacePath;
 use crosscut_contracts::store::NameMatch;
-use crosscut_contracts::walk::{Selection, TreeWalker, WalkEvent, WalkSummary};
+use crosscut_contracts::walk::{Selection, SourceReader, TreeWalker, WalkEvent, WalkSummary};
 use crosscut_contracts::workspace::{IndexReport, WorkspaceLifecycle};
 use crosscut_graph_tree_sitter::TreeSitterExtractor;
 use crosscut_host::{
@@ -69,6 +69,14 @@ struct Tap {
 impl Tap {
     fn delay(&self, delay: Duration) {
         *self.delay.lock().unwrap() = delay;
+    }
+
+    /// Hands `path` to every watch's service sink, as the real watch hands a changed path.
+    fn report(&self, path: &str) {
+        let path = WorkspacePath::new(path).unwrap();
+        for sink in self.sinks.lock().unwrap().iter() {
+            sink.changed(vec![path.clone()]);
+        }
     }
 
     fn delivered(&self) -> Vec<WorkspacePath> {
@@ -495,6 +503,126 @@ fn touching_a_file_runs_one_pass_that_publishes_nothing_and_the_next_query_runs_
             passes + 1,
             "no pass after the first"
         );
+    });
+}
+
+/// Ticks from 1601 to the Unix epoch, as `FILETIME` counts them.
+const UNIX_EPOCH_TICKS: u64 = 116_444_736_000_000_000;
+
+fn now_ticks() -> u64 {
+    let since = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap();
+    u64::try_from(since.as_nanos() / 100).unwrap() + UNIX_EPOCH_TICKS
+}
+
+/// Sets the last write and metadata change times of `file` to `ticks`. Times set through a
+/// handle are kept by the filesystem for later writes through it, which is what two writes in
+/// one timer period look like.
+fn hold_stamps(file: &std::fs::File, ticks: u64) {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_BASIC_INFO, FileBasicInfo, SetFileInformationByHandle,
+    };
+    let ticks = i64::try_from(ticks).unwrap();
+    let info = FILE_BASIC_INFO {
+        CreationTime: 0,
+        LastAccessTime: 0,
+        LastWriteTime: ticks,
+        ChangeTime: ticks,
+        FileAttributes: 0,
+    };
+    // SAFETY: the handle is open for the call and `info` is a `FILE_BASIC_INFO` of the size
+    // given.
+    let ok = unsafe {
+        SetFileInformationByHandle(
+            file.as_raw_handle(),
+            FileBasicInfo,
+            (&raw const info).cast(),
+            u32::try_from(std::mem::size_of::<FILE_BASIC_INFO>()).unwrap(),
+        )
+    };
+    assert_ne!(ok, 0, "{}", std::io::Error::last_os_error());
+}
+
+/// Racy writes: two writes of the same size whose stamps are equal, as two writes within one
+/// timer period leave them, are both indexed, and a search between and after answers from the
+/// bytes written before it, through a pass of the path and a full pass. The stamps are held through one handle at a time 1 s ahead, so the
+/// first read always falls within the racy margin of the last write however long the search
+/// takes. Once the margin has passed, one pass reads the file again and the next trusts its
+/// stat, so a racy file costs one extra read. Red with `StatRecord::proves` ignoring when the
+/// stat was taken: the second search answers the first write's name.
+#[test]
+fn two_same_size_writes_within_one_tick_are_both_indexed() {
+    use std::io::{Seek, Write};
+    for_each_root("fresh-racy", |scratch| {
+        let harness = Harness::new(scratch);
+        let root = committed("repo-a", &scratch.join("a"));
+        let a = harness.open(&root);
+        // The checkout's own files may have been read within the margin of their checkout: a
+        // pass past it reads those again, so the full pass below counts the racy file alone.
+        std::thread::sleep(Duration::from_millis(50));
+        harness.registry.index(&cx(), a).unwrap();
+        let relative = source("web/racy");
+        let path = root.join(&relative);
+        let text = |name: &str| {
+            case("definition")["text"]
+                .as_str()
+                .unwrap()
+                .replace("{name}", name)
+        };
+        let (first, second) = (text("RacyAaaa"), text("RacyBbbb"));
+        assert_eq!(first.len(), second.len());
+        let mut file = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create_new(true)
+            .open(&path)
+            .unwrap();
+        let stamp = now_ticks() + 10_000_000;
+        file.write_all(first.as_bytes()).unwrap();
+        hold_stamps(&file, stamp);
+        file.flush().unwrap();
+        let reader = GitSourceReader::new();
+        let held = reader.stat(&path).unwrap().unwrap();
+        assert_eq!(held.modified_ticks, stamp);
+
+        found(&harness.search(a, "RacyAaaa"), &relative);
+
+        file.rewind().unwrap();
+        file.write_all(second.as_bytes()).unwrap();
+        file.flush().unwrap();
+        assert_eq!(
+            reader.stat(&path).unwrap().unwrap(),
+            held,
+            "the second write left every stamp as the first did"
+        );
+        // Held stamps also hold back the watch's notice, which a write that sets the same stamps
+        // still gives, so the path is reported as the watch reports a write.
+        harness.tap.report(&relative);
+        found(&harness.search(a, "RacyBbbb"), &relative);
+        not_found(&harness.search(a, "RacyAaaa"));
+
+        // A full pass, as after a restart, distrusts the stat as well.
+        let third = text("RacyCccc");
+        file.rewind().unwrap();
+        file.write_all(third.as_bytes()).unwrap();
+        file.flush().unwrap();
+        assert_eq!(reader.stat(&path).unwrap().unwrap(), held);
+        let full = harness.registry.index(&cx(), a).unwrap();
+        assert_eq!(full.hashed, 1, "only the racy file is read again: {full:?}");
+        found(&harness.search(a, "RacyCccc"), &relative);
+        drop(file);
+
+        // Past the margin, a full pass reads the file once more and the next reads nothing.
+        let until = stamp + crosscut_contracts::walk::RACY_MARGIN_TICKS;
+        while now_ticks() <= until {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        harness.registry.index(&cx(), a).unwrap();
+        let after = harness.registry.index(&cx(), a).unwrap();
+        assert_eq!(after.hashed, 0, "{after:?}");
+        found(&harness.search(a, "RacyCccc"), &relative);
     });
 }
 

@@ -25,6 +25,7 @@ fn stat(text: &str, n: u64) -> StatRecord {
         size: n,
         modified_ticks: n + 1,
         changed_ticks: n + 2,
+        taken_ticks: n + 3,
         content: ContentId(content(u32::try_from(n % 1000).unwrap())),
     }
 }
@@ -61,6 +62,7 @@ fn stats_answers_one_result_per_path_in_order_within_one_workspace() {
         size: u64::MAX,
         modified_ticks: 1 << 63,
         changed_ticks: 0,
+        taken_ticks: u64::MAX,
         content: ContentId([9; 32]),
     };
     store
