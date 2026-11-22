@@ -1,0 +1,44 @@
+{
+  "about": "Two classes with a Run method; a call through a Printer receiver is Printer.Run alone.",
+  "steps": [
+    {
+      "neighbors": {
+        "out Run.cs#Demo.Use.Go": [
+          "Demo.Use.Go@Run.cs:15 -Calls-> Demo.Printer.Run@Run.cs:5 (1) at 15:55-15:58",
+          "Demo.Use.Go@Run.cs:15 -References-> Demo.Printer@Run.cs:3 (1) at 15:27-15:34"
+        ],
+        "in Run.cs#Demo.Printer.Run": [
+          "Demo.Printer@Run.cs:3 -Contains-> Demo.Printer.Run@Run.cs:5 (1, resolved) at 5:17-5:20",
+          "Demo.Use.Go@Run.cs:15 -Calls-> Demo.Printer.Run@Run.cs:5 (1) at 15:55-15:58"
+        ],
+        "in Run.cs#Demo.Runner.Run": [
+          "Demo.Runner@Run.cs:8 -Contains-> Demo.Runner.Run@Run.cs:10 (1, resolved) at 10:17-10:20"
+        ]
+      }
+    }
+  ],
+  "misses": {
+    "step 1 neighbors out Run.cs#Demo.Use.Go": {
+      "reason": "name match only: the receiver's type is not used, so every same-named method is a candidate where the compiler resolves one",
+      "tree_sitter": [
+        "Demo.Use.Go@Run.cs:15 -Calls-> Demo.Printer.Run@Run.cs:5 (2) at 15:55-15:58",
+        "Demo.Use.Go@Run.cs:15 -Calls-> Demo.Runner.Run@Run.cs:10 (2) at 15:55-15:58",
+        "Demo.Use.Go@Run.cs:15 -References-> Demo.Printer@Run.cs:3 (1) at 15:27-15:34"
+      ]
+    },
+    "step 1 neighbors in Run.cs#Demo.Printer.Run": {
+      "reason": "name match only: the receiver's type is not used, so every same-named method is a candidate where the compiler resolves one",
+      "tree_sitter": [
+        "Demo.Printer@Run.cs:3 -Contains-> Demo.Printer.Run@Run.cs:5 (1, resolved) at 5:17-5:20",
+        "Demo.Use.Go@Run.cs:15 -Calls-> Demo.Printer.Run@Run.cs:5 (2) at 15:55-15:58"
+      ]
+    },
+    "step 1 neighbors in Run.cs#Demo.Runner.Run": {
+      "reason": "name match only: the receiver's type is not used, so every same-named method is a candidate where the compiler resolves one",
+      "tree_sitter": [
+        "Demo.Runner@Run.cs:8 -Contains-> Demo.Runner.Run@Run.cs:10 (1, resolved) at 10:17-10:20",
+        "Demo.Use.Go@Run.cs:15 -Calls-> Demo.Runner.Run@Run.cs:10 (2) at 15:55-15:58"
+      ]
+    }
+  }
+}

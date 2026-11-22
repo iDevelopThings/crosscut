@@ -174,6 +174,8 @@ try {
     $required.Add('edge_tests::a_trace_gives_the_paths_within_its_depth_and_says_when_a_bound_cut_it', 0)
     $required.Add('edge_tests::a_deleted_declarations_edges_are_gone_at_the_next_revision', 0)
     $required.Add('edge_tests::another_workspaces_handle_or_cursor_is_refused', 0)
+    # The recorded graph corpus (tests/fixtures/corpus): each case's answer or its recorded known miss.
+    $required.Add('corpus_tests::every_corpus_case_gives_its_recorded_answer_or_its_recorded_miss', 0)
     $required.Add('snapshot::tests::a_revision_collected_between_reading_latest_and_holding_it_is_refused', 0)
     $required.Add('snapshot::tests::a_held_revision_is_kept_and_holds_none_of_the_revisions_after_it', 0)
     $required.Add('snapshot::tests::a_workspace_first_seen_holds_nothing_older_than_its_latest_revision', 0)

@@ -1,0 +1,41 @@
+{
+  "about": "A method deleted: its callee loses the call, its old handle names nothing, search no longer finds it, and its caller's call is unresolved.",
+  "steps": [
+    {
+      "neighbors": {
+        "in shapes.ts#square": [
+          "Circle.area@shapes.ts:8 -Calls-> square@shapes.ts:13 (1) at 9:19-9:25"
+        ],
+        "out shapes.ts#total": [
+          "total@shapes.ts:17 -Calls-> Circle.area@shapes.ts:8 (1) at 18:24-18:28",
+          "total@shapes.ts:17 -Calls-> Circle@shapes.ts:1 (1) at 18:14-18:20"
+        ],
+        "out shapes.ts#Circle.area": [
+          "Circle.area@shapes.ts:8 -Calls-> square@shapes.ts:13 (1) at 9:19-9:25"
+        ]
+      }
+    },
+    {
+      "edit": [
+        {
+          "path": "shapes.ts",
+          "replace": "  area(): number {\n    return 3.14 * square(this.radius);\n  }\n",
+          "with": ""
+        }
+      ],
+      "search": {
+        "area": []
+      },
+      "neighbors": {
+        "in shapes.ts#square": [],
+        "out shapes.ts#total": [
+          "total@shapes.ts:14 -Calls-> ?area (0) at 15:24-15:28",
+          "total@shapes.ts:14 -Calls-> Circle@shapes.ts:1 (1) at 15:14-15:20"
+        ],
+        "out shapes.ts#Circle.area": [
+          "error InvalidArgument"
+        ]
+      }
+    }
+  ]
+}

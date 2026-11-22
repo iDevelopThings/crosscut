@@ -1,0 +1,62 @@
+{
+  "about": "Definitions, candidate edges with their site ranges, a trace and the coverage of clean files, one with a constructor parameter property.",
+  "steps": [
+    {
+      "outline": {
+        "shapes.ts": [
+          "def Type Circle at 1:14 lines 1-11 in -",
+          "def Field Circle.radius at 2:3 lines 2-2 in Circle",
+          "def Method Circle.constructor at 4:3 lines 4-6 in Circle",
+          "def Method Circle.area at 8:3 lines 8-10 in Circle",
+          "def Function square at 13:10 lines 13-15 in -",
+          "def Function total at 17:17 lines 17-19 in -"
+        ],
+        "point.ts": [
+          "def Type Point at 1:14 lines 1-3 in -",
+          "def Method Point.constructor at 2:3 lines 2-2 in Point",
+          "def Field Point.x at 2:22 lines 2-2 in Point"
+        ]
+      },
+      "search": {
+        "area": [
+          "Method Circle.area@shapes.ts:8"
+        ],
+        "square": [
+          "Function square@shapes.ts:13"
+        ]
+      },
+      "neighbors": {
+        "out shapes.ts#total": [
+          "total@shapes.ts:17 -Calls-> Circle.area@shapes.ts:8 (1) at 18:24-18:28",
+          "total@shapes.ts:17 -Calls-> Circle@shapes.ts:1 (1) at 18:14-18:20"
+        ],
+        "in shapes.ts#square": [
+          "Circle.area@shapes.ts:8 -Calls-> square@shapes.ts:13 (1) at 9:19-9:25"
+        ],
+        "out shapes.ts#Circle": [
+          "Circle@shapes.ts:1 -Contains-> Circle.area@shapes.ts:8 (1, resolved) at 8:3-8:7",
+          "Circle@shapes.ts:1 -Contains-> Circle.constructor@shapes.ts:4 (1, resolved) at 4:3-4:14",
+          "Circle@shapes.ts:1 -Contains-> Circle.radius@shapes.ts:2 (1, resolved) at 2:3-2:9"
+        ]
+      },
+      "traces": {
+        "shapes.ts#total -> shapes.ts#square 3 8": [
+          "total@shapes.ts:17 > Circle.area@shapes.ts:8 > square@shapes.ts:13"
+        ]
+      },
+      "coverage": [
+        "files 2 indexed 2 parse_errors 0"
+      ]
+    }
+  ],
+  "misses": {
+    "step 1 outline point.ts": {
+      "reason": "a constructor parameter property is a field of the class, not of the constructor",
+      "tree_sitter": [
+        "def Type Point at 1:14 lines 1-3 in -",
+        "def Method Point.constructor at 2:3 lines 2-2 in Point",
+        "def Field Point.constructor.x at 2:22 lines 2-2 in constructor"
+      ]
+    }
+  }
+}

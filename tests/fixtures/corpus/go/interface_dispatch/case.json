@@ -1,0 +1,84 @@
+{
+  "about": "An interface method called through the interface, and two types that implement it.",
+  "steps": [
+    {
+      "outline": {
+        "shapes.go": [
+          "def Module demo at 1:9 lines 1-1 in -",
+          "def Interface Shape at 3:6 lines 3-5 in -",
+          "def Method Shape.Area at 4:2 lines 4-4 in Shape",
+          "def Type Circle at 7:6 lines 7-7 in -",
+          "def Field Circle.R at 7:21 lines 7-7 in Circle",
+          "def Method Circle.Area at 9:17 lines 9-9 in Circle",
+          "def Type Square at 11:6 lines 11-11 in -",
+          "def Field Square.S at 11:21 lines 11-11 in Square",
+          "def Method Square.Area at 13:17 lines 13-13 in Square",
+          "def Function Measure at 15:6 lines 15-17 in -"
+        ]
+      },
+      "search": {
+        "Area": [
+          "Method Area@shapes.go:13",
+          "Method Area@shapes.go:9",
+          "Method Shape.Area@shapes.go:4"
+        ]
+      },
+      "neighbors": {
+        "out shapes.go#Measure": [
+          "Measure@shapes.go:15 -Calls-> Shape.Area@shapes.go:4 (1) at 16:15-16:19",
+          "Measure@shapes.go:15 -References-> Shape@shapes.go:3 (1) at 15:20-15:25"
+        ],
+        "in shapes.go#Shape.Area": [
+          "Area@shapes.go:13 -Implements-> Shape.Area@shapes.go:4 (1) at 13:17-13:21",
+          "Area@shapes.go:9 -Implements-> Shape.Area@shapes.go:4 (1) at 9:17-9:21",
+          "Measure@shapes.go:15 -Calls-> Shape.Area@shapes.go:4 (1) at 16:15-16:19",
+          "Shape@shapes.go:3 -Contains-> Shape.Area@shapes.go:4 (1, resolved) at 4:2-4:6"
+        ],
+        "in shapes.go#Shape": [
+          "Circle@shapes.go:7 -Implements-> Shape@shapes.go:3 (1) at 7:6-7:12",
+          "Measure@shapes.go:15 -References-> Shape@shapes.go:3 (1) at 15:20-15:25",
+          "Square@shapes.go:11 -Implements-> Shape@shapes.go:3 (1) at 11:6-11:12"
+        ]
+      }
+    }
+  ],
+  "misses": {
+    "step 1 outline shapes.go": {
+      "reason": "a Go method is not contained in its receiver type, so its qualified name lacks the type and two types' methods share one name",
+      "tree_sitter": [
+        "def Module demo at 1:9 lines 1-1 in -",
+        "def Interface Shape at 3:6 lines 3-5 in -",
+        "def Method Shape.Area at 4:2 lines 4-4 in Shape",
+        "def Type Circle at 7:6 lines 7-7 in -",
+        "def Field Circle.R at 7:21 lines 7-7 in Circle",
+        "def Method Area at 9:17 lines 9-9 in -",
+        "def Type Square at 11:6 lines 11-11 in -",
+        "def Field Square.S at 11:21 lines 11-11 in Square",
+        "def Method Area at 13:17 lines 13-13 in -",
+        "def Function Measure at 15:6 lines 15-17 in -"
+      ]
+    },
+    "step 1 neighbors out shapes.go#Measure": {
+      "reason": "name match only: a call through the interface also gives each implementation as a candidate, where the compiler resolves the interface method",
+      "tree_sitter": [
+        "Measure@shapes.go:15 -Calls-> Area@shapes.go:13 (3) at 16:15-16:19",
+        "Measure@shapes.go:15 -Calls-> Area@shapes.go:9 (3) at 16:15-16:19",
+        "Measure@shapes.go:15 -Calls-> Shape.Area@shapes.go:4 (3) at 16:15-16:19",
+        "Measure@shapes.go:15 -References-> Shape@shapes.go:3 (1) at 15:20-15:25"
+      ]
+    },
+    "step 1 neighbors in shapes.go#Shape.Area": {
+      "reason": "name match only: a call through the interface also gives each implementation as a candidate, where the compiler resolves the interface method; no implementation edges: an implementing method is not linked to the interface method it implements",
+      "tree_sitter": [
+        "Measure@shapes.go:15 -Calls-> Shape.Area@shapes.go:4 (3) at 16:15-16:19",
+        "Shape@shapes.go:3 -Contains-> Shape.Area@shapes.go:4 (1, resolved) at 4:2-4:6"
+      ]
+    },
+    "step 1 neighbors in shapes.go#Shape": {
+      "reason": "no implementation edges: a Go type satisfies an interface implicitly, and nothing links it to the interface",
+      "tree_sitter": [
+        "Measure@shapes.go:15 -References-> Shape@shapes.go:3 (1) at 15:20-15:25"
+      ]
+    }
+  }
+}

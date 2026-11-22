@@ -1,0 +1,95 @@
+{
+  "about": "A class implementing an interface method explicitly beside a public method of the same name; a call through the class and one through the interface.",
+  "steps": [
+    {
+      "outline": {
+        "Job.cs": [
+          "def Namespace Demo at 1:11 lines 1-20 in -",
+          "def Interface Demo.IRun at 3:18 lines 3-6 in Demo",
+          "def Method Demo.IRun.Run at 5:10 lines 5-5 in IRun",
+          "def Type Demo.Job at 8:14 lines 8-13 in Demo",
+          "def Method Demo.Job.Run at 10:15 lines 10-10 in Job",
+          "def Method Demo.Job.Run at 12:17 lines 12-12 in Job",
+          "def Type Demo.Use at 15:21 lines 15-20 in Demo",
+          "def Method Demo.Use.Direct at 17:24 lines 17-17 in Use",
+          "def Method Demo.Use.Through at 19:24 lines 19-19 in Use"
+        ]
+      },
+      "neighbors": {
+        "out Job.cs#Demo.Use.Direct": [
+          "Demo.Use.Direct@Job.cs:17 -Calls-> Demo.Job.Run@Job.cs:12 (1) at 17:47-17:50",
+          "Demo.Use.Direct@Job.cs:17 -References-> Demo.Job@Job.cs:8 (1) at 17:31-17:34"
+        ],
+        "out Job.cs#Demo.Use.Through": [
+          "Demo.Use.Through@Job.cs:19 -Calls-> Demo.IRun.Run@Job.cs:5 (1) at 19:49-19:52",
+          "Demo.Use.Through@Job.cs:19 -References-> Demo.IRun@Job.cs:3 (1) at 19:32-19:36"
+        ],
+        "out Job.cs#Demo.Job.Run@10": [
+          "Demo.Job.Run@Job.cs:10 -Implements-> Demo.IRun.Run@Job.cs:5 (1) at 10:10-10:14"
+        ],
+        "in Job.cs#Demo.IRun.Run": [
+          "Demo.IRun@Job.cs:3 -Contains-> Demo.IRun.Run@Job.cs:5 (1, resolved) at 5:10-5:13",
+          "Demo.Job.Run@Job.cs:10 -Implements-> Demo.IRun.Run@Job.cs:5 (1) at 10:10-10:14",
+          "Demo.Use.Through@Job.cs:19 -Calls-> Demo.IRun.Run@Job.cs:5 (1) at 19:49-19:52"
+        ],
+        "in Job.cs#Demo.Job.Run@10": [
+          "Demo.Job@Job.cs:8 -Contains-> Demo.Job.Run@Job.cs:10 (1, resolved) at 10:15-10:18"
+        ],
+        "in Job.cs#Demo.Job.Run@12": [
+          "Demo.Job@Job.cs:8 -Contains-> Demo.Job.Run@Job.cs:12 (1, resolved) at 12:17-12:20",
+          "Demo.Use.Direct@Job.cs:17 -Calls-> Demo.Job.Run@Job.cs:12 (1) at 17:47-17:50"
+        ]
+      }
+    }
+  ],
+  "misses": {
+    "step 1 neighbors out Job.cs#Demo.Use.Direct": {
+      "reason": "name match only: the receiver's type is not used, so every same-named method is a candidate where the compiler resolves one",
+      "tree_sitter": [
+        "Demo.Use.Direct@Job.cs:17 -Calls-> Demo.IRun.Run@Job.cs:5 (3) at 17:47-17:50",
+        "Demo.Use.Direct@Job.cs:17 -Calls-> Demo.Job.Run@Job.cs:10 (3) at 17:47-17:50",
+        "Demo.Use.Direct@Job.cs:17 -Calls-> Demo.Job.Run@Job.cs:12 (3) at 17:47-17:50",
+        "Demo.Use.Direct@Job.cs:17 -References-> Demo.Job@Job.cs:8 (1) at 17:31-17:34"
+      ]
+    },
+    "step 1 neighbors out Job.cs#Demo.Use.Through": {
+      "reason": "name match only: a call through the interface also gives each implementation as a candidate, where the compiler resolves the interface method",
+      "tree_sitter": [
+        "Demo.Use.Through@Job.cs:19 -Calls-> Demo.IRun.Run@Job.cs:5 (3) at 19:49-19:52",
+        "Demo.Use.Through@Job.cs:19 -Calls-> Demo.Job.Run@Job.cs:10 (3) at 19:49-19:52",
+        "Demo.Use.Through@Job.cs:19 -Calls-> Demo.Job.Run@Job.cs:12 (3) at 19:49-19:52",
+        "Demo.Use.Through@Job.cs:19 -References-> Demo.IRun@Job.cs:3 (1) at 19:32-19:36"
+      ]
+    },
+    "step 1 neighbors out Job.cs#Demo.Job.Run@10": {
+      "reason": "an explicit interface implementation's Implements edge targets the interface type, not the member it implements",
+      "tree_sitter": [
+        "Demo.Job.Run@Job.cs:10 -Implements-> Demo.IRun@Job.cs:3 (1) at 10:10-10:14"
+      ]
+    },
+    "step 1 neighbors in Job.cs#Demo.IRun.Run": {
+      "reason": "name match only: a call through the interface also gives each implementation as a candidate, where the compiler resolves the interface method; an explicit interface implementation's Implements edge targets the interface type, not the member it implements",
+      "tree_sitter": [
+        "Demo.IRun@Job.cs:3 -Contains-> Demo.IRun.Run@Job.cs:5 (1, resolved) at 5:10-5:13",
+        "Demo.Use.Direct@Job.cs:17 -Calls-> Demo.IRun.Run@Job.cs:5 (3) at 17:47-17:50",
+        "Demo.Use.Through@Job.cs:19 -Calls-> Demo.IRun.Run@Job.cs:5 (3) at 19:49-19:52"
+      ]
+    },
+    "step 1 neighbors in Job.cs#Demo.Job.Run@10": {
+      "reason": "name match only: an explicit implementation is callable only through the interface, yet every call of the name is a candidate",
+      "tree_sitter": [
+        "Demo.Job@Job.cs:8 -Contains-> Demo.Job.Run@Job.cs:10 (1, resolved) at 10:15-10:18",
+        "Demo.Use.Direct@Job.cs:17 -Calls-> Demo.Job.Run@Job.cs:10 (3) at 17:47-17:50",
+        "Demo.Use.Through@Job.cs:19 -Calls-> Demo.Job.Run@Job.cs:10 (3) at 19:49-19:52"
+      ]
+    },
+    "step 1 neighbors in Job.cs#Demo.Job.Run@12": {
+      "reason": "name match only: the receiver's type is not used, so every same-named method is a candidate where the compiler resolves one",
+      "tree_sitter": [
+        "Demo.Job@Job.cs:8 -Contains-> Demo.Job.Run@Job.cs:12 (1, resolved) at 12:17-12:20",
+        "Demo.Use.Direct@Job.cs:17 -Calls-> Demo.Job.Run@Job.cs:12 (3) at 17:47-17:50",
+        "Demo.Use.Through@Job.cs:19 -Calls-> Demo.Job.Run@Job.cs:12 (3) at 19:49-19:52"
+      ]
+    }
+  }
+}

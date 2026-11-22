@@ -1,0 +1,49 @@
+{
+  "about": "Definitions, candidate edges with their site ranges, a trace and the coverage of one clean file.",
+  "steps": [
+    {
+      "outline": {
+        "Shapes.cs": [
+          "def Namespace Demo at 1:11 lines 1-15 in -",
+          "def Type Demo.Circle at 3:14 lines 3-10 in Demo",
+          "def Field Demo.Circle.Radius at 5:19 lines 5-5 in Circle",
+          "def Method Demo.Circle.Area at 7:19 lines 7-7 in Circle",
+          "def Method Demo.Circle.Square at 9:19 lines 9-9 in Circle",
+          "def Type Demo.Program at 12:21 lines 12-15 in Demo",
+          "def Method Demo.Program.Total at 14:26 lines 14-14 in Program"
+        ]
+      },
+      "search": {
+        "Area": [
+          "Method Demo.Circle.Area@Shapes.cs:7"
+        ],
+        "Square": [
+          "Method Demo.Circle.Square@Shapes.cs:9"
+        ]
+      },
+      "neighbors": {
+        "out Shapes.cs#Demo.Program.Total": [
+          "Demo.Program.Total@Shapes.cs:14 -Calls-> Demo.Circle.Area@Shapes.cs:7 (1) at 14:50-14:54",
+          "Demo.Program.Total@Shapes.cs:14 -Calls-> Demo.Circle@Shapes.cs:3 (1) at 14:41-14:47"
+        ],
+        "in Shapes.cs#Demo.Circle.Square": [
+          "Demo.Circle.Area@Shapes.cs:7 -Calls-> Demo.Circle.Square@Shapes.cs:9 (1) at 7:36-7:42",
+          "Demo.Circle@Shapes.cs:3 -Contains-> Demo.Circle.Square@Shapes.cs:9 (1, resolved) at 9:19-9:25"
+        ],
+        "out Shapes.cs#Demo.Circle": [
+          "Demo.Circle@Shapes.cs:3 -Contains-> Demo.Circle.Area@Shapes.cs:7 (1, resolved) at 7:19-7:23",
+          "Demo.Circle@Shapes.cs:3 -Contains-> Demo.Circle.Radius@Shapes.cs:5 (1, resolved) at 5:19-5:25",
+          "Demo.Circle@Shapes.cs:3 -Contains-> Demo.Circle.Square@Shapes.cs:9 (1, resolved) at 9:19-9:25"
+        ]
+      },
+      "traces": {
+        "Shapes.cs#Demo.Program.Total -> Shapes.cs#Demo.Circle.Square 3 8": [
+          "Demo.Program.Total@Shapes.cs:14 > Demo.Circle.Area@Shapes.cs:7 > Demo.Circle.Square@Shapes.cs:9"
+        ]
+      },
+      "coverage": [
+        "files 1 indexed 1 parse_errors 0"
+      ]
+    }
+  ]
+}

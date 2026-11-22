@@ -1,0 +1,73 @@
+{
+  "about": "A struct's field and method reached through a value, through ref and through in.",
+  "steps": [
+    {
+      "outline": {
+        "Vec.cs": [
+          "def Namespace Demo at 1:11 lines 1-17 in -",
+          "def Type Demo.Vec at 3:15 lines 3-8 in Demo",
+          "def Field Demo.Vec.X at 5:19 lines 5-5 in Vec",
+          "def Method Demo.Vec.Length at 7:19 lines 7-7 in Vec",
+          "def Type Demo.Use at 10:21 lines 10-17 in Demo",
+          "def Method Demo.Use.ByValue at 12:26 lines 12-12 in Use",
+          "def Method Demo.Use.ByRef at 14:24 lines 14-14 in Use",
+          "def Method Demo.Use.ByIn at 16:26 lines 16-16 in Use"
+        ]
+      },
+      "neighbors": {
+        "out Vec.cs#Demo.Use.ByValue": [
+          "Demo.Use.ByValue@Vec.cs:12 -Calls-> Demo.Vec.Length@Vec.cs:7 (1) at 12:46-12:52",
+          "Demo.Use.ByValue@Vec.cs:12 -References-> Demo.Vec.X@Vec.cs:5 (1) at 12:59-12:60",
+          "Demo.Use.ByValue@Vec.cs:12 -References-> Demo.Vec@Vec.cs:3 (1) at 12:34-12:37"
+        ],
+        "out Vec.cs#Demo.Use.ByRef": [
+          "Demo.Use.ByRef@Vec.cs:14 -References-> Demo.Vec.X@Vec.cs:5 (1) at 14:45-14:46",
+          "Demo.Use.ByRef@Vec.cs:14 -References-> Demo.Vec@Vec.cs:3 (1) at 14:34-14:37"
+        ],
+        "out Vec.cs#Demo.Use.ByIn": [
+          "Demo.Use.ByIn@Vec.cs:16 -Calls-> Demo.Vec.Length@Vec.cs:7 (1) at 16:46-16:52",
+          "Demo.Use.ByIn@Vec.cs:16 -References-> Demo.Vec@Vec.cs:3 (1) at 16:34-16:37"
+        ],
+        "out Vec.cs#Demo.Vec.Length": [
+          "Demo.Vec.Length@Vec.cs:7 -References-> Demo.Vec.X@Vec.cs:5 (1) at 7:31-7:32"
+        ],
+        "in Vec.cs#Demo.Vec.X": [
+          "Demo.Use.ByRef@Vec.cs:14 -References-> Demo.Vec.X@Vec.cs:5 (1) at 14:45-14:46",
+          "Demo.Use.ByValue@Vec.cs:12 -References-> Demo.Vec.X@Vec.cs:5 (1) at 12:59-12:60",
+          "Demo.Vec.Length@Vec.cs:7 -References-> Demo.Vec.X@Vec.cs:5 (1) at 7:31-7:32",
+          "Demo.Vec@Vec.cs:3 -Contains-> Demo.Vec.X@Vec.cs:5 (1, resolved) at 5:19-5:20"
+        ],
+        "in Vec.cs#Demo.Vec.Length": [
+          "Demo.Use.ByIn@Vec.cs:16 -Calls-> Demo.Vec.Length@Vec.cs:7 (1) at 16:46-16:52",
+          "Demo.Use.ByValue@Vec.cs:12 -Calls-> Demo.Vec.Length@Vec.cs:7 (1) at 12:46-12:52",
+          "Demo.Vec@Vec.cs:3 -Contains-> Demo.Vec.Length@Vec.cs:7 (1, resolved) at 7:19-7:25"
+        ]
+      }
+    }
+  ],
+  "misses": {
+    "step 1 neighbors out Vec.cs#Demo.Use.ByValue": {
+      "reason": "no field references: a field read or written through a value, a pointer, ref, in or this is not a reference",
+      "tree_sitter": [
+        "Demo.Use.ByValue@Vec.cs:12 -Calls-> Demo.Vec.Length@Vec.cs:7 (1) at 12:46-12:52",
+        "Demo.Use.ByValue@Vec.cs:12 -References-> Demo.Vec@Vec.cs:3 (1) at 12:34-12:37"
+      ]
+    },
+    "step 1 neighbors out Vec.cs#Demo.Use.ByRef": {
+      "reason": "no field references: a field read or written through a value, a pointer, ref, in or this is not a reference",
+      "tree_sitter": [
+        "Demo.Use.ByRef@Vec.cs:14 -References-> Demo.Vec@Vec.cs:3 (1) at 14:34-14:37"
+      ]
+    },
+    "step 1 neighbors out Vec.cs#Demo.Vec.Length": {
+      "reason": "no field references: a field read or written through a value, a pointer, ref, in or this is not a reference",
+      "tree_sitter": []
+    },
+    "step 1 neighbors in Vec.cs#Demo.Vec.X": {
+      "reason": "no field references: a field read or written through a value, a pointer, ref, in or this is not a reference",
+      "tree_sitter": [
+        "Demo.Vec@Vec.cs:3 -Contains-> Demo.Vec.X@Vec.cs:5 (1, resolved) at 5:19-5:20"
+      ]
+    }
+  }
+}

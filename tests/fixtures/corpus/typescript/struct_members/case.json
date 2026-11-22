@@ -1,0 +1,65 @@
+{
+  "about": "A class field and method reached through a value and through this.",
+  "steps": [
+    {
+      "outline": {
+        "vec.ts": [
+          "def Type Vec at 1:14 lines 1-7 in -",
+          "def Field Vec.x at 2:3 lines 2-2 in Vec",
+          "def Method Vec.length at 4:3 lines 4-6 in Vec",
+          "def Function byValue at 9:17 lines 9-11 in -",
+          "def Function assign at 13:17 lines 13-15 in -"
+        ]
+      },
+      "neighbors": {
+        "out vec.ts#byValue": [
+          "byValue@vec.ts:9 -Calls-> Vec.length@vec.ts:4 (1) at 10:12-10:18",
+          "byValue@vec.ts:9 -References-> Vec.x@vec.ts:2 (1) at 10:25-10:26",
+          "byValue@vec.ts:9 -References-> Vec@vec.ts:1 (1) at 9:28-9:31"
+        ],
+        "out vec.ts#assign": [
+          "assign@vec.ts:13 -References-> Vec.x@vec.ts:2 (1) at 14:5-14:6",
+          "assign@vec.ts:13 -References-> Vec@vec.ts:1 (1) at 13:27-13:30"
+        ],
+        "out vec.ts#Vec.length": [
+          "Vec.length@vec.ts:4 -References-> Vec.x@vec.ts:2 (1) at 5:17-5:18"
+        ],
+        "in vec.ts#Vec.x": [
+          "Vec.length@vec.ts:4 -References-> Vec.x@vec.ts:2 (1) at 5:17-5:18",
+          "Vec@vec.ts:1 -Contains-> Vec.x@vec.ts:2 (1, resolved) at 2:3-2:4",
+          "assign@vec.ts:13 -References-> Vec.x@vec.ts:2 (1) at 14:5-14:6",
+          "byValue@vec.ts:9 -References-> Vec.x@vec.ts:2 (1) at 10:25-10:26"
+        ],
+        "in vec.ts#Vec.length": [
+          "Vec@vec.ts:1 -Contains-> Vec.length@vec.ts:4 (1, resolved) at 4:3-4:9",
+          "byValue@vec.ts:9 -Calls-> Vec.length@vec.ts:4 (1) at 10:12-10:18"
+        ]
+      }
+    }
+  ],
+  "misses": {
+    "step 1 neighbors out vec.ts#byValue": {
+      "reason": "no field references: a field read or written through a value, a pointer, ref, in or this is not a reference",
+      "tree_sitter": [
+        "byValue@vec.ts:9 -Calls-> Vec.length@vec.ts:4 (1) at 10:12-10:18",
+        "byValue@vec.ts:9 -References-> Vec@vec.ts:1 (1) at 9:28-9:31"
+      ]
+    },
+    "step 1 neighbors out vec.ts#assign": {
+      "reason": "no field references: a field read or written through a value, a pointer, ref, in or this is not a reference",
+      "tree_sitter": [
+        "assign@vec.ts:13 -References-> Vec@vec.ts:1 (1) at 13:27-13:30"
+      ]
+    },
+    "step 1 neighbors out vec.ts#Vec.length": {
+      "reason": "no field references: a field read or written through a value, a pointer, ref, in or this is not a reference",
+      "tree_sitter": []
+    },
+    "step 1 neighbors in vec.ts#Vec.x": {
+      "reason": "no field references: a field read or written through a value, a pointer, ref, in or this is not a reference",
+      "tree_sitter": [
+        "Vec@vec.ts:1 -Contains-> Vec.x@vec.ts:2 (1, resolved) at 2:3-2:4"
+      ]
+    }
+  }
+}
