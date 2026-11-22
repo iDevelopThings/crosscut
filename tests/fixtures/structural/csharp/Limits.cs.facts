@@ -2,14 +2,26 @@ def Namespace Demo at 1:11 lines 1-12 in -
 def Method Provide at 9:14 lines 9-11 in Demo
 def Function Assign at 14:14 lines 14-19 in -
 def Function After at 21:13 lines 21-21 in -
+ref References member Limits at 7:18 in Demo
+ref References member TSink at 9:22 in Provide
 ref References TSink at 9:33 in Provide
+ref References member TSink at 9:51 in Provide
 ref References ISink at 9:59 in Provide
 ref References struct at 9:77 in Provide
 ref Calls Take at 11:18 in Provide
 ref References World at 14:21 in Assign
 ref References Entry at 14:34 in Assign
+ref References member Get at 16:19 in Assign
+ref References member State at 16:23 in Assign
+ref References member Id at 16:36 in Assign
 ref Calls Slot at 17:19 in Assign
+ref References member Id at 17:30 in Assign
+ref References member Live at 18:20 in Assign
+ref References member A at 18:37 in Assign
+ref References member B at 18:51 in Assign
 ref Calls Count at 21:24 in After
+ref References member GENERATOR at 24:5 in -
+ref References member One at 29:21 in -
 error at 7:1
 error at 16:1
 error at 18:1
