@@ -245,6 +245,61 @@ async fn requests_correlate_out_of_order_and_an_interrupted_request_is_cancelled
     assert!(fake.process(0).exit_code().is_some());
 }
 
+/// Two workers of one server in one daemon, as two repositories' workers of one language
+/// are, and a worker started again after a stop: each process gets a log directory no other
+/// process of the daemon has, so none fails to start on a log file another holds open.
+#[tokio::test(flavor = "multi_thread")]
+async fn every_process_of_a_daemon_gets_a_log_directory_of_its_own() {
+    let fake = Fake::new(unscripted);
+    let logs = TempDir::new("logs");
+    let toy = || Toy {
+        logs: true,
+        ..Toy::per_view()
+    };
+    let workers: Vec<Arc<LspWorker>> = (0..3)
+        .map(|_| {
+            LspWorker::new(
+                Arc::new(toy()),
+                fake.host(),
+                WorkerConfig::new(logs.0.clone()),
+            )
+        })
+        .collect();
+    let roots: Vec<TempDir> = (0..3).map(|n| TempDir::new(&format!("r{n}"))).collect();
+    for (worker, root) in workers.iter().zip(&roots) {
+        files(root, &[("x.toy", "x")]);
+        worker
+            .open_view(
+                &cx(),
+                spec(&root.0, None, false),
+                Arc::new(FakeSnapshot::new(1, &root.0, &[("x.toy", "x")])),
+                ViewSource::Own(quiet()),
+            )
+            .await
+            .expect("the view opens");
+    }
+    let directories: Vec<String> = fake
+        .spawns
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|spawn| {
+            spawn
+                .args
+                .iter()
+                .find_map(|arg| arg.strip_prefix("--logs="))
+                .expect("a log directory")
+                .to_owned()
+        })
+        .collect();
+    assert_eq!(directories.len(), 3);
+    let distinct: std::collections::HashSet<&String> = directories.iter().collect();
+    assert_eq!(distinct.len(), 3, "{directories:?}");
+    for directory in &directories {
+        assert!(std::path::Path::new(directory).is_dir(), "{directory}");
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_daemon_serves_each_view_its_own_session_and_restarts_when_its_port_was_taken() {
     let fake = Fake::new(unscripted);

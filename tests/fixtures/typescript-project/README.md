@@ -6,4 +6,4 @@
 
 `tsc -p .` passes in both. With `src/data.json` holding `{ "count": "two" }` it reports `TS2345` in `src/main.ts`; without `node_modules` it reports `TS2307` for `greet`.
 
-Crosscut runs it in `apps/daemon/src/shipped_servers_tests.rs` and through the Claude and Codex scripted sessions in `tests/fake-model/crosscut.test.ts`.
+Crosscut runs it in `apps/daemon/src/shipped_servers_tests.rs`, `apps/daemon/src/restart_tests.rs` (a killed server restarted, and a cancelled call) and through the Claude and Codex scripted sessions in `tests/fake-model/crosscut.test.ts`.

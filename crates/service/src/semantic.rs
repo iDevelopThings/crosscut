@@ -24,7 +24,9 @@
 //! the same backoff. Both count against the worker's consecutive failures; past
 //! [`SemanticOptions::restarts`] the worker is given up: every view of it reads
 //! [`Readiness::Failed`] with the reason, and every call is [`DomainError::Unavailable`] with
-//! it, until the daemon restarts. An answer resets the count.
+//! it. Once [`SemanticOptions::retry_given_up`] has passed, doubling with each give-up in a
+//! row, the next call tries one start again, so a server installed or mended meanwhile serves
+//! without a daemon restart. An answer resets both counts.
 //!
 //! **Threads.** Calls arrive on blocking threads, as structural queries do. Workers'
 //! futures run on the daemon's runtime through [`tokio::runtime::Handle::block_on`], and the
@@ -83,6 +85,9 @@ pub struct SemanticOptions {
     pub restart_backoff: Duration,
     /// How often a worker with an idle stop is checked for idleness.
     pub idle_check: Duration,
+    /// How long a given-up worker stays given up before a call tries it once again. It
+    /// doubles with each give-up in a row, up to sixteen times.
+    pub retry_given_up: Duration,
 }
 
 impl Default for SemanticOptions {
@@ -91,6 +96,7 @@ impl Default for SemanticOptions {
             restarts: 3,
             restart_backoff: Duration::from_millis(250),
             idle_check: Duration::from_secs(5),
+            retry_given_up: Duration::from_secs(30),
         }
     }
 }
@@ -147,6 +153,10 @@ struct EntryState {
     failures: u32,
     /// The reason the worker was given up, once it has been.
     failed: Option<String>,
+    /// When a call may try a given-up worker again.
+    retry_at: Option<Instant>,
+    /// Give-ups since the last answer, which double the wait before a retry.
+    give_ups: u32,
     views: HashMap<ViewKey, OpenView>,
     /// Views being opened, which count against `max_views`.
     opening: usize,
@@ -768,6 +778,8 @@ impl Semantic {
                     let mut state = lock(&entry.state);
                     if state.generation == running.generation {
                         state.failures = 0;
+                        state.give_ups = 0;
+                        state.failed_views.clear();
                     }
                     return Ok((answer, used));
                 }
@@ -789,6 +801,7 @@ impl Semantic {
     ) -> Result<Arc<Running>, DomainError> {
         let mut state = lock(&entry.state);
         loop {
+            state.retry_if_due(self.options.restarts);
             if let Some(reason) = &state.failed {
                 let reason = reason.clone();
                 state.remember(plan.key, &plan.spec.project);
@@ -820,7 +833,7 @@ impl Semantic {
                 if counts(&error) {
                     state.failures += 1;
                     if state.failures > self.options.restarts {
-                        state.failed = Some(error.to_string());
+                        state.give_up(error.to_string(), self.options.retry_given_up);
                         state.remember(plan.key, &plan.spec.project);
                         return Err(given_up(&entry.plugin, plan.operation, &error.to_string()));
                     }
@@ -868,7 +881,7 @@ impl Semantic {
             state.failures += 1;
             if state.failures > self.options.restarts {
                 let reason = error.to_string();
-                state.failed = Some(reason.clone());
+                state.give_up(reason.clone(), self.options.retry_given_up);
                 state.remember(plan.key, &plan.spec.project);
                 entry.changed.notify_all();
                 return Err(given_up(&entry.plugin, plan.operation, &reason));
@@ -1183,7 +1196,7 @@ impl Semantic {
                 let mut state = lock(&entry.state);
                 state.failures += 1;
                 if state.failures > self.options.restarts {
-                    state.failed = Some(reason.clone());
+                    state.give_up(reason.clone(), self.options.retry_given_up);
                     for (key, view) in &views {
                         state.remember(*key, &view.spec.project);
                     }
@@ -1372,6 +1385,27 @@ impl Drop for Lease<'_> {
 }
 
 impl EntryState {
+    /// Gives the worker up with `reason` until a retry is due after `wait`, doubled for each
+    /// give-up since the last answer.
+    fn give_up(&mut self, reason: String, wait: Duration) {
+        self.failed = Some(reason);
+        self.retry_at = Some(Instant::now() + wait.saturating_mul(1 << self.give_ups.min(4)));
+        self.give_ups += 1;
+    }
+
+    /// Lifts a give-up whose retry is due, leaving the worker one failure from the next: the
+    /// call that finds it tries one start.
+    fn retry_if_due(&mut self, restarts: u32) {
+        if self.failed.is_some()
+            && !self.starting
+            && self.retry_at.is_some_and(|at| Instant::now() >= at)
+        {
+            self.failed = None;
+            self.retry_at = None;
+            self.failures = restarts;
+        }
+    }
+
     fn remember(&mut self, key: ViewKey, project: &ProjectCandidate) {
         if !self.failed_views.iter().any(|view| view.key == key) {
             self.failed_views.push(FailedView {

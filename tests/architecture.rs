@@ -236,6 +236,7 @@ fn core_crates_do_not_name_a_language() {
         "apps/daemon/src/isolation_tests.rs",
         "apps/daemon/src/shipped_servers_tests.rs",
         "apps/daemon/src/edit_tests.rs",
+        "apps/daemon/src/restart_tests.rs",
         // This file defines the forbidden words and literals, and its controls contain them.
         "tests/architecture.rs",
     ];

@@ -36,14 +36,14 @@ use crate::shipped_tests::{World, settled, write};
 /// A first load on a cold machine; a warm one answers in seconds.
 const LOAD: Duration = Duration::from_secs(120);
 
-fn fixture(name: &str) -> PathBuf {
+pub(crate) fn fixture(name: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../../tests/fixtures")
         .join(name)
 }
 
 /// Copies every file beneath `from` into `to`, keeping relative paths.
-fn copy_tree(from: &Path, to: &Path) {
+pub(crate) fn copy_tree(from: &Path, to: &Path) {
     for entry in std::fs::read_dir(from).unwrap() {
         let entry = entry.unwrap();
         let target = to.join(entry.file_name());
@@ -59,7 +59,7 @@ fn copy_tree(from: &Path, to: &Path) {
 
 /// A repository of the fixture's `baseline/`, committed, with a worktree beside it holding
 /// its `change/` unstaged.
-fn repository_and_changed_worktree(scratch: &Scratch, name: &str) -> (PathBuf, PathBuf) {
+pub(crate) fn repository_and_changed_worktree(scratch: &Scratch, name: &str) -> (PathBuf, PathBuf) {
     let main = scratch.join("a");
     copy_tree(&fixture(name).join("baseline"), &main);
     git(&main, &["init", "-q"]);
@@ -73,7 +73,7 @@ fn repository_and_changed_worktree(scratch: &Scratch, name: &str) -> (PathBuf, P
 }
 
 /// The 0-based line and character column of `needle` in `file`, plus `offset` characters.
-fn position_of(root: &Path, file: &str, needle: &str, offset: u32) -> (u32, u32) {
+pub(crate) fn position_of(root: &Path, file: &str, needle: &str, offset: u32) -> (u32, u32) {
     let text = std::fs::read_to_string(root.join(file)).unwrap();
     for (line, content) in text.lines().enumerate() {
         if let Some(byte) = content.find(needle) {
@@ -84,7 +84,7 @@ fn position_of(root: &Path, file: &str, needle: &str, offset: u32) -> (u32, u32)
 }
 
 /// A workspace location as `path:first line`, 0-based.
-fn at_line(location: &AnsweredLocation) -> String {
+pub(crate) fn at_line(location: &AnsweredLocation) -> String {
     let file = match &location.file {
         ResolvedFile::Workspace(path) => path.as_str().to_owned(),
         other => format!("{other:?}"),
@@ -96,7 +96,7 @@ fn at_line(location: &AnsweredLocation) -> String {
 }
 
 impl World {
-    fn definition_at(
+    pub(crate) fn definition_at(
         &self,
         workspace: WorkspaceId,
         file: &str,
@@ -108,7 +108,7 @@ impl World {
     }
 
     /// Every reference's `path:line`, declaration included, sorted, with the coverage.
-    fn references_at(
+    pub(crate) fn references_at(
         &self,
         workspace: WorkspaceId,
         file: &str,
@@ -136,7 +136,7 @@ impl World {
         (found, answer.coverage)
     }
 
-    fn diagnostics_of(
+    pub(crate) fn diagnostics_of(
         &self,
         workspace: WorkspaceId,
         file: &str,
@@ -164,7 +164,7 @@ impl World {
     }
 }
 
-fn messages(diagnostics: &[AnsweredDiagnostic]) -> Vec<String> {
+pub(crate) fn messages(diagnostics: &[AnsweredDiagnostic]) -> Vec<String> {
     diagnostics
         .iter()
         .map(|d| {
@@ -178,7 +178,7 @@ fn messages(diagnostics: &[AnsweredDiagnostic]) -> Vec<String> {
         .collect()
 }
 
-fn go_world(scratch: &Scratch) -> World {
+pub(crate) fn go_world(scratch: &Scratch) -> World {
     let plugin = Arc::new(GoPlugin::new(scratch.path.join("logs")));
     World::with_primary(&scratch.path, true, plugin, Vec::new())
 }
@@ -371,13 +371,13 @@ fn an_edited_go_mod_or_embedded_file_moves_a_go_view_to_its_own_checkout_in_the_
     });
 }
 
-fn typescript_world(scratch: &Scratch) -> World {
+pub(crate) fn typescript_world(scratch: &Scratch) -> World {
     let plugin = Arc::new(TypeScriptPlugin::new(scratch.path.join("logs")));
     World::with_primary(&scratch.path, true, plugin, Vec::new())
 }
 
 /// What an install puts in a checkout: the fixture's `node_modules`.
-fn install(root: &Path) {
+pub(crate) fn install(root: &Path) {
     copy_tree(
         &fixture("typescript-project").join("node_modules"),
         &root.join("node_modules"),

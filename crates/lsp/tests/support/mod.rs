@@ -518,6 +518,8 @@ pub struct Toy {
     /// Refuses a new name with a space or a dot, or one with a `/` for a rename that moves a
     /// file.
     pub checks_names: bool,
+    /// Names a log directory for each process, as `--logs=<dir>`.
+    pub logs: bool,
 }
 
 impl Toy {
@@ -534,6 +536,7 @@ impl Toy {
             needs_modules: false,
             asks_moves: false,
             checks_names: false,
+            logs: false,
         }
     }
 
@@ -550,7 +553,7 @@ impl LspServer for Toy {
         LanguageId("toy".into())
     }
     fn launch(&self) -> Launch {
-        let args = match self.sessions {
+        let mut args = match self.sessions {
             Sessions::ProcessPerView => vec![
                 Arg::text("--stdio"),
                 Arg(vec![ArgPart::Text("--root=".into()), ArgPart::ServerRoot]),
@@ -559,6 +562,12 @@ impl LspServer for Toy {
                 vec![Arg(vec![ArgPart::Text("--port=".into()), ArgPart::Port])]
             }
         };
+        if self.logs {
+            args.push(Arg(vec![
+                ArgPart::Text("--logs=".into()),
+                ArgPart::LogDirectory,
+            ]));
+        }
         Launch {
             program: self.program.clone(),
             args,

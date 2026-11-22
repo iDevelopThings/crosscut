@@ -489,6 +489,37 @@ impl ProcessHost for Crashing {
     }
 }
 
+/// A server not installed until the test installs it: until then each spawn is the real
+/// host's, of a program on no `PATH`, and fails as starting a missing server does.
+struct Uninstalled {
+    fake: Arc<dyn ProcessHost>,
+    installed: std::sync::atomic::AtomicBool,
+    attempts: AtomicUsize,
+}
+
+impl ProcessHost for Uninstalled {
+    fn spawn<'a>(
+        &'a self,
+        cx: &'a RequestContext,
+        spec: ProcessSpec,
+    ) -> BoxFuture<'a, Result<Arc<dyn ManagedProcess>, DomainError>> {
+        Box::pin(async move {
+            self.attempts.fetch_add(1, Ordering::SeqCst);
+            if self.installed.load(Ordering::SeqCst) {
+                return self.fake.spawn(cx, spec).await;
+            }
+            let missing = ProcessSpec {
+                program: PathBuf::from("crosscut-no-such-language-server"),
+                ..spec
+            };
+            JobProcessHost::new().spawn(cx, missing).await
+        })
+    }
+    fn bundled_program(&self, relative: &Path) -> Option<PathBuf> {
+        self.fake.bundled_program(relative)
+    }
+}
+
 // --- the composed daemon ---
 
 struct World {
@@ -520,6 +551,23 @@ impl World {
         options: SemanticOptions,
         crash: bool,
         grace: Duration,
+    ) -> Self {
+        Self::with_host(scratch, server, options, grace, |fake| {
+            if crash {
+                Arc::new(Crashing(fake))
+            } else {
+                fake
+            }
+        })
+    }
+
+    /// With the fake's host as `host` makes it.
+    fn with_host(
+        scratch: &Scratch,
+        server: Server,
+        options: SemanticOptions,
+        grace: Duration,
+        host: impl FnOnce(Arc<dyn ProcessHost>) -> Arc<dyn ProcessHost>,
     ) -> Self {
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .enable_all()
@@ -564,11 +612,7 @@ impl World {
             )
             .unwrap(),
         );
-        let host = if crash {
-            Arc::new(Crashing(fake.host())) as Arc<dyn ProcessHost>
-        } else {
-            fake.host()
-        };
+        let host = host(fake.host());
         let semantic = Semantic::new(
             SemanticParts {
                 indexer: indexer.clone(),
@@ -1076,6 +1120,113 @@ fn a_server_that_crashes_on_every_start_is_given_up_after_a_bounded_number_of_re
             world.fake.spawns.lock().unwrap().len(),
             3,
             "a given-up worker starts nothing"
+        );
+    });
+}
+
+/// The follow-up "A worker given up stays given up until the daemon restarts": a server that
+/// is not installed is given up after its restarts, and calls answer `Unavailable` without
+/// starting anything until the retry wait passes. Installed meanwhile, the next call after
+/// the wait starts it and is answered, the view reads ready and status offers definition
+/// again, without a daemon restart. A server still missing at the retry is tried once and
+/// given up again, with the wait doubled.
+#[test]
+fn a_given_up_server_is_tried_again_after_a_wait_and_serves_once_installed() {
+    for_each_root("semantic-retry", |scratch| {
+        let options = SemanticOptions {
+            restarts: 1,
+            restart_backoff: Duration::from_millis(10),
+            retry_given_up: Duration::from_millis(400),
+            ..SemanticOptions::default()
+        };
+        let installable: Arc<OnceLock<Arc<Uninstalled>>> = Arc::default();
+        let made = installable.clone();
+        let world = World::with_host(
+            scratch,
+            per_view(),
+            options,
+            BaseCheckoutOptions::default().grace,
+            move |fake| {
+                let host = Arc::new(Uninstalled {
+                    fake,
+                    installed: std::sync::atomic::AtomicBool::new(false),
+                    attempts: AtomicUsize::new(0),
+                });
+                made.set(host.clone()).ok().unwrap();
+                host
+            },
+        );
+        let host = installable.get().unwrap().clone();
+        let main = toy_repository(&scratch.join("repo"));
+        let workspace = world.open(&main);
+        let starts = || host.attempts.load(Ordering::SeqCst);
+        let given_up = |error: DomainError| {
+            let DomainError::Unavailable { reason, .. } = &error else {
+                panic!("{error:?}");
+            };
+            assert!(reason.contains("given up"), "{reason}");
+            assert!(
+                reason.contains("crosscut-no-such-language-server"),
+                "the missing program named: {reason}"
+            );
+        };
+        // The first start and one retry within the call fail, then it is given up.
+        given_up(
+            world
+                .definition(workspace, "p1/main.toy", 1, 4)
+                .unwrap_err(),
+        );
+        let gave_up = Instant::now();
+        assert_eq!(starts(), 2);
+        given_up(
+            world
+                .definition(workspace, "p1/main.toy", 1, 4)
+                .unwrap_err(),
+        );
+        assert_eq!(starts(), 2, "nothing is started while given up");
+
+        // Still missing at the retry: one start, given up again for twice the wait.
+        std::thread::sleep(Duration::from_millis(450).saturating_sub(gave_up.elapsed()));
+        given_up(
+            world
+                .definition(workspace, "p1/main.toy", 1, 4)
+                .unwrap_err(),
+        );
+        assert_eq!(starts(), 3, "one start at the retry");
+        let again = Instant::now();
+        host.installed.store(true, Ordering::SeqCst);
+        std::thread::sleep(Duration::from_millis(500));
+        given_up(
+            world
+                .definition(workspace, "p1/main.toy", 1, 4)
+                .unwrap_err(),
+        );
+        assert_eq!(starts(), 3, "the second wait is twice the first");
+
+        std::thread::sleep(Duration::from_millis(850).saturating_sub(again.elapsed()));
+        let answer = world.definition(workspace, "p1/main.toy", 1, 4).unwrap();
+        assert_alpha(&answer, workspace, "p1/main.toy", 0);
+        assert_eq!(starts(), 4);
+        let views = world.semantic.views(workspace);
+        assert!(
+            views
+                .iter()
+                .all(|v| !matches!(v.readiness, Readiness::Failed { .. })),
+            "{views:?}"
+        );
+        let status = world.registry.status(&cx(), workspace).unwrap();
+        let toy = status
+            .languages
+            .iter()
+            .find(|l| l.id == LanguageId("toy".into()))
+            .unwrap();
+        assert!(
+            !matches!(
+                toy.capabilities.get(Operation::Definition),
+                Availability::Unavailable { .. }
+            ),
+            "{:?}",
+            toy.capabilities.get(Operation::Definition)
         );
     });
 }

@@ -4,7 +4,8 @@
 //! Like `plugins.rs`, this file names the plugins it composes, which is why the language
 //! scan exempts it.
 //!
-//! One part is a test double, and says so: `Recording` wraps the real plugin to record every
+//! Two parts are test doubles, and say so: `spawned::Spawned` records every process around the
+//! real host, and `Recording` wraps the real plugin to record every
 //! view it placed. With `starts: false` it also strips the prepare steps from what it returns
 //! and starts no server, so placement is observed without running `dotnet`; with `starts:
 //! true` it returns the real placement and starts the real worker, which `scripts/check.ps1`
@@ -56,6 +57,7 @@ use crosscut_sqlite::SqliteStore;
 
 use crate::indexing_tests::git_scratch::{Scratch, add_worktree, for_each_root, git};
 use crate::indexing_tests::{cx, path, patient_watcher};
+use crate::spawned::Spawned;
 
 pub(crate) const CONNECTION: ConnectionId = ConnectionId(1);
 
@@ -172,6 +174,8 @@ pub(crate) struct World {
     semantic: Arc<Semantic>,
     pub(crate) bases: Arc<BaseCheckoutStore>,
     pub(crate) plugin: Arc<Recording>,
+    /// Every process the workers started, recorded around the real host.
+    pub(crate) spawned: Arc<Spawned>,
 }
 
 /// Where `scripts/check.ps1` publishes the worker for the daemon it built: beside
@@ -273,7 +277,8 @@ impl World {
             },
             IndexerOptions::default(),
         );
-        let host: Arc<dyn ProcessHost> = Arc::new(JobProcessHost::bundled_from(bundle()));
+        let spawned = Spawned::new(Arc::new(JobProcessHost::bundled_from(bundle())));
+        let host: Arc<dyn ProcessHost> = spawned.clone();
         let bases = Arc::new(
             BaseCheckoutStore::open(
                 state.join("_b"),
@@ -325,6 +330,7 @@ impl World {
             semantic,
             bases,
             plugin,
+            spawned,
         }
     }
 
