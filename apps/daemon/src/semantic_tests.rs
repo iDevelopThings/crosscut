@@ -1140,7 +1140,6 @@ fn a_worker_restarted_after_its_idle_stop_finds_its_base_checkout_prepared() {
 
 // --- through the MCP connection ---
 
-/// A raw pipe client speaking MCP, after the preamble and the `initialize` handshake.
 /// The daemon's real pipe and MCP server over `operations`, on `runtime`, until aborted.
 pub(crate) fn serve(
     runtime: &tokio::runtime::Runtime,
@@ -1174,6 +1173,7 @@ pub(crate) fn serve(
     ))
 }
 
+/// A raw pipe client speaking MCP, after the preamble and the `initialize` handshake.
 pub(crate) struct Mcp {
     lines: tokio::io::Lines<
         tokio::io::BufReader<tokio::io::ReadHalf<tokio::net::windows::named_pipe::NamedPipeClient>>,
