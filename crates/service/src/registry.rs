@@ -31,7 +31,7 @@ use crosscut_contracts::graph::{
 };
 use crosscut_contracts::host::{CheckoutProbe, ProbeError, ProbedCheckout};
 use crosscut_contracts::plugin::LanguagePlugin;
-use crosscut_contracts::resource::RequestContext;
+use crosscut_contracts::resource::{RequestContext, Share};
 use crosscut_contracts::scope::{
     AttachmentId, CheckoutKind, Clock, ConnectionId, IdSource, NestedCheckout, NestedKind,
     RepositoryId, RepositoryKind, RootIdentity, Timestamp, WorkspaceId,
@@ -112,6 +112,10 @@ pub struct Registry {
     /// Routes compiler-backed queries to workers. `None`, or no indexer, and they are
     /// refused as unavailable.
     semantic: Option<Arc<Semantic>>,
+    /// The share each workspace opened or resolved since the daemon started is admitted
+    /// under, so a transport admits a call naming it without waiting. A record never
+    /// changes repository, so an entry never goes stale; bounded by the workspaces opened.
+    shares: Mutex<HashMap<WorkspaceId, Share>>,
 }
 
 /// Connected connections and their attachments, indexed so connect, release, disconnect and
@@ -266,15 +270,20 @@ fn repository_kind(
     registry: &(impl RegistryRead + ?Sized),
     record: &WorkspaceRecord,
 ) -> StoreResult<RepositoryKind> {
-    registry
-        .repository(record.repository)?
-        .map(|repository| repository.kind)
-        .ok_or_else(|| {
-            StoreError::Corrupt(format!(
-                "workspace {:?} names a missing repository",
-                record.id
-            ))
-        })
+    repository_of(registry, record).map(|repository| repository.kind)
+}
+
+/// The repository a workspace record names.
+fn repository_of(
+    registry: &(impl RegistryRead + ?Sized),
+    record: &WorkspaceRecord,
+) -> StoreResult<RepositoryRecord> {
+    registry.repository(record.repository)?.ok_or_else(|| {
+        StoreError::Corrupt(format!(
+            "workspace {:?} names a missing repository",
+            record.id
+        ))
+    })
 }
 
 /// The live workspace registered at `root`, other than `except`, with the identity of the
@@ -527,6 +536,7 @@ impl Registry {
             indexer: None,
             graph: None,
             semantic: None,
+            shares: Mutex::new(HashMap::new()),
         }
     }
 
@@ -667,7 +677,7 @@ impl Registry {
         &self,
         cx: &RequestContext,
         path: &Path,
-    ) -> Result<Option<(WorkspaceRecord, RepositoryKind)>, DomainError> {
+    ) -> Result<Option<(WorkspaceRecord, RepositoryKind, Share)>, DomainError> {
         let chain = self.probe_chain(cx, path)?;
         let Some(checkout) = chain.first() else {
             return Err(DomainError::Internal("an empty checkout chain".into()));
@@ -698,6 +708,11 @@ impl Registry {
             (None, Some(repository)) => repository,
             (None, None) => repository_ids[0],
         };
+        // A plain repository's anchor is its root.
+        let share = Share(match &reuse {
+            Some(reuse) => reuse.identity,
+            None => checkout.repository_anchor_identity,
+        });
         let registration = Registration {
             workspace_id: WorkspaceId(self.ids.next_id()),
             now: self.clock.now(),
@@ -715,7 +730,7 @@ impl Registry {
                 registration.run(registry)
             })?;
         Ok(match registered {
-            Registered::Workspace(record, kind) => Some((record, kind)),
+            Registered::Workspace(record, kind) => Some((record, kind, share)),
             Registered::Stale => None,
         })
     }
@@ -808,9 +823,10 @@ impl WorkspaceLifecycle for Registry {
                 break;
             }
         }
-        let Some((workspace, repository_kind)) = registered else {
+        let Some((workspace, repository_kind, share)) = registered else {
             return Err(DomainError::Busy);
         };
+        lock(&self.shares).insert(workspace.id, share);
 
         // The caller will not receive an attachment it gave up on, so record none.
         cx.check()?;
@@ -842,6 +858,7 @@ impl WorkspaceLifecycle for Registry {
         workspace: WorkspaceId,
     ) -> Result<WorkspaceStatus, DomainError> {
         let description = self.resolve(cx, workspace)?;
+        let cx = &cx.for_repository(description.repository);
         let attachments = lock(&self.connections)
             .per_workspace
             .get(&workspace)
@@ -912,7 +929,7 @@ impl WorkspaceLifecycle for Registry {
                 "this daemon was composed without an indexer".into(),
             ));
         };
-        self.resolve(cx, workspace)?;
+        let cx = &cx.for_repository(self.resolve(cx, workspace)?.repository);
         let record = self.record(cx, workspace)?;
         indexer.index(cx, record)
     }
@@ -948,6 +965,16 @@ impl WorkspaceLifecycle for Registry {
         count
     }
 
+    /// The probe's filesystem-only anchor of the path.
+    fn share_of_root(&self, path: &Path) -> Option<Share> {
+        self.probe.anchor(path).ok().flatten().map(Share)
+    }
+
+    /// A map lookup, filled by every `open` and `resolve`.
+    fn share_of_workspace(&self, workspace: WorkspaceId) -> Option<Share> {
+        lock(&self.shares).get(&workspace).copied()
+    }
+
     /// Cost: one store snapshot (the record, its repository and, for a retired record, the
     /// live workspace at its root) plus one filesystem query. Only when the root now holds
     /// another directory does it add one store transaction, which retires the record. `cx`
@@ -967,17 +994,19 @@ impl WorkspaceLifecycle for Registry {
             let Some(record) = registry.workspace(workspace)? else {
                 return Ok(None);
             };
-            let kind = repository_kind(registry, &record)?;
+            let repository = repository_of(registry, &record)?;
             let current = if record.is_live() {
                 None
             } else {
                 live_other_at(registry, &record.root, record.id)?
             };
-            Ok(Some((record, kind, current)))
+            Ok(Some((record, repository, current)))
         })?;
-        let Some((record, kind, current)) = seen else {
+        let Some((record, repository, current)) = seen else {
             return Err(DomainError::UnknownWorkspace(workspace));
         };
+        let kind = repository.kind;
+        lock(&self.shares).insert(workspace, Share(repository.anchor_identity));
 
         let on_disk = self.identity_of(&record.root)?;
         if !record.is_live() {
@@ -1216,7 +1245,7 @@ impl StructuralQueries for Registry {
                 reason: "this daemon was composed without an index".into(),
             });
         };
-        self.resolve(cx, workspace)?;
+        let cx = &cx.for_repository(self.resolve(cx, workspace)?.repository);
         if let Some(unknown) = query.kinds.iter().find(|kind| !self.defines_kind(kind)) {
             return Err(DomainError::InvalidArgument(format!(
                 "no language defines symbols of kind `{}`; the common kinds are {}",
@@ -1292,7 +1321,7 @@ impl Registry {
                 reason: "this daemon was composed without compiler-backed providers".into(),
             });
         };
-        self.resolve(cx, workspace)?;
+        let cx = &cx.for_repository(self.resolve(cx, workspace)?.repository);
         Ok((semantic, self.record(cx, workspace)?))
     }
 }

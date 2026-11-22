@@ -6,7 +6,7 @@ use crate::capability::CapabilitySet;
 use crate::error::DomainError;
 use crate::graph::StructuralQueries;
 use crate::plugin::LanguageId;
-use crate::resource::RequestContext;
+use crate::resource::{RequestContext, Share};
 use crate::scope::{
     AttachmentId, CheckoutKind, ConnectionId, NestedCheckout, RepositoryId, RepositoryKind,
     WorkspaceId, WorkspaceRevision,
@@ -151,6 +151,16 @@ pub trait WorkspaceLifecycle: Send + Sync {
     /// Releases every attachment the connection owns and refuses it any more. Returns how
     /// many were released. An `open` still running for the connection acquires nothing.
     fn disconnect(&self, connection: ConnectionId) -> u32;
+
+    /// The share a call naming `path` is admitted under: its repository's anchor, read from
+    /// the filesystem alone ([`CheckoutProbe::anchor`](crate::host::CheckoutProbe::anchor)).
+    /// No Git, no store; it may still touch the disk, so a transport calls it off its
+    /// runtime. `None` when the path's repository cannot be told this way.
+    fn share_of_root(&self, path: &Path) -> Option<Share>;
+
+    /// The share a call naming `workspace` is admitted under. A map lookup that never waits.
+    /// `None` for a workspace this daemon has not opened or resolved since it started.
+    fn share_of_workspace(&self, workspace: WorkspaceId) -> Option<Share>;
 
     /// Validates a workspace ID at the point of use: registered, and its root is still the
     /// same directory incarnation. Every scoped operation calls this before doing work, so it

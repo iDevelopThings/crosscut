@@ -4,6 +4,7 @@
 //! first, so a second daemon exits before touching the state directory, then opens the store,
 //! composes the registry and serves until idle or stopped (ADR 0002, section 2).
 
+mod admission;
 mod extractor;
 #[cfg(test)]
 mod freshness_tests;
@@ -22,7 +23,7 @@ mod server;
 mod shipped_tests;
 #[cfg(test)]
 mod structural_tests;
-mod turns;
+
 mod usage;
 
 use std::process::ExitCode;

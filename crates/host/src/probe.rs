@@ -415,6 +415,43 @@ impl CheckoutProbe for GitCheckoutProbe {
         self.resolve(cx, &dir)
     }
 
+    /// The nearest marker [`GitCheckoutProbe::probe`] would find, then the Git directory it
+    /// names: `.git` itself, the directory a `.git` file points to (a linked worktree's or a
+    /// submodule's), or a bare layout's own directory; then that directory's `commondir`, if
+    /// it has one. Costs the marker search, at most two small reads and one identity query.
+    fn anchor(&self, path: &Path) -> Result<Option<RootIdentity>, ProbeError> {
+        if !path.is_absolute() {
+            return Err(ProbeError::NotAbsolute);
+        }
+        let dir = canonical(path)?;
+        let Some(marked) = self.marker(&dir)? else {
+            return self.identity(&dir);
+        };
+        let dot_git = marked.join(".git");
+        let git_dir = match fs::metadata(&dot_git) {
+            Ok(metadata) if metadata.is_file() => {
+                let Some(named) = fs::read_to_string(&dot_git)
+                    .ok()
+                    .and_then(|text| Some(text.strip_prefix("gitdir:")?.trim().to_owned()))
+                else {
+                    return Ok(None);
+                };
+                marked.join(named)
+            }
+            Ok(_) => dot_git,
+            Err(_) => marked,
+        };
+        let common = match fs::read_to_string(git_dir.join("commondir")) {
+            Ok(relative) => git_dir.join(relative.trim()),
+            Err(_) => git_dir,
+        };
+        match self.identity(&common) {
+            Ok(identity) => Ok(identity),
+            Err(ProbeError::NotADirectory) => Ok(None),
+            Err(other) => Err(other),
+        }
+    }
+
     fn identity(&self, directory: &Path) -> Result<Option<RootIdentity>, ProbeError> {
         if !directory.is_absolute() {
             return Err(ProbeError::NotAbsolute);

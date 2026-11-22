@@ -1,35 +1,40 @@
-//! The fair queue behind both the writer and the reader pool, so the policy is written once.
+//! The one fair queue: the store's writer queue and reader pool and the daemon's admission of
+//! requests all wait in it, so the policy is written once.
 //!
-//! Entries wait in one FIFO per work class and origin (the repository a request works for;
-//! `None`, machine-wide work, is one more origin). The next entry is chosen as follows:
+//! Entries wait in one FIFO per work class and origin (whom an entry works for: the store
+//! keys it by repository, `None` being machine-wide work; admission keys it by the
+//! repository a call names). The next entry is chosen as follows:
 //!
 //! - **Class.** Interactive first. While background entries are waiting, after
 //!   [`FairPolicy::background_turn_after`] consecutive interactive turns the next turn is
 //!   background, so a steady stream of interactive work cannot starve background work.
 //! - **Origin.** Within a class, origins take turns round-robin, one entry per turn, so one
-//!   repository's backlog delays another's next entry by at most one entry per other origin.
+//!   origin's backlog delays another's next entry by at most one entry per other origin.
+//!   [`FairQueue::pop_where`] passes over origins its owner may not serve now (one already
+//!   running all it may), which keep their place in the turn order.
 //! - **Bound.** Each (class, origin) FIFO holds at most [`FairPolicy::capacity`] entries. A
 //!   push beyond it is [`StoreError::Busy`] for that origin only.
 //!
 //! An origin whose FIFO empties is forgotten, so the structure holds only origins that are
-//! waiting now, never every repository ever seen. Every operation is O(log n) in the entries
-//! of one origin plus, when an origin's FIFO empties through [`FairQueue::remove`], O(waiting
-//! origins) to drop it from the turn order.
+//! waiting now, never every origin ever seen. Every operation is O(log n) in the entries of
+//! one origin plus O(waiting origins) to find the origin served next or to drop an emptied
+//! one from the turn order.
 //!
 //! The queue holds no lock and wakes no one. Its owner keeps it under a mutex and decides how
 //! the chosen entry is handed over.
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::hash::Hash;
 
-use crosscut_contracts::resource::WorkClass;
-use crosscut_contracts::scope::RepositoryId;
-use crosscut_contracts::store::{StoreError, StoreResult};
+use crate::resource::WorkClass;
+use crate::scope::RepositoryId;
+use crate::store::{StoreError, StoreResult};
 
-/// The repository an entry works for. `None` is machine-wide work.
-pub(crate) type Origin = Option<RepositoryId>;
+/// The repository a store entry works for. `None` is machine-wide work.
+pub type Origin = Option<RepositoryId>;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) struct FairPolicy {
+pub struct FairPolicy {
     /// Entries one (class, origin) FIFO holds. At least one.
     pub capacity: usize,
     /// Consecutive interactive turns, taken while background entries wait, after which a
@@ -39,31 +44,37 @@ pub(crate) struct FairPolicy {
 
 /// Names one queued entry, for withdrawing it. Unique for the queue's lifetime.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
-pub(crate) struct Ticket {
+pub struct Ticket<O = Origin> {
     class: WorkClass,
-    origin: Origin,
+    origin: O,
     seq: u64,
 }
 
-pub(crate) struct FairQueue<T> {
+impl<O: Copy> Ticket<O> {
+    pub fn origin(&self) -> O {
+        self.origin
+    }
+}
+
+pub struct FairQueue<T, O = Origin> {
     policy: FairPolicy,
-    interactive: Lane<T>,
-    background: Lane<T>,
+    interactive: Lane<T, O>,
+    background: Lane<T, O>,
     /// Interactive turns taken in a row while background entries were waiting.
     streak: usize,
     next_seq: u64,
 }
 
 /// One class: a FIFO per origin and the order in which origins take turns.
-struct Lane<T> {
+struct Lane<T, O> {
     /// Keyed by sequence number, so FIFO order is key order and a withdrawal is O(log n).
-    queues: HashMap<Origin, BTreeMap<u64, T>>,
+    queues: HashMap<O, BTreeMap<u64, T>>,
     /// Every origin with a non-empty FIFO, exactly once, the next to be served first.
-    turns: VecDeque<Origin>,
+    turns: VecDeque<O>,
     len: usize,
 }
 
-impl<T> Lane<T> {
+impl<T, O: Copy + Eq + Hash> Lane<T, O> {
     fn new() -> Self {
         Self {
             queues: HashMap::new(),
@@ -72,7 +83,7 @@ impl<T> Lane<T> {
         }
     }
 
-    fn push(&mut self, origin: Origin, seq: u64, value: T, capacity: usize) -> StoreResult<()> {
+    fn push(&mut self, origin: O, seq: u64, value: T, capacity: usize) -> StoreResult<()> {
         let queue = self.queues.entry(origin).or_default();
         if queue.len() >= capacity {
             return Err(StoreError::Busy);
@@ -85,8 +96,10 @@ impl<T> Lane<T> {
         Ok(())
     }
 
-    fn pop(&mut self) -> Option<(u64, Origin, T)> {
-        let origin = self.turns.pop_front()?;
+    /// Serves the first origin in turn order that `eligible` accepts.
+    fn pop_where(&mut self, eligible: &mut impl FnMut(&O) -> bool) -> Option<(u64, O, T)> {
+        let at = self.turns.iter().position(eligible)?;
+        let origin = self.turns.remove(at)?;
         let queue = self.queues.get_mut(&origin)?;
         let (seq, value) = queue.pop_first()?;
         if queue.is_empty() {
@@ -99,7 +112,7 @@ impl<T> Lane<T> {
         Some((seq, origin, value))
     }
 
-    fn remove(&mut self, origin: Origin, seq: u64) -> Option<T> {
+    fn remove(&mut self, origin: O, seq: u64) -> Option<T> {
         let queue = self.queues.get_mut(&origin)?;
         let value = queue.remove(&seq)?;
         if queue.is_empty() {
@@ -111,7 +124,7 @@ impl<T> Lane<T> {
     }
 }
 
-impl<T> FairQueue<T> {
+impl<T, O: Copy + Eq + Hash> FairQueue<T, O> {
     pub fn new(policy: FairPolicy) -> Self {
         Self {
             policy: FairPolicy {
@@ -125,7 +138,7 @@ impl<T> FairQueue<T> {
         }
     }
 
-    fn lane(&mut self, class: WorkClass) -> &mut Lane<T> {
+    fn lane(&mut self, class: WorkClass) -> &mut Lane<T, O> {
         match class {
             WorkClass::Interactive => &mut self.interactive,
             WorkClass::Background => &mut self.background,
@@ -134,7 +147,7 @@ impl<T> FairQueue<T> {
 
     /// Queues `value` at the back of its (class, origin) FIFO, or refuses it with `Busy` when
     /// that FIFO is full. Other origins and the other class are unaffected.
-    pub fn push(&mut self, class: WorkClass, origin: Origin, value: T) -> StoreResult<Ticket> {
+    pub fn push(&mut self, class: WorkClass, origin: O, value: T) -> StoreResult<Ticket<O>> {
         let seq = self.next_seq;
         let capacity = self.policy.capacity;
         self.lane(class).push(origin, seq, value, capacity)?;
@@ -143,16 +156,31 @@ impl<T> FairQueue<T> {
     }
 
     /// Takes the entry whose turn it is.
-    pub fn pop(&mut self) -> Option<(Ticket, T)> {
+    pub fn pop(&mut self) -> Option<(Ticket<O>, T)> {
+        self.pop_where(|_| true)
+    }
+
+    /// Takes the entry whose turn it is among the origins `eligible` accepts. An origin passed
+    /// over keeps its place, so it is served first once it is eligible again. When the class
+    /// whose turn it is has no eligible origin, the other class is served.
+    pub fn pop_where(&mut self, mut eligible: impl FnMut(&O) -> bool) -> Option<(Ticket<O>, T)> {
         let background_waits = self.background.len > 0;
-        let class = if self.interactive.len == 0
+        let first = if self.interactive.len == 0
             || (background_waits && self.streak >= self.policy.background_turn_after)
         {
             WorkClass::Background
         } else {
             WorkClass::Interactive
         };
-        let (seq, origin, value) = self.lane(class).pop()?;
+        let second = match first {
+            WorkClass::Interactive => WorkClass::Background,
+            WorkClass::Background => WorkClass::Interactive,
+        };
+        let (class, (seq, origin, value)) = [first, second].into_iter().find_map(|class| {
+            self.lane(class)
+                .pop_where(&mut eligible)
+                .map(|taken| (class, taken))
+        })?;
         self.streak = match class {
             WorkClass::Interactive if background_waits => self.streak + 1,
             _ => 0,
@@ -161,17 +189,27 @@ impl<T> FairQueue<T> {
     }
 
     /// Withdraws a queued entry. `None` when it has already been taken by [`FairQueue::pop`].
-    pub fn remove(&mut self, ticket: Ticket) -> Option<T> {
+    pub fn remove(&mut self, ticket: Ticket<O>) -> Option<T> {
         self.lane(ticket.class).remove(ticket.origin, ticket.seq)
     }
 
-    #[cfg(test)]
+    /// Whether `origin` has an entry waiting in `class`.
+    pub fn waits(&self, class: WorkClass, origin: &O) -> bool {
+        match class {
+            WorkClass::Interactive => self.interactive.queues.contains_key(origin),
+            WorkClass::Background => self.background.queues.contains_key(origin),
+        }
+    }
+
     pub fn len(&self) -> usize {
         self.interactive.len + self.background.len
     }
 
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
     /// Origins with a queue in either class. Only waiting origins are kept.
-    #[cfg(test)]
     pub fn origins(&self) -> usize {
         self.interactive.queues.len() + self.background.queues.len()
     }
@@ -279,6 +317,22 @@ mod tests {
         // A slot freed by service is usable again.
         assert_eq!(q.pop().map(|(_, v)| v), Some("a1"));
         q.push(Interactive, A, "a3").unwrap();
+    }
+
+    #[test]
+    fn an_origin_passed_over_keeps_its_turn_and_is_served_once_eligible() {
+        let mut q = queue(64, 8);
+        for label in ["a1", "a2"] {
+            q.push(Interactive, A, label).unwrap();
+        }
+        q.push(Interactive, B, "b1").unwrap();
+        q.push(Interactive, C, "c1").unwrap();
+        assert_eq!(
+            q.pop_where(|origin| *origin != A).map(|(_, v)| v),
+            Some("b1")
+        );
+        assert_eq!(q.pop_where(|_| false), None, "nothing eligible is served");
+        assert_eq!(drain(&mut q), ["a1", "c1", "a2"]);
     }
 
     #[test]
