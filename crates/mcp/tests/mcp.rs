@@ -173,6 +173,25 @@ async fn tools_are_the_protocol_operations_with_their_request_schemas() {
             .contains("workspace ID")
     );
     assert!(open.get("outputSchema").is_none(), "{open}");
+    // Reads are marked read-only, so a client may run them side by side on this connection;
+    // a call that registers, attaches, releases or indexes is not.
+    let read_only: Vec<&str> = tools
+        .iter()
+        .filter(|t| t["annotations"]["readOnlyHint"] == json!(true))
+        .map(|t| t["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        read_only,
+        [
+            "workspace_status",
+            "graph_search_symbols",
+            "semantic_definition",
+            "semantic_references",
+            "semantic_diagnostics",
+            "semantic_generated_text"
+        ]
+    );
+    assert!(open.get("annotations").is_none(), "{open}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

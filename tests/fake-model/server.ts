@@ -1,6 +1,12 @@
 // Streaming encoders adapted from agent-coordinator-electrobun/scripts/fake-model/server.ts.
 type ToolCall = {name: string; namespace?: string; input: Record<string, unknown>};
-export type Step = {text?: string; call?: ToolCall; codex?: ToolCall; calls?: ToolCall[]};
+/**
+ * `calls` is a Claude batch and `codexCalls` its Codex counterpart: tool calls of one turn.
+ * `before` runs when the model is asked for the step, before it answers, as a change the
+ * user makes while the model thinks; a retried request runs it again.
+ */
+export type Step = {text?: string; call?: ToolCall; codex?: ToolCall; calls?: ToolCall[]; codexCalls?: ToolCall[];
+    before?: () => void | Promise<void>};
 export type Provider = "claude" | "codex";
 type Item = {role?: string; type?: string; content?: unknown; [key: string]: unknown};
 export type ModelCall = {provider: Provider; script?: string; turn: number; history: Item[]};
@@ -53,6 +59,7 @@ export function startFakeModel(scripts: Readonly<Record<string, readonly Step[]>
                     const selected = steps?.[call.turn];
                     if (!selected) throw new Error(`No scripted turn ${call.turn} for ${call.script}`);
                     step = selected;
+                    await step.before?.();
                 }
                 return provider === "claude" ? claudeReply(step, body.model) : codexReply(step, body.model);
             } catch (error) {
@@ -101,8 +108,9 @@ function claudeReply(step: Step, model: string): Response {
 
 /** Responses represents assistant text and namespaced tool calls as distinct output items. */
 function codexReply(step: Step, model: string): Response {
-    const call = step.codex ?? step.call;
-    if (step.calls && !call) throw new Error("A Claude tool batch requires an explicit Codex override");
+    const single = step.codex ?? step.call;
+    const calls = step.codexCalls ?? (single ? [single] : []);
+    if (step.calls && !step.codexCalls) throw new Error("A Claude tool batch requires an explicit Codex batch");
     const items = [];
     if (step.text) {
         items.push({
@@ -110,7 +118,7 @@ function codexReply(step: Step, model: string): Response {
             content: [{type: "output_text", text: step.text, annotations: []}],
         });
     }
-    if (call) {
+    for (const call of calls) {
         items.push({
             type: "function_call", id: `fc_${crypto.randomUUID()}`, call_id: `call_${crypto.randomUUID()}`,
             namespace: call.namespace, name: call.name, arguments: JSON.stringify(call.input), status: "completed",

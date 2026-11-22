@@ -175,15 +175,57 @@ for (const provider of ["claude", "codex"] as const satisfies readonly Provider[
 const overload = resolve(import.meta.dir, "../fixtures/overload");
 // `Pick` in `System.Console.WriteLine(Overloads.Pick(42));`, numbered from 1.
 const PICK = {path: "Caller.cs", line: 1, column: 38};
+// Records each MCP message between a CLI and the real bridge, so a test can see which
+// requests were in flight together on that one connection.
+const recorder = resolve(import.meta.dir, "record-mcp.ts");
+const WORKER = "crosscut-csharp-worker.exe";
 
 /** The definition answer in a tool result, with its revision, coverage and locations. */
 type Definition = {revision: {workspace_id: string; sequence: string}; coverage: {complete: boolean; gaps: unknown[]};
     definitions: {kind: string; path?: string}[]};
+type Recorded = {at: number; direction: "request" | "response"; id: unknown; tool: string | null;
+    arguments: Record<string, unknown> | null};
+
+function status(workspace_id: string): Step {
+    return {
+        call: {name: "mcp__crosscut__workspace_status", input: {workspace_id}},
+        codex: {namespace: "mcp__crosscut", name: "workspace_status", input: {workspace_id}},
+    };
+}
+
+/** Steps whose tool calls the model makes in one turn, so its client may run them at once. */
+function together(...steps: Step[]): Step {
+    return {calls: steps.map(step => step.call!), codexCalls: steps.map(step => step.codex!)};
+}
+
+/** The answer object of a result, found by a field only that answer has. */
+function answerOf<T>(result: Result, field: string): T {
+    return (objects(result.content).find(object => field in object) ?? {}) as T;
+}
+
+/** The C# worker processes in the daemon's tree, by process ID. */
+async function workers(direct: CrosscutClient): Promise<number[]> {
+    const usage = await direct.usage();
+    return (usage?.processes ?? []).filter(process => process.name === WORKER).map(process => process.pid).sort();
+}
+
+/**
+ * Whether the two `tool` calls the recorder saw for `workspaces` overlapped on the connection:
+ * each request was sent before the other's response came back.
+ */
+function overlapped(log: Recorded[], tool: string, workspaces: string[]): boolean {
+    const requests = workspaces.map(workspace => log.find(entry => entry.direction === "request"
+        && entry.tool === tool && entry.arguments?.workspace_id === workspace));
+    if (requests.some(request => !request)) throw new Error(`${tool} not recorded for ${workspaces}`);
+    const answered = requests.map(request => log.find(entry => entry.direction === "response" && entry.id === request!.id));
+    if (answered.some(response => !response)) throw new Error(`${tool} not answered for ${workspaces}`);
+    return requests.every((request, n) => request!.at < answered[1 - n]!.at);
+}
 
 for (const provider of ["claude", "codex"] as const satisfies readonly Provider[]) {
-    test(`${provider} CLI asks one definition in two worktrees of a C# fixture and each answer carries its own workspace and revision`, async () => {
+    test(`${provider} CLI registers, searches and asks a definition in two divergent worktrees at once on one connection, and a reviewer of B shares its worker`, async () => {
         expect(existsSync(bridge)).toBe(true);
-        expect(existsSync(resolve(bridge, "../csharp-worker/crosscut-csharp-worker.exe"))).toBe(true);
+        expect(existsSync(resolve(bridge, "../csharp-worker", WORKER))).toBe(true);
         const scratch = await realpath(await mkdtemp(join(tmpdir(), `crosscut-overload-${provider}-`)));
         const a = join(scratch, "a");
         const b = join(scratch, "b");
@@ -197,17 +239,17 @@ for (const provider of ["claude", "codex"] as const satisfies readonly Provider[
         git(a, "add", "-A");
         git(a, "commit", "-q", "-m", "baseline");
         git(a, "worktree", "add", "-q", "--detach", b);
-        await cp(join(overload, "change", "IntegerOverload.cs"), join(b, "IntegerOverload.cs"));
+        const porcelain = (root: string) => Bun.spawnSync(["git", "status", "--porcelain"], {cwd: root}).stdout.toString().trim();
         // The direct client registers both worktrees, so the scripted model can be given their
         // IDs, and waits for the worker's first complete answer, so the CLI session is not
         // spent preparing the base and loading the solution. Its connection stays open, so the
         // views stay open for the bridge's calls.
         const direct = new CrosscutClient({name: "harness", stateDir: home, crosscut: bridge});
         const connection = await direct.connect();
-        let model: ReturnType<typeof startFakeModel> | undefined;
+        const models: ReturnType<typeof startFakeModel>[] = [];
         try {
             const ids: string[] = [];
-            // The revision each worktree's complete answer was for; nothing edits them after.
+            // The revision each worktree's complete answer was for, before B diverges.
             const sequences: string[] = [];
             for (const root of [a, b]) {
                 const id = (await connection.open(root)).workspace_id;
@@ -215,6 +257,9 @@ for (const provider of ["claude", "codex"] as const satisfies readonly Provider[
                 for (let tries = 0; ; tries++) {
                     const answer = await connection.definition({workspace_id: id, ...PICK});
                     if (answer.coverage.complete) {
+                        // Both worktrees start as the same commit, so both pick the `long` overload.
+                        expect(answer.definitions.map(location => [location.kind, location.path]))
+                            .toEqual([["workspace", "Overloads.cs"]]);
                         sequences.push(answer.revision.sequence);
                         break;
                     }
@@ -222,37 +267,123 @@ for (const provider of ["claude", "codex"] as const satisfies readonly Provider[
                     await Bun.sleep(250);
                 }
             }
-            model = startFakeModel({overload: [
-                definition(ids[0], PICK.path, PICK.line, PICK.column),
-                definition(ids[1], PICK.path, PICK.line, PICK.column),
+            expect(ids[0]).not.toBe(ids[1]);
+            // One worker answers both worktrees, each from its own fork of the base solution.
+            const worker = await workers(direct);
+            expect(worker).toHaveLength(1);
+
+            // The lead: one MCP connection, through the recorder, for both worktrees.
+            const log = join(scratch, "lead-mcp.jsonl");
+            const tools = ["workspace_open", "workspace_status", "graph_search_symbols", "semantic_definition"];
+            // While the model decides to search, the user adds the `int` overload to B only,
+            // untracked. The caller stays the same bytes in both. B's definition, asked first,
+            // then syncs B's view to the new file while A's is asked beside it, so the two are
+            // in flight together even for a client that starts its calls a few milliseconds apart.
+            const diverge = async () => {
+                await cp(join(overload, "change", "IntegerOverload.cs"), join(b, "IntegerOverload.cs"));
+            };
+            const lead = startFakeModel({divergent: [
+                open(a), open(b),
+                {...together(search(ids[0], "Pick"), search(ids[1], "Pick")), before: diverge},
+                together(definition(ids[1], PICK.path, PICK.line, PICK.column),
+                    definition(ids[0], PICK.path, PICK.line, PICK.column)),
                 {text: "Two worktrees answered."},
             ]});
-            const final = await runSession({
-                provider, model, script: "overload", serverName: "crosscut",
-                tools: ["semantic_definition"],
-                server: {command: bridge, args: ["mcp"], env},
+            models.push(lead);
+            const final = await runSession({provider, model: lead, script: "divergent", serverName: "crosscut", tools,
+                server: {command: process.execPath, args: [recorder, log, bridge, "mcp"], env}});
+            expect(lead.errors).toEqual([]);
+            const calls = lead.calls.filter(call => call.provider === provider && call.script === "divergent");
+            expect(calls.map(call => call.turn)).toEqual([0, 1, 2, 3, 4]);
+            const [openedA, openedB, searchedA, searchedB, definedB, definedA] = results(calls[4]);
+            expect(await readFile(join(b, "Caller.cs"))).toEqual(await readFile(join(a, "Caller.cs")));
+            expect(porcelain(b)).toBe("?? IntegerOverload.cs");
+            expect(porcelain(a)).toBe("");
+            expect([openedA, openedB, searchedA, searchedB, definedA, definedB].map(result => result.name)).toEqual([
+                "mcp__crosscut__workspace_open", "mcp__crosscut__workspace_open",
+                "mcp__crosscut__graph_search_symbols", "mcp__crosscut__graph_search_symbols",
+                "mcp__crosscut__semantic_definition", "mcp__crosscut__semantic_definition"]);
+
+            // Registration: each root is its own workspace, the one the direct client registered.
+            const leadAttachments: unknown[] = [];
+            [openedA, openedB].forEach((opened, n) => {
+                if (provider === "claude") expect(opened.error).toBe(false);
+                const description = objects(opened.content)[0] ?? {};
+                expect(description.workspace_id).toBe(ids[n]);
+                expect(String(description.root).toLowerCase()).toBe([a, b][n].toLowerCase());
+                expect(description.checkout_kind).toBe(n === 0 ? "primary" : "linked_worktree");
+                leadAttachments.push(description.attachment_id);
             });
-            expect(model.errors).toEqual([]);
-            const calls = model.calls.filter(call => call.provider === provider && call.script === "overload");
-            expect(calls.map(call => call.turn)).toEqual([0, 1, 2]);
-            const answered = results(calls[2]);
-            expect(answered.map(result => result.name)).toEqual(
-                ["mcp__crosscut__semantic_definition", "mcp__crosscut__semantic_definition"]);
+
+            // The structural query: the Tree-sitter index of each worktree as it stands, so
+            // only B's names the untracked overload.
+            const pickFiles = [["Overloads.cs"], ["IntegerOverload.cs", "Overloads.cs"]];
+            const searchedAt: string[] = [];
+            [searchedA, searchedB].forEach((searched, n) => {
+                if (provider === "claude") expect(searched.error).toBe(false);
+                const answer = answerOf<Record<string, any>>(searched, "symbols");
+                expect(answer.revision?.workspace_id).toBe(ids[n]);
+                searchedAt.push(answer.revision?.sequence);
+                expect(answer.provenance?.provider).toBe("tree-sitter");
+                expect(answer.coverage).toEqual({complete: true, gaps: []});
+                expect((answer.symbols as {path: string}[]).map(symbol => symbol.path).sort()).toEqual(pickFiles[n]);
+            });
+
+            // A is still at the revision it was warmed at; B moved past its warm revision with
+            // the new file, and the search already read that revision.
+            expect(searchedAt[0]).toBe(sequences[0]);
+            expect(BigInt(searchedAt[1])).toBeGreaterThan(BigInt(sequences[1]));
+
+            // The definitions, asked together on one connection, resolve differently: each
+            // its own workspace, the revision its search read and its overload.
             const expected = [{id: ids[0], file: "Overloads.cs"}, {id: ids[1], file: "IntegerOverload.cs"}];
-            answered.forEach((result, n) => {
+            [definedA, definedB].forEach((result, n) => {
                 expect(result.input).toEqual({workspace_id: expected[n].id, ...PICK});
                 if (provider === "claude") expect(result.error).toBe(false);
-                const answer = (objects(result.content).find(object => "definitions" in object) ?? {}) as Definition;
-                // Each answer is its own worktree's: its workspace, a revision of it, its overload.
-                expect(answer.revision).toEqual({workspace_id: expected[n].id, sequence: sequences[n]});
+                const answer = answerOf<Definition>(result, "definitions");
+                expect(answer.revision).toEqual({workspace_id: expected[n].id, sequence: searchedAt[n]});
                 expect(answer.coverage).toEqual({complete: true, gaps: []});
                 expect(answer.definitions.map(location => [location.kind, location.path]))
                     .toEqual([["workspace", expected[n].file]]);
             });
-            expect(ids[0]).not.toBe(ids[1]);
+            // Both definition requests were in flight together on the client's one connection.
+            const recorded: Recorded[] = (await readFile(log, "utf8")).trim().split("\n").map(line => JSON.parse(line));
+            expect(overlapped(recorded, "semantic_definition", ids)).toBe(true);
             expect(final).toBe("Two worktrees answered.");
+            // The lead started no worker.
+            expect(await workers(direct)).toEqual(worker);
+
+            // A reviewer: a second session, on its own connection, attaches to B and asks the
+            // same definition. It sees B's answer, with its attachment beside the harness's.
+            const reviewer = startFakeModel({review: [
+                open(b),
+                together(definition(ids[1], PICK.path, PICK.line, PICK.column), status(ids[1])),
+                {text: "Reviewed B."},
+            ]});
+            models.push(reviewer);
+            const reviewed = await runSession({provider, model: reviewer, script: "review", serverName: "crosscut",
+                tools, server: {command: bridge, args: ["mcp"], env}});
+            expect(reviewer.errors).toEqual([]);
+            const reviewCalls = reviewer.calls.filter(call => call.provider === provider && call.script === "review");
+            expect(reviewCalls.map(call => call.turn)).toEqual([0, 1, 2]);
+            const [attached, reviewDefined, reviewStatus] = results(reviewCalls[2]);
+            const attachment = objects(attached.content)[0] ?? {};
+            expect(attachment.workspace_id).toBe(ids[1]);
+            expect(attachment.attachment_id).toMatch(/^att_[0-9a-f]{32}$/);
+            expect(leadAttachments).not.toContain(attachment.attachment_id);
+            if (provider === "claude") expect(reviewDefined.error).toBe(false);
+            const seen = answerOf<Definition>(reviewDefined, "definitions");
+            expect(seen.revision).toEqual({workspace_id: ids[1], sequence: searchedAt[1]});
+            expect(seen.coverage).toEqual({complete: true, gaps: []});
+            expect(seen.definitions.map(location => [location.kind, location.path]))
+                .toEqual([["workspace", "IntegerOverload.cs"]]);
+            // The harness's attachment and the reviewer's; the lead's left with its connection.
+            expect(answerOf<Record<string, unknown>>(reviewStatus, "attachments").attachments).toBe(2);
+            expect(reviewed).toBe("Reviewed B.");
+            // The reviewer's call was served by the same one worker process.
+            expect(await workers(direct)).toEqual(worker);
         } finally {
-            await model?.stop();
+            for (const model of models) await model.stop();
             await connection.close();
             Bun.spawnSync([bridge, "daemon", "stop"], {env: {...process.env, ...env}});
             await rm(scratch, {recursive: true, force: true, maxRetries: 6, retryDelay: 150});

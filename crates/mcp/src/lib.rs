@@ -11,10 +11,11 @@ use std::borrow::Cow;
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use crosscut_protocol::{Calls, OperationVisitor, WireError, visit_operations};
+use crosscut_protocol::{Calls, OperationVisitor, WireError, reads_only, visit_operations};
 use rmcp::model::{
     CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, Implementation,
     ListToolsResult, PaginatedRequestParams, ServerCapabilities, ServerConfig, Tool,
+    ToolAnnotations,
 };
 use rmcp::service::{RequestContext, RoleServer};
 use rmcp::{ErrorData as McpError, ServerHandler, ServiceExt};
@@ -41,8 +42,12 @@ impl OperationVisitor for Catalog {
         let name = tool_name(method);
         // No output schema: a client may hold an error result's structured content to it,
         // and an error's content is the error data, not the response.
-        let tool = Tool::new(name.clone(), summary, Arc::new(Default::default()))
+        let mut tool = Tool::new(name.clone(), summary, Arc::new(Default::default()))
             .with_input_schema::<Request>();
+        // A read-only tool is one a client may run beside others on this connection.
+        if reads_only(method) {
+            tool = tool.with_annotations(ToolAnnotations::new().read_only(true));
+        }
         self.tools.push(tool);
         self.methods.insert(name, method);
     }
