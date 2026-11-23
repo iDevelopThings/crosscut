@@ -10,7 +10,7 @@ Support Claude Code CLI/Desktop and Codex CLI/Desktop. The initial language plug
 
 Read [AGENTS.md](AGENTS.md), [the review checklist](docs/review.md) and ADRs [0001](docs/decisions/0001-service-boundaries.md), [0002](docs/decisions/0002-identity-transport-and-backends.md), [0003](docs/decisions/0003-semantic-workers.md), [0004](docs/decisions/0004-project-configuration.md), [0005](docs/decisions/0005-csharp-worker.md), [0006](docs/decisions/0006-read-your-own-writes.md) and [0007](docs/decisions/0007-edit-service.md). Open work is every `- [ ]` line in this file: deliverables in section 5, the rest under [Follow-ups](#follow-ups).
 
-**Check.** `.\scripts\check.ps1 -Harness`; add `-Acceptance` for the slow gates that proved a feature when it was built, when their area changes. To cover both filesystems, first set `CROSSCUT_TEST_ROOTS` to a semicolon-separated list of scratch directories, for example one under `target\` on the ReFS Dev Drive and the NTFS temp directory; tests whose outcome cannot depend on the filesystem run on the first only. Last run (2026-11-23, `-Harness`, vendored grammars and graph-answer hints merged, under PowerShell 7): exit 0 in 225 s; 685 Rust tests, 20 C# worker cases, 13 scripted-client and 27 TypeScript client cases and the client's typecheck passed. The check needs `gopls`, `go`, `typescript-language-server` and `bun` (its cache or the registry, for the TypeScript 7 fixture) on `PATH`. `scripts/check.ps1` lists the required tests by name, and a missing or ignored one fails the check.
+**Check.** `.\scripts\check.ps1 -Harness`; add `-Acceptance` for the slow gates that proved a feature when it was built, when their area changes. To cover both filesystems, first set `CROSSCUT_TEST_ROOTS` to a semicolon-separated list of scratch directories, for example one under `target\` on the ReFS Dev Drive and the NTFS temp directory; tests whose outcome cannot depend on the filesystem run on the first only. Last run (2026-11-23, `-Harness`, daemon replacement and install merged, under PowerShell 7): exit 0 in 196 s; 692 Rust tests, 20 C# worker cases, 15 scripted-client and 28 TypeScript client cases and the client's typecheck passed. The check needs `gopls`, `go`, `typescript-language-server` and `bun` (its cache or the registry, for the TypeScript 7 fixture) on `PATH`. `scripts/check.ps1` lists the required tests by name, and a missing or ignored one fails the check.
 
 ## Shipped
 
@@ -210,6 +210,16 @@ What it sets for the gates:
   - `daemon_usage_counts_the_daemon_and_every_helper_it_started`
   - `the_meter_measures_its_job_holds_nothing_open_and_keeps_exited_processes_in_its_totals`
   - `usage::tests` in `crosscut-host` and in the daemon
+
+### Daemon replacement and install
+
+`crosscut mcp` replaces a daemon of another build and keeps open sessions alive through a swap; both clients refuse a pipe served by another user; `scripts/install.ps1` puts a build in place while it runs. The design is [ADR 0002 §2](docs/decisions/0002-identity-transport-and-backends.md#2-transport-and-daemon-lifecycle) (the bridge, *Replacing another build*, *Outliving the daemon*, *Lifecycle*).
+
+- **Bridge** ([connect.rs](src/connect.rs), [relay.rs](src/relay.rs), [peer.rs](src/peer.rs)): a starting bridge stops a daemon whose image is another file or was rewritten since it started (`daemon.stop`, or the preamble's `replace` across protocols), at most twice, and starts its own. It relays whole lines; when its daemon goes it reconnects (never replacing), replays the host's `initialize` and `notifications/initialized`, and answers every request the old daemon left unanswered `cancelled`. The daemon serves an `mcp` preamble of another protocol version.
+- **Owner check:** the bridge and the TypeScript client (`clients/typescript/src/owner.ts`, `bun:ffi`) read the serving process with `GetNamedPipeServerProcessId` and refuse one whose token user is not theirs.
+- **Install:** `scripts/install.ps1` builds release (`-Profile debug`), or installs a bundle built elsewhere (`-NoBuild -From <dir>`), into `%LOCALAPPDATA%\Crosscut\bin`, renaming running files aside as `.old-<n>` and stamping the copies, so the next bridge replaces the daemon. MCP configs and the direct client point there (README *Install*).
+- **Evidence:** `tests/bridge.rs::a_bridge_replaces_a_daemon_of_another_build_and_open_sessions_carry_on` (the old daemon exits, old and new bridges answer `tools/list` after the swap, a same-build bridge leaves its daemon alone); `transport::an_mcp_preamble_of_another_version_is_served`; `peer::tests` (a SYSTEM-served pipe is refused, this user accepted); `relay::tests` (unanswered IDs across split lines, every request of a chunk answered when a write fails, a host line split across a reconnect arrives whole); the harness case "session carries on when its daemon is stopped and replaced between calls" for Claude and Codex; the client case "a pipe served by another account is refused before anything is sent". Manual: an install under a running session swapped the daemon and the open bridge reconnected.
+- **Not proven:** a swap during concurrent calls on several sessions at once; `install.ps1` has no automated test.
 
 ### Indexer
 
@@ -518,7 +528,6 @@ This section is for work that is not a deliverable in [section 5](#5-delivery-or
 - [ ] memory budget **Claims are fixed at start, and only helpers claim.** A helper claims its `ProcessSpec.expected_bytes`, never corrected from measured commit; semantic views, analysis models and the tree cache claim nothing, so the budget bounds how many helpers start together, not what they grow to. Test: a measured-commit correction case in `accounted_host.rs`, and analysis models within a claimed share.
 - [ ] graph analysis **The first call on a base builds its model on the request thread,** 4.9 s at 50,000 files. Test: a first change-impact call on a cold 50,000-file base answers within its target, or partial at once.
 - [ ] graph reads **A UTF-16 file is skipped as not text and the answer stays complete.** Test: a text search over a UTF-16 file matches, or names it as a gap.
-- [ ] MCP bridge **`crosscut connect` never asks to replace a daemon of another version,** so an MCP session gets the restart sentence. Test: the bridge against an older daemon replaces it.
 
 ### Milestone 4
 
@@ -532,7 +541,6 @@ This section is for work that is not a deliverable in [section 5](#5-delivery-or
 - [ ] C# plugin **Its own copy of `process_table`.** Switch it to `crosscut_lsp::settings::process_table`. Test: the C# sharing-key test unchanged.
 - [ ] `crates/lsp`, TypeScript plugin **Workspace folder per view.** A package whose `node_modules` is not at the checkout root cannot be described. Test: a nested package resolves its own TypeScript.
 - [ ] `crates/lsp` **Project diagnostics in pull mode cover open documents only,** because `workspace/diagnostic` is unused. Test: a file with no open document is included or reported as a gap.
-- [ ] bridge, client **Both clients trust whoever owns the pipe name.** Another local user who creates the name first gets the traffic. Check the server's process owner with `GetNamedPipeServerProcessId` before daily use. Test: a pipe created under another account is refused.
 
 ### Unscheduled
 
@@ -589,6 +597,9 @@ Speculative robustness: each item waits for the case named, and is not scheduled
 - A `daemon.usage` request cannot be cancelled. Summed working sets count shared pages more than once.
 - A new worktree reads every one of its files once, since Git's index cannot prove a file's bytes ([ADR 0002 §7](docs/decisions/0002-identity-transport-and-backends.md#7-index-storage-details)). For GameEngine that is 1.11 GB, about 0.5 s warm (the `walk_a_named_checkout` measurement with `CROSSCUT_WALK_READ`); parsing is shared by content.
 - A declared tree drops every file beneath a directory of its name, tracked source included, such as a TypeScript `bin/cli.ts`, unless the workspace's settings `include` it.
+- `cargo build` cannot relink a daemon or bridge running from `target\`; run Crosscut from the install directory (`scripts/install.ps1`).
+- `crosscut daemon stop` does not keep the daemon stopped while an MCP session is open: each open bridge starts it again after about a second.
+- Two install directories in use at once (such as `target\debug` and the installed copy) replace each other's daemon at every new session; calls running at the swap are answered `cancelled`.
 - `gix` locates the Git installation through the `git` on `PATH`, which may differ from `CROSSCUT_GIT`. The configuration paths could be taken from `CROSSCUT_GIT` (`gix::open::Options`); the system attributes path could not.
 
 ## 1. Background and original Claude proposal
