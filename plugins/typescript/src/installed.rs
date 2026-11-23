@@ -487,7 +487,7 @@ mod tests {
         assert_eq!(
             installed(&dir.0, Some("web/app/tsconfig.json"), None),
             native("7.0.2", None),
-            "web's own alias wins over its pin: scoped, hoisted to the root, its platform              package missing"
+            "web's own alias wins over its pin: scoped, hoisted to the root, its platform package missing"
         );
     }
 
