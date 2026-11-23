@@ -760,7 +760,7 @@ revision: sequence=1763600000000 workspace_id=ws_0000000000000000000000000000222
 symbols: 2  (cols: qualified_name kind at fan_in fan_out sole_fan_in)
   draw function lib/canvas.toy:5-7 3 1 2
   main function app/main.toy:2-4 1 2 0
-hint: candidates and counts are name matches; for compiler-resolved results call semantic_references at a symbol's name (path, line, column)
+hint: candidates and counts are name matches; for compiler-resolved results call semantic_references at a symbol's name or semantic_definition at a site (path, line, column)
 ```
 
 ### graph_unreferenced

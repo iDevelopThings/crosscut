@@ -5,10 +5,10 @@
 //! candidates. An answer holding any lists, in `resolve_with`, the operations that give the
 //! compiler's answer, decided from its items alone and the workspace's providers:
 //!
-//! - an incoming edge, a change's caller, a fan count or an unreferenced symbol: the
+//! - an incoming edge, a change's caller, a fan-in count or an unreferenced symbol: the
 //!   references to the symbol (`semantic.references` at its name);
-//! - an outgoing edge or a trace's step: what the reference at the site names
-//!   (`semantic.definition` at the site);
+//! - an outgoing edge, a trace's step or a fan-out count: what the reference at each site
+//!   names (`semantic.definition` at the site);
 //! - an implementation edge either way: `semantic.implementations` at the interface or its
 //!   member.
 //!
@@ -122,8 +122,14 @@ pub(crate) fn change_impact(
 pub(crate) fn fan(ranked: &[Ranked]) -> impl Iterator<Item = (WireResolver, &LanguageId)> {
     ranked
         .iter()
-        .filter(|ranked| ranked.fan_in > 0 || ranked.fan_out > 0)
-        .map(|ranked| (WireResolver::References, &ranked.symbol.language))
+        .flat_map(|ranked| {
+            let language = &ranked.symbol.language;
+            [
+                (ranked.fan_in > 0).then_some((WireResolver::References, language)),
+                (ranked.fan_out > 0).then_some((WireResolver::Definition, language)),
+            ]
+        })
+        .flatten()
 }
 
 pub(crate) fn unreferenced(

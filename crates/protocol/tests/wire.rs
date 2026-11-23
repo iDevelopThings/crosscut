@@ -3257,7 +3257,7 @@ fn impact_response() -> ChangeImpactResponse {
 
 fn fan_response() -> FanResponse {
     FanResponse {
-        resolve_with: vec![WireResolver::References],
+        resolve_with: vec![WireResolver::References, WireResolver::Definition],
         ..FanResponse::from(&fan_answer())
     }
 }
