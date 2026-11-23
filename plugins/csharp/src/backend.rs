@@ -243,6 +243,7 @@ mod tests {
             root: PathBuf::from(format!(r"F:\worktrees\{workspace}")),
             project_id: ProjectContextId(u128::from(workspace) + 100),
             project: ProjectCandidate {
+                source_files: None,
                 key: ".lsp/Kiln.All.slnx".into(),
                 kind_label: "solution".into(),
                 display_name: "Kiln.All".into(),

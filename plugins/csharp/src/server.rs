@@ -143,6 +143,7 @@ mod tests {
             root: PathBuf::from(r"F:\checkouts\a"),
             project_id: ProjectContextId(1),
             project: ProjectCandidate {
+                source_files: None,
                 key: anchor.into(),
                 kind_label: "solution".into(),
                 display_name: "All".into(),

@@ -580,6 +580,7 @@ fn view(workspace: u128, root: &str) -> ViewSpec {
         root: PathBuf::from(root),
         project_id: ProjectContextId(workspace * 10),
         project: ProjectCandidate {
+            source_files: None,
             key: "app".into(),
             kind_label: "toy project".into(),
             display_name: "App".into(),

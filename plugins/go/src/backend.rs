@@ -124,6 +124,7 @@ mod tests {
             root: PathBuf::from(format!(r"F:\worktrees\{repository}")),
             project_id: ProjectContextId(u128::from(repository) + 100),
             project: ProjectCandidate {
+                source_files: None,
                 key: "go".into(),
                 kind_label: "module".into(),
                 display_name: "go.mod".into(),

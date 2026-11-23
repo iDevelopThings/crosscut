@@ -29,7 +29,7 @@
 //! - A server that holds only the files it is shown, as one serving a checkout no project file
 //!   describes, is shown every file of the view [`OpenEvery`] names, up to its limit, kept in
 //!   step with each revision. Past the limit, an answer that searches the project says how
-//!   many files were not searched.
+//!   many files were not searched, and a rename is refused.
 
 mod jsonrpc;
 mod markup;
@@ -225,13 +225,17 @@ pub struct Notification {
 /// searches otherwise miss every file nothing opened. The view's files whose name ends with
 /// one of `extensions` (compared without case), in path order, up to `limit`, are kept open
 /// at the view's revision: a file added to the view opens and a removed one closes. When the
-/// view holds more, references, implementations, incoming calls and renames carry a
-/// [`GapReason::LimitReached`](crosscut_contracts::evidence::GapReason) gap naming the limit.
-/// A plugin counts the limit's documents in its placement's claim.
+/// view holds more, references, implementations and incoming calls carry a
+/// [`GapReason::LimitReached`](crosscut_contracts::evidence::GapReason) gap naming how many
+/// files were left out, and a rename is `Unavailable`, ending with `advice`, since it would
+/// leave those files on the old name. A plugin counts the documents in its server's claim.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct OpenEvery {
     pub extensions: Vec<String>,
     pub limit: usize,
+    /// What lets the server load a view past the limit itself, ending the reason a rename
+    /// past it is refused with.
+    pub advice: String,
 }
 
 /// A request the worker sends for a plugin, such as a command that asks for diagnostics.

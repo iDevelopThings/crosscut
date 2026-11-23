@@ -24,8 +24,9 @@ use serde_json::{Value, json};
 #[derive(Default)]
 pub struct TypeScriptLanguageServer {
     pub tsserver: Option<PathBuf>,
-    /// The checkout has no `tsconfig.json` or `jsconfig.json` ([`INFERRED_FILES`]).
-    pub inferred: bool,
+    /// The checkout has no `tsconfig.json` or `jsconfig.json`, so its files are opened
+    /// ([`INFERRED_FILES`]): how many, as discovery last counted them, for the claim.
+    pub inferred: Option<u64>,
 }
 
 /// The files a checkout no `tsconfig.json` or `jsconfig.json` describes keeps open. Either
@@ -41,11 +42,19 @@ pub(crate) const INFERRED_FILES: usize = 500;
 /// Each open file of an inferred view: 0.66 MiB measured, as above.
 pub(crate) const INFERRED_FILE_BYTES: u64 = 768 << 10;
 
+/// What a view opening `files` claims on top of its server's own.
+pub(crate) fn opened_bytes(files: Option<u64>) -> u64 {
+    files.map_or(0, |files| {
+        files.min(INFERRED_FILES as u64) * INFERRED_FILE_BYTES
+    })
+}
+
 /// What an inferred view opens, for either server.
 pub(crate) fn inferred_files() -> OpenEvery {
     OpenEvery {
         extensions: crate::EXTENSIONS.iter().map(|&e| e.to_owned()).collect(),
         limit: INFERRED_FILES,
+        advice: "add a tsconfig.json, which the server loads whole".into(),
     }
 }
 
@@ -184,7 +193,7 @@ impl LspServer for TypeScriptLanguageServer {
             environment: Vec::new(),
             // 0.53 to 0.64 GiB on the coordinator after answering, across the server and one
             // tsserver with these options (gate C); the rest is headroom.
-            expected_bytes: 768 << 20,
+            expected_bytes: (768 << 20) + opened_bytes(self.inferred),
             threads: None,
         }
     }
@@ -235,7 +244,7 @@ impl LspServer for TypeScriptLanguageServer {
     /// served from inferred projects, which tsserver builds as each document opens, before it
     /// answers the next request.
     fn ready_when(&self) -> ReadyWhen {
-        if self.inferred {
+        if self.inferred.is_some() {
             ReadyWhen::Initialized
         } else {
             ReadyWhen::ProgressEnds("Initializing JS/TS language features".into())
@@ -243,7 +252,7 @@ impl LspServer for TypeScriptLanguageServer {
     }
 
     fn open_every(&self) -> Option<OpenEvery> {
-        self.inferred.then(inferred_files)
+        self.inferred.map(|_| inferred_files())
     }
 
     fn diagnostics(&self) -> Diagnostics {
@@ -364,6 +373,7 @@ mod tests {
             root: root.clone(),
             project_id: ProjectContextId(1),
             project: ProjectCandidate {
+                source_files: None,
                 key: "typescript".into(),
                 kind_label: "checkout".into(),
                 display_name: "tsconfig.json".into(),
@@ -392,7 +402,7 @@ mod tests {
         assert_eq!(
             options(TypeScriptLanguageServer {
                 tsserver: Some(package),
-                inferred: false,
+                inferred: None,
             })["tsserver"]["path"],
             json!(expected.to_string_lossy())
         );

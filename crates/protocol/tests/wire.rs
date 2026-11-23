@@ -111,6 +111,7 @@ fn progress() -> PassProgress {
 
 fn toy_project() -> ProjectCandidate {
     ProjectCandidate {
+        source_files: None,
         key: "toy.proj".into(),
         kind_label: "toy project".into(),
         display_name: "Toy".into(),
@@ -235,6 +236,7 @@ fn warm_report() -> WarmReport {
             WarmedView {
                 language: LanguageId("toy".into()),
                 project: ProjectCandidate {
+                    source_files: None,
                     key: "other.proj".into(),
                     anchor: Some(WorkspacePath::new("other.proj").unwrap()),
                     ..toy_project()
@@ -1746,12 +1748,14 @@ fn error_cases() -> Vec<(&'static str, DomainError)> {
             DomainError::Ambiguous {
                 alternatives: vec![
                     ProjectCandidate {
+                        source_files: None,
                         key: "app".into(),
                         kind_label: "toy project".into(),
                         display_name: "App".into(),
                         anchor: Some(WorkspacePath::new("app/toy.proj").unwrap()),
                     },
                     ProjectCandidate {
+                        source_files: None,
                         key: "lib".into(),
                         kind_label: "toy project".into(),
                         display_name: "Lib".into(),

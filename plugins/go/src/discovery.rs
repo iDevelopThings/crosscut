@@ -261,6 +261,7 @@ impl Discovery {
             None => ("packages", "Go packages".to_owned()),
         };
         Ok(ProjectCandidate {
+            source_files: None,
             key: PROJECT_KEY.to_owned(),
             kind_label: kind.to_owned(),
             display_name: display,

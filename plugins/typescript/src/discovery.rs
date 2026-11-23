@@ -59,6 +59,14 @@ pub(crate) fn is_input(name: &str) -> bool {
         || LOCKFILES.contains(&name.as_str())
 }
 
+/// Whether the plugin claims the file as TypeScript.
+fn is_source(path: &WorkspacePath) -> bool {
+    let key = path.comparison_key();
+    crate::EXTENSIONS
+        .iter()
+        .any(|extension| key.ends_with(extension))
+}
+
 fn name(path: &WorkspacePath) -> &str {
     path.as_str().rsplit('/').next().unwrap_or_default()
 }
@@ -74,18 +82,23 @@ fn snapshot_error(error: SnapshotError) -> DomainError {
     }
 }
 
+/// What one listing of a revision found.
+pub(crate) struct Scan {
+    /// The input files, in path order.
+    inputs: Vec<WorkspacePath>,
+    /// How many TypeScript files the revision holds, which an inferred view opens.
+    sources: u64,
+}
+
 #[derive(Default)]
 pub(crate) struct Discovery {
-    kept: Mutex<VecDeque<(WorkspaceRevision, Arc<Vec<WorkspacePath>>)>>,
+    kept: Mutex<VecDeque<(WorkspaceRevision, Arc<Scan>)>>,
 }
 
 impl Discovery {
-    /// The revision's input files, in path order. Discovery lists entries and reads no bytes.
-    fn scan(
-        &self,
-        cx: &RequestContext,
-        snapshot: &dyn Snapshot,
-    ) -> Result<Arc<Vec<WorkspacePath>>, DomainError> {
+    /// The revision's input files and its count of sources. Discovery lists entries and reads
+    /// no bytes.
+    fn scan(&self, cx: &RequestContext, snapshot: &dyn Snapshot) -> Result<Arc<Scan>, DomainError> {
         let revision = snapshot.revision();
         if let Some((_, scan)) = self
             .kept
@@ -97,6 +110,7 @@ impl Discovery {
             return Ok(scan.clone());
         }
         let mut inputs = Vec::new();
+        let mut sources = 0;
         let mut after: Option<WorkspacePath> = None;
         loop {
             let page = snapshot
@@ -107,12 +121,13 @@ impl Discovery {
                     .filter(|entry| is_input(name(&entry.path)))
                     .map(|entry| entry.path.clone()),
             );
+            sources += page.iter().filter(|entry| is_source(&entry.path)).count() as u64;
             match page.last() {
                 Some(last) if page.len() as u32 == PAGE => after = Some(last.path.clone()),
                 _ => break,
             }
         }
-        let scan = Arc::new(inputs);
+        let scan = Arc::new(Scan { inputs, sources });
         let mut kept = self.kept.lock().unwrap();
         if kept.len() == KEPT {
             kept.pop_front();
@@ -128,7 +143,8 @@ impl Discovery {
     ) -> Result<ProjectCandidate, DomainError> {
         let scan = self.scan(cx, snapshot)?;
         let outermost = |file: &str| {
-            scan.iter()
+            scan.inputs
+                .iter()
                 .filter(|path| name(path).eq_ignore_ascii_case(file))
                 .min_by_key(|path| (path.as_str().matches('/').count(), path.as_str().to_owned()))
                 .cloned()
@@ -143,6 +159,7 @@ impl Discovery {
                 .as_ref()
                 .map_or_else(|| "TypeScript".to_owned(), |path| path.as_str().to_owned()),
             anchor,
+            source_files: Some(scan.sources),
         })
     }
 }
@@ -180,7 +197,7 @@ impl ProjectDiscovery for Discovery {
         _: &ProjectCandidate,
     ) -> Result<SemanticInputs, DomainError> {
         Ok(SemanticInputs {
-            files: self.scan(cx, snapshot)?.as_ref().clone(),
+            files: self.scan(cx, snapshot)?.inputs.clone(),
             read_from_disk: DISK_PATTERNS.iter().map(|&p| p.to_owned()).collect(),
             ..SemanticInputs::default()
         })

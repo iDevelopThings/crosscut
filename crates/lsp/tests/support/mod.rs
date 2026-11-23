@@ -918,6 +918,7 @@ pub fn spec(root: &Path, anchor: Option<&str>, base: bool) -> ViewSpec {
         root: root.to_path_buf(),
         project_id: ProjectContextId(1),
         project: ProjectCandidate {
+            source_files: None,
             key: "toy-project".into(),
             kind_label: "toy project".into(),
             display_name: "Toy".into(),
