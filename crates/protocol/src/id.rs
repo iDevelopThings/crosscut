@@ -102,7 +102,7 @@ fn parse_id(kind: IdKind, text: &str) -> Result<u128, IdParseError> {
 }
 
 macro_rules! wire_id {
-    ($name:ident, $domain:ident, $kind:expr, $pattern:literal) => {
+    ($name:ident, $domain:ident, $kind:expr, $pattern:literal, $description:literal) => {
         /// Wire form of the domain ID: a prefix and 32 lowercase hex digits.
         #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
         pub struct $name(pub $domain);
@@ -144,7 +144,7 @@ macro_rules! wire_id {
                 Cow::Borrowed(stringify!($name))
             }
             fn json_schema(_: &mut SchemaGenerator) -> Schema {
-                json_schema!({ "type": "string", "pattern": $pattern })
+                json_schema!({ "type": "string", "pattern": $pattern, "description": $description })
             }
         }
     };
@@ -154,26 +154,30 @@ wire_id!(
     RepositoryIdStr,
     RepositoryId,
     IdKind::Repository,
-    "^repo_[0-9a-f]{32}$"
+    "^repo_[0-9a-f]{32}$",
+    "A repository's ID, from workspace.open."
 );
 wire_id!(
     WorkspaceIdStr,
     WorkspaceId,
     IdKind::Workspace,
-    "^ws_[0-9a-f]{32}$"
+    "^ws_[0-9a-f]{32}$",
+    "A workspace's ID, from workspace.open."
 );
 wire_id!(
     AttachmentIdStr,
     AttachmentId,
     IdKind::Attachment,
-    "^att_[0-9a-f]{32}$"
+    "^att_[0-9a-f]{32}$",
+    "An attachment's ID, from workspace.open; workspace.release ends it."
 );
 // `semantic.definition` names the project its answer was interpreted in.
 wire_id!(
     ContextIdStr,
     ProjectContextId,
     IdKind::Context,
-    "^ctx_[0-9a-f]{32}$"
+    "^ctx_[0-9a-f]{32}$",
+    "A project context's ID: the project an answer was interpreted in."
 );
 
 // `semantic.prepare_rename` returns the plan `edit.apply` takes.
@@ -181,7 +185,8 @@ wire_id!(
     EditPlanIdStr,
     EditPlanId,
     IdKind::Plan,
-    "^plan_[0-9a-f]{32}$"
+    "^plan_[0-9a-f]{32}$",
+    "An edit plan's ID, from semantic.prepare_rename; edit.apply takes it."
 );
 
 /// A 64-bit revision sequence, a decimal string on the wire so no client loses precision.
@@ -212,14 +217,20 @@ impl JsonSchema for WireRevision {
         Cow::Borrowed("WireRevision")
     }
     fn json_schema(_: &mut SchemaGenerator) -> Schema {
-        json_schema!({ "type": "string", "pattern": "^[0-9]{1,20}$" })
+        json_schema!({
+            "type": "string",
+            "pattern": "^[0-9]{1,20}$",
+            "description": "A revision's sequence number, as a decimal string; a later revision of a workspace has a greater one."
+        })
     }
 }
 
-/// A workspace revision as it appears in error data.
+/// One published revision of a workspace's index.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct WireWorkspaceRevision {
+    /// The workspace the revision belongs to.
     pub workspace_id: WorkspaceIdStr,
+    /// Its sequence number; a later revision has a greater one.
     pub sequence: WireRevision,
 }
 

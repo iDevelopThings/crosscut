@@ -1,0 +1,9 @@
+{
+  "target": {
+    "kind": "symbol",
+    "language": "toy",
+    "path": "src/widget.toy",
+    "qualified_name": "Widget.render"
+  },
+  "workspace_id": "ws_00000000000000000000000000002222"
+}

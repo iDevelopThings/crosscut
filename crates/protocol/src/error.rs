@@ -55,27 +55,42 @@ pub struct WireError {
 pub enum ErrorData {
     /// No workspace has this ID.
     UnknownWorkspace(WorkspaceData),
+    /// Another checkout now occupies the workspace's path: a different directory, or the same
+    /// directory registered under another repository.
     WorkspaceReplaced(ReplacedData),
+    /// The checkout no longer exists at its last known path. Opening it where it now is
+    /// returns the same workspace ID, unless it has since become part of another repository.
     WorkspaceGone(WorkspaceData),
+    /// The revision the call was pinned to, such as by a cursor, is no longer kept. Start the
+    /// call again without the cursor.
     RevisionExpired(RevisionExpiredData),
+    /// A handle, cursor or plan was presented with a workspace it does not belong to.
     WrongScope(WrongScopeData),
     /// No edit plan has this ID: it was applied, evicted, or prepared before the daemon
     /// restarted. Prepare it again.
     UnknownPlan(PlanData),
     /// The plan no longer matches its workspace; nothing was written. Prepare it again.
     PlanStale(PlanStaleData),
+    /// The workspace cannot answer this operation, such as for a language with no rules or
+    /// no compiler for it; `reason` says why.
     Unavailable(UnavailableData),
+    /// Several project contexts apply to the file and the choice changes the answer.
     Ambiguous(AmbiguousData),
+    /// The path given to `workspace.open` is not a usable checkout root; `reason` says why.
     InvalidRoot(InvalidRootData),
     /// The parameters are malformed, or a value in them is out of range.
     InvalidArgument(DetailData),
+    /// The request was stopped before it finished: by the client, or by the daemon, such as
+    /// when it shuts down.
     Cancelled,
+    /// The request ran out of time before it finished.
     DeadlineExceeded,
     /// A queue is full. Retrying later may succeed.
     Busy,
     /// The work needs more memory than the whole machine-wide budget, so waiting cannot help.
     /// A well-formed request: it travels as an operation failure, never as invalid parameters.
     OverBudget(OverBudgetData),
+    /// The daemon's store failed; `kind` says how.
     Store(StoreData),
     /// The filesystem refused a query about a registered checkout, such as access denied.
     Io(DetailData),
@@ -118,14 +133,15 @@ impl ErrorData {
     }
 }
 
-/// Fields of `unknown_workspace` and `workspace_gone`.
+/// The workspace a call named.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct WorkspaceData {
+    /// The ID the caller presented.
     pub workspace_id: WorkspaceIdStr,
 }
 
-/// Fields of `workspace_replaced`.
+/// The workspace a call named and the one now registered at its path.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ReplacedData {
@@ -136,67 +152,79 @@ pub struct ReplacedData {
     pub current_workspace_id: Option<WorkspaceIdStr>,
 }
 
-/// Fields of `revision_expired`.
+/// The revision a call was pinned to and the workspace's latest.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct RevisionExpiredData {
+    /// The revision the call was pinned to.
     pub requested: WireWorkspaceRevision,
+    /// The workspace's latest revision.
     pub current: WireWorkspaceRevision,
 }
 
-/// Fields of `wrong_scope`: the handle belongs to `expected`, but was presented with `actual`.
+/// The workspace a handle belongs to and the one it was presented with.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct WrongScopeData {
+    /// The workspace the handle, cursor or plan belongs to.
     pub expected: WorkspaceIdStr,
+    /// The workspace it was presented with.
     pub actual: WorkspaceIdStr,
 }
 
-/// Fields of `unknown_plan`.
+/// The edit plan a call named.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct PlanData {
+    /// The ID the caller presented.
     pub plan_id: EditPlanIdStr,
 }
 
-/// Fields of `plan_stale`.
+/// What moved since an edit plan was prepared.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct PlanStaleData {
     /// Files whose bytes changed since the plan was prepared; empty when something else
     /// moved, such as another file of the workspace or the project's configuration.
     pub paths: Vec<String>,
+    /// What keeps the plan from applying, as a human sentence.
     pub detail: String,
 }
 
-/// Fields of `unavailable`.
+/// The operation a workspace cannot answer, and why.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct UnavailableData {
+    /// The operation asked for.
     pub operation: WireOperation,
+    /// Why it is unavailable, as a human sentence.
     pub reason: String,
 }
 
-/// Fields of `ambiguous`: the project contexts the caller can choose between.
+/// The project contexts the caller can choose between.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct AmbiguousData {
+    /// Every project context that applies.
     pub alternatives: Vec<WireCandidate>,
 }
 
+/// A project context a file can be interpreted in.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct WireCandidate {
+    /// Opaque: names this context to the caller's next request.
     pub key: String,
     /// Plugin-declared label. Shown to users, never matched on.
     pub kind_label: String,
+    /// The context's name, shown to users.
     pub display_name: String,
     /// Forward-slash path of the file that defines the project, when there is one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub anchor: Option<String>,
 }
 
-/// Fields of `over_budget`.
+/// The memory a request needs and the whole budget.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct OverBudgetData {
@@ -206,69 +234,59 @@ pub struct OverBudgetData {
     pub total_bytes: u64,
 }
 
-/// Fields of `invalid_root`: why the path was refused. An interrupted inspection is not a
-/// reason; it is reported as `cancelled` or `deadline_exceeded`.
+/// Why a path was refused as a checkout root. An interrupted inspection is not a reason; it
+/// is reported as `cancelled` or `deadline_exceeded`.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "reason", rename_all = "snake_case", deny_unknown_fields)]
 pub enum InvalidRootData {
+    /// The path is not absolute.
     NotAbsolute,
+    /// The path does not exist.
     NotFound,
+    /// The path is not a directory.
     NotADirectory,
     /// A bare repository. `worktrees` lists the checkouts a client could open instead.
-    NoCheckout {
-        worktrees: Vec<String>,
-    },
-    Io {
-        detail: String,
-    },
-    Git {
-        detail: String,
-    },
+    NoCheckout { worktrees: Vec<String> },
+    /// The path could not be read.
+    Io { detail: String },
+    /// Git could not inspect the path.
+    Git { detail: String },
 }
 
-/// Fields of `store`: which kind of storage failure occurred. A full store queue is `busy`
-/// and an interrupted store call is `cancelled` or `deadline_exceeded`, never a kind here.
+/// Which kind of storage failure occurred. A full store queue is `busy` and an interrupted
+/// store call is `cancelled` or `deadline_exceeded`, never a kind here.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum StoreData {
-    Constraint {
-        detail: String,
-    },
-    Corrupt {
-        detail: String,
-    },
+    /// A write broke a schema rule, such as a reference to a missing record.
+    Constraint { detail: String },
+    /// A stored value cannot be decoded, or the file is damaged.
+    Corrupt { detail: String },
     /// The database was written by a newer schema. Upgrade Crosscut.
-    Incompatible {
-        found: u32,
-        supported: u32,
-    },
-    Unrepresentable {
-        detail: String,
-    },
+    Incompatible { found: u32, supported: u32 },
+    /// A value cannot be stored faithfully, such as a path that is not valid Unicode.
+    Unrepresentable { detail: String },
     /// A write carried more items than one batch may. A defect in Crosscut.
-    BatchTooLarge {
-        items: usize,
-    },
-    Io {
-        detail: String,
-    },
+    BatchTooLarge { items: usize },
+    /// The database could not be read or written.
+    Io { detail: String },
     /// A defect in the store itself, not damage to the database. Retrying will not help.
-    Internal {
-        detail: String,
-    },
+    Internal { detail: String },
 }
 
-/// Fields of `invalid_argument`, `io` and `internal`.
+/// What went wrong, as a human sentence.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct DetailData {
+    /// What went wrong, as a human sentence.
     pub detail: String,
 }
 
-/// Fields of `unknown_method`.
+/// The method or tool a call named.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct UnknownMethodData {
+    /// The name the caller presented.
     pub method: String,
 }
 
