@@ -46,6 +46,7 @@ import {
   type WorkspaceIdStr,
 } from "../src/index.ts";
 import { pipeName, stateDir } from "../src/endpoint.ts";
+import { pipeOwner } from "../src/owner.ts";
 import { generateWire, OUTPUT_PATH, SCHEMA_PATH } from "../scripts/generate.ts";
 
 const ROOT = Bun.fileURLToPath(new URL("../../../", import.meta.url));
@@ -312,9 +313,20 @@ describe("the real daemon", () => {
         .split(/\r?\n/)
         .filter((line) => line.startsWith("crosscutd ") && line.includes(": listening on"));
       expect(listening).toHaveLength(1);
+      // Each connection's check of who serves the pipe leaves nothing in the log.
+      expect(log).not.toContain("refused a connection");
     },
     SLOW,
   );
+
+  test("a pipe served by another account is refused before anything is sent", () => {
+    // `InitShutdown` is served by `wininit`, which runs as SYSTEM on every Windows machine: a
+    // pipe another account created, as a squatter's would be.
+    const pipe = "\\\\.\\pipe\\InitShutdown";
+    expect(() => pipeOwner(pipe)).toThrow(DaemonUnavailableError);
+    expect(() => pipeOwner(pipe)).toThrow(/does not run as you/);
+    expect(pipeOwner("\\\\.\\pipe\\crosscut-no-such-daemon")).toBe("missing");
+  });
 
   test(
     "a failure rejects with the typed error the protocol's fixtures define",

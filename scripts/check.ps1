@@ -111,6 +111,7 @@ try {
     $required.Add('the_server_ends_when_the_client_closes_the_stream', 0)
     $required.Add('direct_mode_serves_the_lifecycle_and_answers_each_malformed_line_with_its_json_rpc_error', 0)
     $required.Add('a_preamble_of_another_version_or_shape_is_refused_with_a_plain_message_and_closed', 0)
+    $required.Add('an_mcp_preamble_of_another_version_is_served', 0)
     $required.Add('only_one_of_several_concurrent_daemons_claims_the_pipe', 0)
     $required.Add('closing_a_connection_releases_only_its_own_attachments', 0)
     $required.Add('one_mcp_connection_serves_two_repositories_at_once_each_with_its_own_answer', 0)
@@ -390,6 +391,12 @@ try {
     $required.Add('the_host_sees_end_of_file_when_stdin_closes_although_the_daemon_lives_on', 0)
     $required.Add('daemon_start_and_stop_manage_the_daemon_of_the_state_directory', 0)
     $required.Add('a_refused_preamble_is_the_bridges_plain_error', 0)
+    $required.Add('a_bridge_replaces_a_daemon_of_another_build_and_open_sessions_carry_on', 0)
+    $required.Add('peer::tests::a_pipe_served_by_another_account_is_refused', 0)
+    $required.Add('peer::tests::the_owner_check_accepts_this_user_and_refuses_any_other', 0)
+    $required.Add('relay::tests::the_session_tracks_unanswered_requests_and_the_handshake_across_split_lines', 0)
+    $required.Add('relay::tests::every_request_of_a_chunk_the_daemon_never_took_is_answered', 0)
+    $required.Add('relay::tests::a_host_line_split_across_a_reconnect_arrives_whole', 0)
     $required.Add('server::tests::the_gopls_description_is_consistent', 0)
     $required.Add('server::tests::the_typescript_language_server_description_is_consistent', 0)
     $required.Add('native::tests::the_native_typescript_description_is_consistent', 0)
@@ -691,6 +698,7 @@ try {
                 foreach ($case in @(
                         "$cli CLI returns the stdio MCP receipt to the scripted model",
                         "$cli CLI receives the workspace, a symbol search, a definition and the typed error from the real Crosscut bridge",
+                        "$cli CLI's session carries on when its daemon is stopped and replaced between calls",
                         "$cli CLI receives a symbol's candidate and resolved edges and a traced path from the real Crosscut bridge",
                         "$cli CLI registers, searches and asks a definition in two divergent worktrees at once on one connection, and a reviewer of B shares its worker",
                         "$cli CLI registers, searches and asks a definition in a C# and a Go repository on one connection, each answered from its own workspace",
@@ -721,6 +729,7 @@ try {
                     "the generated wire types match the protocol's schema",
                     "starts the daemon on demand and serves open, status and release",
                     "concurrent first clients start one daemon and each is served",
+                    "a pipe served by another account is refused before anything is sent",
                     "a failure rejects with the typed error the protocol's fixtures define",
                     "an aborted call is cancelled by the daemon while the connection's other calls carry on",
                     "closing fails pending calls and the daemon releases the connection's attachments",

@@ -305,6 +305,66 @@ for (const provider of ["claude", "codex"] as const satisfies readonly Provider[
             await rm(scratch, {recursive: true, force: true, maxRetries: 6, retryDelay: 150});
         }
     }, 90_000);
+
+    test(`${provider} CLI's session carries on when its daemon is stopped and replaced between calls`, async () => {
+        expect(existsSync(bridge)).toBe(true);
+        const scratch = await realpath(await mkdtemp(join(tmpdir(), `crosscut-resume-${provider}-`)));
+        const repo = join(scratch, "repo");
+        const home = join(scratch, "home");
+        const log = join(scratch, "mcp.log");
+        const env = {CROSSCUT_HOME: home, CROSSCUT_IDLE_EXIT_SECS: "60"};
+        await cp(join(fixtures, "repo-a"), repo, {recursive: true});
+        git(repo, "init", "-q");
+        git(repo, "add", "-A");
+        git(repo, "commit", "-q", "-m", "initial");
+        const direct = new CrosscutClient({name: "harness", stateDir: home, crosscut: bridge});
+        let workspace: string;
+        {
+            await using connection = await direct.connect();
+            workspace = (await connection.open(repo)).workspace_id;
+        }
+        const pids: number[] = [];
+        // While the model decides its second call, the daemon the session reached is stopped,
+        // as a newer build's bridge stops it; nothing tells the CLI.
+        const stop = async () => {
+            pids.push((await direct.start()).pid);
+            expect(await direct.stop()).toBe(true);
+        };
+        const model = startFakeModel({resume: [
+            open(repo), {...search(workspace, "Widget"), before: stop},
+            {text: "Resumed."},
+        ]});
+        try {
+            const final = await runSession({
+                provider, model, script: "resume", serverName: "crosscut",
+                tools: ["workspace_open", "graph_search_symbols"],
+                // Through the recorder, which sees whether the CLI restarted its server.
+                server: {command: process.execPath, args: [recorder, log, bridge, "mcp"], env},
+            });
+            expect(model.errors).toEqual([]);
+            const calls = model.calls.filter(call => call.provider === provider && call.script === "resume");
+            const [opened, searched] = results(calls.at(-1)!);
+            expect(lineOf(textOf(opened.content), "workspace_id")).toBe(workspace);
+            // The same session's next call is answered by the daemon that runs now, for the
+            // workspace ID the old one gave: IDs are durable.
+            expect(searched.name).toBe("mcp__crosscut__graph_search_symbols");
+            if (provider === "claude") expect(searched.error).toBe(false);
+            const answer = textOf(searched.content);
+            expect(lineOf(answer, "revision")).toMatch(new RegExp(`workspace_id=${workspace}$`));
+            expect(rowsOf(answer, "symbols").length).toBeGreaterThan(0);
+            pids.push((await direct.start()).pid);
+            expect(pids[1]).not.toBe(pids[0]);
+            expect(final).toBe("Resumed.");
+            // One server launch: the bridge carried the session over, not a CLI that noticed
+            // its server die and started another.
+            const entries = (await readFile(log, "utf8")).split(/\r?\n/).filter(Boolean).map(line => JSON.parse(line));
+            expect(entries.filter(entry => entry.direction === "start")).toHaveLength(1);
+        } finally {
+            await model.stop();
+            Bun.spawnSync([bridge, "daemon", "stop"], {env: {...process.env, ...env}});
+            await rm(scratch, {recursive: true, force: true, maxRetries: 6, retryDelay: 150});
+        }
+    }, 90_000);
 }
 
 // The overload fixture the C# worker's tests use: `Pick(42)` in `Caller.cs` resolves to the

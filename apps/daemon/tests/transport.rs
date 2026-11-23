@@ -21,7 +21,7 @@ use std::process::{Child, Command, ExitStatus};
 use std::time::{Duration, Instant};
 
 use crosscut_protocol::endpoint;
-use git_scratch::{Scratch, add_worktree, for_each_root, init_repository};
+use git_scratch::{Scratch, add_worktree, for_each_root, init_repository, on_one_root};
 use serde_json::{Value, json};
 use tokio::io::AsyncWriteExt;
 use tokio::net::windows::named_pipe::NamedPipeClient;
@@ -242,6 +242,38 @@ fn a_preamble_of_another_version_or_shape_is_refused_with_a_plain_message_and_cl
             }
             // The daemon still serves a well-formed client.
             Client::connect(&daemon, "direct").await;
+        });
+    });
+}
+
+/// A bridge of an older build reconnects after a newer daemon replaced its own: what follows
+/// its preamble is MCP, which negotiates its own version, so it is served.
+#[test]
+fn an_mcp_preamble_of_another_version_is_served() {
+    on_one_root("mcp-other-version", |scratch| {
+        let daemon = Daemon::start(scratch, 600);
+        block_on(async {
+            let mut client = Client::raw(&daemon).await;
+            client
+                .send(&json!({"crosscut": 0, "mode": "mcp", "client": "older-bridge"}))
+                .await;
+            assert_eq!(client.next().await, Some(json!({"crosscut": 1})));
+            let init = client
+                .request(
+                    0,
+                    "initialize",
+                    json!({"protocolVersion": "2025-11-25", "capabilities": {},
+                        "clientInfo": {"name": "older-bridge", "version": "1"}}),
+                )
+                .await;
+            assert_eq!(init["result"]["serverInfo"]["name"], "crosscut", "{init}");
+            // Direct mode still needs this protocol.
+            let mut direct = Client::raw(&daemon).await;
+            direct
+                .send(&json!({"crosscut": 0, "mode": "direct", "client": "older"}))
+                .await;
+            let reply = direct.next().await.expect("a refusal");
+            assert!(reply["refused"].is_string(), "{reply}");
         });
     });
 }

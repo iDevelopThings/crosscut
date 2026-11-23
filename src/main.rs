@@ -1,12 +1,15 @@
 //! Crosscut command-line client and stdio bridge.
 //!
-//! `crosscut mcp` is what an MCP host launches. It finds or starts the daemon, sends the
-//! preamble, then copies bytes between its stdio and the pipe until either side ends. It has
-//! no MCP code (ADR 0002, section 2). `crosscut daemon start` and `crosscut daemon stop`
+//! `crosscut mcp` is what an MCP host launches. It finds or starts the daemon, replacing one
+//! of another build, sends the preamble, then copies lines between its stdio and the pipe
+//! until the host ends; when the daemon goes away it reconnects and replays the host's
+//! handshake (ADR 0002, section 2). `crosscut daemon start` and `crosscut daemon stop`
 //! manage the daemon of the current state directory (`CROSSCUT_HOME`, or the per-user
 //! default).
 
 mod connect;
+mod peer;
+mod relay;
 
 use std::io::{Read, Write};
 use std::process::ExitCode;
@@ -14,9 +17,9 @@ use std::process::ExitCode;
 use crosscut_protocol::rpc::{JSONRPC, METHOD_DAEMON_STATUS, METHOD_DAEMON_STOP};
 use crosscut_protocol::{DaemonStatus, Mode, endpoint};
 use serde_json::{Value, json};
-use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
 
-use connect::Failure;
+use connect::{Failure, Reach};
 
 const USAGE: &str = "usage: crosscut mcp | crosscut daemon start | crosscut daemon stop";
 
@@ -50,15 +53,19 @@ fn fail(message: String) -> ExitCode {
 }
 
 /// Proxies stdio to an MCP connection. Returns only on failure before the proxy starts; once
-/// it runs, the process exits when either side ends.
+/// it runs, the process exits when the host closes stdin or no daemon can be reached again.
 async fn bridge() -> Result<(), String> {
     let state = endpoint::state_dir()?;
-    let (mut read, mut write) = connect::open(&state, Mode::Mcp, true)
+    let reach = Reach {
+        start: true,
+        replace_other_build: true,
+    };
+    let mut connection = connect::open(&state, Mode::Mcp, reach)
         .await
         .map_err(|e| e.to_string())?;
 
     // A thread reads stdin: a blocking console or pipe read cannot be cancelled, and the
-    // process exits under it when the daemon side ends.
+    // process exits under it when the relay ends.
     let (input, mut chunks) = tokio::sync::mpsc::channel::<Vec<u8>>(16);
     std::thread::spawn(move || {
         let mut stdin = std::io::stdin().lock();
@@ -89,31 +96,36 @@ async fn bridge() -> Result<(), String> {
         }
     });
 
-    let upstream = async move {
-        while let Some(chunk) = chunks.recv().await {
-            if write.write_all(&chunk).await.is_err() {
-                break;
-            }
-        }
-        // End of stdin: the host is done. Closing the pipe ends the daemon's connection.
-    };
-    let downstream = async move {
-        let mut buffer = vec![0u8; 64 * 1024];
-        loop {
-            match read.read(&mut buffer).await {
-                Ok(0) | Err(_) => break,
-                Ok(n) => {
-                    if output.send(buffer[..n].to_vec()).is_err() {
-                        break;
-                    }
+    let mut session = relay::Session::default();
+    loop {
+        match relay::run(
+            &mut connection.0,
+            &mut connection.1,
+            &mut chunks,
+            &output,
+            &mut session,
+        )
+        .await
+        {
+            // End of stdin: the host is done. Closing the pipe ends the daemon's connection.
+            relay::Ended::Host => break,
+            // The daemon stopped: replaced by a newer build, or by `crosscut daemon stop`.
+            // The host's session goes on with the daemon that answers now.
+            relay::Ended::Daemon => match relay::resume(&state, &session).await {
+                Ok(next) => {
+                    eprintln!("crosscut: the daemon went away; reconnected to the current one");
+                    session.fail_pending(&output, relay::RESUMED);
+                    connection = next;
                 }
-            }
+                Err(e) => {
+                    session.fail_pending(&output, &format!("{} {e}", relay::LOST));
+                    eprintln!("crosscut: the daemon went away and none could be reached: {e}");
+                    break;
+                }
+            },
         }
-    };
-    tokio::select! {
-        () = upstream => {}
-        () = downstream => {}
     }
+    drop((connection, output));
     // Everything already read from the daemon reaches stdout before the process ends.
     let _ = writer.join();
     std::process::exit(0);
@@ -121,7 +133,11 @@ async fn bridge() -> Result<(), String> {
 
 async fn start() -> Result<(), String> {
     let state = endpoint::state_dir()?;
-    connect::open(&state, Mode::Direct, true)
+    let reach = Reach {
+        start: true,
+        replace_other_build: false,
+    };
+    connect::open(&state, Mode::Direct, reach)
         .await
         .map_err(|e| e.to_string())?;
     println!("The Crosscut daemon for {} is running.", state.display());
@@ -130,7 +146,11 @@ async fn start() -> Result<(), String> {
 
 async fn stop() -> Result<(), String> {
     let state = endpoint::state_dir()?;
-    let (mut read, mut write) = match connect::open(&state, Mode::Direct, false).await {
+    let reach = Reach {
+        start: false,
+        replace_other_build: false,
+    };
+    let (mut read, mut write) = match connect::open(&state, Mode::Direct, reach).await {
         Ok(connection) => connection,
         Err(Failure::NotRunning) => {
             println!("No Crosscut daemon is running for {}.", state.display());
@@ -158,7 +178,7 @@ async fn stop() -> Result<(), String> {
     // The process is opened before the stop, so the wait is for this daemon's own exit.
     let status: DaemonStatus = serde_json::from_value(ask(1, METHOD_DAEMON_STATUS).await?)
         .map_err(|e| format!("the daemon's status is not understood: {e}"))?;
-    let process = connect::Process::open(status.pid)?;
+    let process = peer::Process::open(status.pid)?;
     ask(2, METHOD_DAEMON_STOP).await?;
     drop((read, write));
     process.exited().await?;

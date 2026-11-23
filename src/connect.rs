@@ -8,19 +8,20 @@ use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
+use crosscut_protocol::rpc::{JSONRPC, METHOD_DAEMON_STOP};
 use crosscut_protocol::{Mode, PROTOCOL_VERSION, Preamble, PreambleReply, endpoint};
+use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, ReadHalf, WriteHalf};
 use tokio::net::windows::named_pipe::{ClientOptions, NamedPipeClient};
-use windows_sys::Win32::Foundation::{
-    CloseHandle, HANDLE, HANDLE_FLAG_INHERIT, SetHandleInformation, WAIT_OBJECT_0,
-};
+use windows_sys::Win32::Foundation::{HANDLE_FLAG_INHERIT, SetHandleInformation};
 use windows_sys::Win32::System::Console::{
     GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE,
 };
 use windows_sys::Win32::System::Threading::{
-    CREATE_BREAKAWAY_FROM_JOB, CREATE_NEW_PROCESS_GROUP, DETACHED_PROCESS, OpenProcess,
-    PROCESS_SYNCHRONIZE, WaitForSingleObject,
+    CREATE_BREAKAWAY_FROM_JOB, CREATE_NEW_PROCESS_GROUP, DETACHED_PROCESS,
 };
+
+use crate::peer::{self, DAEMON_EXE, Process};
 
 /// How long a client keeps trying to reach a daemon that is starting or busy.
 const CONNECT_WAIT: Duration = Duration::from_secs(15);
@@ -32,6 +33,9 @@ const UNANSWERED_ATTEMPTS: u32 = 5;
 const ERROR_PIPE_BUSY: i32 = 231;
 /// The daemon's exit code when another daemon already owns the pipe.
 const ALREADY_RUNNING: i32 = 3;
+/// Daemons of another build one client stops before it accepts whichever daemon answers: a
+/// second install starting its own daemon in a loop must not make this one loop too.
+const REPLACEMENTS: u32 = 2;
 
 pub type Connection = (
     BufReader<ReadHalf<NamedPipeClient>>,
@@ -40,6 +44,8 @@ pub type Connection = (
 
 pub enum Failure {
     NotRunning,
+    /// Every daemon reached closed the connection unanswered: one was exiting throughout.
+    Gone(String),
     Other(String),
 }
 
@@ -47,7 +53,7 @@ impl fmt::Display for Failure {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::NotRunning => f.write_str("no daemon is running"),
-            Self::Other(message) => f.write_str(message),
+            Self::Gone(message) | Self::Other(message) => f.write_str(message),
         }
     }
 }
@@ -58,18 +64,38 @@ impl From<String> for Failure {
     }
 }
 
-/// Connects to the daemon of `state`, starting it first when `start` is set and none
-/// answers, and completes the preamble.
-pub async fn open(state: &Path, mode: Mode, start: bool) -> Result<Connection, Failure> {
+/// How a client treats the daemon it finds.
+#[derive(Clone, Copy)]
+pub struct Reach {
+    /// Start the daemon beside this executable when none answers.
+    pub start: bool,
+    /// Stop a daemon started from another file than the one beside this executable, or from
+    /// that file before it was replaced, and start this one's instead.
+    pub replace_other_build: bool,
+}
+
+/// Connects to the daemon of `state` as `reach` says, after checking that the process
+/// serving the pipe runs as this user, and completes the preamble.
+pub async fn open(state: &Path, mode: Mode, mut reach: Reach) -> Result<Connection, Failure> {
     let mut attempt = 1;
+    let mut replaced = 0;
     loop {
-        match greet(state, mode, start).await {
+        match greet(state, mode, reach).await {
+            Err(Greeting::OtherBuild(pipe, server)) => {
+                stand_down(pipe, &server).await?;
+                eprintln!(
+                    "crosscut: replaced the daemon of another build (process {})",
+                    server.pid
+                );
+                replaced += 1;
+                reach.replace_other_build = replaced < REPLACEMENTS;
+            }
             Err(Greeting::Unanswered(_)) if attempt < UNANSWERED_ATTEMPTS => {
                 attempt += 1;
                 tokio::time::sleep(Duration::from_millis(200)).await;
             }
             Err(Greeting::Unanswered(why)) => {
-                return Err(Failure::Other(format!(
+                return Err(Failure::Gone(format!(
                     "{why}; see {}",
                     log_path(state).display()
                 )));
@@ -83,6 +109,8 @@ pub async fn open(state: &Path, mode: Mode, start: bool) -> Result<Connection, F
 enum Greeting {
     /// The daemon went away without answering: it was exiting. Worth another attempt.
     Unanswered(String),
+    /// The daemon is another build than the one beside this client, which asked to replace it.
+    OtherBuild(NamedPipeClient, Process),
     Failed(Failure),
 }
 
@@ -98,21 +126,15 @@ impl From<String> for Greeting {
     }
 }
 
-async fn greet(state: &Path, mode: Mode, start: bool) -> Result<Connection, Greeting> {
-    let pipe = reach(state, start).await?;
-    let (read, mut write) = tokio::io::split(pipe);
-    let mut read = BufReader::new(read);
-    let preamble = Preamble {
-        replace: false,
-        crosscut: PROTOCOL_VERSION,
-        mode,
-        client: format!("crosscut/{}", env!("CARGO_PKG_VERSION")),
-    };
-    let line = format!("{}\n", serde_json::to_string(&preamble).unwrap_or_default());
-    write
-        .write_all(line.as_bytes())
-        .await
-        .map_err(|e| Greeting::Unanswered(format!("the daemon closed the connection: {e}")))?;
+async fn greet(state: &Path, mode: Mode, how: Reach) -> Result<Connection, Greeting> {
+    let pipe = reach(state, how.start).await?;
+    let me = peer::current_user()
+        .map_err(|e| format!("cannot read the user this client runs as: {e}"))?;
+    let server = peer::verified_server(&pipe, &endpoint::pipe_name(state), &me)?;
+    if how.replace_other_build && server.is_other_build(&daemon_exe()?) {
+        return Err(Greeting::OtherBuild(pipe, server));
+    }
+    let (mut read, write) = preamble(pipe, mode, false).await?;
     let mut answer = String::new();
     match tokio::time::timeout(REPLY_WAIT, read.read_line(&mut answer)).await {
         Ok(Ok(0)) => {
@@ -143,6 +165,68 @@ async fn greet(state: &Path, mode: Mode, start: bool) -> Result<Connection, Gree
         return Err(Greeting::from(refused));
     }
     Ok((read, write))
+}
+
+/// Splits `pipe` and sends the preamble.
+async fn preamble(
+    pipe: NamedPipeClient,
+    mode: Mode,
+    replace: bool,
+) -> Result<Connection, Greeting> {
+    let (read, mut write) = tokio::io::split(pipe);
+    let preamble = Preamble {
+        replace,
+        crosscut: PROTOCOL_VERSION,
+        mode,
+        client: format!("crosscut/{}", env!("CARGO_PKG_VERSION")),
+    };
+    let line = format!("{}\n", serde_json::to_string(&preamble).unwrap_or_default());
+    write
+        .write_all(line.as_bytes())
+        .await
+        .map_err(|e| Greeting::Unanswered(format!("the daemon closed the connection: {e}")))?;
+    Ok((BufReader::new(read), write))
+}
+
+/// Asks the daemon on `pipe`, whose process is `server`, to stop, and waits for its process
+/// to exit. A daemon of another protocol stops for the preamble's `replace`; one of this
+/// protocol takes `daemon.stop`, which ends its calls and connections and keeps its state.
+async fn stand_down(pipe: NamedPipeClient, server: &Process) -> Result<(), Failure> {
+    let failed = |why: String| Failure::Other(format!("replacing the daemon failed: {why}"));
+    let Ok((mut read, mut write)) = preamble(pipe, Mode::Direct, true).await else {
+        // It closed the connection: it is already going.
+        return Ok(server.exited().await?);
+    };
+    let mut answer = String::new();
+    let answered = tokio::time::timeout(REPLY_WAIT, read.read_line(&mut answer)).await;
+    if matches!(answered, Ok(Ok(n)) if n > 0) {
+        let reply: Value = serde_json::from_str(&answer)
+            .map_err(|e| failed(format!("its answer is not JSON ({e})")))?;
+        let stopping = reply.get("stopping").and_then(Value::as_bool) == Some(true);
+        match reply.get("refused").and_then(Value::as_str) {
+            Some(_) if stopping => {}
+            Some(refused) => return Err(failed(refused.to_owned())),
+            None => {
+                let stop = json!({"jsonrpc": JSONRPC, "id": 1, "method": METHOD_DAEMON_STOP});
+                write
+                    .write_all(format!("{stop}\n").as_bytes())
+                    .await
+                    .map_err(|e| failed(e.to_string()))?;
+                // The answer comes before the daemon ends; none means it already is ending.
+                let mut stopped = String::new();
+                let _ = tokio::time::timeout(REPLY_WAIT, read.read_line(&mut stopped)).await;
+            }
+        }
+    }
+    drop((read, write));
+    Ok(server.exited().await?)
+}
+
+/// The daemon this client starts: `crosscutd.exe` beside its own executable.
+fn daemon_exe() -> Result<std::path::PathBuf, String> {
+    Ok(std::env::current_exe()
+        .map_err(|e| format!("cannot locate this executable: {e}"))?
+        .with_file_name(DAEMON_EXE))
 }
 
 async fn reach(state: &Path, start: bool) -> Result<NamedPipeClient, Failure> {
@@ -193,9 +277,7 @@ fn log_path(state: &Path) -> std::path::PathBuf {
 
 /// Starts `crosscutd` from this executable's directory, detached, logging to the state dir.
 fn spawn(state: &Path) -> Result<Child, String> {
-    let exe = std::env::current_exe()
-        .map_err(|e| format!("cannot locate this executable: {e}"))?
-        .with_file_name("crosscutd.exe");
+    let exe = daemon_exe()?;
     std::fs::create_dir_all(state)
         .map_err(|e| format!("cannot create {}: {e}", state.display()))?;
     let log = OpenOptions::new()
@@ -238,48 +320,5 @@ fn disinherit_stdio() {
                 SetHandleInformation(handle, HANDLE_FLAG_INHERIT, 0);
             }
         }
-    }
-}
-
-/// A daemon's process, held open so waiting for it waits for that process even after its ID
-/// is reused. Its pipe goes a moment before the process ends, and only the ended process has
-/// let go of its binaries; a successor started meanwhile does not count.
-pub struct Process(HANDLE);
-
-impl Process {
-    pub fn open(pid: u32) -> Result<Self, String> {
-        // SAFETY: OpenProcess takes no pointers; a null handle reports failure.
-        let handle = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, 0, pid) };
-        if handle.is_null() {
-            return Err(format!(
-                "cannot watch the daemon's process {pid}: {}",
-                io::Error::last_os_error()
-            ));
-        }
-        Ok(Self(handle))
-    }
-
-    /// Waits until the process has exited.
-    pub async fn exited(&self) -> Result<(), String> {
-        let deadline = Instant::now() + CONNECT_WAIT;
-        loop {
-            // SAFETY: the handle is open until drop; a zero timeout only polls.
-            if unsafe { WaitForSingleObject(self.0, 0) } == WAIT_OBJECT_0 {
-                return Ok(());
-            }
-            if Instant::now() >= deadline {
-                return Err(format!(
-                    "the daemon did not exit within {CONNECT_WAIT:?} of stopping"
-                ));
-            }
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-    }
-}
-
-impl Drop for Process {
-    fn drop(&mut self) {
-        // SAFETY: the handle came from OpenProcess and is closed once.
-        unsafe { CloseHandle(self.0) };
     }
 }
