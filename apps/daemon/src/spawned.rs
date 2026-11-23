@@ -3,6 +3,7 @@
 //! what the worker wrote to it, and hold back what it writes to the worker.
 
 use std::io::{Read, Write};
+use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
@@ -20,11 +21,43 @@ pub(crate) struct Started {
     pub(crate) args: Vec<String>,
     pub(crate) working_directory: Option<PathBuf>,
     pub(crate) pid: u32,
+    /// The process's own handle, held for as long as the record lives: Windows reuses a
+    /// process ID once the last handle to an ended process closes, and under load the next
+    /// `git` or server may be given it within milliseconds.
+    handle: Arc<OwnedHandle>,
     /// Everything the worker wrote to its standard input.
     input: Arc<Mutex<Vec<u8>>>,
 }
 
 impl Started {
+    /// Whether this process is still running, asked of its own handle rather than its ID.
+    pub(crate) fn alive(&self) -> bool {
+        use windows_sys::Win32::Foundation::WAIT_TIMEOUT;
+        use windows_sys::Win32::System::Threading::WaitForSingleObject;
+        // SAFETY: the handle is open for as long as `self` holds it.
+        unsafe { WaitForSingleObject(self.handle.as_raw_handle(), 0) == WAIT_TIMEOUT }
+    }
+
+    /// Ends the process and every process it started, from outside, as a crash or a user
+    /// would, and waits for it to end.
+    pub(crate) fn kill_tree(&self) {
+        let status = std::process::Command::new("taskkill")
+            .args(["/F", "/T", "/PID", &self.pid.to_string()])
+            .output()
+            .unwrap();
+        assert!(
+            status.status.success(),
+            "taskkill {}: {}",
+            self.pid,
+            String::from_utf8_lossy(&status.stderr)
+        );
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while self.alive() {
+            assert!(Instant::now() < deadline, "{} outlived taskkill", self.pid);
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
     /// What the worker wrote to the process's standard input, as text.
     pub(crate) fn input(&self) -> String {
         String::from_utf8_lossy(&self.input.lock().unwrap()).into_owned()
@@ -82,36 +115,6 @@ impl Spawned {
     }
 }
 
-/// Ends `pid` and every process it started, from outside, as a crash or a user would.
-pub(crate) fn kill_tree(pid: u32) {
-    let status = std::process::Command::new("taskkill")
-        .args(["/F", "/T", "/PID", &pid.to_string()])
-        .output()
-        .unwrap();
-    assert!(
-        status.status.success(),
-        "taskkill {pid}: {}",
-        String::from_utf8_lossy(&status.stderr)
-    );
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while alive(pid) {
-        assert!(Instant::now() < deadline, "{pid} outlived taskkill");
-        std::thread::sleep(Duration::from_millis(20));
-    }
-}
-
-/// Whether `pid` names a running process.
-pub(crate) fn alive(pid: u32) -> bool {
-    let pid = sysinfo::Pid::from_u32(pid);
-    let mut system = sysinfo::System::new().unwrap();
-    system.refresh_processes_specifics(
-        sysinfo::ProcessesToUpdate::Some(&[pid]),
-        true,
-        sysinfo::ProcessRefreshKind::nothing(),
-    );
-    system.process(pid).is_some()
-}
-
 impl ProcessHost for Spawned {
     fn spawn<'a>(
         &'a self,
@@ -124,11 +127,13 @@ impl ProcessHost for Spawned {
             let working_directory = spec.working_directory.clone();
             let process = self.inner.spawn(cx, spec).await?;
             let input: Arc<Mutex<Vec<u8>>> = Arc::default();
+            let pid = process.process_id();
             self.started.lock().unwrap().push(Started {
                 program,
                 args,
                 working_directory,
-                pid: process.process_id(),
+                pid,
+                handle: Arc::new(open(pid)),
                 input: input.clone(),
             });
             Ok(Arc::new(Recorded {
@@ -141,6 +146,28 @@ impl ProcessHost for Spawned {
 
     fn bundled_program(&self, relative: &Path) -> Option<PathBuf> {
         self.inner.bundled_program(relative)
+    }
+}
+
+/// A handle to the process `pid`, which the host's own handle still holds, so the ID cannot
+/// have been reused yet.
+fn open(pid: u32) -> OwnedHandle {
+    use windows_sys::Win32::System::Threading::{
+        OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
+    };
+    // SAFETY: a null result is checked; any other is a new handle this record owns.
+    unsafe {
+        let handle = OpenProcess(
+            PROCESS_SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION,
+            0,
+            pid,
+        );
+        assert!(
+            !handle.is_null(),
+            "cannot open process {pid}: {}",
+            std::io::Error::last_os_error()
+        );
+        OwnedHandle::from_raw_handle(handle)
     }
 }
 
