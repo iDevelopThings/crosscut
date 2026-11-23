@@ -127,9 +127,12 @@ impl LanguagePlugin for TypeScriptPlugin {
             .collect()
     }
 
-    /// Only the shared `server` block (ADR 0004 §2).
+    /// `typescript`, the package that chooses the server (ADR 0003 §2), beside the shared
+    /// `server` block (ADR 0004 §2).
     fn check_settings(&self, table: &SettingValue) -> Vec<SettingsProblem> {
-        crosscut_lsp::settings::check_table(table, &[], &|_, _| None)
+        crosscut_lsp::settings::check_table(table, &[installed::SETTING], &|_, value| {
+            installed::check_setting(value)
+        })
     }
 
     fn architecture(&self) -> ArchitectureRules {

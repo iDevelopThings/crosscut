@@ -302,6 +302,13 @@ try {
     # native_compiler_by_installed_version installs both with bun.
     $required.Add('installed::tests::the_installed_major_version_chooses_the_server', 0)
     $required.Add('installed::tests::a_nested_platform_package_is_found', 0)
+    # An npm alias of TypeScript 7 and the [languages.typescript] typescript setting; the
+    # scenario installed_by_alias_or_setting installs them with bun.
+    $required.Add('installed::tests::an_aliased_typescript_7_wins_over_the_plain_package', 0)
+    $required.Add('installed::tests::each_directory_upward_is_asked_for_an_alias_then_its_own_install', 0)
+    $required.Add('installed::tests::the_setting_names_the_package_whatever_detection_would_choose', 0)
+    $required.Add('installed::tests::the_setting_is_a_relative_path_inside_the_checkout', 0)
+    $required.Add('server::tests::the_named_package_is_the_tsserver_the_server_runs', 0)
     $required.Add('backend::tests::each_key_names_its_server_and_a_missing_compiler_is_unavailable', 0)
     $required.Add('discovery::tests::embed_directives_give_each_pattern_quoted_or_not_without_its_all_prefix', 0)
     $required.Add('discovery::tests::an_embed_pattern_is_anchored_at_its_files_directory', 0)

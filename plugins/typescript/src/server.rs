@@ -18,7 +18,13 @@ use crosscut_lsp::{
 };
 use serde_json::{Value, json};
 
-pub struct TypeScriptLanguageServer;
+/// typescript-language-server, running the tsserver of the checkout's `node_modules/typescript`
+/// as it finds it, or of `tsserver`: a `typescript` package directory beneath the server's
+/// root, which the plugin's `typescript` setting names.
+#[derive(Default)]
+pub struct TypeScriptLanguageServer {
+    pub tsserver: Option<PathBuf>,
+}
 
 /// tsserver's synchronous diagnostics commands, each answering for the last change sent.
 /// Suggestions (`suggestionDiagnosticsSync`) are left out, as the compiler leaves them out.
@@ -176,11 +182,21 @@ impl LspServer for TypeScriptLanguageServer {
         PositionEncoding::Utf16
     }
 
-    fn initialization_options(&self, _: &ViewContext<'_>) -> Value {
+    fn initialization_options(&self, view: &ViewContext<'_>) -> Value {
+        // No type acquisition from the network, and no second syntax-only process.
+        let mut tsserver = json!({ "useSyntaxServer": "never" });
+        if let Some(package) = &self.tsserver {
+            let script = view
+                .paths
+                .server_root()
+                .join(package)
+                .join("lib")
+                .join("tsserver.js");
+            tsserver["path"] = Value::String(script.to_string_lossy().into_owned());
+        }
         json!({
-            // No type acquisition from the network, and no second syntax-only process.
             "disableAutomaticTypingAcquisition": true,
-            "tsserver": { "useSyntaxServer": "never" }
+            "tsserver": tsserver
         })
     }
 
@@ -298,6 +314,54 @@ impl LspServer for TypeScriptLanguageServer {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crosscut_contracts::project::{InputFingerprint, ProjectCandidate};
+    use crosscut_contracts::scope::{ProjectContextId, RepositoryId, WorkspaceId};
+    use crosscut_contracts::semantic::{PathMap, ViewSpec};
+    use crosscut_contracts::settings::SettingValue;
+
+    /// The named package is the tsserver the server runs; without one the server finds the
+    /// checkout's own.
+    #[test]
+    fn the_named_package_is_the_tsserver_the_server_runs() {
+        let root = PathBuf::from(r"F:\checkouts\a");
+        let spec = ViewSpec {
+            repository: RepositoryId(1),
+            workspace: WorkspaceId(1),
+            root: root.clone(),
+            project_id: ProjectContextId(1),
+            project: ProjectCandidate {
+                key: "typescript".into(),
+                kind_label: "checkout".into(),
+                display_name: "tsconfig.json".into(),
+                anchor: Some(WorkspacePath::new("tsconfig.json").unwrap()),
+            },
+            inputs: InputFingerprint([0; 32]),
+            settings: SettingValue::empty_table(),
+            base: None,
+        };
+        let paths = PathMap::new(root.clone());
+        let options = |server: TypeScriptLanguageServer| {
+            server.initialization_options(&ViewContext {
+                spec: &spec,
+                paths: &paths,
+            })
+        };
+        assert_eq!(
+            options(TypeScriptLanguageServer::default())["tsserver"],
+            json!({ "useSyntaxServer": "never" })
+        );
+        let package = Path::new("vendor")
+            .join("ts5")
+            .join("node_modules")
+            .join("typescript");
+        let expected = root.join(&package).join("lib").join("tsserver.js");
+        assert_eq!(
+            options(TypeScriptLanguageServer {
+                tsserver: Some(package)
+            })["tsserver"]["path"],
+            json!(expected.to_string_lossy())
+        );
+    }
 
     #[test]
     fn a_new_name_is_an_identifier_or_for_a_moved_module_a_file_name() {
@@ -343,9 +407,14 @@ mod tests {
 
     #[test]
     fn the_typescript_language_server_description_is_consistent() {
-        assert_eq!(crosscut_lsp::validate(&TypeScriptLanguageServer), Ok(()));
-        assert!(!TypeScriptLanguageServer.accepts_base_checkout());
-        let id = |p: &str| TypeScriptLanguageServer.language_id(&WorkspacePath::new(p).unwrap());
+        assert_eq!(
+            crosscut_lsp::validate(&TypeScriptLanguageServer::default()),
+            Ok(())
+        );
+        assert!(!TypeScriptLanguageServer::default().accepts_base_checkout());
+        let id = |p: &str| {
+            TypeScriptLanguageServer::default().language_id(&WorkspacePath::new(p).unwrap())
+        };
         assert_eq!(id("src/App.TSX"), Some("typescriptreact".into()));
         assert_eq!(id("src/host.ts"), Some("typescript".into()));
         assert_eq!(id("scripts/run.mjs"), Some("javascript".into()));
@@ -366,7 +435,8 @@ mod tests {
             "start": {"line": 1, "offset": 1}, "end": {"line": 1, "offset": 2},
             "text": "unused", "code": 6133, "category": "suggestion"
         }]);
-        let decoded = TypeScriptLanguageServer.diagnostics_in_answer(&json!({"body": body}));
+        let decoded =
+            TypeScriptLanguageServer::default().diagnostics_in_answer(&json!({"body": body}));
         assert_eq!(
             decoded,
             [
@@ -378,11 +448,11 @@ mod tests {
             ]
         );
         assert_eq!(
-            TypeScriptLanguageServer.diagnostics_in_answer(&body),
+            TypeScriptLanguageServer::default().diagnostics_in_answer(&body),
             decoded
         );
         assert!(
-            TypeScriptLanguageServer
+            TypeScriptLanguageServer::default()
                 .diagnostics_in_answer(&Value::Null)
                 .is_empty()
         );
