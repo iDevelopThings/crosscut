@@ -305,7 +305,7 @@ try {
     # An npm alias of TypeScript 7 and the [languages.typescript] typescript setting; the
     # scenario installed_by_alias_or_setting installs them with bun.
     $required.Add('installed::tests::an_aliased_typescript_7_wins_over_the_plain_package', 0)
-    $required.Add('installed::tests::an_alias_is_read_from_the_nearest_manifest_and_resolved_upward', 0)
+    $required.Add('installed::tests::each_directory_upward_is_asked_for_an_alias_then_its_own_install', 0)
     $required.Add('installed::tests::the_setting_names_the_package_whatever_detection_would_choose', 0)
     $required.Add('installed::tests::the_setting_is_a_relative_path_inside_the_checkout', 0)
     $required.Add('server::tests::the_named_package_is_the_tsserver_the_server_runs', 0)

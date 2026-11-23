@@ -6,6 +6,12 @@
         "typescript-native/baseline",
         "typescript-native/aliased",
         "typescript-native/nested"
+      ],
+      "copy": [
+        [
+          "typescript-native/five",
+          "vendor/ts5"
+        ]
       ]
     },
     "vendored": {
@@ -26,7 +32,7 @@
           "--frozen-lockfile"
         ]
       },
-      "about": "Lathe's install: TypeScript 7.0.2 under the alias typescript7, beside a plain 6.0.3 kept for other tools; and a checkout on 5.9.3 whose crosscut.toml names a TypeScript 7 installed in vendor/ts7."
+      "about": "Lathe's install: TypeScript 7.0.2 under the alias typescript7, beside a plain 6.0.3 kept for other tools, and a 5.9.3 installed by itself in vendor/ts5; and a checkout on 5.9.3 whose crosscut.toml names a TypeScript 7 installed in vendor/ts7."
     },
     {
       "run": {
@@ -41,6 +47,16 @@
     {
       "run": {
         "in": "vendored/vendor/ts7",
+        "command": [
+          "bun",
+          "install",
+          "--frozen-lockfile"
+        ]
+      }
+    },
+    {
+      "run": {
+        "in": "aliased/vendor/ts5",
         "command": [
           "bun",
           "install",
@@ -234,6 +250,95 @@
       }
     },
     {
+      "about": "RegExp.escape, which TypeScript 6.0 declares and 5.9 does not, tells the tsserver apart: the plain 6.0.3 accepts it.",
+      "write": {
+        "aliased/src/version.ts": [
+          "/// <reference lib=\"esnext\" />\n",
+          "export const escaped: string = RegExp.escape(\"a.b\");\n"
+        ]
+      }
+    },
+    {
+      "call": "semantic.diagnostics",
+      "params": {
+        "workspace_id": "$aliased",
+        "path": "src/version.ts"
+      },
+      "expect": {
+        "provenance": {
+          "provider": "typescript-language-server"
+        },
+        "coverage": {
+          "complete": true
+        },
+        "diagnostics": []
+      }
+    },
+    {
+      "write": {
+        "aliased/crosscut.toml": [
+          "[languages.typescript]\n",
+          "typescript = \"vendor/ts5/node_modules/typescript\"\n"
+        ]
+      },
+      "about": "Naming the vendored 5.9.3, which typescript-language-server would not find by itself, starts a process on its tsserver, which rejects the call."
+    },
+    {
+      "call": "semantic.diagnostics",
+      "params": {
+        "workspace_id": "$aliased",
+        "path": "src/version.ts"
+      },
+      "expect": {
+        "provenance": {
+          "provider": "typescript-language-server"
+        },
+        "coverage": {
+          "complete": true
+        },
+        "diagnostics": [
+          {
+            "location": {
+              "kind": "workspace",
+              "path": "src/version.ts",
+              "lines": {
+                "first": 2
+              }
+            },
+            "code": "2339",
+            "message": {
+              "$starts": "Property 'escape' does not exist on type 'RegExpConstructor'"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "write": {
+        "aliased/crosscut.toml": [
+          "[languages.typescript]\n",
+          "typescript = \"node_modules/typescript\"\n"
+        ]
+      },
+      "about": "And naming the plain 6.0.3 again starts one on it."
+    },
+    {
+      "call": "semantic.diagnostics",
+      "params": {
+        "workspace_id": "$aliased",
+        "path": "src/version.ts"
+      },
+      "expect": {
+        "provenance": {
+          "provider": "typescript-language-server"
+        },
+        "coverage": {
+          "complete": true
+        },
+        "diagnostics": []
+      }
+    },
+    {
       "write": {
         "aliased/crosscut.toml": [
           "[languages.typescript]\n",
@@ -309,6 +414,25 @@
         "operation": "definition",
         "reason": {
           "$starts": "the [languages.typescript] typescript setting is ../typescript, not a relative path inside the checkout;"
+        }
+      }
+    },
+    {
+      "about": "The workspace's status reports the pass that refused the file, naming the key.",
+      "call": "workspace.status",
+      "params": {
+        "workspace_id": "$aliased"
+      },
+      "expect": {
+        "index": {
+          "last_error": {
+            "data": {
+              "code": "invalid_argument",
+              "detail": {
+                "$contains": "languages.typescript.typescript: is ../typescript, not a relative path inside the checkout"
+              }
+            }
+          }
         }
       }
     },

@@ -8,7 +8,7 @@
 
 `change/` is what a sibling worktree changes, left unstaged: `add` moves down a line in `src/math.ts`, and an added `src/extra.ts` calls it.
 
-`aliased/` is Lathe's install laid over `baseline/`: TypeScript 6.0.3 under its plain name, kept for other tools, and 7.0.2 under the npm alias `typescript7`.
+`aliased/` is Lathe's install laid over `baseline/`: TypeScript 6.0.3 under its plain name, kept for other tools, and 7.0.2 under the npm alias `typescript7`. The scenario also copies `five/` into its `vendor/ts5`, a 5.9.3 that typescript-language-server would not find by itself; TypeScript 6.0 declares `RegExp.escape` and 5.9 does not, which tells their tsservers apart.
 
 `nested/` gives `src/ui` a `tsconfig.json` of its own, which extends the root's, declares the `$lib/*` paths alone, and which the root's excludes; `src/ui/app.ts` imports `$lib/format` through it.
 

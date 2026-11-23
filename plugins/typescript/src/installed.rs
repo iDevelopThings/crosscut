@@ -93,11 +93,12 @@ fn platform_package() -> String {
 }
 
 /// The TypeScript for the project anchored at `anchor` (a path beneath `root`, with `/`
-/// separators). `named` (the plugin's [`SETTING`]) decides when given. Otherwise the
-/// `package.json` nearest the anchor's directory, up to the checkout's root, may install
-/// TypeScript 7 or later under an alias, and the highest such version wins. Otherwise it is
-/// the `typescript` package as Node resolves it: in the `node_modules` of the anchor's
-/// directory or the nearest one above it, up to the checkout's root.
+/// separators). `named` (the plugin's [`SETTING`]) decides when given. Otherwise each
+/// directory from the anchor's up to the checkout's root is asked in turn: an installed
+/// TypeScript of 7 or later that its `package.json` declares under an alias decides, the
+/// highest among several; else a `typescript` package in its `node_modules` decides, as Node
+/// resolves the plain name, so a nearer pin keeps its version. A workspace's root may so
+/// declare the tooling its packages are served by.
 pub(crate) fn installed(
     root: &Path,
     anchor: Option<&str>,
@@ -107,13 +108,14 @@ pub(crate) fn installed(
         return named_package(root, named);
     }
     let directories = upward(anchor);
-    if let Some(aliased) = aliased(root, &directories) {
-        return aliased;
-    }
-    directories
-        .iter()
-        .find_map(|directory| {
-            let modules = root.join(program_path(directory)).join("node_modules");
+    (0..directories.len())
+        .find_map(|at| {
+            if let Some(aliased) = aliased(root, &directories[at..]) {
+                return Some(aliased);
+            }
+            let modules = root
+                .join(program_path(&directories[at]))
+                .join("node_modules");
             let package = modules.join("typescript");
             // The nearest install decides, even one whose version cannot be read.
             package.join("package.json").is_file().then(|| {
@@ -185,14 +187,17 @@ fn named_package(root: &Path, named: &WorkspacePath) -> Installed {
     }
 }
 
-/// The highest TypeScript of 7 or later that the nearest `package.json` among `directories`
-/// installs under an alias, each alias resolved as Node resolves a package from that
-/// manifest's directory. `None` when that manifest declares no such alias that is installed.
+/// The highest TypeScript of 7 or later that the `package.json` of `directories[0]` declares
+/// under an alias, each resolved as Node resolves a package from that directory: in the
+/// `node_modules` of it or the nearest directory above. `None` when it declares no such alias
+/// that is installed.
 fn aliased(root: &Path, directories: &[String]) -> Option<Installed> {
-    let (at, manifest) = directories.iter().enumerate().find_map(|(at, directory)| {
-        let bytes = std::fs::read(root.join(program_path(directory)).join("package.json")).ok()?;
-        Some((at, serde_json::from_slice::<Value>(&bytes).ok()?))
-    })?;
+    let bytes = std::fs::read(
+        root.join(program_path(&directories[0]))
+            .join("package.json"),
+    )
+    .ok()?;
+    let manifest: Value = serde_json::from_slice(&bytes).ok()?;
     let aliases = DEPENDENCY_LISTS
         .iter()
         .filter_map(|list| manifest.get(list)?.as_object())
@@ -204,7 +209,7 @@ fn aliased(root: &Path, directories: &[String]) -> Option<Installed> {
         .map(|(alias, _)| alias.as_str());
     let mut best: Option<(Version, PathBuf, PathBuf)> = None;
     for alias in aliases {
-        let Some((version, modules, package)) = directories[at..].iter().find_map(|directory| {
+        let Some((version, modules, package)) = directories.iter().find_map(|directory| {
             let modules = root.join(program_path(directory)).join("node_modules");
             let package = modules.join(program_path(alias));
             Some((typescript_version(&package).ok()?, modules, package))
@@ -443,11 +448,13 @@ mod tests {
         );
     }
 
-    /// An alias is read from the `package.json` nearest the anchor, and resolved from that
-    /// manifest's directory upward, as a hoisting workspace installs it; its platform package
-    /// may be nested beneath the alias's own directory.
+    /// Each directory from the anchor's upward is asked in turn: its manifest's installed
+    /// alias of 7 or later, else its own `node_modules/typescript`. So a workspace root's
+    /// alias serves a package beneath it, a nearer plain install pins its version, and a
+    /// nearer alias wins over that pin. An alias resolves upward from its manifest, as a
+    /// hoisting workspace installs it, its platform package possibly nested beneath it.
     #[test]
-    fn an_alias_is_read_from_the_nearest_manifest_and_resolved_upward() {
+    fn each_directory_upward_is_asked_for_an_alias_then_its_own_install() {
         let dir = Dir::new("alias-walk");
         dir.typescript("node_modules", "6.0.3");
         dir.write(
@@ -457,14 +464,19 @@ mod tests {
         dir.write("web/package.json", r#"{"name": "web"}"#);
         dir.aliased("node_modules", "ts7", "7.0.2");
         dir.write(&compiler("node_modules/ts7/node_modules"), "");
+        let root_alias = native("7.0.2", Some(compiler("node_modules/ts7/node_modules")));
+        assert_eq!(installed(&dir.0, Some("tsconfig.json"), None), root_alias);
         assert_eq!(
-            installed(&dir.0, Some("web/tsconfig.json"), None),
-            Installed::BelowNative,
-            "web's own manifest declares no alias, so the root's is not read"
+            installed(&dir.0, Some("web/app/tsconfig.json"), None),
+            root_alias,
+            "web's manifest declares no alias and web installs no typescript, so the root decides"
         );
+
+        dir.typescript("web/node_modules", "6.0.3");
         assert_eq!(
-            installed(&dir.0, Some("tsconfig.json"), None),
-            native("7.0.2", Some(compiler("node_modules/ts7/node_modules")))
+            installed(&dir.0, Some("web/app/tsconfig.json"), None),
+            Installed::BelowNative,
+            "web's own install pins it below the root's alias"
         );
 
         dir.write(
@@ -475,7 +487,7 @@ mod tests {
         assert_eq!(
             installed(&dir.0, Some("web/app/tsconfig.json"), None),
             native("7.0.2", None),
-            "a scoped alias hoisted to the root, its platform package missing"
+            "web's own alias wins over its pin: scoped, hoisted to the root, its platform              package missing"
         );
     }
 
