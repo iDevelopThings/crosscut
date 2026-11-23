@@ -299,6 +299,45 @@ fn closing_a_connection_releases_only_its_own_attachments() {
             let opened = lead.response(1).await;
             let workspace = opened["result"]["structuredContent"]["workspace_id"].clone();
             assert!(workspace.is_string(), "{opened}");
+            // An agent anchors through its tools, and the anchor it keeps resolves live.
+            let target = json!({"kind": "range", "path": "README.txt",
+                "range": {"start": 0, "end": 7}});
+            lead.call_tool(
+                10,
+                "anchor_create",
+                json!({"workspace_id": workspace, "target": target}),
+            )
+            .await;
+            let created = lead.response(10).await;
+            let created = &created["result"]["structuredContent"];
+            let anchor = &created["anchor"];
+            assert_eq!(anchor["kind"], "range", "{created}");
+            assert_eq!(anchor["path"], "README.txt", "{created}");
+            assert_eq!(
+                anchor["commit"].as_str().map(str::len),
+                Some(40),
+                "{created}"
+            );
+            assert!(
+                anchor["hash"]
+                    .as_str()
+                    .is_some_and(|hash| hash.starts_with("blake3:") && hash.len() == 71),
+                "{created}"
+            );
+            lead.call_tool(
+                11,
+                "anchor_resolve",
+                json!({"workspace_id": workspace, "anchors": [anchor]}),
+            )
+            .await;
+            let resolved = lead.response(11).await;
+            let resolved = &resolved["result"]["structuredContent"]["anchors"][0];
+            assert_eq!(resolved["status"], "live", "{resolved}");
+            assert_eq!(
+                resolved["location"]["lines"],
+                json!({"first": 1, "last": 1}),
+                "{resolved}"
+            );
             let mine = reviewer
                 .request(1, "workspace.open", json!({"root": text(&repo)}))
                 .await;

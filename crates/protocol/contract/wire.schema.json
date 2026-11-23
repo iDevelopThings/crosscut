@@ -6105,26 +6105,6 @@
         "$ref": "#/$defs/WarmResponse"
       },
       "summary": "Open a workspace's semantic views ahead of its first query, one per project its languages discover, at its current revision, and wait for them to open."
-    },
-    {
-      "method": "anchor.create",
-      "request": {
-        "$ref": "#/$defs/CreateAnchorRequest"
-      },
-      "response": {
-        "$ref": "#/$defs/CreateAnchorResponse"
-      },
-      "summary": "Anchor an item to a file, a byte range of one, or a symbol (qualified name and language) in the workspace's latest revision, uncommitted edits included. Returns the anchor to keep: the commit HEAD names, the hash of its text as Crosscut computes it (BLAKE3 with CR LF read as LF; a client never hashes), and for a symbol which of the definitions sharing its name it is. A range of text the commit also holds is kept in the commit's coordinates."
-    },
-    {
-      "method": "anchor.resolve",
-      "request": {
-        "$ref": "#/$defs/ResolveAnchorsRequest"
-      },
-      "response": {
-        "$ref": "#/$defs/ResolveAnchorsResponse"
-      },
-      "summary": "Say where each of up to 256 anchors is at the workspace's latest revision, uncommitted edits included: live, moved (its text elsewhere: a renamed file, another place in its file, another file for a symbol), changed (its text differs from its hash), gone, or ambiguous (several places). A range is mapped from its commit through the line changes since and confirmed by its hash; a symbol is found again by name."
     }
   ],
   "messages": {
@@ -6412,6 +6392,26 @@
         "$ref": "#/$defs/ApplyEditResponse"
       },
       "summary": "Apply a plan from semantic.prepare_rename in the workspace it was prepared for. Checks before writing anything that every file still holds the bytes the plan was computed from and that the workspace has not moved past the plan's revision; otherwise answers plan_stale, naming the files that changed, and writes nothing: prepare it again. Keeps each file's encoding and line endings. Returns the files written, any an editor changed meanwhile (left as found), and the revision indexed from the written files, so the next search already sees the new name."
+    },
+    {
+      "method": "anchor.create",
+      "request": {
+        "$ref": "#/$defs/CreateAnchorRequest"
+      },
+      "response": {
+        "$ref": "#/$defs/CreateAnchorResponse"
+      },
+      "summary": "Anchor an item to a file, a byte range of one, or a symbol (qualified name and language) in the workspace's latest revision, uncommitted edits included. Returns the anchor to keep: the commit HEAD names, the hash of its text as Crosscut computes it (BLAKE3 with CR LF read as LF; a client never hashes), and for a symbol which of the definitions sharing its name it is. A range of text the commit also holds is kept in the commit's coordinates."
+    },
+    {
+      "method": "anchor.resolve",
+      "request": {
+        "$ref": "#/$defs/ResolveAnchorsRequest"
+      },
+      "response": {
+        "$ref": "#/$defs/ResolveAnchorsResponse"
+      },
+      "summary": "Say where each of up to 256 anchors, as anchor.create returned them, is at the workspace's latest revision, uncommitted edits included: live, moved (its text elsewhere: a renamed file, another place in its file, another file for a symbol), changed (its text differs from its hash), gone, or ambiguous (several places). A range is mapped from its commit through the line changes since and confirmed by its hash; a symbol is found again by name."
     }
   ],
   "protocol": 1,

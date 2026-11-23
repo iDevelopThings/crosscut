@@ -2331,6 +2331,8 @@ fn the_checked_in_wire_schema_is_current_and_lists_every_operation() {
             METHOD_CALL_HIERARCHY,
             METHOD_PREPARE_RENAME,
             METHOD_APPLY_EDIT,
+            METHOD_CREATE_ANCHOR,
+            METHOD_RESOLVE_ANCHORS,
         ]
     );
     assert_eq!(actual["protocol"], json!(PROTOCOL_VERSION));
@@ -4879,6 +4881,8 @@ fn the_operation_list_and_dispatch_name_the_same_methods() {
             METHOD_CALL_HIERARCHY,
             METHOD_PREPARE_RENAME,
             METHOD_APPLY_EDIT,
+            METHOD_CREATE_ANCHOR,
+            METHOD_RESOLVE_ANCHORS,
         ]
     );
     let lifecycle = Fake::default();
@@ -5041,6 +5045,16 @@ fn every_listed_operation_names_its_scope_and_malformed_params_name_none() {
                 "plan_id": "plan_00000000000000000000000000000001"}),
             CallScope::Workspace(WorkspaceId(0xa1)),
         ),
+        (
+            METHOD_CREATE_ANCHOR,
+            json!({"workspace_id": workspace, "target": {"kind": "file", "path": "a.toy"}}),
+            CallScope::Workspace(WorkspaceId(0xa1)),
+        ),
+        (
+            METHOD_RESOLVE_ANCHORS,
+            json!({"workspace_id": workspace, "anchors": []}),
+            CallScope::Workspace(WorkspaceId(0xa1)),
+        ),
     ];
     // A new operation must say what it names, or its calls would all share one turn.
     let mut listed = Methods(Vec::new());
@@ -5084,16 +5098,6 @@ fn every_listed_operation_names_its_scope_and_malformed_params_name_none() {
         (
             METHOD_WARM,
             json!({"workspace_id": workspace}),
-            CallScope::Workspace(WorkspaceId(0xa1)),
-        ),
-        (
-            METHOD_CREATE_ANCHOR,
-            json!({"workspace_id": workspace, "target": {"kind": "file", "path": "a.toy"}}),
-            CallScope::Workspace(WorkspaceId(0xa1)),
-        ),
-        (
-            METHOD_RESOLVE_ANCHORS,
-            json!({"workspace_id": workspace, "anchors": []}),
             CallScope::Workspace(WorkspaceId(0xa1)),
         ),
     ];

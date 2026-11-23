@@ -176,7 +176,9 @@ async fn tools_are_the_protocol_operations_with_their_request_schemas() {
             "semantic_implementations",
             "semantic_call_hierarchy",
             "semantic_prepare_rename",
-            "edit_apply"
+            "edit_apply",
+            "anchor_create",
+            "anchor_resolve"
         ]
     );
     // The management methods are the direct client's alone, never a model's tools.
@@ -192,8 +194,7 @@ async fn tools_are_the_protocol_operations_with_their_request_schemas() {
     }
     let mut managed = Managed(Vec::new());
     crosscut_protocol::visit_management(&mut managed);
-    assert_eq!(managed.0.len(), 8);
-    assert!(managed.0.iter().any(|m| m == "anchor_resolve"));
+    assert_eq!(managed.0.len(), 6);
     assert!(
         managed.0.iter().all(|m| !names.contains(&m.as_str())),
         "{names:?}"
@@ -210,7 +211,7 @@ async fn tools_are_the_protocol_operations_with_their_request_schemas() {
     assert!(open.get("outputSchema").is_none(), "{open}");
     // Reads are marked read-only, so a client may run them side by side on this connection;
     // a call that registers, attaches, releases, indexes or applies an edit is not. Preparing
-    // a rename writes nothing, so it is a read.
+    // a rename and creating an anchor write nothing, so they are reads.
     let read_only: Vec<&str> = tools
         .iter()
         .filter(|t| t["annotations"]["readOnlyHint"] == json!(true))
@@ -239,7 +240,9 @@ async fn tools_are_the_protocol_operations_with_their_request_schemas() {
             "semantic_hover",
             "semantic_implementations",
             "semantic_call_hierarchy",
-            "semantic_prepare_rename"
+            "semantic_prepare_rename",
+            "anchor_create",
+            "anchor_resolve"
         ]
     );
     assert!(open.get("annotations").is_none(), "{open}");
