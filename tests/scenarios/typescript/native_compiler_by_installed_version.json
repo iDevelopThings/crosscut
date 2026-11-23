@@ -1,6 +1,18 @@
 {
   "about": "ADR 0003 \u00a72 and the follow-up \"A workspace on TypeScript 7 or later is still served by typescript-language-server\": the TypeScript a checkout installs chooses its server. Checkouts on TypeScript 7 answer definition, references, diagnostics and rename through tsc --lsp from their own node_modules, each worktree a process of its own; one on 5.9 through typescript-language-server until it upgrades.",
   "checkouts": {
+    "bare": {
+      "repository": [
+        "typescript-native/baseline",
+        "typescript-native/seven"
+      ],
+      "copy": [
+        [
+          "typescript-native/no-compiler",
+          "."
+        ]
+      ]
+    },
     "seven": {
       "repository": [
         "typescript-native/baseline",
@@ -63,6 +75,105 @@
     },
     {
       "open": "five"
+    },
+    {
+      "about": "A checkout whose typescript 7 install lacks its platform package: every semantic call is unavailable, naming the version and how to fix it, never an empty answer, and asking again, past the service's restart bound, neither flattens the reason nor gives the worker up.",
+      "open": "bare"
+    },
+    {
+      "call": "semantic.definition",
+      "params": {
+        "workspace_id": "$bare",
+        "path": "src/main.ts",
+        "line": 3,
+        "column": 30
+      },
+      "error": {
+        "code": "unavailable",
+        "operation": "definition",
+        "reason": {
+          "$starts": "the checkout installs TypeScript 7.0.2 without its native compiler for this platform; install the checkout's packages again"
+        }
+      }
+    },
+    {
+      "call": "semantic.references",
+      "params": {
+        "workspace_id": "$bare",
+        "path": "src/math.ts",
+        "line": 1,
+        "column": 17,
+        "include_declaration": true
+      },
+      "error": {
+        "code": "unavailable",
+        "operation": "references",
+        "reason": {
+          "$starts": "the checkout installs TypeScript 7.0.2 without its native compiler for this platform; install the checkout's packages again"
+        }
+      }
+    },
+    {
+      "call": "semantic.diagnostics",
+      "params": {
+        "workspace_id": "$bare",
+        "path": "src/main.ts"
+      },
+      "error": {
+        "code": "unavailable",
+        "operation": "diagnostics",
+        "reason": {
+          "$starts": "the checkout installs TypeScript 7.0.2 without its native compiler for this platform; install the checkout's packages again"
+        }
+      }
+    },
+    {
+      "call": "semantic.definition",
+      "params": {
+        "workspace_id": "$bare",
+        "path": "src/main.ts",
+        "line": 3,
+        "column": 30
+      },
+      "error": {
+        "code": "unavailable",
+        "operation": "definition",
+        "reason": {
+          "$starts": "the checkout installs TypeScript 7.0.2 without its native compiler for this platform; install the checkout's packages again"
+        }
+      }
+    },
+    {
+      "call": "semantic.definition",
+      "params": {
+        "workspace_id": "$bare",
+        "path": "src/main.ts",
+        "line": 3,
+        "column": 30
+      },
+      "error": {
+        "code": "unavailable",
+        "operation": "definition",
+        "reason": {
+          "$starts": "the checkout installs TypeScript 7.0.2 without its native compiler for this platform; install the checkout's packages again"
+        }
+      }
+    },
+    {
+      "call": "semantic.definition",
+      "params": {
+        "workspace_id": "$bare",
+        "path": "src/main.ts",
+        "line": 3,
+        "column": 30
+      },
+      "error": {
+        "code": "unavailable",
+        "operation": "definition",
+        "reason": {
+          "$starts": "the checkout installs TypeScript 7.0.2 without its native compiler for this platform; install the checkout's packages again"
+        }
+      }
     },
     {
       "about": "The same definition at once: seven and its worktree from tsc --lsp (typescript-go), each from its own checkout's compiler; five from typescript-language-server.",
@@ -735,15 +846,19 @@
       }
     },
     {
-      "about": "Upgrading five to TypeScript 7 moves its next answer to tsc --lsp.",
+      "about": "Upgrading five to TypeScript 7, by the manifest and lockfile seven commits, installed frozen, moves its next answer to tsc --lsp.",
+      "copy": [
+        [
+          "typescript-native/seven",
+          "five"
+        ]
+      ],
       "run": {
         "in": "five",
         "command": [
           "bun",
-          "add",
-          "--dev",
-          "--exact",
-          "typescript@7.0.2"
+          "install",
+          "--frozen-lockfile"
         ]
       }
     },
