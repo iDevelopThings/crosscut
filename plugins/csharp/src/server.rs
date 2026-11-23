@@ -40,7 +40,11 @@ impl LspServer for RoslynLanguageServer {
             // Workstation GC only: server GC's heap per core would break the memory claim
             // below. Thread caps and build-process settings are the project's, set in its
             // `crosscut.toml` server environment (ADR 0004 §2).
-            environment: vec![("DOTNET_gcServer".into(), "0".into())],
+            environment: [("DOTNET_gcServer", "0")]
+                .iter()
+                .chain(crate::CLEARED_BUILD_ENVIRONMENT)
+                .map(|&(name, value)| (name.to_owned(), value.to_owned()))
+                .collect(),
             // The runtime and build host before any project loads.
             expected_bytes: 256 << 20,
             threads: None,

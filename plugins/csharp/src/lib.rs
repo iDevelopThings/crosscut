@@ -33,6 +33,12 @@ const TAGS_QUERY: &str = include_str!("../queries/tags.scm");
 /// Bump when `queries/tags.scm` changes.
 const RULES_VERSION: u32 = 4;
 const EXTENSIONS: &[&str] = &[".cs"];
+/// Variables MSBuild would read as global properties, cleared on every process that builds,
+/// restores or loads a project. A Visual Studio developer prompt sets `Platform=x64`, which a
+/// daemon started from it passes on, and MSBuild then asks a solution of only `Any CPU` for
+/// `Debug|x64` and fails (MSB4126). An empty value is unset to MSBuild; the project's
+/// `server.environment` still overrides it for the language server.
+const CLEARED_BUILD_ENVIRONMENT: &[(&str, &str)] = &[("Platform", "")];
 const TREES: &[&str] = &["bin", "obj"];
 
 /// What [`CSharpPlugin`] answers through its worker.

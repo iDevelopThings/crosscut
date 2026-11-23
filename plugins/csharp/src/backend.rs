@@ -150,6 +150,7 @@ fn step(verb: &str, entry: &str, rest: &[&str], expected_bytes: u64) -> PrepareS
         directory: None,
         environment: STEP_ENVIRONMENT
             .iter()
+            .chain(crate::CLEARED_BUILD_ENVIRONMENT)
             .map(|&(name, value)| (name.to_owned(), value.to_owned()))
             .collect(),
         expected_bytes,
@@ -389,6 +390,10 @@ mod tests {
             assert!(
                 step.environment
                     .contains(&("UseSharedCompilation".into(), "false".into()))
+            );
+            assert!(
+                step.environment
+                    .contains(&("Platform".into(), String::new()))
             );
         }
     }

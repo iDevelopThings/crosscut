@@ -35,7 +35,10 @@ impl LspServer for CSharpWorker {
             ],
             // Its own runtime configuration sets workstation non-concurrent GC; how much of
             // the machine it uses is the project's `server` environment (ADR 0005 §9).
-            environment: Vec::new(),
+            environment: crate::CLEARED_BUILD_ENVIRONMENT
+                .iter()
+                .map(|&(name, value)| (name.to_owned(), value.to_owned()))
+                .collect(),
             // The process and its BuildHost before loading (ADR 0005 §10).
             expected_bytes: 256 << 20,
             threads: None,
