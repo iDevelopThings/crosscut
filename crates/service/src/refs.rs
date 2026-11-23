@@ -286,7 +286,7 @@ mod tests {
             let end = (start + limit).min(self.0);
             let hits = (start..end)
                 .map(|at| DefinitionHit {
-                    path: WorkspacePath::new("many.go").unwrap(),
+                    path: WorkspacePath::new("many.toy").unwrap(),
                     content: crosscut_contracts::source::ContentId([0; 32]),
                     language: crosscut_contracts::plugin::LanguageId("toy".into()),
                     index: at,
