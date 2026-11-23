@@ -1323,7 +1323,7 @@ impl Semantic {
                         return Err(given_up(&entry.plugin, plan.operation, &error.to_string()));
                     }
                 }
-                Err(error)
+                Err(for_call(error, plan.operation))
             }
         }
     }
@@ -1359,7 +1359,7 @@ impl Semantic {
         error: &DomainError,
     ) -> Result<(), DomainError> {
         if !counts(error) {
-            return Err(error.clone());
+            return Err(for_call(error.clone(), plan.operation));
         }
         let failures = {
             let mut state = lock(&entry.state);
@@ -1956,7 +1956,10 @@ impl CheckoutActivity for Unknown {
     }
 }
 
-/// Whether an error says something about the worker, so it counts towards giving it up.
+/// Whether an error says something about the worker, so it counts towards giving it up. A
+/// worker or view that is unavailable, such as a server the checkout has not installed, is a
+/// fact about the checkout that holds until it changes, not a failure, so every call says so
+/// with its reason.
 fn counts(error: &DomainError) -> bool {
     !matches!(
         error,
@@ -1965,7 +1968,17 @@ fn counts(error: &DomainError) -> bool {
             | DomainError::Busy
             | DomainError::OverBudget { .. }
             | DomainError::RevisionExpired { .. }
+            | DomainError::Unavailable { .. }
     )
+}
+
+/// `error` as the answer to a call of `operation`: a backend that could not start or open a
+/// view does not know which operation asked.
+fn for_call(error: DomainError, operation: Operation) -> DomainError {
+    match error {
+        DomainError::Unavailable { reason, .. } => DomainError::Unavailable { operation, reason },
+        other => other,
+    }
 }
 
 fn given_up(plugin: &Arc<dyn LanguagePlugin>, operation: Operation, reason: &str) -> DomainError {

@@ -2611,6 +2611,54 @@ async fn a_bundled_server_is_started_from_beside_the_daemon_or_reported_missing(
     );
 }
 
+/// A program the checkout installs is started from beneath the view's root; a checkout that
+/// has not installed it makes the view unavailable, naming it, and starts nothing.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_server_the_checkout_installs_is_started_from_it_or_reported_missing() {
+    let relative = std::path::PathBuf::from("tools/toy/toy-server.exe");
+    let toy = Toy {
+        program: Program::InServerRoot(relative.clone()),
+        ..Toy::per_view()
+    };
+    let open = |fake: &Arc<Fake>, root: &TempDir| {
+        let rig = rig(fake, toy.clone());
+        let root = root.0.clone();
+        async move {
+            rig.worker
+                .open_view(
+                    &cx(),
+                    spec(&root, None, false),
+                    Arc::new(FakeSnapshot::new(1, &root, &[("a.toy", "a")])),
+                    ViewSource::Own(quiet()),
+                )
+                .await
+        }
+    };
+
+    let bare = TempDir::new("view");
+    files(&bare, &[("a.toy", "a")]);
+    let missing = Fake::new(unscripted);
+    match open(&missing, &bare).await {
+        Err(DomainError::Unavailable { reason, .. }) => {
+            assert!(reason.contains("toy-server.exe"), "{reason}")
+        }
+        other => panic!("expected Unavailable, got {other:?}"),
+    }
+    assert!(missing.spawns.lock().unwrap().is_empty());
+
+    let installed = TempDir::new("view");
+    files(
+        &installed,
+        &[("a.toy", "a"), ("tools/toy/toy-server.exe", "")],
+    );
+    let fake = Fake::new(unscripted);
+    open(&fake, &installed).await.expect("the view opens");
+    assert_eq!(
+        fake.spawns.lock().unwrap()[0].program,
+        installed.0.join(&relative)
+    );
+}
+
 /// A generated document's text is bound to a revision: once the view has synced past it, the
 /// request is refused as expired before anything else is asked.
 #[tokio::test(flavor = "multi_thread")]

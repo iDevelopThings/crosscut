@@ -1,8 +1,9 @@
 //! Project discovery and semantic inputs (ADR 0003 §2, §4).
 //!
-//! typescript-language-server serves a whole checkout from one process rooted at it: tsserver
-//! finds the `tsconfig.json` of each file it opens. So a checkout is one project, anchored at
-//! its outermost `tsconfig.json`, else `jsconfig.json`, else `package.json`.
+//! Either server (typescript-language-server or `tsc --lsp`) serves a whole checkout from one
+//! process rooted at it, finding the `tsconfig.json` of each file it opens. So a checkout is
+//! one project, anchored at its outermost `tsconfig.json`, else `jsconfig.json`, else
+//! `package.json`.
 //!
 //! The inputs are the files that shape what tsserver loads or a package install puts in
 //! `node_modules`: project files, package manifests and lockfiles. They and every JSON file

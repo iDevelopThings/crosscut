@@ -40,6 +40,7 @@ try {
     $required.Add('every_process_of_a_daemon_gets_a_log_directory_of_its_own', 0)
     $required.Add('a_views_server_block_reaches_its_process_and_its_configuration_answers', 0)
     $required.Add('a_bundled_server_is_started_from_beside_the_daemon_or_reported_missing', 0)
+    $required.Add('a_server_the_checkout_installs_is_started_from_it_or_reported_missing', 0)
     $required.Add('generated_text_for_a_revision_the_view_moved_past_is_expired', 0)
     $required.Add('coverage_joins_its_own_answer_and_a_cancelled_requests_never_reaches_a_later_one', 0)
     $required.Add('a_generated_location_round_trips_its_uri_and_its_text_is_read_once_per_revision', 0)
@@ -297,6 +298,11 @@ try {
     # typescript-language-server is in tests/scenarios/go and tests/scenarios/typescript.
     $required.Add('tests::it_recognizes_go_files_and_offers_the_language_server_answers', 0)
     $required.Add('tests::it_recognizes_typescript_files_and_offers_the_language_server_answers', 0)
+    # The installed TypeScript chooses tsc --lsp or typescript-language-server; the scenario
+    # native_compiler_by_installed_version installs both with bun.
+    $required.Add('installed::tests::the_installed_major_version_chooses_the_server', 0)
+    $required.Add('installed::tests::a_nested_platform_package_is_found', 0)
+    $required.Add('backend::tests::each_key_names_its_server_and_a_missing_compiler_is_unavailable', 0)
     $required.Add('discovery::tests::embed_directives_give_each_pattern_quoted_or_not_without_its_all_prefix', 0)
     $required.Add('discovery::tests::an_embed_pattern_is_anchored_at_its_files_directory', 0)
     $required.Add('discovery::tests::project_files_manifests_and_lockfiles_are_inputs_and_sources_are_not', 0)
@@ -366,6 +372,7 @@ try {
     $required.Add('a_refused_preamble_is_the_bridges_plain_error', 0)
     $required.Add('server::tests::the_gopls_description_is_consistent', 0)
     $required.Add('server::tests::the_typescript_language_server_description_is_consistent', 0)
+    $required.Add('native::tests::the_native_typescript_description_is_consistent', 0)
     $required.Add('server::tests::the_roslyn_description_is_consistent_and_opens_the_views_anchor_under_the_server_root', 0)
     $required.Add('source::tests::positions_after_non_ascii_text_differ_by_encoding_and_round_trip', 0)
     $required.Add('source::tests::a_span_is_the_lines_of_its_first_and_last_bytes', 0)

@@ -469,7 +469,7 @@ impl Session {
             .unwrap_or_else(|| {
                 let program = match server.launch().program {
                     Program::OnPath(name) => PathBuf::from(name),
-                    Program::Bundled(relative) => relative,
+                    Program::Bundled(relative) | Program::InServerRoot(relative) => relative,
                 };
                 program
                     .file_stem()

@@ -11,6 +11,7 @@ A scenario is an object, every key checked so a misspelt one fails:
 - `steps`: run in order. A step may hold several of these keys, done in this order:
   - `open`: a checkout's name. Opens it as a workspace and captures its ID as `$<name>`.
   - `write` (path to text), `replace` (a list of `path`, `replace`, `with`) and `delete` (a list of paths): edits, by path from the scenario's directory, so `b/go.mod`. A `replace` or `delete` that is not a list fails the scenario rather than doing nothing.
+  - `copy`: a list of `[from, to]` copies from `tests/fixtures` to a path from the scenario's directory, as a checkout's `copy`.
   - `run`: `command` (a list) run `in` a checkout, which must succeed.
   - `call`: a wire method, with `params`. It is retried while its answer has a `backend_loading` gap. `expect` is matched against the answer; `error` instead against the typed error's `data`. `capture` stores values of the answer by JSON pointer, as `{"plan": "/plan_id"}` for `$plan`.
   - `known_bug`: beside `expect`, a defect the daemon still has, naming its follow-up in `plan.md`. `expect` stays the correct answer. The step passes while the answer does not match it and fails once it does, so the marker goes with the fix.

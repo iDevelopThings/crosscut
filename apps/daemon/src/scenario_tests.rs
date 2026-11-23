@@ -197,6 +197,7 @@ impl Play<'_> {
                 "write",
                 "replace",
                 "delete",
+                "copy",
                 "run",
                 "together",
                 "placement",
@@ -255,6 +256,25 @@ impl Play<'_> {
             .flatten()
         {
             std::fs::remove_file(self.path(file.as_str().unwrap())).unwrap();
+        }
+        // `[from, to]` copies from `tests/fixtures`, as `copy` in a checkout: what an edit to a
+        // manifest and its lockfile, or an install, puts there.
+        for pair in map
+            .get("copy")
+            .map(|list| {
+                list.as_array()
+                    .unwrap_or_else(|| panic!("{what}: copy is a list"))
+            })
+            .into_iter()
+            .flatten()
+        {
+            let [from, to] = pair.as_array().map(Vec::as_slice).unwrap_or_default() else {
+                panic!("{what}: a copy is [from, to]");
+            };
+            copy_tree(
+                &fixtures_dir().join(from.as_str().unwrap()),
+                &self.path(to.as_str().unwrap()),
+            );
         }
         if let Some(run) = map.get("run") {
             let run = object(run, &["in", "command"], &what);

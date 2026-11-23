@@ -327,6 +327,19 @@ impl LspWorker {
                         ),
                     })?
             }
+            Program::InServerRoot(relative) => {
+                let program = root.join(relative);
+                if !blocking(|| program.is_file()) {
+                    return Err(DomainError::Unavailable {
+                        operation: Operation::Definition,
+                        reason: format!(
+                            "{} is not installed in the checkout; install its packages",
+                            program.display()
+                        ),
+                    });
+                }
+                program
+            }
         };
         let language = self.server.language().0;
         let mut args = Vec::new();
