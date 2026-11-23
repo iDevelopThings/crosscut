@@ -399,6 +399,7 @@ try {
     $required.Add('relay::tests::every_request_of_a_chunk_the_daemon_never_took_is_answered', 0)
     $required.Add('relay::tests::a_host_line_split_across_a_reconnect_arrives_whole', 0)
     $required.Add('relay::tests::the_host_s_attachments_are_reopened_once_per_root_and_released_with_the_last', 0)
+    $required.Add('relay::tests::a_compact_answer_names_its_attachment_by_its_key_not_by_the_first_att_', 0)
     $required.Add('server::tests::the_gopls_description_is_consistent', 0)
     $required.Add('server::tests::the_typescript_language_server_description_is_consistent', 0)
     $required.Add('native::tests::the_native_typescript_description_is_consistent', 0)

@@ -282,12 +282,13 @@ fn attachment_of(answer: &Value) -> Option<String> {
         .as_array()?
         .iter()
         .filter_map(|block| block["text"].as_str())
-        .find_map(|text| {
-            let id = text.get(text.find("att_")?..)?.get(..LEN)?;
-            id[4..]
-                .bytes()
-                .all(|b| b.is_ascii_hexdigit())
-                .then(|| id.to_owned())
+        .flat_map(str::lines)
+        .find_map(|line| {
+            let id = line.strip_prefix("attachment_id: ")?.trim_end();
+            (id.len() == LEN
+                && id.starts_with("att_")
+                && id[4..].bytes().all(|b| b.is_ascii_hexdigit()))
+            .then(|| id.to_owned())
         })
 }
 
@@ -560,6 +561,34 @@ mod tests {
 
     fn att(n: u8) -> String {
         format!("att_{}", format!("{n:x}").repeat(32))
+    }
+
+    /// A compact `workspace_open` answer (docs/mcp-tools.md's example, with `att_` in its
+    /// paths) names its attachment by its `attachment_id` line, wherever that line comes.
+    #[test]
+    fn a_compact_answer_names_its_attachment_by_its_key_not_by_the_first_att_() {
+        let attachment = "att_00000000000000000000000000003333";
+        let fields = [
+            format!("attachment_id: {attachment}"),
+            "checkout_kind: linked_worktree".to_owned(),
+            "repository_id: repo_00000000000000000000000000001111".to_owned(),
+            "repository_kind: git".to_owned(),
+            "root: F:\\work\\att_tools\\repo".to_owned(),
+            "workspace_id: ws_00000000000000000000000000002222".to_owned(),
+            "nested: 1  (cols: kind relative_root)\n  submodule vendor/att_lib".to_owned(),
+        ];
+        // As rendered, and with the root's line first.
+        let mut root_first = fields.clone();
+        root_first.swap(0, 4);
+        for text in [fields.join("\n"), root_first.join("\n")] {
+            let answer = json!({"jsonrpc": "2.0", "id": 1,
+                "result": {"content": [{"type": "text", "text": text}]}});
+            assert_eq!(
+                attachment_of(&answer).as_deref(),
+                Some(attachment),
+                "{text}"
+            );
+        }
     }
 
     /// The host opens one root twice (compact answers) and another once (json), across two

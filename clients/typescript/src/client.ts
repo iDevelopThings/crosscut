@@ -101,7 +101,9 @@ export interface ClientOptions {
    * and by {@link CrosscutClient.connect} when no daemon is listening. Without it the client
    * never starts a daemon. With it, the first connection, and the first after the file
    * changes (an install), also runs it while a daemon answers, which replaces a daemon of
-   * another build with this one's.
+   * another build with this one's. It must be a path to the file (absolute, or relative to
+   * the working directory), since the client reads the file's times to notice an install: a
+   * bare command name found on `PATH` still starts a missing daemon, but never replaces one.
    */
   crosscut?: string;
   /**
@@ -314,10 +316,11 @@ interface Target {
   /** Ask a daemon of another protocol version to stop. */
   replace: boolean;
   /**
-   * Set when `crosscut` has not run as `crosscut daemon start` since its file last changed:
-   * a daemon that answers may be another build's, which that run replaces. Called once it ran.
+   * Set when `crosscut` had not run as `crosscut daemon start` since its file last changed
+   * when this connection began: a daemon that answers may be another build's, which that run
+   * replaces. The client's one run for that build, shared by its concurrent connections.
    */
-  started?: (() => void) | undefined;
+  startBuild?: (() => Promise<void>) | undefined;
 }
 
 /** What {@link CrosscutClient} reaches a connection through; not part of either's API. */
@@ -336,8 +339,8 @@ export class CrosscutClient {
   readonly crosscut: string | undefined;
   readonly timeoutMs: number;
   readonly replaceOtherVersion: boolean;
-  /** The build of `crosscut` this client last ran `crosscut daemon start` from. */
-  #startedBuild: string | undefined;
+  /** The build of `crosscut` this client last ran `crosscut daemon start` from, and that run. */
+  #buildRun: { build: string; run: Promise<void> } | undefined;
 
   constructor(options: ClientOptions) {
     this.name = options.name;
@@ -518,9 +521,16 @@ export class CrosscutClient {
       crosscut: start ? this.crosscut : undefined,
       replace: this.replaceOtherVersion,
     };
-    const build = target.crosscut === undefined ? undefined : buildOf(target.crosscut);
-    if (build !== undefined && build !== this.#startedBuild) {
-      target.started = () => (this.#startedBuild = build);
+    const crosscut = target.crosscut;
+    const build = crosscut === undefined ? undefined : buildOf(crosscut);
+    if (crosscut !== undefined && build !== undefined && build !== this.#buildRun?.build) {
+      // The first connection to need it starts the run; the others await the same one.
+      target.startBuild = () => {
+        if (this.#buildRun?.build !== build) {
+          this.#buildRun = { build, run: runStart(crosscut, this.stateDir) };
+        }
+        return this.#buildRun.run;
+      };
     }
     return target;
   }
@@ -586,10 +596,10 @@ export class CrosscutConnection implements AsyncDisposable {
           );
         }
         if (!started) {
-          await runStart(target.crosscut, dir);
+          const startBuild = target.startBuild;
+          target.startBuild = undefined;
+          await (startBuild ? startBuild() : runStart(target.crosscut, dir));
           started = true;
-          target.started?.();
-          target.started = undefined;
           continue;
         }
         if (Date.now() < deadline) {
@@ -651,16 +661,15 @@ export class CrosscutConnection implements AsyncDisposable {
           reply.crosscut,
         );
       }
-      if (target.started && target.crosscut) {
+      if (target.startBuild) {
         // A daemon of this protocol answers, perhaps of an older install. `crosscut daemon
         // start` replaces one of another build and leaves this build's alone; either way this
         // connection is given up and the next reaches the daemon that runs after it. Once per
         // build: a failed run is not repeated, and a missing daemon is started as usual.
         line.end();
-        const started = target.started;
-        target.started = undefined;
-        started();
-        await runStart(target.crosscut, dir).catch(() => {});
+        const startBuild = target.startBuild;
+        target.startBuild = undefined;
+        await startBuild().catch(() => {});
         continue;
       }
       return new CrosscutConnection(line);

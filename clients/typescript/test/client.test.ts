@@ -794,8 +794,11 @@ describe("the real daemon", () => {
 
       // The client's first connection replaces it with its own install's.
       const lathe = crosscutOf(dir, "ts-lathe", { crosscut: current });
-      const held = await lathe.connect();
+      // Two first connections at once share the client's one run.
+      const [held, twin] = await Promise.all([lathe.connect(), lathe.connect()]);
       const second = (await attached(dir).status())!.pid;
+      expect((await attached(dir).status())!.connections).toBe(3);
+      await twin.close();
       expect(second).not.toBe(first);
       await until("the replaced daemon's exit", exited(first));
       // Later connections run nothing: the same daemon serves them.
