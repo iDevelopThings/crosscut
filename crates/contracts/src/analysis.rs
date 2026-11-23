@@ -204,10 +204,14 @@ pub struct Architecture {
     /// Most files first, at most [`ArchitectureQuery::max_packages`].
     pub packages: Vec<Package>,
     pub packages_total: u32,
-    /// Between listed packages, most references first.
+    /// Between listed packages, most references first, at most
+    /// [`ArchitectureQuery::max_dependencies`].
     pub dependencies: Vec<PackageDependency>,
+    /// Dependencies between listed packages, listed or not.
+    pub dependencies_total: u32,
     /// Sets of listed packages each of which depends on every other through the set, two or
-    /// more each, as indexes in `packages`, in index order.
+    /// more each, as indexes in `packages`, in index order; from every dependency between
+    /// listed packages, listed or not.
     pub cycles: Vec<Vec<u32>>,
     pub entry_points: Vec<EntryPoint>,
     pub entry_points_total: u32,
@@ -218,6 +222,7 @@ pub struct Architecture {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ArchitectureQuery {
     pub max_packages: u32,
+    pub max_dependencies: u32,
     pub max_entry_points: u32,
     pub max_symbols: u32,
 }

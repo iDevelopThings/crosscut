@@ -343,6 +343,7 @@ fn analyses_at_the_plans_scale() {
             first.clone(),
             ArchitectureQuery {
                 max_packages: 50,
+                max_dependencies: 1024,
                 max_entry_points: 50,
                 max_symbols: 20,
             },

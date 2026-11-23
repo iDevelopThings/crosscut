@@ -42,6 +42,7 @@
       "to": 1
     }
   ],
+  "dependencies_total": 2,
   "entry_points": [
     {
       "role": "program",

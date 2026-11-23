@@ -194,6 +194,7 @@ fn a_layer_answers_as_a_model_built_from_every_fact() {
             snap.clone(),
             ArchitectureQuery {
                 max_packages: 50,
+                max_dependencies: 1024,
                 max_entry_points: 50,
                 max_symbols: 50,
             },

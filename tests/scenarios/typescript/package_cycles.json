@@ -1,5 +1,5 @@
 {
-  "about": "Architecture over TypeScript directories that are packages, in two worktrees of one base: dependencies by name between them, a cycle between two that one worktree's edit removes while the other keeps it, the package bound leaving dependencies among the listed ones, a deleted file's package and dependency gone and its callers' fan-out dropped, a file written back restoring them, and unreferenced symbols paged by cursor.",
+  "about": "Architecture over TypeScript directories that are packages, in two worktrees of one base: dependencies by name between them, a cycle between two that one worktree's edit removes while the other keeps it, the package bound leaving dependencies among the listed ones, the dependency bound keeping cycles from all of them, a deleted file's package and dependency gone and its callers' fan-out dropped, a file written back restoring them, and unreferenced symbols paged by cursor.",
   "servers": false,
   "checkouts": {
     "a": {
@@ -64,6 +64,14 @@
        "dependencies": [],
        "cycles": [],
        "coverage": {"complete": false, "gaps": {"$select": {"reason": "limit_reached"}, "$are": [{"detail": {"$starts": "2 of 4 packages are listed"}}]}}
+     }},
+    {"about": "The dependency bound lists the first by references, then by index, counts the rest, and still finds the cycle through an unlisted one.",
+     "call": "graph.architecture", "params": {"workspace_id": "$b", "max_dependencies": 1},
+     "expect": {
+       "dependencies": [{"from": 1, "to": 2, "references": 2, "example": {"path": "pkgs/leaf/leaf.ts", "line": 1}}],
+       "dependencies_total": 3,
+       "cycles": [[2, 3]],
+       "coverage": {"complete": false, "gaps": {"$select": {"reason": "limit_reached"}, "$are": [{"detail": {"$starts": "1 of 3 dependencies between listed packages are listed"}}]}}
      }},
     {"call": "graph.fan", "params": {"workspace_id": "$a", "by": "total", "limit": 1},
      "expect": {"symbols": [{"fan_in": 2, "fan_out": 1, "symbol": {"name": "left", "path": "pkgs/left/left.ts"}}]}},

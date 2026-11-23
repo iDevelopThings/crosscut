@@ -25,6 +25,7 @@ pub const MAX_IMPACT_DEPTH: u32 = 4;
 pub const DEFAULT_IMPACT_CALLERS: u32 = 100;
 /// Packages, entry points and symbols an architecture lists when a request names no limit.
 pub const DEFAULT_ARCHITECTURE_PACKAGES: u32 = 50;
+pub const DEFAULT_ARCHITECTURE_DEPENDENCIES: u32 = 30;
 pub const DEFAULT_ARCHITECTURE_ENTRY_POINTS: u32 = 50;
 pub const DEFAULT_ARCHITECTURE_SYMBOLS: u32 = 20;
 /// Symbols a fan ranking lists when a request names no limit.
@@ -240,6 +241,10 @@ pub struct ArchitectureRequest {
     /// Most packages listed, most files first, 1 to 1024; 50 when absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_packages: Option<u32>,
+    /// Most dependencies between listed packages listed, most references first, 1 to 1024;
+    /// 30 when absent. Cycles are found among all of them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_dependencies: Option<u32>,
     /// Most entry points listed, 1 to 1024; 50 when absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_entry_points: Option<u32>,
@@ -255,6 +260,12 @@ impl ArchitectureRequest {
                 "max_packages",
                 self.max_packages,
                 DEFAULT_ARCHITECTURE_PACKAGES,
+                MAX_LIST,
+            )?,
+            max_dependencies: bounded(
+                "max_dependencies",
+                self.max_dependencies,
+                DEFAULT_ARCHITECTURE_DEPENDENCIES,
                 MAX_LIST,
             )?,
             max_entry_points: bounded(
@@ -340,8 +351,10 @@ pub struct ArchitectureResponse {
     pub packages_total: u32,
     /// Between listed packages, most references first.
     pub dependencies: Vec<WireDependency>,
+    /// Dependencies between listed packages, listed or not.
+    pub dependencies_total: u32,
     /// Sets of listed packages each depending on every other through the set, as indexes
-    /// in `packages`.
+    /// in `packages`, found among all their dependencies, listed or not.
     pub cycles: Vec<Vec<u32>>,
     pub entry_points: Vec<WireEntryPoint>,
     pub entry_points_total: u32,
@@ -378,6 +391,7 @@ impl From<&Answer<Architecture>> for ArchitectureResponse {
                     example: WireSite::from(&dependency.example),
                 })
                 .collect(),
+            dependencies_total: value.dependencies_total,
             cycles: value.cycles.clone(),
             entry_points: value
                 .entry_points

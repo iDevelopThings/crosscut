@@ -1,4 +1,5 @@
 {
+  "max_dependencies": 5,
   "max_entry_points": 1,
   "max_packages": 2,
   "max_symbols": 1,

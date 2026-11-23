@@ -1567,62 +1567,23 @@ impl StoredGraph {
             .iter()
             .map(|package| all[*package as usize].clone())
             .collect();
-        // Each listed dependency's first site, in path order.
-        let mut examples: HashMap<(u32, u32), SiteLocation> = HashMap::new();
-        let wanted = model
-            .packaging
-            .dependencies
-            .keys()
-            .filter(|(from, to)| listed.contains_key(from) && listed.contains_key(to))
-            .count();
-        if wanted > 0 {
-            for item in model.files() {
-                let Some(from) = item.file.package else {
-                    continue;
-                };
-                if !listed.contains_key(&from) {
-                    continue;
-                }
-                for dep in model.deps_of(item) {
-                    if listed.contains_key(&dep.to) {
-                        examples
-                            .entry((from, dep.to))
-                            .or_insert_with(|| SiteLocation {
-                                path: item.file.path.clone(),
-                                range: dep.first,
-                                line: dep.first_line,
-                            });
-                    }
-                }
-                if examples.len() == wanted {
-                    break;
-                }
-            }
-        }
-        let mut dependencies: Vec<PackageDependency> = model
+        // Every dependency between listed packages, most references first: cycles come from
+        // all of them, the answer lists the first `max_dependencies`.
+        let mut between: Vec<((u32, u32), u32)> = model
             .packaging
             .dependencies
             .iter()
             .filter_map(|((from, to), references)| {
-                Some(PackageDependency {
-                    from: *listed.get(from)?,
-                    to: *listed.get(to)?,
-                    references: *references,
-                    example: examples.get(&(*from, *to))?.clone(),
-                })
+                Some(((*listed.get(from)?, *listed.get(to)?), *references))
             })
             .collect();
-        dependencies.sort_by(|a, b| {
-            b.references
-                .cmp(&a.references)
-                .then_with(|| (a.from, a.to).cmp(&(b.from, b.to)))
-        });
+        between.sort_by(|(a, ra), (b, rb)| rb.cmp(ra).then_with(|| a.cmp(b)));
         let mut graph = petgraph::graphmap::DiGraphMap::<u32, ()>::new();
         for at in 0..packages.len() as u32 {
             graph.add_node(at);
         }
-        for dependency in &dependencies {
-            graph.add_edge(dependency.from, dependency.to, ());
+        for ((from, to), _) in &between {
+            graph.add_edge(*from, *to, ());
         }
         let mut cycles: Vec<Vec<u32>> = petgraph::algo::tarjan_scc(&graph)
             .into_iter()
@@ -1633,6 +1594,47 @@ impl StoredGraph {
             })
             .collect();
         cycles.sort();
+        let dependencies_total = between.len();
+        between.truncate(query.max_dependencies as usize);
+        // Each listed dependency's first site, in path order, by the packages' own indexes.
+        let wanted: HashMap<(u32, u32), (u32, u32)> = between
+            .iter()
+            .map(|((from, to), _)| ((order[*from as usize], order[*to as usize]), (*from, *to)))
+            .collect();
+        let mut examples: HashMap<(u32, u32), SiteLocation> = HashMap::new();
+        if !wanted.is_empty() {
+            for item in model.files() {
+                let Some(from) = item.file.package else {
+                    continue;
+                };
+                if !listed.contains_key(&from) {
+                    continue;
+                }
+                for dep in model.deps_of(item) {
+                    if let Some(at) = wanted.get(&(from, dep.to)) {
+                        examples.entry(*at).or_insert_with(|| SiteLocation {
+                            path: item.file.path.clone(),
+                            range: dep.first,
+                            line: dep.first_line,
+                        });
+                    }
+                }
+                if examples.len() == wanted.len() {
+                    break;
+                }
+            }
+        }
+        let dependencies: Vec<PackageDependency> = between
+            .into_iter()
+            .filter_map(|((from, to), references)| {
+                Some(PackageDependency {
+                    from,
+                    to,
+                    references,
+                    example: examples.get(&(from, to))?.clone(),
+                })
+            })
+            .collect();
         let mut entry_points = Vec::new();
         let mut entry_points_total = 0u32;
         for item in model.files() {
@@ -1697,6 +1699,16 @@ impl StoredGraph {
                 ),
             );
         }
+        if dependencies_total > dependencies.len() {
+            gaps.push(
+                GapReason::LimitReached,
+                format!(
+                    "{} of {dependencies_total} dependencies between listed packages are \
+                     listed, most references first; cycles are from all of them",
+                    dependencies.len()
+                ),
+            );
+        }
         if entry_points_total as usize > entry_points.len() {
             gaps.push(
                 GapReason::LimitReached,
@@ -1710,6 +1722,7 @@ impl StoredGraph {
             packages_total: total as u32,
             packages,
             dependencies,
+            dependencies_total: dependencies_total as u32,
             cycles,
             entry_points,
             entry_points_total,

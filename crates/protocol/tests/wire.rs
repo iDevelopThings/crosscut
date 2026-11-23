@@ -620,6 +620,7 @@ fn architecture_answer() -> Answer<Architecture> {
                 dependency(1, 0, "app/main.toy"),
                 dependency(0, 1, "lib/canvas.toy"),
             ],
+            dependencies_total: 2,
             cycles: vec![vec![0, 1]],
             entry_points: vec![EntryPoint {
                 symbol: main,
@@ -1425,6 +1426,7 @@ fn lifecycle_request_fixtures() {
         &ArchitectureRequest {
             workspace_id: WorkspaceId(WS).into(),
             max_packages: Some(2),
+            max_dependencies: Some(5),
             max_entry_points: Some(1),
             max_symbols: Some(1),
         },
@@ -4415,6 +4417,7 @@ fn dispatch_runs_each_graph_analysis_with_every_parameter_and_its_defaults() {
         json!({
             "workspace_id": workspace,
             "max_packages": 2,
+            "max_dependencies": 5,
             "max_entry_points": 1,
             "max_symbols": 3,
         }),
@@ -4432,6 +4435,7 @@ fn dispatch_runs_each_graph_analysis_with_every_parameter_and_its_defaults() {
                 WorkspaceId(WS),
                 ArchitectureQuery {
                     max_packages: 2,
+                    max_dependencies: 5,
                     max_entry_points: 1,
                     max_symbols: 3,
                 }
@@ -4440,6 +4444,7 @@ fn dispatch_runs_each_graph_analysis_with_every_parameter_and_its_defaults() {
                 WorkspaceId(WS),
                 ArchitectureQuery {
                     max_packages: DEFAULT_ARCHITECTURE_PACKAGES,
+                    max_dependencies: DEFAULT_ARCHITECTURE_DEPENDENCIES,
                     max_entry_points: DEFAULT_ARCHITECTURE_ENTRY_POINTS,
                     max_symbols: DEFAULT_ARCHITECTURE_SYMBOLS,
                 }

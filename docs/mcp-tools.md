@@ -675,6 +675,7 @@ Loaded up front: **no** (Claude Code finds it through tool search)
 | Name | Type | Required | Description |
 |---|---|---|---|
 | `format` | `compact` \| `json` | optional, default `compact` | How the result is written. `compact`: terse text, one line per item, cursors whole; a symbol is shown by its `at` and qualified name, which name it to later calls, without its handle. `json`: the full answer as structured content, handles included. |
+| `max_dependencies` | integer | optional | Most dependencies between listed packages listed, most references first, 1 to 1024; 30 when absent. Cycles are found among all of them. |
 | `max_entry_points` | integer | optional | Most entry points listed, 1 to 1024; 50 when absent. |
 | `max_packages` | integer | optional | Most packages listed, most files first, 1 to 1024; 50 when absent. |
 | `max_symbols` | integer | optional | Most connected symbols listed, 1 to 1024; 20 when absent. |
@@ -685,8 +686,9 @@ Loaded up front: **no** (Claude Code finds it through tool search)
 | Name | Type | Required | Description |
 |---|---|---|---|
 | `coverage` | [`WireCoverage`](#wirecoverage) | required |  |
-| `cycles` | array of array of integer | required | Sets of listed packages each depending on every other through the set, as indexes in `packages`. |
+| `cycles` | array of array of integer | required | Sets of listed packages each depending on every other through the set, as indexes in `packages`, found among all their dependencies, listed or not. |
 | `dependencies` | array of [`WireDependency`](#wiredependency) | required | Between listed packages, most references first. |
+| `dependencies_total` | integer | required | Dependencies between listed packages, listed or not. |
 | `entry_points` | array of [`WireEntryPoint`](#wireentrypoint) | required |  |
 | `entry_points_total` | integer | required |  |
 | `most_connected` | array of [`WireRanked`](#wireranked) | required | By fan_in plus fan_out, most first. |
@@ -701,6 +703,7 @@ Arguments:
 
 ```jsonc
 {
+  "max_dependencies": 5,
   "max_entry_points": 1,
   "max_packages": 2,
   "max_symbols": 1,
@@ -716,6 +719,7 @@ coverage: partial
     limit_reached "2 of 3 packages are listed"
 provenance: provider=tree-sitter version=0.1.0
 revision: sequence=1763600000000 workspace_id=ws_00000000000000000000000000002222
+dependencies_total: 2
 entry_points_total: 2
 packages_total: 3
 cycles: 1
