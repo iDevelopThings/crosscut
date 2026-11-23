@@ -36,10 +36,14 @@ args = ["--autoLoadProjects", "100"]
 environment = { DOTNET_PROCESSOR_COUNT = "4", DOTNET_GCConserveMemory = "7", MSBUILDDISABLENODEREUSE = "1", UseSharedCompilation = "false" }
 settings = { "csharp|background_analysis.dotnet_analyzer_diagnostics_scope" = "openFiles" }
 unset = []
+
+[languages.typescript]
+# The typescript package directory that chooses the server, relative to the workspace root.
+typescript = "node_modules/typescript7"
 ```
 
 - **`[walk]` belongs to the core.** `exclude` drops matching files beyond Git's ignore rules and the plugins' exclusions. `include` forces matching files in, past Git's ignore rules and plugin exclusions. Include wins over exclude, and both win over Git and the plugins: the file is the most specific statement of intent.
-- **`[languages.<id>]` belongs to the plugin whose `LanguageId` is `<id>`.** The core checks only that the key names a registered plugin and passes the table to it as data. The plugin defines and validates its schema, so no code outside `plugins/` names a language. Each plugin's table holds what decides its semantic project context: the solution or project file for C#, what to build before a base loads and which further files are semantic inputs ([ADR 0005 §3–4](0005-csharp-worker.md#3-semantic-inputs)); the module or `go.work` folder and build flags for Go; the `tsconfig` for TypeScript.
+- **`[languages.<id>]` belongs to the plugin whose `LanguageId` is `<id>`.** The core checks only that the key names a registered plugin and passes the table to it as data. The plugin defines and validates its schema, so no code outside `plugins/` names a language. Each plugin's table holds what decides its semantic project context: the solution or project file for C#, what to build before a base loads and which further files are semantic inputs ([ADR 0005 §3–4](0005-csharp-worker.md#3-semantic-inputs)); the module or `go.work` folder and build flags for Go; for TypeScript, `typescript`, the directory of the `typescript` package whose version chooses the server and whose compiler or tsserver it runs, over the installed one ([ADR 0003 §2](0003-semantic-workers.md#2-per-language)); a path outside the workspace fails the pass, and one holding no `typescript` package makes the workspace's TypeScript answers unavailable, naming it.
 - **`[languages.<id>.server]` is defined once, in `crates/lsp`,** for every plugin that describes its server with `LspServer`. `args` are appended to the plugin's arguments. `environment` overrides or adds variables. `settings` override or add `workspace/configuration` answers by section. `unset` removes sections the plugin would answer. The program cannot be set: the plugin names it and the operating system finds it on `PATH`. Whether a machine needs a different installation per project (a pinned server version, a tool outside `PATH`) is open; such a setting would be per machine, not in a tracked file.
 
 ### 3. Contracts
@@ -78,4 +82,5 @@ The file passes arguments and environment to a language server. Opening a reposi
 - `include = ["bin/cli.ts"]` lists a file beneath a plugin's tree exclusion, and one beneath a Git-ignored directory.
 - A worktree that excludes more than an overlay holds gets the tree's base under its own settings, not a base keyed by the tree alone; a worktree with equal settings shares it.
 - A file with a parse error, an unknown core key, an unknown language or a table its plugin rejects fails the pass with the line or key named; the previous revision keeps serving, status reports the error, and a workspace with no revision reports it on query.
+- A checkout's `[languages.typescript] typescript` names the TypeScript that chooses its server either way past what is installed, and a path holding no TypeScript package is reported (`tests/scenarios/typescript/installed_by_alias_or_setting.json`).
 - A checkout's `[languages.csharp] solution` selects the solution its C# view loads, its `build` and `restore` lists prepare the base and its `inputs` move a view that edits one to its own checkout (all land with the C# query); a changed table changes the view's `InputFingerprint`.

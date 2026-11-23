@@ -8,6 +8,7 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use crate::installed;
 use crosscut_contracts::evidence::{CoverageGap, GapReason};
 use crosscut_contracts::plugin::LanguageId;
 use crosscut_contracts::semantic::WorkerPolicy;
@@ -176,11 +177,23 @@ impl LspServer for TypeScriptLanguageServer {
         PositionEncoding::Utf16
     }
 
-    fn initialization_options(&self, _: &ViewContext<'_>) -> Value {
+    fn initialization_options(&self, view: &ViewContext<'_>) -> Value {
+        // No type acquisition from the network, and no second syntax-only process.
+        let mut tsserver = json!({ "useSyntaxServer": "never" });
+        // The package the `typescript` setting names, which chose this server, so below 7;
+        // otherwise the server finds the checkout's `node_modules/typescript` itself.
+        if let Some(Ok(named)) = installed::setting(&view.spec.settings) {
+            let script = view
+                .paths
+                .server_root()
+                .join(installed::program_path(named.as_str()))
+                .join("lib")
+                .join("tsserver.js");
+            tsserver["path"] = Value::String(script.to_string_lossy().into_owned());
+        }
         json!({
-            // No type acquisition from the network, and no second syntax-only process.
             "disableAutomaticTypingAcquisition": true,
-            "tsserver": { "useSyntaxServer": "never" }
+            "tsserver": tsserver
         })
     }
 
@@ -298,6 +311,60 @@ impl LspServer for TypeScriptLanguageServer {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crosscut_contracts::project::{InputFingerprint, ProjectCandidate};
+    use crosscut_contracts::scope::{ProjectContextId, RepositoryId, WorkspaceId};
+    use crosscut_contracts::semantic::{PathMap, ViewSpec};
+    use crosscut_contracts::settings::SettingValue;
+
+    /// The package the `typescript` setting names is the tsserver the server runs; without
+    /// the setting the server finds the checkout's own.
+    #[test]
+    fn the_named_package_is_the_tsserver_the_server_runs() {
+        let root = PathBuf::from(r"F:\checkouts\a");
+        let options = |settings: SettingValue| {
+            let spec = ViewSpec {
+                repository: RepositoryId(1),
+                workspace: WorkspaceId(1),
+                root: root.clone(),
+                project_id: ProjectContextId(1),
+                project: ProjectCandidate {
+                    key: "typescript".into(),
+                    kind_label: "checkout".into(),
+                    display_name: "tsconfig.json".into(),
+                    anchor: Some(WorkspacePath::new("tsconfig.json").unwrap()),
+                },
+                inputs: InputFingerprint([0; 32]),
+                settings,
+                base: None,
+            };
+            let paths = PathMap::new(root.clone());
+            TypeScriptLanguageServer.initialization_options(&ViewContext {
+                spec: &spec,
+                paths: &paths,
+            })
+        };
+        assert_eq!(
+            options(SettingValue::empty_table())["tsserver"],
+            json!({ "useSyntaxServer": "never" })
+        );
+        let named = SettingValue::Table(
+            [(
+                installed::SETTING.to_owned(),
+                SettingValue::String("node_modules/typescript6".into()),
+            )]
+            .into_iter()
+            .collect(),
+        );
+        let expected = root
+            .join("node_modules")
+            .join("typescript6")
+            .join("lib")
+            .join("tsserver.js");
+        assert_eq!(
+            options(named)["tsserver"]["path"],
+            json!(expected.to_string_lossy())
+        );
+    }
 
     #[test]
     fn a_new_name_is_an_identifier_or_for_a_moved_module_a_file_name() {

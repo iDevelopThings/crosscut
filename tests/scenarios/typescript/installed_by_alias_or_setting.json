@@ -1,0 +1,352 @@
+{
+  "about": "ADR 0003 \u00a72 and ADR 0004 \u00a72: the TypeScript that chooses a checkout's server may be installed under an npm alias, as Lathe installs TypeScript 7 beside a plain 6, or named by the [languages.typescript] typescript setting, which wins over detection either way. Either server opens a file under its nearest tsconfig.json.",
+  "checkouts": {
+    "aliased": {
+      "repository": [
+        "typescript-native/baseline",
+        "typescript-native/aliased",
+        "typescript-native/nested"
+      ]
+    },
+    "vendored": {
+      "repository": [
+        "typescript-native/baseline",
+        "typescript-native/five",
+        "typescript-native/vendored-seven"
+      ]
+    }
+  },
+  "steps": [
+    {
+      "run": {
+        "in": "aliased",
+        "command": [
+          "bun",
+          "install",
+          "--frozen-lockfile"
+        ]
+      },
+      "about": "Lathe's install: TypeScript 7.0.2 under the alias typescript7, beside a plain 6.0.3 kept for other tools; and a checkout on 5.9.3 whose crosscut.toml names a TypeScript 7 installed in vendor/ts7."
+    },
+    {
+      "run": {
+        "in": "vendored",
+        "command": [
+          "bun",
+          "install",
+          "--frozen-lockfile"
+        ]
+      }
+    },
+    {
+      "run": {
+        "in": "vendored/vendor/ts7",
+        "command": [
+          "bun",
+          "install",
+          "--frozen-lockfile"
+        ]
+      }
+    },
+    {
+      "open": "aliased"
+    },
+    {
+      "open": "vendored"
+    },
+    {
+      "call": "semantic.definition",
+      "params": {
+        "workspace_id": "$aliased",
+        "path": "src/main.ts",
+        "line": 3,
+        "column": 30
+      },
+      "expect": {
+        "coverage": {
+          "complete": true
+        },
+        "definitions": [
+          {
+            "kind": "workspace",
+            "path": "src/math.ts",
+            "lines": {
+              "first": 1
+            }
+          }
+        ],
+        "provenance": {
+          "provider": "typescript-go",
+          "version": "7.0.2"
+        }
+      },
+      "about": "The aliased 7 wins over the plain 6: tsc --lsp answers."
+    },
+    {
+      "call": "semantic.definition",
+      "params": {
+        "workspace_id": "$aliased",
+        "path": "src/ui/app.ts",
+        "line": 3,
+        "column": 30
+      },
+      "expect": {
+        "coverage": {
+          "complete": true
+        },
+        "definitions": [
+          {
+            "kind": "workspace",
+            "path": "src/ui/lib/format.ts",
+            "lines": {
+              "first": 1
+            }
+          }
+        ],
+        "provenance": {
+          "provider": "typescript-go",
+          "version": "7.0.2"
+        }
+      },
+      "about": "src/ui has its own tsconfig.json, which the root's excludes and which alone declares the $lib paths: the file is opened under it, so the alias resolves and the file has no diagnostics."
+    },
+    {
+      "call": "semantic.diagnostics",
+      "params": {
+        "workspace_id": "$aliased",
+        "path": "src/ui/app.ts"
+      },
+      "expect": {
+        "provenance": {
+          "provider": "typescript-go",
+          "version": "7.0.2"
+        },
+        "diagnostics": [],
+        "coverage": {
+          "complete": true
+        }
+      }
+    },
+    {
+      "call": "semantic.definition",
+      "params": {
+        "workspace_id": "$vendored",
+        "path": "src/main.ts",
+        "line": 3,
+        "column": 30
+      },
+      "expect": {
+        "coverage": {
+          "complete": true
+        },
+        "definitions": [
+          {
+            "kind": "workspace",
+            "path": "src/math.ts",
+            "lines": {
+              "first": 1
+            }
+          }
+        ],
+        "provenance": {
+          "provider": "typescript-go",
+          "version": "7.0.2"
+        }
+      },
+      "about": "The setting names a TypeScript 7 where detection finds 5.9.3: tsc --lsp answers, from the named package's compiler."
+    },
+    {
+      "write": {
+        "aliased/crosscut.toml": [
+          "[languages.typescript]\n",
+          "typescript = \"node_modules/typescript\"\n"
+        ]
+      },
+      "about": "The setting names the plain 6 where detection finds the aliased 7: typescript-language-server answers, with that package's tsserver."
+    },
+    {
+      "call": "semantic.definition",
+      "params": {
+        "workspace_id": "$aliased",
+        "path": "src/main.ts",
+        "line": 3,
+        "column": 30
+      },
+      "expect": {
+        "coverage": {
+          "complete": true
+        },
+        "definitions": [
+          {
+            "kind": "workspace",
+            "path": "src/math.ts",
+            "lines": {
+              "first": 1
+            }
+          }
+        ],
+        "provenance": {
+          "provider": "typescript-language-server"
+        }
+      }
+    },
+    {
+      "call": "semantic.definition",
+      "params": {
+        "workspace_id": "$aliased",
+        "path": "src/ui/app.ts",
+        "line": 3,
+        "column": 30
+      },
+      "expect": {
+        "coverage": {
+          "complete": true
+        },
+        "definitions": [
+          {
+            "kind": "workspace",
+            "path": "src/ui/lib/format.ts",
+            "lines": {
+              "first": 1
+            }
+          }
+        ],
+        "provenance": {
+          "provider": "typescript-language-server"
+        }
+      },
+      "about": "typescript-language-server too opens the file under its nearest tsconfig.json."
+    },
+    {
+      "call": "semantic.diagnostics",
+      "params": {
+        "workspace_id": "$aliased",
+        "path": "src/ui/app.ts"
+      },
+      "expect": {
+        "provenance": {
+          "provider": "typescript-language-server"
+        },
+        "diagnostics": [],
+        "coverage": {
+          "complete": true
+        }
+      }
+    },
+    {
+      "write": {
+        "aliased/crosscut.toml": [
+          "[languages.typescript]\n",
+          "typescript = \"node_modules/nothing\"\n"
+        ]
+      },
+      "about": "A setting naming a directory without a typescript package is unavailable, naming the setting and what the directory holds, never answered by another TypeScript."
+    },
+    {
+      "call": "semantic.definition",
+      "params": {
+        "workspace_id": "$aliased",
+        "path": "src/main.ts",
+        "line": 3,
+        "column": 30
+      },
+      "error": {
+        "code": "unavailable",
+        "operation": "definition",
+        "reason": {
+          "$starts": "the [languages.typescript] typescript setting names node_modules/nothing, which holds no package.json;"
+        }
+      }
+    },
+    {
+      "write": {
+        "aliased/node_modules/other/package.json": [
+          "{\"name\": \"other\", \"version\": \"1.0.0\"}\n"
+        ],
+        "aliased/crosscut.toml": [
+          "[languages.typescript]\n",
+          "typescript = \"node_modules/other\"\n"
+        ]
+      },
+      "about": "Nor a directory holding another package."
+    },
+    {
+      "call": "semantic.references",
+      "params": {
+        "workspace_id": "$aliased",
+        "path": "src/math.ts",
+        "line": 1,
+        "column": 17,
+        "include_declaration": true
+      },
+      "error": {
+        "code": "unavailable",
+        "operation": "references",
+        "reason": {
+          "$starts": "the [languages.typescript] typescript setting names node_modules/other, which holds the package other, not typescript;"
+        }
+      }
+    },
+    {
+      "write": {
+        "aliased/crosscut.toml": [
+          "[languages.typescript]\n",
+          "typescript = \"../typescript\"\n"
+        ]
+      },
+      "about": "A path outside the checkout fails the pass that reads the file, naming the key (ADR 0004 \u00a75); a view reads the file as it is, so the setting's view is unavailable rather than served by detection."
+    },
+    {
+      "call": "semantic.definition",
+      "params": {
+        "workspace_id": "$aliased",
+        "path": "src/main.ts",
+        "line": 3,
+        "column": 30
+      },
+      "error": {
+        "code": "unavailable",
+        "operation": "definition",
+        "reason": {
+          "$starts": "the [languages.typescript] typescript setting is ../typescript, not a relative path inside the checkout;"
+        }
+      }
+    },
+    {
+      "write": {
+        "aliased/crosscut.toml": [
+          "[languages.typescript]\n",
+          "typescript = \"node_modules/typescript7\"\n"
+        ]
+      },
+      "about": "Naming the alias itself serves from it again."
+    },
+    {
+      "call": "semantic.definition",
+      "params": {
+        "workspace_id": "$aliased",
+        "path": "src/main.ts",
+        "line": 3,
+        "column": 30
+      },
+      "expect": {
+        "coverage": {
+          "complete": true
+        },
+        "definitions": [
+          {
+            "kind": "workspace",
+            "path": "src/math.ts",
+            "lines": {
+              "first": 1
+            }
+          }
+        ],
+        "provenance": {
+          "provider": "typescript-go",
+          "version": "7.0.2"
+        }
+      }
+    }
+  ]
+}
