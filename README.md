@@ -18,7 +18,7 @@ Run Crosscut from an install directory, never from `target\`: Windows will not l
 
 It builds the release bundle (`crosscut.exe`, `crosscutd.exe` and, when `dotnet` is installed, the C# worker), then copies it into `%LOCALAPPDATA%\Crosscut\bin`. A file that is running is renamed aside as `<name>.old-<n>` and deleted by a later install once nothing runs it. `-Profile debug` installs the debug build, `-InstallDir <dir>` installs elsewhere, and `-NoBuild -From <dir>` installs a bundle already built in `<dir>` without running cargo, for an application that builds Crosscut itself.
 
-Point every MCP configuration at the installed bridge, `%LOCALAPPDATA%\Crosscut\bin\crosscut.exe mcp`, and give the direct TypeScript client that `crosscut.exe`. Install as often as you like with sessions open: the next session's bridge stops the daemon started from the replaced file and starts the new one, and open sessions reconnect to it; a call running at that moment is answered `cancelled` and can be repeated.
+Point every MCP configuration at the installed bridge, `%LOCALAPPDATA%\Crosscut\bin\crosscut.exe mcp`, and give the direct TypeScript client that `crosscut.exe`. Install as often as you like with sessions open: the next session's bridge, or the direct client's next connection, stops the daemon started from the replaced file and starts the new one, and open sessions reconnect to it with their workspaces still open; a call running at that moment is answered `cancelled` and can be repeated.
 
 ## Check the scaffold
 

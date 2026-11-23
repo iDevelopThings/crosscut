@@ -392,11 +392,13 @@ try {
     $required.Add('daemon_start_and_stop_manage_the_daemon_of_the_state_directory', 0)
     $required.Add('a_refused_preamble_is_the_bridges_plain_error', 0)
     $required.Add('a_bridge_replaces_a_daemon_of_another_build_and_open_sessions_carry_on', 0)
+    $required.Add('a_session_keeps_its_workspace_attached_and_watched_across_a_daemon_swap', 0)
     $required.Add('peer::tests::a_pipe_served_by_another_account_is_refused', 0)
     $required.Add('peer::tests::the_owner_check_accepts_this_user_and_refuses_any_other', 0)
     $required.Add('relay::tests::the_session_tracks_unanswered_requests_and_the_handshake_across_split_lines', 0)
     $required.Add('relay::tests::every_request_of_a_chunk_the_daemon_never_took_is_answered', 0)
     $required.Add('relay::tests::a_host_line_split_across_a_reconnect_arrives_whole', 0)
+    $required.Add('relay::tests::the_host_s_attachments_are_reopened_once_per_root_and_released_with_the_last', 0)
     $required.Add('server::tests::the_gopls_description_is_consistent', 0)
     $required.Add('server::tests::the_typescript_language_server_description_is_consistent', 0)
     $required.Add('native::tests::the_native_typescript_description_is_consistent', 0)
@@ -750,7 +752,8 @@ try {
                     "maintenance runs on demand and reports a retired workspace awaiting draining",
                     "an application anchors a symbol and a range, and resolves them after the code moves",
                     "a daemon asked by a client of another version to replace itself refuses with its process and exits",
-                    "a client asked to replace a daemon of another version waits for it to exit and starts its own")) {
+                    "a client asked to replace a daemon of another version waits for it to exit and starts its own",
+                    "a client replaces a daemon of another install once its crosscut changes, and leaves its own build's alone")) {
                 if (@($passed -ceq $case).Count -ne 1) { throw "Missing passing client case: $case" }
             }
         }

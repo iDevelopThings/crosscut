@@ -5,6 +5,8 @@
 // run concurrently and are answered in any order, and whose attachments are released when it
 // closes.
 
+import { statSync } from "node:fs";
+
 import type { Socket } from "bun";
 
 import { HOME_ENV, pipeName, stateDir as defaultStateDir } from "./endpoint.ts";
@@ -97,7 +99,9 @@ export interface ClientOptions {
   /**
    * The `crosscut` executable, run as `crosscut daemon start` by {@link CrosscutClient.start}
    * and by {@link CrosscutClient.connect} when no daemon is listening. Without it the client
-   * never starts a daemon.
+   * never starts a daemon. With it, the first connection, and the first after the file
+   * changes (an install), also runs it while a daemon answers, which replaces a daemon of
+   * another build with this one's.
    */
   crosscut?: string;
   /**
@@ -276,6 +280,19 @@ async function runStart(crosscut: string, dir: string): Promise<void> {
   }
 }
 
+/**
+ * What identifies the build of the executable at `path`: an install renames or rewrites the
+ * file, which changes its write or creation time. `undefined` when it cannot be read.
+ */
+function buildOf(path: string): string | undefined {
+  try {
+    const { mtimeMs, birthtimeMs, size } = statSync(path);
+    return `${mtimeMs}/${birthtimeMs}/${size}`;
+  } catch {
+    return undefined;
+  }
+}
+
 /** Whether process `pid` still exists. */
 function isAlive(pid: number): boolean {
   try {
@@ -296,6 +313,11 @@ interface Target {
   crosscut: string | undefined;
   /** Ask a daemon of another protocol version to stop. */
   replace: boolean;
+  /**
+   * Set when `crosscut` has not run as `crosscut daemon start` since its file last changed:
+   * a daemon that answers may be another build's, which that run replaces. Called once it ran.
+   */
+  started?: (() => void) | undefined;
 }
 
 /** What {@link CrosscutClient} reaches a connection through; not part of either's API. */
@@ -314,6 +336,8 @@ export class CrosscutClient {
   readonly crosscut: string | undefined;
   readonly timeoutMs: number;
   readonly replaceOtherVersion: boolean;
+  /** The build of `crosscut` this client last ran `crosscut daemon start` from. */
+  #startedBuild: string | undefined;
 
   constructor(options: ClientOptions) {
     this.name = options.name;
@@ -326,7 +350,10 @@ export class CrosscutClient {
 
   /**
    * Opens a connection, starting the daemon first when none is listening and `crosscut` is
-   * set. Resolves once the daemon has accepted it.
+   * set. Resolves once the daemon has accepted it. The first connection, and the first after
+   * `crosscut`'s file changed, runs `crosscut daemon start` even when a daemon answers, which
+   * replaces a daemon of another build; connections to the replaced daemon then close with
+   * {@link ConnectionClosedError}, and the next `connect()` reaches the successor.
    */
   connect(): Promise<CrosscutConnection> {
     return CrosscutConnection[manage](this.#target(true));
@@ -483,7 +510,7 @@ export class CrosscutClient {
   }
 
   #target(start: boolean): Target {
-    return {
+    const target: Target = {
       name: this.name,
       dir: this.stateDir,
       pipe: this.pipe,
@@ -491,6 +518,11 @@ export class CrosscutClient {
       crosscut: start ? this.crosscut : undefined,
       replace: this.replaceOtherVersion,
     };
+    const build = target.crosscut === undefined ? undefined : buildOf(target.crosscut);
+    if (build !== undefined && build !== this.#startedBuild) {
+      target.started = () => (this.#startedBuild = build);
+    }
+    return target;
   }
 
   /** A connection, never starting a daemon, or `undefined` when none is running. */
@@ -556,6 +588,8 @@ export class CrosscutConnection implements AsyncDisposable {
         if (!started) {
           await runStart(target.crosscut, dir);
           started = true;
+          target.started?.();
+          target.started = undefined;
           continue;
         }
         if (Date.now() < deadline) {
@@ -616,6 +650,18 @@ export class CrosscutConnection implements AsyncDisposable {
           `This client speaks Crosscut protocol ${PROTOCOL_VERSION} but the daemon speaks ${reply.crosscut}.`,
           reply.crosscut,
         );
+      }
+      if (target.started && target.crosscut) {
+        // A daemon of this protocol answers, perhaps of an older install. `crosscut daemon
+        // start` replaces one of another build and leaves this build's alone; either way this
+        // connection is given up and the next reaches the daemon that runs after it. Once per
+        // build: a failed run is not repeated, and a missing daemon is started as usual.
+        line.end();
+        const started = target.started;
+        target.started = undefined;
+        started();
+        await runStart(target.crosscut, dir).catch(() => {});
+        continue;
       }
       return new CrosscutConnection(line);
     }

@@ -3,9 +3,9 @@
 // workspace first; `scripts/check.ps1` does.
 
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdtemp, readdir, rm, mkdir } from "node:fs/promises";
+import { copyFile, mkdtemp, readdir, rename, rm, mkdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 
 import {
   ConnectionClosedError,
@@ -209,6 +209,32 @@ async function until(what: string, done: () => boolean | Promise<boolean>, waitM
   while (!(await done())) {
     if (Date.now() > deadline) throw new Error(`timed out waiting for ${what}`);
     await Bun.sleep(20);
+  }
+}
+
+/**
+ * A copy of this build's `crosscut.exe` and `crosscutd.exe`, as an install the user runs,
+ * inside the target directory; returns its `crosscut.exe`.
+ */
+async function install(name: string): Promise<string> {
+  const dir = join(ROOT, "target", "client-installs", `${name}-${process.pid}`);
+  await rm(dir, { recursive: true, force: true });
+  await mkdir(dir, { recursive: true });
+  for (const exe of ["crosscut.exe", "crosscutd.exe"]) {
+    await copyFile(join(ROOT, "target", "debug", exe), join(dir, exe));
+  }
+  return join(dir, "crosscut.exe");
+}
+
+/**
+ * A new build put in place of the install of `crosscut`, as `scripts/install.ps1` does:
+ * Windows lets a running executable be renamed aside but not overwritten.
+ */
+async function reinstall(crosscut: string): Promise<void> {
+  for (const exe of [crosscut, join(dirname(crosscut), "crosscutd.exe")]) {
+    const bytes = await Bun.file(exe).bytes();
+    await rename(exe, `${exe}.old`);
+    await Bun.write(exe, bytes);
   }
 }
 
@@ -744,6 +770,52 @@ describe("the real daemon", () => {
       await using connection = await again.connect();
       expect((await again.status())?.pid).toBe(restarted.pid);
       await connection.close();
+    },
+    SLOW,
+  );
+
+  test(
+    "a client replaces a daemon of another install once its crosscut changes, and leaves its own build's alone",
+    async () => {
+      const dir = await home("install");
+      const older = await install("older");
+      const current = await install("current");
+      const exited = (pid: number) => () => {
+        try {
+          process.kill(pid, 0);
+          return false;
+        } catch {
+          return true;
+        }
+      };
+      // A daemon started from an older install, which Lathe's client does not run.
+      await Bun.$`${older} daemon start`.env({ ...Bun.env, CROSSCUT_HOME: dir }).quiet();
+      const first = (await attached(dir).status())!.pid;
+
+      // The client's first connection replaces it with its own install's.
+      const lathe = crosscutOf(dir, "ts-lathe", { crosscut: current });
+      const held = await lathe.connect();
+      const second = (await attached(dir).status())!.pid;
+      expect(second).not.toBe(first);
+      await until("the replaced daemon's exit", exited(first));
+      // Later connections run nothing: the same daemon serves them.
+      await (await lathe.connect()).close();
+      // Another client of the same install leaves its build's daemon alone.
+      await (await crosscutOf(dir, "ts-other", { crosscut: current }).connect()).close();
+      expect((await attached(dir).status())!.pid).toBe(second);
+
+      // An install rewrites the files the daemon runs from: the client's next connection
+      // replaces the daemon, and its connection to the old one closes.
+      await reinstall(current);
+      await using next = await lathe.connect();
+      const third = (await attached(dir).status())!.pid;
+      expect(third).not.toBe(second);
+      await held.closed;
+      expect(await rejection(held.status("ws_00000000000000000000000000000001" as WorkspaceIdStr))).toBeInstanceOf(
+        ConnectionClosedError,
+      );
+      await until("the rewritten install's old daemon's exit", exited(second));
+      expect((await lathe.status())?.connections).toBe(2);
     },
     SLOW,
   );
