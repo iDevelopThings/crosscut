@@ -57,6 +57,8 @@ if (-not $NoBuild) {
     if ($LASTEXITCODE -ne 0) { throw 'cargo build failed.' }
     # The C# worker ships beside the daemon (ADR 0005 §9).
     if (Get-Command dotnet -ErrorAction SilentlyContinue) {
+        # A Visual Studio developer prompt sets Platform=x64, which MSBuild would read.
+        $env:Platform = $null
         dotnet publish (Join-Path $root 'plugins/csharp/worker/src/Crosscut.CSharp.Worker.csproj') -c Release --nologo -o (Join-Path $From 'csharp-worker')
         if ($LASTEXITCODE -ne 0) { throw 'The C# worker does not publish.' }
     }
@@ -83,6 +85,14 @@ $files = @()
 $worker = Join-Path $From 'csharp-worker'
 if (Test-Path -LiteralPath $worker) {
     $files += Get-ChildItem -LiteralPath $worker -Recurse -File | ForEach-Object { $_.FullName.Substring($From.Length + 1) }
+}
+elseif ($NoBuild) {
+    # A bundle built elsewhere may lack the worker: cargo builds only the executables.
+    $installed = Test-Path -LiteralPath (Join-Path $InstallDir 'csharp-worker')
+    Write-Warning ("$From has no csharp-worker folder, so the C# worker is not installed from it" +
+        $(if ($installed) { '; the one already in the install directory stays, possibly of an older build.' }
+          else { ', and C# answers will be unavailable.' }) +
+        " Publish it with: dotnet publish plugins/csharp/worker/src/Crosscut.CSharp.Worker.csproj -c Release -o $worker")
 }
 $files += 'crosscutd.exe', 'crosscut.exe'
 
