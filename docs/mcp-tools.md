@@ -687,7 +687,7 @@ Loaded up front: **no** (Claude Code finds it through tool search)
 |---|---|---|---|
 | `coverage` | [`WireCoverage`](#wirecoverage) | required |  |
 | `cycles` | array of array of integer | required | Sets of listed packages each depending on every other through the set, as indexes in `packages`, found among all their dependencies, listed or not. |
-| `dependencies` | array of [`WireDependency`](#wiredependency) | required | Between listed packages, most references first. |
+| `dependencies` | array of [`WireDependency`](#wiredependency) | required | Between listed packages, most references first, at most `max_dependencies`. |
 | `dependencies_total` | integer | required | Dependencies between listed packages, listed or not. |
 | `entry_points` | array of [`WireEntryPoint`](#wireentrypoint) | required |  |
 | `entry_points_total` | integer | required |  |

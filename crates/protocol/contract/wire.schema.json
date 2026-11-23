@@ -116,7 +116,7 @@
           "type": "array"
         },
         "dependencies": {
-          "description": "Between listed packages, most references first.",
+          "description": "Between listed packages, most references first, at most `max_dependencies`.",
           "items": {
             "$ref": "#/$defs/WireDependency"
           },

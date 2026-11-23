@@ -65,10 +65,11 @@
        "cycles": [],
        "coverage": {"complete": false, "gaps": {"$select": {"reason": "limit_reached"}, "$are": [{"detail": {"$starts": "2 of 4 packages are listed"}}]}}
      }},
-    {"about": "The dependency bound lists the first by references, then by index, counts the rest, and still finds the cycle through an unlisted one.",
+    {"about": "The dependency bound lists the most referenced first, not the first by index, with its own first site, counts the rest, and still finds the cycle through an unlisted one.",
+     "replace": [{"path": "b/pkgs/right/right.ts", "replace": "return left(n);", "with": "return left(n) + left(n) + left(n);"}],
      "call": "graph.architecture", "params": {"workspace_id": "$b", "max_dependencies": 1},
      "expect": {
-       "dependencies": [{"from": 1, "to": 2, "references": 2, "example": {"path": "pkgs/leaf/leaf.ts", "line": 1}}],
+       "dependencies": [{"from": 3, "to": 2, "references": 4, "example": {"path": "pkgs/right/right.ts", "line": 1}}],
        "dependencies_total": 3,
        "cycles": [[2, 3]],
        "coverage": {"complete": false, "gaps": {"$select": {"reason": "limit_reached"}, "$are": [{"detail": {"$starts": "1 of 3 dependencies between listed packages are listed"}}]}}

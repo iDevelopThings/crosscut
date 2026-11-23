@@ -23,7 +23,8 @@ pub const DEFAULT_IMPACT_DEPTH: u32 = 1;
 pub const MAX_IMPACT_DEPTH: u32 = 4;
 /// Callers a change impact lists when a request names no limit.
 pub const DEFAULT_IMPACT_CALLERS: u32 = 100;
-/// Packages, entry points and symbols an architecture lists when a request names no limit.
+/// Packages, dependencies, entry points and symbols an architecture lists when a request
+/// names no limit.
 pub const DEFAULT_ARCHITECTURE_PACKAGES: u32 = 50;
 pub const DEFAULT_ARCHITECTURE_DEPENDENCIES: u32 = 30;
 pub const DEFAULT_ARCHITECTURE_ENTRY_POINTS: u32 = 50;
@@ -349,7 +350,7 @@ pub struct ArchitectureResponse {
     pub packages: Vec<WirePackage>,
     /// Packages in the workspace, listed or not.
     pub packages_total: u32,
-    /// Between listed packages, most references first.
+    /// Between listed packages, most references first, at most `max_dependencies`.
     pub dependencies: Vec<WireDependency>,
     /// Dependencies between listed packages, listed or not.
     pub dependencies_total: u32,
