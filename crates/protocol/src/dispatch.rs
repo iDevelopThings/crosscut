@@ -367,10 +367,11 @@ pub fn visit_operations(visitor: &mut impl OperationVisitor) {
     visitor.operation::<ResolveAnchorsRequest, ResolveAnchorsResponse>(
         METHOD_RESOLVE_ANCHORS,
         "Say where each of up to 256 anchors, as anchor.create returned them, is at the \
-         workspace's latest revision, uncommitted edits included: live, moved (its text elsewhere: a renamed file, another \
-         place in its file, another file for a symbol), changed (its text differs from its \
-         hash), gone, or ambiguous (several places). A range is mapped from its commit through \
-         the line changes since and confirmed by its hash; a symbol is found again by name.",
+         workspace's latest revision, uncommitted edits included: live, moved (its text \
+         elsewhere: a renamed file, another place in its file, another file for a symbol), \
+         changed (its text differs from its hash), gone, or ambiguous (several places). A \
+         range is mapped from its commit through the line changes since and confirmed by its \
+         hash; a symbol is found again by name.",
     );
 }
 

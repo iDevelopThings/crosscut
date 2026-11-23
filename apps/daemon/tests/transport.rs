@@ -299,45 +299,6 @@ fn closing_a_connection_releases_only_its_own_attachments() {
             let opened = lead.response(1).await;
             let workspace = opened["result"]["structuredContent"]["workspace_id"].clone();
             assert!(workspace.is_string(), "{opened}");
-            // An agent anchors through its tools, and the anchor it keeps resolves live.
-            let target = json!({"kind": "range", "path": "README.txt",
-                "range": {"start": 0, "end": 7}});
-            lead.call_tool(
-                10,
-                "anchor_create",
-                json!({"workspace_id": workspace, "target": target}),
-            )
-            .await;
-            let created = lead.response(10).await;
-            let created = &created["result"]["structuredContent"];
-            let anchor = &created["anchor"];
-            assert_eq!(anchor["kind"], "range", "{created}");
-            assert_eq!(anchor["path"], "README.txt", "{created}");
-            assert_eq!(
-                anchor["commit"].as_str().map(str::len),
-                Some(40),
-                "{created}"
-            );
-            assert!(
-                anchor["hash"]
-                    .as_str()
-                    .is_some_and(|hash| hash.starts_with("blake3:") && hash.len() == 71),
-                "{created}"
-            );
-            lead.call_tool(
-                11,
-                "anchor_resolve",
-                json!({"workspace_id": workspace, "anchors": [anchor]}),
-            )
-            .await;
-            let resolved = lead.response(11).await;
-            let resolved = &resolved["result"]["structuredContent"]["anchors"][0];
-            assert_eq!(resolved["status"], "live", "{resolved}");
-            assert_eq!(
-                resolved["location"]["lines"],
-                json!({"first": 1, "last": 1}),
-                "{resolved}"
-            );
             let mine = reviewer
                 .request(1, "workspace.open", json!({"root": text(&repo)}))
                 .await;
@@ -397,6 +358,48 @@ fn one_mcp_connection_serves_two_repositories_at_once_each_with_its_own_answer()
             assert_eq!(first["root"], text(&held), "{first}");
             assert_ne!(first["workspace_id"], second["workspace_id"]);
             assert_ne!(first["repository_id"], second["repository_id"]);
+            // An agent anchors through its tools on the same connection, and the anchor it keeps
+            // resolves live.
+            let target = json!({"kind": "range", "path": "README.txt",
+                "range": {"start": 0, "end": 7}});
+            client
+                .call_tool(
+                    10,
+                    "anchor_create",
+                    json!({"workspace_id": second["workspace_id"], "target": target}),
+                )
+                .await;
+            let created = client.response(10).await;
+            let created = &created["result"]["structuredContent"];
+            let anchor = &created["anchor"];
+            assert_eq!(anchor["kind"], "range", "{created}");
+            assert_eq!(anchor["path"], "README.txt", "{created}");
+            assert_eq!(
+                anchor["commit"].as_str().map(str::len),
+                Some(40),
+                "{created}"
+            );
+            assert!(
+                anchor["hash"]
+                    .as_str()
+                    .is_some_and(|hash| hash.starts_with("blake3:") && hash.len() == 71),
+                "{created}"
+            );
+            client
+                .call_tool(
+                    11,
+                    "anchor_resolve",
+                    json!({"workspace_id": second["workspace_id"], "anchors": [anchor]}),
+                )
+                .await;
+            let resolved = client.response(11).await;
+            let resolved = &resolved["result"]["structuredContent"]["anchors"][0];
+            assert_eq!(resolved["status"], "live", "{resolved}");
+            assert_eq!(
+                resolved["location"]["lines"],
+                json!({"first": 1, "last": 1}),
+                "{resolved}"
+            );
         });
     });
 }
