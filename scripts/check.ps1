@@ -229,6 +229,7 @@ try {
     $required.Add('symbol_index::definition_names_list_each_name_of_the_view_once_in_fold_order_in_pages_of_any_limit', 0)
     $required.Add('anchors::tests::line_endings_do_not_change_the_hash_and_other_bytes_do', 0)
     $required.Add('anchors::tests::a_range_moves_with_its_unchanged_lines_and_widens_over_changed_ones', 0)
+    $required.Add('anchors::tests::words_split_on_code_boundaries', 0)
     $required.Add('read_bounds_tests::a_text_search_page_stops_at_its_file_or_byte_bound_and_its_cursor_walks_on_to_the_end', 0)
     $required.Add('read_bounds_tests::a_ranked_search_over_more_names_than_its_bound_ranks_the_first_and_says_so', 0)
     $required.Add('read_bounds_tests::a_ranked_page_stops_after_its_bound_of_names_and_its_cursor_walks_on_to_the_end', 0)

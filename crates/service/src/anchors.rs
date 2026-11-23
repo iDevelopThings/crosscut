@@ -22,14 +22,16 @@
 //!   is mapped from the commit's version to the working file through the line diff
 //!   ([`crate::lines`]): its ends move with the unchanged lines they are on; otherwise each
 //!   of its lines goes where it is unchanged or, changed, to the line of its hunk most like it
-//!   (at least half its words, and each the other's likeliest), and the range spans where
-//!   they went. When every line went somewhere, it is there: live (moved when the file was
-//!   renamed) if its hash matches, changed if not; its text elsewhere does not move it. When
-//!   some of its lines were deleted, its text is looked for at the same column of every line
-//!   of the file, preferring a place inside where the rest went: found once it is moved, more
-//!   often ambiguous, not found it is changed where the rest went. When all were deleted, the
-//!   same search finds it moved or ambiguous, or it is gone. The search hashes at most
-//!   [`SEARCH_BYTES`] a call.
+//!   (at least half its words, split on code boundaries, and each the other's likeliest), or,
+//!   when none is, to a line in its place that replaced its hunk and paired with none; and the
+//!   range spans where they went. When every line is unchanged or paired, it is there: live
+//!   (moved when the file was renamed) if its hash matches, changed if not; its text
+//!   elsewhere does not move it. When some of its lines were deleted, or replaced by lines
+//!   unlike them, its text is looked for at the same column of every line of the file,
+//!   preferring a place inside where the rest went: found once it is moved, more often
+//!   ambiguous, not found it is changed where the rest went. When all were deleted with
+//!   nothing in their place, the same search finds it moved or ambiguous, or it is gone. The
+//!   search hashes at most [`SEARCH_BYTES`] a call.
 //! - An uncommitted range is live where it was while its text is there; otherwise its text
 //!   is looked for laid out in its shape, moved where found once, and unlocated where not.
 //!   A committed range whose commit is unknown here is live where its text still is, and
@@ -251,16 +253,18 @@ enum Mapped {
     /// Both ends on unchanged lines.
     Exact(ByteRange),
     /// An end on a changed line, moved to the edge of what replaced it. `whole` when every
-    /// line of the range went somewhere, unchanged or paired with a line like it.
+    /// line of the range is unchanged or paired with a line like it; not when one was deleted
+    /// or replaced by lines unlike it.
     Near { at: ByteRange, whole: bool },
-    /// Every line of it was deleted.
+    /// Every line of it was deleted with nothing in its place.
     Deleted,
 }
 
 /// `range` of `before` in `after`, through `lines`, their diff. Ends on unchanged lines move
 /// with them. Otherwise each line of the range goes where it is unchanged, or, on a changed
-/// line, to the line of its hunk most like it ([`paired`]); the range then spans the lines
-/// they went to, and none is a deletion.
+/// line, where its hunk took it ([`hunk_lines`]): to the line like it, or, when none is, to a
+/// line in its place. The range then spans the lines they went to, and is a deletion only
+/// when every line of it was removed with nothing in its place.
 fn map_range(before: &Text, after: &Text, lines: &Lines, range: ByteRange) -> Mapped {
     let shape = Shape::of(before, range);
     let start = lines
@@ -277,16 +281,45 @@ fn map_range(before: &Text, after: &Text, lines: &Lines, range: ByteRange) -> Ma
         });
     }
     let first = shape.first;
-    let went: Vec<u32> = (first..=last)
-        .filter_map(|line| match lines.map(line) {
-            Ok(to) => Some(to),
-            Err(hunk) => paired(before, after, lines, line, hunk),
-        })
-        .collect();
+    let mut whole = true;
+    // The range's lines in one hunk are consecutive, so each hunk is worked out once.
+    let mut hunk: Option<(Range<u32>, Vec<Option<Went>>)> = None;
+    let mut went = Vec::new();
+    for line in first..=last {
+        let replacing = match lines.map(line) {
+            Ok(to) => {
+                went.push(to);
+                continue;
+            }
+            Err(replacing) => replacing,
+        };
+        if hunk.as_ref().is_none_or(|(old, _)| !old.contains(&line)) {
+            hunk = lines
+                .hunks
+                .iter()
+                .find(|(old, _)| old.contains(&line))
+                .map(|(old, _)| {
+                    (
+                        old.clone(),
+                        hunk_lines(before, after, old.clone(), replacing),
+                    )
+                });
+        }
+        match hunk
+            .as_ref()
+            .and_then(|(old, to)| to[(line - old.start) as usize])
+        {
+            Some(Went::Paired(to)) => went.push(to),
+            Some(Went::InPlace(to)) => {
+                whole = false;
+                went.push(to);
+            }
+            None => whole = false,
+        }
+    }
     let (Some(low), Some(high)) = (went.iter().min(), went.iter().max()) else {
         return Mapped::Deleted;
     };
-    let whole = went.len() as u32 == last - first + 1;
     let start = start.unwrap_or_else(|_| after.start(*low));
     let end = end.unwrap_or_else(|_| after.line_end(*high));
     if start < end {
@@ -299,65 +332,111 @@ fn map_range(before: &Text, after: &Text, lines: &Lines, range: ByteRange) -> Ma
     }
 }
 
+/// Where a line a hunk replaced went.
+#[derive(Clone, Copy)]
+enum Went {
+    /// To the line like it.
+    Paired(u32),
+    /// To a line unlike it that took its place.
+    InPlace(u32),
+}
+
 /// Most line pairs one hunk is compared by.
 const PAIRED_LINES: usize = 1 << 16;
 
-/// The line of `after` that changed line `line` of `before` became: of the lines replacing
-/// its hunk, the one most like it, when it is also the hunk's line most like that one and at
-/// least half alike ([`alike`]). `None` for a line the hunk deleted. A hunk too large to
-/// compare keeps every line, at its first replacing line.
-fn paired(
-    before: &Text,
-    after: &Text,
-    lines: &Lines,
-    line: u32,
-    replacing: Range<u32>,
-) -> Option<u32> {
-    if replacing.is_empty() {
-        return None;
+/// Where each line of `old`, a hunk of `before`, went among `new`, the lines of `after`
+/// replacing it. A line and a replacing line are paired when each is the other's likeliest
+/// and they are at least half alike ([`shared`]). The lines paired with none then take, in
+/// order, the replacing lines with words that none paired with, the last of them taking any
+/// left over: a line its hunk replaced is changed there. `None` for a line with nothing in
+/// its place: its hunk added no lines, or each one it added is another line's or blank. A
+/// hunk too large to compare keeps every line, paired with its first replacing line.
+fn hunk_lines(before: &Text, after: &Text, old: Range<u32>, new: Range<u32>) -> Vec<Option<Went>> {
+    if new.is_empty() {
+        return vec![None; old.len()];
     }
-    let hunk = lines
-        .hunks
-        .iter()
-        .find(|(old, _)| old.contains(&line))
-        .map(|(old, _)| old.clone())?;
-    if hunk.len().saturating_mul(replacing.len()) > PAIRED_LINES {
-        return Some(replacing.start);
+    if old.len().saturating_mul(new.len()) > PAIRED_LINES {
+        return vec![Some(Went::Paired(new.start)); old.len()];
     }
-    let text = |text: &Text, at: u32| -> Vec<u8> {
-        text.slice(ByteRange {
+    fn line(text: &Text, at: u32) -> Words<'_> {
+        words(text.slice(ByteRange {
             start: text.start(at),
             end: text.line_end(at),
-        })
-        .to_vec()
-    };
-    let best = |of: &[u8], from: &Text, among: Range<u32>| {
-        among
-            .map(|at| (alike(of, &text(from, at)), at))
-            .max_by(|a, b| a.0.total_cmp(&b.0).then(b.1.cmp(&a.1)))
-    };
-    let (score, to) = best(&text(before, line), after, replacing)?;
-    if score < 0.5 {
-        return None;
+        }))
     }
-    let (_, back) = best(&text(after, to), before, hunk)?;
-    (back == line).then_some(to)
+    // The highest score, the first of equals.
+    fn best(scores: impl Iterator<Item = (f64, usize)>) -> Option<(f64, usize)> {
+        scores.fold(None, |best, (score, at)| match best {
+            Some((top, _)) if top >= score => best,
+            _ => Some((score, at)),
+        })
+    }
+    let olds: Vec<Words> = old.clone().map(|at| line(before, at)).collect();
+    let news: Vec<Words> = new.clone().map(|at| line(after, at)).collect();
+    let column: Vec<Option<usize>> = news
+        .iter()
+        .map(|b| best(olds.iter().map(|a| shared(a, b)).zip(0..)).map(|(_, i)| i))
+        .collect();
+    let mut to: Vec<Option<Went>> = vec![None; old.len()];
+    let mut taken = vec![false; new.len()];
+    for (i, a) in olds.iter().enumerate() {
+        if let Some((score, j)) = best(news.iter().map(|b| shared(a, b)).zip(0..))
+            && score >= 0.5
+            && column[j] == Some(i)
+        {
+            to[i] = Some(Went::Paired(new.start + j as u32));
+            taken[j] = true;
+        }
+    }
+    let free: Vec<u32> = (0..new.len())
+        .filter(|j| !taken[*j] && !news[*j].is_empty())
+        .map(|j| new.start + j as u32)
+        .collect();
+    if let Some(last) = free.last() {
+        let unpaired = to.iter_mut().filter(|went| went.is_none());
+        for (k, went) in unpaired.enumerate() {
+            *went = Some(Went::InPlace(free.get(k).copied().unwrap_or(*last)));
+        }
+    }
+    to
 }
 
-/// How alike two lines are, from 0 to 1: the share of their whitespace-separated words they
-/// hold in common, counted with repeats.
-fn alike(a: &[u8], b: &[u8]) -> f64 {
-    let words = |text: &[u8]| -> HashMap<Vec<u8>, usize> {
-        let mut counts = HashMap::new();
-        for word in text
-            .split(|byte| byte.is_ascii_whitespace())
-            .filter(|word| !word.is_empty())
-        {
-            *counts.entry(word.to_vec()).or_insert(0) += 1;
+/// A line's words, counted with repeats.
+type Words<'a> = HashMap<&'a [u8], usize>;
+
+/// A line's words: each run of identifier bytes (ASCII letters, digits, `_` and every
+/// non-ASCII byte) and each other byte that is not whitespace, so punctuation never glues to
+/// a name: `f(a: T) {` is `f ( a : T ) {`.
+fn words(text: &[u8]) -> Words<'_> {
+    let ident = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'_' || !byte.is_ascii();
+    let mut counts = HashMap::new();
+    let mut at = 0;
+    while at < text.len() {
+        if text[at].is_ascii_whitespace() {
+            at += 1;
+            continue;
         }
-        counts
-    };
-    let (a, b) = (words(a), words(b));
+        let start = at;
+        at += 1;
+        if ident(text[start]) {
+            while at < text.len() && ident(text[at]) {
+                at += 1;
+            }
+        }
+        *counts.entry(&text[start..at]).or_insert(0) += 1;
+    }
+    counts
+}
+
+/// [`shared`] over two lines.
+#[cfg(test)]
+fn alike(a: &[u8], b: &[u8]) -> f64 {
+    shared(&words(a), &words(b))
+}
+
+/// How alike two lines are, from 0 to 1: the share of their [`words`] they hold in common,
+/// counted with repeats.
+fn shared(a: &Words, b: &Words) -> f64 {
     let total: usize = a.values().sum::<usize>() + b.values().sum::<usize>();
     if total == 0 {
         return 0.0;
@@ -1159,8 +1238,8 @@ impl<'a> Call<'a> {
                     AnchorStatus::Changed(place(at))
                 }
             }
-            // Some of its lines were deleted: its text may be whole elsewhere, and is taken
-            // where the diff puts what is left of it first.
+            // Some of its lines were deleted or rewritten unlike themselves: its text may be
+            // whole elsewhere, and is taken where the diff puts what is left of it first.
             Mapped::Near { at, whole: false } => {
                 if holds_text(at) {
                     kept(at)
@@ -1190,7 +1269,8 @@ impl<'a> Call<'a> {
                     }
                 }
             }
-            // Every line of it was deleted: its text whole elsewhere is where it went.
+            // Every line of it was deleted with nothing in its place: its text whole elsewhere
+            // is where it went.
             Mapped::Deleted => match self.find(&now, shape, width, hash) {
                 None => self.unlocated(anchor, GapReason::LimitReached, SPENT),
                 Some(found) => match found.as_slice() {
@@ -1438,13 +1518,27 @@ mod tests {
         );
         // A whole-line range whose next line changed keeps its own end.
         assert_eq!(mapped("a\nbb\nc\n", "a\nbb\nz\n", 2..5), Some((true, 2..5)));
-        // Its own line edited: near, over what replaced it; rewritten whole, deleted.
+        // Its own line edited: near, over what replaced it; rewritten whole, still near, on
+        // the line that replaced it.
         assert_eq!(
             mapped("a\nbb x\nc\n", "a\nbb y\nc\n", 2..7),
             Some((false, 2..7))
         );
-        assert_eq!(mapped("a\nbb\nc\n", "a\nqq\nc\n", 2..5), None);
-        // Deleted beside a line that changed, in one hunk: the changed line is the other's.
+        assert_eq!(
+            mapped("a\nbb\nc\n", "a\nqq\nc\n", 2..5),
+            Some((false, 2..5))
+        );
+        // A one-line signature that gained a parameter and a result.
+        assert_eq!(
+            mapped(
+                "a\nfunc B() error {\nc\n",
+                "a\nfunc B(n int) (int, error) {\nc\n",
+                2..18
+            ),
+            Some((false, 2..31))
+        );
+        // Deleted beside a line that changed, in one hunk: the replacing line is the other's,
+        // so nothing is in its place.
         assert_eq!(
             mapped("a\nx = 1\ny = f(2)\nc\n", "a\ny = f(3)\nc\n", 2..8),
             None
@@ -1453,8 +1547,18 @@ mod tests {
             mapped("a\nx = 1\ny = f(2)\nc\n", "a\ny = f(3)\nc\n", 8..17),
             Some((false, 2..11))
         );
-        // Its lines deleted.
+        // Its lines deleted with nothing in their place, or only blank lines.
         assert_eq!(mapped("a\nbb\nc\n", "a\nc\n", 2..5), None);
+        assert_eq!(mapped("a\nbb\nc\n", "a\n\n\nc\n", 2..5), None);
+        // Lines unlike any they replaced take those lines in order, the last any left over.
+        assert_eq!(
+            mapped("a\np\nq\nr\nc\n", "a\nzz\nc\n", 6..8),
+            Some((false, 2..5))
+        );
+        assert_eq!(
+            mapped("a\np\nq\nc\n", "a\nyy\nzz\nc\n", 4..6),
+            Some((false, 5..8))
+        );
         // A commit checked out with CR LF, a working file written with LF: the same lines.
         assert_eq!(
             mapped("a\r\nbb\r\nc\r\n", "x\na\nbb\nc\n", 3..7),
@@ -1463,12 +1567,32 @@ mod tests {
         assert_eq!(hash_text(b"bb\r\n"), hash_text(b"bb\n"));
         // A range ending at the end of a file without a final newline.
         assert_eq!(mapped("a\nbb", "z\na\nbb", 2..4), Some((true, 4..6)));
-        // Every line edited in place went somewhere; of two lines, one deleted beside one
-        // edited did not.
+        // Every line edited in place paired; a line rewritten whole did not, nor, of two
+        // lines, one replaced beside one edited.
         assert_eq!(whole("a\nbb x\nc\n", "a\nbb y\nc\n", 2..7), Some(true));
+        assert_eq!(whole("a\nbb\nc\n", "a\nqq\nc\n", 2..5), Some(false));
         assert_eq!(
             whole("a\nx = 1\ny = f(2)\nc\n", "a\ny = f(3)\nc\n", 2..17),
             Some(false)
         );
+    }
+
+    #[test]
+    fn words_split_on_code_boundaries() {
+        // `render(a:` and `string)` no longer hide the shared `render`, `(`, `a` and `:`.
+        assert_eq!(
+            alike(
+                b"function render(a: string) {",
+                b"function render(a: string, b: number) {"
+            ),
+            0.8
+        );
+        assert_eq!(
+            alike(b"func B() error {", b"func B(n int) (int, error) {"),
+            2.0 / 3.0
+        );
+        // Names stay whole, non-ASCII ones included; whitespace is never a word.
+        assert_eq!(alike("café_x".as_bytes(), "café _x".as_bytes()), 0.0);
+        assert_eq!(alike(b"  ", b"\t"), 0.0);
     }
 }
