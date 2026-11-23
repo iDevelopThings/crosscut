@@ -313,6 +313,7 @@ Milestone 3's provider decision: **Tree-sitter stays the graph provider**, and t
     - a worktree's lifetime;
     - 1,000 calls leaving `git status` unchanged;
     - the 2 s bound, a cancelled waiter, a late cookie, three timeouts and a reopen, and an unwatched checkout;
+    - `typescript/a_released_checkout_says_how_to_open_it.json`: a read after the last attachment is released names `workspace.open` with the checkout's root, and an open makes reads current again;
     - an isolation record.
   - `crates/host/tests/watch.rs` and `walk.rs`:
     - classification, a delayed sink (the negative control), never joining an earlier cookie, a deterministic overflow and a deleted root;

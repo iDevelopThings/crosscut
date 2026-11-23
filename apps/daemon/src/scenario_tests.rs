@@ -127,6 +127,11 @@ impl Play<'_> {
                 &format!("checkout {name}"),
             );
             let root = self.path(name);
+            // `$<name>_root`: the checkout's absolute root, for a call that opens it itself.
+            self.vars.insert(
+                format!("{name}_root"),
+                Value::String(root.to_string_lossy().into_owned()),
+            );
             match (spec.get("repository"), spec.get("worktree_of")) {
                 (Some(sources), None) => {
                     std::fs::create_dir_all(&root).unwrap();

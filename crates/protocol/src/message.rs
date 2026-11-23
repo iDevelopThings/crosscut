@@ -451,8 +451,8 @@ pub struct WireIndexStatus {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub counts: Option<WireIndexCounts>,
     /// Why the checkout is not watched, so reads of it are partial with
-    /// `checkout_unwatched` until `workspace.index` brings it up to date. Absent while it
-    /// is watched.
+    /// `checkout_unwatched`: until `workspace.open` watches it when no client has it open,
+    /// otherwise until `workspace.index` brings it up to date. Absent while it is watched.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unwatched: Option<String>,
     /// How far the running pass has got, while `running`.

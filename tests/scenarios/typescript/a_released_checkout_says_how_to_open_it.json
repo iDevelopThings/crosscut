@@ -1,0 +1,29 @@
+{
+  "about": "A client holding a workspace ID from an earlier connection reads a checkout no client has open: the answer comes from its last pass, and its checkout_unwatched gap says no client has it open and names workspace.open with its root, not a failed watch (ADR 0006 §3). Opening it again makes reads current.",
+  "servers": false,
+  "checkouts": {
+    "a": {"repository": ["typescript-project/baseline"]}
+  },
+  "steps": [
+    {"call": "workspace.open", "params": {"root": "$a_root"},
+     "capture": {"a": "/workspace_id", "attachment": "/attachment_id"}},
+    {"call": "graph.search_symbols", "params": {"workspace_id": "$a", "name": "add"},
+     "expect": {"symbols": [{"path": "src/math.ts"}], "coverage": {"complete": true}}},
+    {"call": "workspace.release", "params": {"workspace_id": "$a", "attachment_id": "$attachment"}},
+    {"about": "Nothing watches it now: the answer is the last pass's, with the call that fixes that.",
+     "call": "graph.search_symbols", "params": {"workspace_id": "$a", "name": "add"},
+     "expect": {
+       "symbols": [{"path": "src/math.ts"}],
+       "coverage": {"complete": false, "gaps": [{"reason": "checkout_unwatched", "detail": {"$contains": [
+         "no client has the checkout open", "call workspace.open with root `", "$a_root"
+       ]}}]}
+     }},
+    {"call": "workspace.status", "params": {"workspace_id": "$a"},
+     "expect": {"attachments": 0, "index": {"unwatched": "no client has the checkout open"}}},
+    {"about": "Opened again, it is watched and its reads are current.",
+     "call": "workspace.open", "params": {"root": "$a_root"},
+     "expect": {"workspace_id": "$a"}},
+    {"call": "graph.search_symbols", "params": {"workspace_id": "$a", "name": "add"},
+     "expect": {"symbols": [{"path": "src/math.ts"}], "coverage": {"complete": true}}}
+  ]
+}

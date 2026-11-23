@@ -392,7 +392,7 @@ impl Indexer {
     pub fn unwatched(&self, workspace: WorkspaceId) -> Option<Unwatched> {
         match self.watches.get(workspace) {
             Some(checkout) => checkout.unwatched(),
-            None => Some(Unwatched::Failed("no client has the checkout open".into())),
+            None => Some(Unwatched::NotOpen),
         }
     }
 
@@ -472,9 +472,7 @@ impl Indexer {
         bounded.deadline = Some(cx.deadline.map_or(bound, |deadline| deadline.min(bound)));
         let mut gaps = Vec::new();
         match self.watches.get(record.id) {
-            None => gaps.push(unwatched_gap(&Unwatched::Failed(
-                "no client has the checkout open".into(),
-            ))),
+            None => gaps.push(unwatched_gap(&Unwatched::NotOpen, &record.root)),
             Some(checkout) => {
                 if let Some(gap) = self.settle(cx, &bounded, &record, &checkout)? {
                     gaps.push(gap);
@@ -494,7 +492,7 @@ impl Indexer {
         checkout: &Arc<Checkout>,
     ) -> Result<Option<CoverageGap>, DomainError> {
         if let Some(why) = checkout.unwatched() {
-            return Ok(Some(unwatched_gap(&why)));
+            return Ok(Some(unwatched_gap(&why, &record.root)));
         }
         match checkout.barrier(bounded) {
             // An overflow resolved the barrier into a rescan, which the catch-up runs.
@@ -505,7 +503,9 @@ impl Indexer {
                      the answer may be older than one; a rescan is pending",
                 )));
             }
-            Err(BarrierError::Unwatched(why)) => return Ok(Some(unwatched_gap(&why))),
+            Err(BarrierError::Unwatched(why)) => {
+                return Ok(Some(unwatched_gap(&why, &record.root)));
+            }
             Err(BarrierError::Interrupted(why)) => {
                 cx.check()?;
                 let _ = why;
@@ -2466,14 +2466,24 @@ fn change_path(change: &FileChange) -> &WorkspacePath {
     }
 }
 
-fn unwatched_gap(why: &Unwatched) -> CoverageGap {
-    CoverageGap {
-        reason: GapReason::CheckoutUnwatched,
-        path: None,
-        detail: format!(
+/// The gap of a read whose checkout is not watched, naming the call that fixes it: a client
+/// holding a workspace ID from an earlier connection opens the checkout again.
+fn unwatched_gap(why: &Unwatched, root: &Path) -> CoverageGap {
+    let detail = match why {
+        Unwatched::NotOpen => format!(
+            "{why}, so edits since its last pass may be missing; call workspace.open with \
+             root `{}` to watch it, after which reads are current",
+            root.display()
+        ),
+        _ => format!(
             "{why}, so nothing is known about the answer's freshness; workspace.index \
              brings the checkout up to date"
         ),
+    };
+    CoverageGap {
+        reason: GapReason::CheckoutUnwatched,
+        path: None,
+        detail,
     }
 }
 

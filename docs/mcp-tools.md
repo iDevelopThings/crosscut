@@ -2346,7 +2346,7 @@ How far a workspace's index is.
 | `progress` | [`WirePassProgress`](#wirepassprogress) | optional | How far the running pass has got, while `running`. |
 | `revision` | string `^[0-9]{1,20}$` | optional | The latest published revision's sequence. |
 | `running` | boolean | required | Whether a pass is running or waiting to run. |
-| `unwatched` | string | optional | Why the checkout is not watched, so reads of it are partial with `checkout_unwatched` until `workspace.index` brings it up to date. Absent while it is watched. |
+| `unwatched` | string | optional | Why the checkout is not watched, so reads of it are partial with `checkout_unwatched`: until `workspace.open` watches it when no client has it open, otherwise until `workspace.index` brings it up to date. Absent while it is watched. |
 
 ### WireLanguage
 

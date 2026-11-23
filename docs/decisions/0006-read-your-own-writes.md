@@ -87,11 +87,12 @@ A timer that fires with no pending paths, no rescan pending and the sequence alr
 
 **Unwatched checkouts.** A checkout is unwatched in these cases:
 
+- no client has it open, such as a client that kept a workspace ID from an earlier connection and has not opened the checkout on this daemon;
 - its watch could not be started or re-established;
 - it is on a remote volume. That covers a UNC path, a mapped drive, or a `subst` drive whose target is either; `GetDriveType` reports `DRIVE_REMOTE` for the resolved root, and change notification over SMB is not trusted;
 - a cookie cannot be created there.
 
-A call there answers partial with `CheckoutUnwatched` and runs no pass. A full pass would cost a walk on every call (145 ms on GameEngine before any reading), which no read target allows. The gap's `detail` gives the reason and says that `workspace.index` brings the checkout up to date. `workspace.status` reports it unwatched.
+A call there answers partial with `CheckoutUnwatched` and runs no pass. A full pass would cost a walk on every call (145 ms on GameEngine before any reading), which no read target allows. The gap's `detail` gives the reason and the call that fixes it: for a checkout no client has open, `workspace.open` with its root, which watches it again; otherwise `workspace.index`, which brings it up to date once. `workspace.status` reports it unwatched.
 
 ### 4. Catching up
 

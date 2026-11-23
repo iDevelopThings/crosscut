@@ -117,6 +117,9 @@ pub trait ChangeSink: Send + Sync {
 /// Why a checkout is not watched, so nothing is known about its freshness.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Unwatched {
+    /// No client has the checkout open, so the daemon does not watch it; `workspace.open`
+    /// watches it again.
+    NotOpen,
     /// On a remote volume: a UNC path, a mapped network drive, or a `subst` drive whose
     /// target is either. Change notification over SMB is not trusted.
     Remote,
@@ -133,6 +136,7 @@ pub enum Unwatched {
 impl std::fmt::Display for Unwatched {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            Self::NotOpen => f.write_str("no client has the checkout open"),
             Self::Remote => f.write_str("the checkout is on a remote volume"),
             Self::Failed(why) => write!(f, "the checkout's watch failed: {why}"),
             Self::RootGone => f.write_str("the checkout's root was deleted or renamed"),
