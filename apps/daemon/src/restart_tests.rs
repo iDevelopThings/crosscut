@@ -578,7 +578,7 @@ fn a_cancelled_call_cancels_its_server_request_and_frees_its_slot_while_its_shar
         let greet = position_of(&main, "src/main.ts", "greet(\"fixture\")", 0);
         let count = position_of(&main, "src/main.ts", "count, 1", 0);
         world.runtime.block_on(async {
-            let mut client = Mcp::connect(&name).await;
+            let mut client = Mcp::connect(&name, LOAD).await;
             let opened = client
                 .tool(
                     "workspace_open",
