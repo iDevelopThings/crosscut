@@ -15,9 +15,86 @@ use std::path::Path;
 use std::pin::Pin;
 use std::sync::Arc;
 
-use crosscut_mcp::{McpServer, tool_name};
+use crosscut_mcp::{McpServer, error_result, tool_name};
 use crosscut_protocol::{Calls, WireError, wire_schema};
+use rmcp::model::CallToolResult;
 use serde_json::{Map, Value};
+
+/// A wire fixture the protocol's own tests bless from domain values through the real
+/// conversion, so an example is a real output. Every tool must have both of its own.
+fn fixture(name: &str) -> Value {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../protocol/fixtures")
+        .join(format!("{name}.json"));
+    let text = std::fs::read_to_string(&path).unwrap_or_else(|e| {
+        panic!(
+            "no wire fixture {}: {e}; add it to crates/protocol/tests/wire.rs, as the other \
+             operations do, and bless it",
+            path.display()
+        )
+    });
+    serde_json::from_str(&text).unwrap()
+}
+
+/// Text that stands for a text block holding the structured content as compact JSON.
+const SAME_AS_STRUCTURED: &str = "<structuredContent as compact JSON>";
+
+/// A tool result as a client receives it, with the text block that only repeats the
+/// structured content shortened to a placeholder.
+fn shown(result: &CallToolResult) -> Value {
+    let compact = result.structured_content.as_ref().map(Value::to_string);
+    let mut value = serde_json::to_value(result).unwrap();
+    for block in value["content"].as_array_mut().unwrap() {
+        if block["text"].as_str().map(str::to_owned) == compact {
+            block["text"] = Value::String(SAME_AS_STRUCTURED.to_owned());
+        }
+    }
+    value
+}
+
+/// Most array elements an example shows; the rest are counted in a comment. One element
+/// more is shown rather than counted.
+const SHOWN_ELEMENTS: usize = 2;
+
+/// A JSON value as a fenced block, two-space indented like the fixtures, long arrays cut.
+fn jsonc(out: &mut String, value: &Value) {
+    fn write(out: &mut String, value: &Value, indent: usize) {
+        let pad = "  ".repeat(indent + 1);
+        let end = "  ".repeat(indent);
+        match value {
+            Value::Array(items) if !items.is_empty() => {
+                out.push_str("[\n");
+                let kept = if items.len() > SHOWN_ELEMENTS + 1 {
+                    SHOWN_ELEMENTS
+                } else {
+                    items.len()
+                };
+                for (i, item) in items[..kept].iter().enumerate() {
+                    out.push_str(&pad);
+                    write(out, item, indent + 1);
+                    out.push_str(if i + 1 < kept { ",\n" } else { "\n" });
+                }
+                if items.len() > kept {
+                    writeln!(out, "{pad}// … {} more", items.len() - kept).unwrap();
+                }
+                write!(out, "{end}]").unwrap();
+            }
+            Value::Object(fields) if !fields.is_empty() => {
+                out.push_str("{\n");
+                for (i, (key, field)) in fields.iter().enumerate() {
+                    write!(out, "{pad}{}: ", Value::String(key.clone())).unwrap();
+                    write(out, field, indent + 1);
+                    out.push_str(if i + 1 < fields.len() { ",\n" } else { "\n" });
+                }
+                write!(out, "{end}}}").unwrap();
+            }
+            other => out.push_str(&other.to_string()),
+        }
+    }
+    out.push_str("```jsonc\n");
+    write(out, value, 0);
+    out.push_str("\n```\n\n");
+}
 
 struct NoCalls;
 
@@ -531,11 +608,19 @@ fn render() -> String {
             r.definition(&mut rest, &stripped);
             body.push_str(&rest);
         }
+        body.push_str("#### Example\n\nArguments:\n\n");
+        jsonc(&mut body, &fixture(&format!("{name}.request")));
+        body.push_str("Result:\n\n");
+        let result = CallToolResult::structured(fixture(&format!("{name}.response")));
+        jsonc(&mut body, &shown(&result));
     }
 
     // The error data is written under Errors, not linked, and before the Types so the types
     // it names have sections.
     let mut errors = String::new();
+    let gone: WireError = serde_json::from_value(fixture("error_workspace_gone")).unwrap();
+    errors.push_str("For example, a call naming a workspace whose checkout was deleted:\n\n");
+    jsonc(&mut errors, &shown(&error_result(&gone)));
     r.definition(&mut errors, &defs.get(error_name).clone());
 
     let written = r.used.clone();
@@ -555,8 +640,16 @@ fn render() -> String {
          Crosscut serves {} tools over MCP, one per protocol operation (the direct client's \
          management methods are not tools). A tool's parameters are its input schema; a \
          successful call's structured content is its output. Call `workspace_open` first and \
-         pass its `workspace_id` to the others.\n",
-        tools.len()
+         pass its `workspace_id` to the others.\n\n\
+         Each example is the protocol's wire fixture for that tool: the values (the `toy` \
+         language, the IDs, the paths) are synthetic, but the shapes are exact. A result's \
+         text block holds `structuredContent` again as compact JSON (rmcp's \
+         `CallToolResult::structured` writes `Value::to_string()`), so the examples show it as \
+         `\"{SAME_AS_STRUCTURED}\"`, and they cut an array of more than {} elements after \
+         {SHOWN_ELEMENTS}, counting the rest in a `// …` comment; the fixtures in \
+         `crates/protocol/fixtures` are whole.\n",
+        tools.len(),
+        SHOWN_ELEMENTS + 1
     )
     .unwrap();
     doc.push_str("| Tool | Read-only |\n|---|---|\n");

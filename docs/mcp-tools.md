@@ -4,6 +4,8 @@
 
 Crosscut serves 25 tools over MCP, one per protocol operation (the direct client's management methods are not tools). A tool's parameters are its input schema; a successful call's structured content is its output. Call `workspace_open` first and pass its `workspace_id` to the others.
 
+Each example is the protocol's wire fixture for that tool: the values (the `toy` language, the IDs, the paths) are synthetic, but the shapes are exact. A result's text block holds `structuredContent` again as compact JSON (rmcp's `CallToolResult::structured` writes `Value::to_string()`), so the examples show it as `"<structuredContent as compact JSON>"`, and they cut an array of more than 3 elements after 2, counting the rest in a `// …` comment; the fixtures in `crates/protocol/fixtures` are whole.
+
 | Tool | Read-only |
 |---|---|
 | [`workspace_open`](#workspace_open) | no |
@@ -58,6 +60,45 @@ Read-only: **no**
 | `root` | string | required | Absolute resolved checkout root. It can differ from the opened path. |
 | `workspace_id` | string `^ws_[0-9a-f]{32}$` | required | A workspace's ID, from workspace.open. |
 
+#### Example
+
+Arguments:
+
+```jsonc
+{
+  "root": "F:\\work\\toy-feature"
+}
+```
+
+Result:
+
+```jsonc
+{
+  "content": [
+    {
+      "text": "<structuredContent as compact JSON>",
+      "type": "text"
+    }
+  ],
+  "isError": false,
+  "resultType": "complete",
+  "structuredContent": {
+    "attachment_id": "att_00000000000000000000000000003333",
+    "checkout_kind": "linked_worktree",
+    "nested": [
+      {
+        "kind": "submodule",
+        "relative_root": "vendor/lib"
+      }
+    ],
+    "repository_id": "repo_00000000000000000000000000001111",
+    "repository_kind": "git",
+    "root": "F:\\work\\toy-feature",
+    "workspace_id": "ws_00000000000000000000000000002222"
+  }
+}
+```
+
 ### workspace_status
 
 Describe a registered workspace: its checkout, live attachments and which operations each language supports, with the reason when one is unavailable.
@@ -85,6 +126,104 @@ Read-only: **yes** (`readOnlyHint`; a client may run it beside other calls)
 | `root` | string | required | Absolute resolved checkout root. It can differ from the opened path. |
 | `workspace_id` | string `^ws_[0-9a-f]{32}$` | required | A workspace's ID, from workspace.open. |
 
+#### Example
+
+Arguments:
+
+```jsonc
+{
+  "workspace_id": "ws_00000000000000000000000000002222"
+}
+```
+
+Result:
+
+```jsonc
+{
+  "content": [
+    {
+      "text": "<structuredContent as compact JSON>",
+      "type": "text"
+    }
+  ],
+  "isError": false,
+  "resultType": "complete",
+  "structuredContent": {
+    "attachments": 2,
+    "checkout_kind": "linked_worktree",
+    "index": {
+      "counts": {
+        "files": 120,
+        "indexed": 96,
+        "with_parse_errors": 2
+      },
+      "last_pass": {
+        "base": "abababababababababababababababababababababababababababababababab",
+        "extracted": 2,
+        "files": 120,
+        "gaps": 0,
+        "hashed": 5,
+        "overlay_len": 3,
+        "published": true,
+        "reused": 94,
+        "revision": "1763600000000",
+        "unextracted": 1
+      },
+      "progress": {
+        "elapsed_ms": 1250,
+        "extracted": 40,
+        "full": true,
+        "phase": "extracting",
+        "read": 120,
+        "walked": 120
+      },
+      "revision": "1763600000000",
+      "running": true
+    },
+    "languages": [
+      {
+        "capabilities": [
+          {
+            "available": true,
+            "operation": "search_symbols"
+          },
+          {
+            "available": true,
+            "operation": "file_outline"
+          }
+          // … 17 more
+        ],
+        "display_name": "Toy",
+        "id": "toy"
+      }
+    ],
+    "nested": [
+      {
+        "kind": "submodule",
+        "relative_root": "vendor/lib"
+      }
+    ],
+    "recovered_edits": [
+      {
+        "conflicts": [
+          "src/widget.toy"
+        ],
+        "files": [
+          "src/main.toy",
+          "src/widget.toy"
+        ],
+        "plan_id": "plan_00000000000000000000000000005555",
+        "state": "conflicted"
+      }
+    ],
+    "repository_id": "repo_00000000000000000000000000001111",
+    "repository_kind": "git",
+    "root": "F:\\work\\toy-feature",
+    "workspace_id": "ws_00000000000000000000000000002222"
+  }
+}
+```
+
 ### workspace_release
 
 Release an attachment acquired by workspace.open. Releasing twice is not an error.
@@ -103,6 +242,35 @@ Read-only: **no**
 | Name | Type | Required | Description |
 |---|---|---|---|
 | `released` | boolean | required | Whether the attachment was live. |
+
+#### Example
+
+Arguments:
+
+```jsonc
+{
+  "attachment_id": "att_00000000000000000000000000003333",
+  "workspace_id": "ws_00000000000000000000000000002222"
+}
+```
+
+Result:
+
+```jsonc
+{
+  "content": [
+    {
+      "text": "<structuredContent as compact JSON>",
+      "type": "text"
+    }
+  ],
+  "isError": false,
+  "resultType": "complete",
+  "structuredContent": {
+    "released": true
+  }
+}
+```
 
 ### workspace_index
 
@@ -132,6 +300,43 @@ Read-only: **no**
 | `revision` | string `^[0-9]{1,20}$` | optional | The workspace's latest revision after the pass, absent when it has none. |
 | `unextracted` | integer | required | Files whose facts could not be extracted; they stay coverage gaps. |
 
+#### Example
+
+Arguments:
+
+```jsonc
+{
+  "workspace_id": "ws_00000000000000000000000000002222"
+}
+```
+
+Result:
+
+```jsonc
+{
+  "content": [
+    {
+      "text": "<structuredContent as compact JSON>",
+      "type": "text"
+    }
+  ],
+  "isError": false,
+  "resultType": "complete",
+  "structuredContent": {
+    "base": "abababababababababababababababababababababababababababababababab",
+    "extracted": 2,
+    "files": 120,
+    "gaps": 0,
+    "hashed": 5,
+    "overlay_len": 3,
+    "published": true,
+    "reused": 94,
+    "revision": "1763600000000",
+    "unextracted": 1
+  }
+}
+```
+
 ### graph_search_symbols
 
 Find definitions by name in a workspace's latest indexed revision: the exact name, or a case-insensitive prefix, optionally only some kinds or beneath one directory. Every answer names its revision, the provider and whether it is complete; an incomplete one lists the files it may have missed. Waits for the first index pass of a workspace that has none. Page with next_cursor.
@@ -160,6 +365,105 @@ Read-only: **yes** (`readOnlyHint`; a client may run it beside other calls)
 | `revision` | [`WireWorkspaceRevision`](#wireworkspacerevision) | required | The revision every symbol belongs to. |
 | `symbols` | array of [`WireSymbol`](#wiresymbol) | required |  |
 
+#### Example
+
+Arguments:
+
+```jsonc
+{
+  "cursor": "ws_00000000000000000000000000002222.1763600000000.0a0b",
+  "kinds": [
+    "type",
+    "rule"
+  ],
+  "limit": 2,
+  "matching": "prefix",
+  "name": "Wid",
+  "under": "src",
+  "workspace_id": "ws_00000000000000000000000000002222"
+}
+```
+
+Result:
+
+```jsonc
+{
+  "content": [
+    {
+      "text": "<structuredContent as compact JSON>",
+      "type": "text"
+    }
+  ],
+  "isError": false,
+  "resultType": "complete",
+  "structuredContent": {
+    "coverage": {
+      "complete": false,
+      "gaps": [
+        {
+          "detail": "the parser could not read part of the file",
+          "path": "src/broken.toy",
+          "reason": "parse_error"
+        }
+      ]
+    },
+    "next_cursor": "ws_00000000000000000000000000002222.1763600000000.0a0b",
+    "provenance": {
+      "provider": "tree-sitter",
+      "version": "0.1.0"
+    },
+    "revision": {
+      "sequence": "1763600000000",
+      "workspace_id": "ws_00000000000000000000000000002222"
+    },
+    "symbols": [
+      {
+        "body": {
+          "end": 160,
+          "start": 114
+        },
+        "body_lines": {
+          "first": 13,
+          "last": 15
+        },
+        "handle": "ws_00000000000000000000000000002222.1763600000000.120.126.14.src/widget.toyWidget",
+        "kind": "type",
+        "language": "toy",
+        "line": 13,
+        "name": "Widget",
+        "name_range": {
+          "end": 126,
+          "start": 120
+        },
+        "path": "src/widget.toy",
+        "qualified_name": "Widget"
+      },
+      {
+        "body": {
+          "end": 340,
+          "start": 294
+        },
+        "body_lines": {
+          "first": 31,
+          "last": 33
+        },
+        "handle": "ws_00000000000000000000000000002222.1763600000000.300.312.14.src/widget.toyWidget.widget_count",
+        "kind": "rule",
+        "language": "toy",
+        "line": 31,
+        "name": "widget_count",
+        "name_range": {
+          "end": 312,
+          "start": 300
+        },
+        "path": "src/widget.toy",
+        "qualified_name": "Widget.widget_count"
+      }
+    ]
+  }
+}
+```
+
 ### graph_file_outline
 
 List the declarations of one file in a workspace's latest indexed revision, with their kinds, qualified names, lines and byte ranges, reflecting every edit made before the call. A file that did not parse throughout, or has no facts, answers incomplete with the reason, so an empty outline is never mistaken for a file without declarations. Page with next_cursor.
@@ -184,6 +488,99 @@ Read-only: **yes** (`readOnlyHint`; a client may run it beside other calls)
 | `provenance` | [`WireProvenance`](#wireprovenance) | required |  |
 | `revision` | [`WireWorkspaceRevision`](#wireworkspacerevision) | required | The revision every symbol belongs to. |
 | `symbols` | array of [`WireSymbol`](#wiresymbol) | required | The file's definitions, in the order its facts record them. |
+
+#### Example
+
+Arguments:
+
+```jsonc
+{
+  "cursor": "ws_00000000000000000000000000002222.1763600000000.outline.0a0b.2",
+  "limit": 2,
+  "path": "src/widget.toy",
+  "workspace_id": "ws_00000000000000000000000000002222"
+}
+```
+
+Result:
+
+```jsonc
+{
+  "content": [
+    {
+      "text": "<structuredContent as compact JSON>",
+      "type": "text"
+    }
+  ],
+  "isError": false,
+  "resultType": "complete",
+  "structuredContent": {
+    "coverage": {
+      "complete": false,
+      "gaps": [
+        {
+          "detail": "the parser could not read part of the file",
+          "path": "src/widget.toy",
+          "reason": "parse_error"
+        }
+      ]
+    },
+    "next_cursor": "ws_00000000000000000000000000002222.1763600000000.outline.0a0b.2",
+    "provenance": {
+      "provider": "tree-sitter",
+      "version": "0.1.0"
+    },
+    "revision": {
+      "sequence": "1763600000000",
+      "workspace_id": "ws_00000000000000000000000000002222"
+    },
+    "symbols": [
+      {
+        "body": {
+          "end": 160,
+          "start": 114
+        },
+        "body_lines": {
+          "first": 13,
+          "last": 15
+        },
+        "handle": "ws_00000000000000000000000000002222.1763600000000.120.126.14.src/widget.toyWidget",
+        "kind": "type",
+        "language": "toy",
+        "line": 13,
+        "name": "Widget",
+        "name_range": {
+          "end": 126,
+          "start": 120
+        },
+        "path": "src/widget.toy",
+        "qualified_name": "Widget"
+      },
+      {
+        "body": {
+          "end": 340,
+          "start": 294
+        },
+        "body_lines": {
+          "first": 31,
+          "last": 33
+        },
+        "handle": "ws_00000000000000000000000000002222.1763600000000.300.312.14.src/widget.toyWidget.widget_count",
+        "kind": "rule",
+        "language": "toy",
+        "line": 31,
+        "name": "widget_count",
+        "name_range": {
+          "end": 312,
+          "start": 300
+        },
+        "path": "src/widget.toy",
+        "qualified_name": "Widget.widget_count"
+      }
+    ]
+  }
+}
+```
 
 ### graph_index_coverage
 
@@ -213,6 +610,69 @@ Read-only: **yes** (`readOnlyHint`; a client may run it beside other calls)
 | `provenance` | [`WireProvenance`](#wireprovenance) | required |  |
 | `revision` | [`WireWorkspaceRevision`](#wireworkspacerevision) | required | The revision the report describes. |
 
+#### Example
+
+Arguments:
+
+```jsonc
+{
+  "cursor": "ws_00000000000000000000000000002222.1763600000000.gaps.0a0b",
+  "limit": 2,
+  "under": "src",
+  "workspace_id": "ws_00000000000000000000000000002222"
+}
+```
+
+Result:
+
+```jsonc
+{
+  "content": [
+    {
+      "text": "<structuredContent as compact JSON>",
+      "type": "text"
+    }
+  ],
+  "isError": false,
+  "resultType": "complete",
+  "structuredContent": {
+    "coverage": {
+      "complete": false,
+      "gaps": [
+        {
+          "detail": "3 toy files ending in .toyx: no structural rules",
+          "reason": "other"
+        }
+      ]
+    },
+    "files": 120,
+    "files_indexed": 98,
+    "files_with_parse_errors": 1,
+    "gaps": [
+      {
+        "detail": "the parser could not read part of the file",
+        "path": "src/broken.toy",
+        "reason": "parse_error"
+      },
+      {
+        "detail": "the file is not indexed yet",
+        "path": "src/new.toy",
+        "reason": "backend_loading"
+      }
+    ],
+    "next_cursor": "ws_00000000000000000000000000002222.1763600000000.gaps.0a0b",
+    "provenance": {
+      "provider": "tree-sitter",
+      "version": "0.1.0"
+    },
+    "revision": {
+      "sequence": "1763600000000",
+      "workspace_id": "ws_00000000000000000000000000002222"
+    }
+  }
+}
+```
+
 ### graph_neighbors
 
 List the edges into (incoming: callers, references, the containing definition) or out of (outgoing: callees, references, contained definitions) one symbol, named by a handle from graph.search_symbols or an edge, in the workspace's latest revision. Edges are matched by name: a candidate edge's target is one of `candidates` same-named definitions, so more than 1 means ambiguous; containment is resolved, but for a member declared in another file than its type. References include fields and properties read or written through a value. Implementations are implements edges: of a type to its interfaces, and of a method to the interface method it implements. Each edge gives its site's path and byte range. The answer reflects every edit made before the call and says whether it is complete. Page with next_cursor.
@@ -240,6 +700,169 @@ Read-only: **yes** (`readOnlyHint`; a client may run it beside other calls)
 | `provenance` | [`WireProvenance`](#wireprovenance) | required |  |
 | `revision` | [`WireWorkspaceRevision`](#wireworkspacerevision) | required | The revision every edge belongs to. |
 
+#### Example
+
+Arguments:
+
+```jsonc
+{
+  "cursor": "ws_00000000000000000000000000002222.1763600000000.0a0b",
+  "direction": "outgoing",
+  "kinds": [
+    "calls",
+    "contains"
+  ],
+  "limit": 4,
+  "symbol": "ws_00000000000000000000000000002222.1763600000000.160.166.14.src/widget.toyWidget.render",
+  "workspace_id": "ws_00000000000000000000000000002222"
+}
+```
+
+Result:
+
+```jsonc
+{
+  "content": [
+    {
+      "text": "<structuredContent as compact JSON>",
+      "type": "text"
+    }
+  ],
+  "isError": false,
+  "resultType": "complete",
+  "structuredContent": {
+    "coverage": {
+      "complete": true,
+      "gaps": []
+    },
+    "edges": [
+      {
+        "candidates": 1,
+        "confidence": "resolved",
+        "from": {
+          "body": {
+            "end": 160,
+            "start": 114
+          },
+          "body_lines": {
+            "first": 13,
+            "last": 15
+          },
+          "handle": "ws_00000000000000000000000000002222.1763600000000.120.126.14.src/widget.toyWidget",
+          "kind": "type",
+          "language": "toy",
+          "line": 13,
+          "name": "Widget",
+          "name_range": {
+            "end": 126,
+            "start": 120
+          },
+          "path": "src/widget.toy",
+          "qualified_name": "Widget"
+        },
+        "kind": "contains",
+        "name": "render",
+        "site": {
+          "line": 17,
+          "path": "src/widget.toy",
+          "range": {
+            "end": 166,
+            "start": 160
+          }
+        },
+        "to": {
+          "body": {
+            "end": 200,
+            "start": 154
+          },
+          "body_lines": {
+            "first": 17,
+            "last": 19
+          },
+          "handle": "ws_00000000000000000000000000002222.1763600000000.160.166.14.src/widget.toyWidget.render",
+          "kind": "method",
+          "language": "toy",
+          "line": 17,
+          "name": "render",
+          "name_range": {
+            "end": 166,
+            "start": 160
+          },
+          "path": "src/widget.toy",
+          "qualified_name": "Widget.render"
+        }
+      },
+      {
+        "candidates": 2,
+        "confidence": "candidate",
+        "from": {
+          "body": {
+            "end": 200,
+            "start": 154
+          },
+          "body_lines": {
+            "first": 17,
+            "last": 19
+          },
+          "handle": "ws_00000000000000000000000000002222.1763600000000.160.166.14.src/widget.toyWidget.render",
+          "kind": "method",
+          "language": "toy",
+          "line": 17,
+          "name": "render",
+          "name_range": {
+            "end": 166,
+            "start": 160
+          },
+          "path": "src/widget.toy",
+          "qualified_name": "Widget.render"
+        },
+        "kind": "calls",
+        "name": "draw",
+        "site": {
+          "line": 19,
+          "path": "src/widget.toy",
+          "range": {
+            "end": 184,
+            "start": 180
+          }
+        },
+        "to": {
+          "body": {
+            "end": 80,
+            "start": 34
+          },
+          "body_lines": {
+            "first": 5,
+            "last": 7
+          },
+          "handle": "ws_00000000000000000000000000002222.1763600000000.40.44.14.src/canvas.toydraw",
+          "kind": "function",
+          "language": "toy",
+          "line": 5,
+          "name": "draw",
+          "name_range": {
+            "end": 44,
+            "start": 40
+          },
+          "path": "src/canvas.toy",
+          "qualified_name": "draw"
+        }
+      }
+      // … 3 more
+    ],
+    "next_cursor": "ws_00000000000000000000000000002222.1763600000000.o160.4",
+    "provenance": {
+      "provider": "tree-sitter",
+      "version": "0.1.0"
+    },
+    "revision": {
+      "sequence": "1763600000000",
+      "workspace_id": "ws_00000000000000000000000000002222"
+    }
+  }
+}
+```
+
 ### graph_trace_paths
 
 Find call and reference paths from one symbol to another, both named by handles, shortest first, each at most max_depth edges, in the workspace's latest revision. Edges are name-matched candidates, as graph.neighbors gives them, but for a method's implements edge to an interface method, which a trace does not follow. A trace cut short by max_depth, max_paths or its own budget is incomplete with one limit_reached gap per bound, saying how much it cut, so no paths and complete means none exist within the depth.
@@ -264,6 +887,172 @@ Read-only: **yes** (`readOnlyHint`; a client may run it beside other calls)
 | `paths` | array of [`WirePath`](#wirepath) | required | Shortest first. |
 | `provenance` | [`WireProvenance`](#wireprovenance) | required |  |
 | `revision` | [`WireWorkspaceRevision`](#wireworkspacerevision) | required | The revision every edge belongs to. |
+
+#### Example
+
+Arguments:
+
+```jsonc
+{
+  "from": "ws_00000000000000000000000000002222.1763600000000.10.14.12.src/main.toymain",
+  "max_depth": 2,
+  "max_paths": 3,
+  "to": "ws_00000000000000000000000000002222.1763600000000.40.44.14.src/canvas.toydraw",
+  "workspace_id": "ws_00000000000000000000000000002222"
+}
+```
+
+Result:
+
+```jsonc
+{
+  "content": [
+    {
+      "text": "<structuredContent as compact JSON>",
+      "type": "text"
+    }
+  ],
+  "isError": false,
+  "resultType": "complete",
+  "structuredContent": {
+    "coverage": {
+      "complete": false,
+      "gaps": [
+        {
+          "detail": "the trace stopped at max_depth, 2 edges",
+          "reason": "limit_reached"
+        }
+      ]
+    },
+    "paths": [
+      {
+        "edges": [
+          {
+            "candidates": 1,
+            "confidence": "candidate",
+            "from": {
+              "body": {
+                "end": 50,
+                "start": 4
+              },
+              "body_lines": {
+                "first": 2,
+                "last": 4
+              },
+              "handle": "ws_00000000000000000000000000002222.1763600000000.10.14.12.src/main.toymain",
+              "kind": "function",
+              "language": "toy",
+              "line": 2,
+              "name": "main",
+              "name_range": {
+                "end": 14,
+                "start": 10
+              },
+              "path": "src/main.toy",
+              "qualified_name": "main"
+            },
+            "kind": "calls",
+            "name": "run",
+            "site": {
+              "line": 4,
+              "path": "src/main.toy",
+              "range": {
+                "end": 33,
+                "start": 30
+              }
+            },
+            "to": {
+              "body": {
+                "end": 100,
+                "start": 54
+              },
+              "body_lines": {
+                "first": 7,
+                "last": 9
+              },
+              "handle": "ws_00000000000000000000000000002222.1763600000000.60.63.12.src/main.toyrun",
+              "kind": "function",
+              "language": "toy",
+              "line": 7,
+              "name": "run",
+              "name_range": {
+                "end": 63,
+                "start": 60
+              },
+              "path": "src/main.toy",
+              "qualified_name": "run"
+            }
+          },
+          {
+            "candidates": 1,
+            "confidence": "candidate",
+            "from": {
+              "body": {
+                "end": 100,
+                "start": 54
+              },
+              "body_lines": {
+                "first": 7,
+                "last": 9
+              },
+              "handle": "ws_00000000000000000000000000002222.1763600000000.60.63.12.src/main.toyrun",
+              "kind": "function",
+              "language": "toy",
+              "line": 7,
+              "name": "run",
+              "name_range": {
+                "end": 63,
+                "start": 60
+              },
+              "path": "src/main.toy",
+              "qualified_name": "run"
+            },
+            "kind": "calls",
+            "name": "draw",
+            "site": {
+              "line": 9,
+              "path": "src/main.toy",
+              "range": {
+                "end": 84,
+                "start": 80
+              }
+            },
+            "to": {
+              "body": {
+                "end": 80,
+                "start": 34
+              },
+              "body_lines": {
+                "first": 5,
+                "last": 7
+              },
+              "handle": "ws_00000000000000000000000000002222.1763600000000.40.44.14.src/canvas.toydraw",
+              "kind": "function",
+              "language": "toy",
+              "line": 5,
+              "name": "draw",
+              "name_range": {
+                "end": 44,
+                "start": 40
+              },
+              "path": "src/canvas.toy",
+              "qualified_name": "draw"
+            }
+          }
+        ]
+      }
+    ],
+    "provenance": {
+      "provider": "tree-sitter",
+      "version": "0.1.0"
+    },
+    "revision": {
+      "sequence": "1763600000000",
+      "workspace_id": "ws_00000000000000000000000000002222"
+    }
+  }
+}
+```
 
 ### graph_change_impact
 
@@ -291,6 +1080,205 @@ Read-only: **yes** (`readOnlyHint`; a client may run it beside other calls)
 | `provenance` | [`WireProvenance`](#wireprovenance) | required |  |
 | `revision` | [`WireWorkspaceRevision`](#wireworkspacerevision) | required | The revision callers and symbols' handles belong to. |
 | `symbols` | array of [`WireChangedSymbol`](#wirechangedsymbol) | required |  |
+
+#### Example
+
+Arguments:
+
+```jsonc
+{
+  "base": "commit",
+  "commit": "HEAD~1",
+  "depth": 2,
+  "max_callers": 10,
+  "workspace_id": "ws_00000000000000000000000000002222"
+}
+```
+
+Result:
+
+```jsonc
+{
+  "content": [
+    {
+      "text": "<structuredContent as compact JSON>",
+      "type": "text"
+    }
+  ],
+  "isError": false,
+  "resultType": "complete",
+  "structuredContent": {
+    "callers": [
+      {
+        "depth": 1,
+        "edge": {
+          "candidates": 1,
+          "confidence": "candidate",
+          "from": {
+            "body": {
+              "end": 50,
+              "start": 4
+            },
+            "body_lines": {
+              "first": 2,
+              "last": 4
+            },
+            "handle": "ws_00000000000000000000000000002222.1763600000000.10.14.12.src/main.toymain",
+            "kind": "function",
+            "language": "toy",
+            "line": 2,
+            "name": "main",
+            "name_range": {
+              "end": 14,
+              "start": 10
+            },
+            "path": "src/main.toy",
+            "qualified_name": "main"
+          },
+          "kind": "calls",
+          "name": "render",
+          "site": {
+            "line": 4,
+            "path": "src/main.toy",
+            "range": {
+              "end": 36,
+              "start": 30
+            }
+          },
+          "to": {
+            "body": {
+              "end": 200,
+              "start": 154
+            },
+            "body_lines": {
+              "first": 17,
+              "last": 19
+            },
+            "handle": "ws_00000000000000000000000000002222.1763600000000.160.166.14.src/widget.toyWidget.render",
+            "kind": "method",
+            "language": "toy",
+            "line": 17,
+            "name": "render",
+            "name_range": {
+              "end": 166,
+              "start": 160
+            },
+            "path": "src/widget.toy",
+            "qualified_name": "Widget.render"
+          }
+        },
+        "of": 0
+      },
+      {
+        "depth": 1,
+        "edge": {
+          "candidates": 0,
+          "confidence": "candidate",
+          "from": {
+            "body": {
+              "end": 50,
+              "start": 4
+            },
+            "body_lines": {
+              "first": 2,
+              "last": 4
+            },
+            "handle": "ws_00000000000000000000000000002222.1763600000000.10.14.12.src/main.toymain",
+            "kind": "function",
+            "language": "toy",
+            "line": 2,
+            "name": "main",
+            "name_range": {
+              "end": 14,
+              "start": 10
+            },
+            "path": "src/main.toy",
+            "qualified_name": "main"
+          },
+          "kind": "calls",
+          "name": "blit",
+          "site": {
+            "line": 5,
+            "path": "src/main.toy",
+            "range": {
+              "end": 50,
+              "start": 44
+            }
+          }
+        },
+        "of": 1
+      }
+    ],
+    "coverage": {
+      "complete": true,
+      "gaps": []
+    },
+    "files": [
+      {
+        "change": "modified",
+        "language": "toy",
+        "outside_definitions": true,
+        "path": "src/widget.toy"
+      }
+    ],
+    "provenance": {
+      "provider": "tree-sitter",
+      "version": "0.1.0"
+    },
+    "revision": {
+      "sequence": "1763600000000",
+      "workspace_id": "ws_00000000000000000000000000002222"
+    },
+    "symbols": [
+      {
+        "change": "modified",
+        "kind": "method",
+        "language": "toy",
+        "lines": {
+          "first": 17,
+          "last": 19
+        },
+        "name": "render",
+        "path": "src/widget.toy",
+        "qualified_name": "Widget.render",
+        "symbol": {
+          "body": {
+            "end": 200,
+            "start": 154
+          },
+          "body_lines": {
+            "first": 17,
+            "last": 19
+          },
+          "handle": "ws_00000000000000000000000000002222.1763600000000.160.166.14.src/widget.toyWidget.render",
+          "kind": "method",
+          "language": "toy",
+          "line": 17,
+          "name": "render",
+          "name_range": {
+            "end": 166,
+            "start": 160
+          },
+          "path": "src/widget.toy",
+          "qualified_name": "Widget.render"
+        }
+      },
+      {
+        "change": "removed",
+        "kind": "method",
+        "language": "toy",
+        "lines": {
+          "first": 31,
+          "last": 32
+        },
+        "name": "blit",
+        "path": "src/widget.toy",
+        "qualified_name": "blit"
+      }
+    ]
+  }
+}
+```
 
 ### graph_architecture
 
@@ -322,6 +1310,158 @@ Read-only: **yes** (`readOnlyHint`; a client may run it beside other calls)
 | `provenance` | [`WireProvenance`](#wireprovenance) | required |  |
 | `revision` | [`WireWorkspaceRevision`](#wireworkspacerevision) | required |  |
 
+#### Example
+
+Arguments:
+
+```jsonc
+{
+  "max_entry_points": 1,
+  "max_packages": 2,
+  "max_symbols": 1,
+  "workspace_id": "ws_00000000000000000000000000002222"
+}
+```
+
+Result:
+
+```jsonc
+{
+  "content": [
+    {
+      "text": "<structuredContent as compact JSON>",
+      "type": "text"
+    }
+  ],
+  "isError": false,
+  "resultType": "complete",
+  "structuredContent": {
+    "coverage": {
+      "complete": false,
+      "gaps": [
+        {
+          "detail": "2 of 3 packages are listed",
+          "reason": "limit_reached"
+        }
+      ]
+    },
+    "cycles": [
+      [
+        0,
+        1
+      ]
+    ],
+    "dependencies": [
+      {
+        "example": {
+          "line": 3,
+          "path": "app/main.toy",
+          "range": {
+            "end": 34,
+            "start": 30
+          }
+        },
+        "from": 1,
+        "references": 3,
+        "to": 0
+      },
+      {
+        "example": {
+          "line": 3,
+          "path": "lib/canvas.toy",
+          "range": {
+            "end": 34,
+            "start": 30
+          }
+        },
+        "from": 0,
+        "references": 2,
+        "to": 1
+      }
+    ],
+    "entry_points": [
+      {
+        "role": "program",
+        "symbol": {
+          "body": {
+            "end": 50,
+            "start": 4
+          },
+          "body_lines": {
+            "first": 2,
+            "last": 4
+          },
+          "handle": "ws_00000000000000000000000000002222.1763600000000.10.14.12.app/main.toymain",
+          "kind": "function",
+          "language": "toy",
+          "line": 2,
+          "name": "main",
+          "name_range": {
+            "end": 14,
+            "start": 10
+          },
+          "path": "app/main.toy",
+          "qualified_name": "main"
+        }
+      }
+    ],
+    "entry_points_total": 2,
+    "most_connected": [
+      {
+        "fan_in": 3,
+        "fan_out": 1,
+        "sole_fan_in": 2,
+        "symbol": {
+          "body": {
+            "end": 80,
+            "start": 34
+          },
+          "body_lines": {
+            "first": 5,
+            "last": 7
+          },
+          "handle": "ws_00000000000000000000000000002222.1763600000000.40.44.14.lib/canvas.toydraw",
+          "kind": "function",
+          "language": "toy",
+          "line": 5,
+          "name": "draw",
+          "name_range": {
+            "end": 44,
+            "start": 40
+          },
+          "path": "lib/canvas.toy",
+          "qualified_name": "draw"
+        }
+      }
+    ],
+    "packages": [
+      {
+        "definitions": 12,
+        "files": 4,
+        "language": "toy",
+        "manifest": "lib/lib.toyproj",
+        "root": "lib"
+      },
+      {
+        "definitions": 3,
+        "files": 1,
+        "language": "toy",
+        "root": "app"
+      }
+    ],
+    "packages_total": 3,
+    "provenance": {
+      "provider": "tree-sitter",
+      "version": "0.1.0"
+    },
+    "revision": {
+      "sequence": "1763600000000",
+      "workspace_id": "ws_00000000000000000000000000002222"
+    }
+  }
+}
+```
+
 ### graph_fan
 
 Rank a workspace's symbols by fan-in (reference sites that may name them), fan-out (sites inside them whose name the workspace defines) or both, optionally of some kinds. Counts are of name-matched candidates; sole_fan_in counts the sites at which the symbol is the only candidate. Coverage states what is not seen: reflection, dynamic dispatch, other repositories.
@@ -345,6 +1485,104 @@ Read-only: **yes** (`readOnlyHint`; a client may run it beside other calls)
 | `provenance` | [`WireProvenance`](#wireprovenance) | required |  |
 | `revision` | [`WireWorkspaceRevision`](#wireworkspacerevision) | required |  |
 | `symbols` | array of [`WireRanked`](#wireranked) | required | Highest first; symbols with nothing to count are left out. |
+
+#### Example
+
+Arguments:
+
+```jsonc
+{
+  "by": "fan_in",
+  "kinds": [
+    "function"
+  ],
+  "limit": 2,
+  "workspace_id": "ws_00000000000000000000000000002222"
+}
+```
+
+Result:
+
+```jsonc
+{
+  "content": [
+    {
+      "text": "<structuredContent as compact JSON>",
+      "type": "text"
+    }
+  ],
+  "isError": false,
+  "resultType": "complete",
+  "structuredContent": {
+    "coverage": {
+      "complete": true,
+      "gaps": []
+    },
+    "provenance": {
+      "provider": "tree-sitter",
+      "version": "0.1.0"
+    },
+    "revision": {
+      "sequence": "1763600000000",
+      "workspace_id": "ws_00000000000000000000000000002222"
+    },
+    "symbols": [
+      {
+        "fan_in": 3,
+        "fan_out": 1,
+        "sole_fan_in": 2,
+        "symbol": {
+          "body": {
+            "end": 80,
+            "start": 34
+          },
+          "body_lines": {
+            "first": 5,
+            "last": 7
+          },
+          "handle": "ws_00000000000000000000000000002222.1763600000000.40.44.14.lib/canvas.toydraw",
+          "kind": "function",
+          "language": "toy",
+          "line": 5,
+          "name": "draw",
+          "name_range": {
+            "end": 44,
+            "start": 40
+          },
+          "path": "lib/canvas.toy",
+          "qualified_name": "draw"
+        }
+      },
+      {
+        "fan_in": 1,
+        "fan_out": 2,
+        "sole_fan_in": 0,
+        "symbol": {
+          "body": {
+            "end": 50,
+            "start": 4
+          },
+          "body_lines": {
+            "first": 2,
+            "last": 4
+          },
+          "handle": "ws_00000000000000000000000000002222.1763600000000.10.14.12.app/main.toymain",
+          "kind": "function",
+          "language": "toy",
+          "line": 2,
+          "name": "main",
+          "name_range": {
+            "end": 14,
+            "start": 10
+          },
+          "path": "app/main.toy",
+          "qualified_name": "main"
+        }
+      }
+    ]
+  }
+}
+```
 
 ### graph_unreferenced
 
@@ -372,6 +1610,75 @@ Read-only: **yes** (`readOnlyHint`; a client may run it beside other calls)
 | `revision` | [`WireWorkspaceRevision`](#wireworkspacerevision) | required |  |
 | `symbols` | array of [`WireSymbol`](#wiresymbol) | required | In path order. |
 
+#### Example
+
+Arguments:
+
+```jsonc
+{
+  "cursor": "ws_00000000000000000000000000002222.1763600000000.unref.0a0b.0.1",
+  "kinds": [
+    "function"
+  ],
+  "limit": 1,
+  "under": "lib",
+  "workspace_id": "ws_00000000000000000000000000002222"
+}
+```
+
+Result:
+
+```jsonc
+{
+  "content": [
+    {
+      "text": "<structuredContent as compact JSON>",
+      "type": "text"
+    }
+  ],
+  "isError": false,
+  "resultType": "complete",
+  "structuredContent": {
+    "coverage": {
+      "complete": true,
+      "gaps": []
+    },
+    "next_cursor": "ws_00000000000000000000000000002222.1763600000000.unref.0a0b.0.1",
+    "provenance": {
+      "provider": "tree-sitter",
+      "version": "0.1.0"
+    },
+    "revision": {
+      "sequence": "1763600000000",
+      "workspace_id": "ws_00000000000000000000000000002222"
+    },
+    "symbols": [
+      {
+        "body": {
+          "end": 60,
+          "start": 14
+        },
+        "body_lines": {
+          "first": 3,
+          "last": 5
+        },
+        "handle": "ws_00000000000000000000000000002222.1763600000000.20.25.11.lib/old.toyspare",
+        "kind": "function",
+        "language": "toy",
+        "line": 3,
+        "name": "spare",
+        "name_range": {
+          "end": 25,
+          "start": 20
+        },
+        "path": "lib/old.toy",
+        "qualified_name": "spare"
+      }
+    ]
+  }
+}
+```
+
 ### graph_symbol_source
 
 Read one symbol's declaration, named by a handle from graph.search_symbols, an outline, an edge or a match: its whole text as the file holds it in the workspace's latest revision, with its byte range and lines, so reading one symbol needs no read of its file. The handle is found again after edits that moved it, as graph.neighbors finds it. Reflects every edit made before the call and says whether it is complete.
@@ -394,6 +1701,68 @@ Read-only: **yes** (`readOnlyHint`; a client may run it beside other calls)
 | `revision` | [`WireWorkspaceRevision`](#wireworkspacerevision) | required | The revision the symbol and its text belong to. |
 | `symbol` | [`WireSymbol`](#wiresymbol) | required | The symbol, found again at this revision; its `body` and `body_lines` are where `text` is in the file. |
 | `text` | string | optional | The declaration's text, its whole `body` range, any bytes that are not UTF-8 replaced by U+FFFD. Absent only when `coverage` says why. |
+
+#### Example
+
+Arguments:
+
+```jsonc
+{
+  "symbol": "ws_00000000000000000000000000002222.1763600000000.120.126.14.src/widget.toyWidget",
+  "workspace_id": "ws_00000000000000000000000000002222"
+}
+```
+
+Result:
+
+```jsonc
+{
+  "content": [
+    {
+      "text": "<structuredContent as compact JSON>",
+      "type": "text"
+    }
+  ],
+  "isError": false,
+  "resultType": "complete",
+  "structuredContent": {
+    "coverage": {
+      "complete": true,
+      "gaps": []
+    },
+    "provenance": {
+      "provider": "tree-sitter",
+      "version": "0.1.0"
+    },
+    "revision": {
+      "sequence": "1763600000000",
+      "workspace_id": "ws_00000000000000000000000000002222"
+    },
+    "symbol": {
+      "body": {
+        "end": 160,
+        "start": 114
+      },
+      "body_lines": {
+        "first": 13,
+        "last": 15
+      },
+      "handle": "ws_00000000000000000000000000002222.1763600000000.120.126.14.src/widget.toyWidget",
+      "kind": "type",
+      "language": "toy",
+      "line": 13,
+      "name": "Widget",
+      "name_range": {
+        "end": 126,
+        "start": 120
+      },
+      "path": "src/widget.toy",
+      "qualified_name": "Widget"
+    },
+    "text": "type Widget {\n  size: u32\n}"
+  }
+}
+```
 
 ### graph_search_text
 
@@ -423,6 +1792,119 @@ Read-only: **yes** (`readOnlyHint`; a client may run it beside other calls)
 | `provenance` | [`WireProvenance`](#wireprovenance) | required |  |
 | `revision` | [`WireWorkspaceRevision`](#wireworkspacerevision) | required | The revision whose files were searched. |
 
+#### Example
+
+Arguments:
+
+```jsonc
+{
+  "case_sensitive": false,
+  "cursor": "ws_00000000000000000000000000002222.1763600000000.text.0123456789abcdef.7372632f7769646765742e746f79.42",
+  "limit": 2,
+  "pattern": "Widget\\.\\w+",
+  "regex": true,
+  "under": "src",
+  "workspace_id": "ws_00000000000000000000000000002222"
+}
+```
+
+Result:
+
+```jsonc
+{
+  "content": [
+    {
+      "text": "<structuredContent as compact JSON>",
+      "type": "text"
+    }
+  ],
+  "isError": false,
+  "resultType": "complete",
+  "structuredContent": {
+    "coverage": {
+      "complete": false,
+      "gaps": [
+        {
+          "detail": "the file changed on disk after the answer's revision was indexed",
+          "path": "src/moved.toy",
+          "reason": "checkout_changed"
+        }
+      ]
+    },
+    "matches": [
+      {
+        "path": "src/widget.toy",
+        "preview": "# Widget kinds",
+        "preview_column": 1,
+        "range": {
+          "end": 10,
+          "start": 4
+        },
+        "span": {
+          "end": {
+            "column": 9,
+            "line": 1
+          },
+          "start": {
+            "column": 3,
+            "line": 1
+          }
+        }
+      },
+      {
+        "path": "src/widget.toy",
+        "preview": "  Widget.size",
+        "preview_column": 1,
+        "range": {
+          "end": 132,
+          "start": 126
+        },
+        "span": {
+          "end": {
+            "column": 9,
+            "line": 13
+          },
+          "start": {
+            "column": 3,
+            "line": 13
+          }
+        },
+        "symbol": {
+          "body": {
+            "end": 160,
+            "start": 114
+          },
+          "body_lines": {
+            "first": 13,
+            "last": 15
+          },
+          "handle": "ws_00000000000000000000000000002222.1763600000000.120.126.14.src/widget.toyWidget",
+          "kind": "type",
+          "language": "toy",
+          "line": 13,
+          "name": "Widget",
+          "name_range": {
+            "end": 126,
+            "start": 120
+          },
+          "path": "src/widget.toy",
+          "qualified_name": "Widget"
+        }
+      }
+    ],
+    "next_cursor": "ws_00000000000000000000000000002222.1763600000000.text.0123456789abcdef.7372632f7769646765742e746f79.42",
+    "provenance": {
+      "provider": "tree-sitter",
+      "version": "0.1.0"
+    },
+    "revision": {
+      "sequence": "1763600000000",
+      "workspace_id": "ws_00000000000000000000000000002222"
+    }
+  }
+}
+```
+
 ### graph_rank_symbols
 
 Find definitions by a name that need not be exact: part of it, the starts of its camel-case words or a misspelling. Ranks every definition name of the workspace's latest revision, ignoring case: exact, then prefix, then substring, then subsequence (its characters in order, scored higher at word starts), then within a few edits; each symbol states its basis. Optionally only some kinds or beneath one directory. Says whether it is complete, as graph.search_symbols does. Page with next_cursor.
@@ -450,6 +1932,105 @@ Read-only: **yes** (`readOnlyHint`; a client may run it beside other calls)
 | `revision` | [`WireWorkspaceRevision`](#wireworkspacerevision) | required | The revision every symbol belongs to. |
 | `symbols` | array of [`WireRankedSymbol`](#wirerankedsymbol) | required | Closest first; the symbols of one name together. |
 
+#### Example
+
+Arguments:
+
+```jsonc
+{
+  "cursor": "ws_00000000000000000000000000002222.1763600000000.rank.0123456789abcdef.576964676574.",
+  "kinds": [
+    "type",
+    "rule"
+  ],
+  "limit": 2,
+  "name": "Widgte",
+  "under": "src",
+  "workspace_id": "ws_00000000000000000000000000002222"
+}
+```
+
+Result:
+
+```jsonc
+{
+  "content": [
+    {
+      "text": "<structuredContent as compact JSON>",
+      "type": "text"
+    }
+  ],
+  "isError": false,
+  "resultType": "complete",
+  "structuredContent": {
+    "coverage": {
+      "complete": true,
+      "gaps": []
+    },
+    "next_cursor": "ws_00000000000000000000000000002222.1763600000000.rank.0123456789abcdef.576964676574.",
+    "provenance": {
+      "provider": "tree-sitter",
+      "version": "0.1.0"
+    },
+    "revision": {
+      "sequence": "1763600000000",
+      "workspace_id": "ws_00000000000000000000000000002222"
+    },
+    "symbols": [
+      {
+        "basis": "prefix",
+        "symbol": {
+          "body": {
+            "end": 160,
+            "start": 114
+          },
+          "body_lines": {
+            "first": 13,
+            "last": 15
+          },
+          "handle": "ws_00000000000000000000000000002222.1763600000000.120.126.14.src/widget.toyWidget",
+          "kind": "type",
+          "language": "toy",
+          "line": 13,
+          "name": "Widget",
+          "name_range": {
+            "end": 126,
+            "start": 120
+          },
+          "path": "src/widget.toy",
+          "qualified_name": "Widget"
+        }
+      },
+      {
+        "basis": "misspelling",
+        "edits": 2,
+        "symbol": {
+          "body": {
+            "end": 340,
+            "start": 294
+          },
+          "body_lines": {
+            "first": 31,
+            "last": 33
+          },
+          "handle": "ws_00000000000000000000000000002222.1763600000000.300.312.14.src/widget.toyWidget.widget_count",
+          "kind": "rule",
+          "language": "toy",
+          "line": 31,
+          "name": "widget_count",
+          "name_range": {
+            "end": 312,
+            "start": 300
+          },
+          "path": "src/widget.toy",
+          "qualified_name": "Widget.widget_count"
+        }
+      }
+    ]
+  }
+}
+```
+
 ### semantic_definition
 
 Go to the definition of the symbol at a position, resolved by the language's compiler-backed provider for this workspace: name the file and the line (and column), or a byte offset such as a symbol's name_range.start. The answer reflects every edit made before the call, names its revision, provider and project, and says whether it is complete; an incomplete one says why, such as a server still loading or a checkout that changed while it answered. A location is a workspace file, a file outside the workspace, or a generated document named by its project, generator and hint name.
@@ -475,6 +2056,97 @@ Read-only: **yes** (`readOnlyHint`; a client may run it beside other calls)
 | `project_id` | string `^ctx_[0-9a-f]{32}$` | optional | The project the file was interpreted in, when the provider names one. |
 | `provenance` | [`WireProvenance`](#wireprovenance) | required |  |
 | `revision` | [`WireWorkspaceRevision`](#wireworkspacerevision) | required | The revision the answer is for. |
+
+#### Example
+
+Arguments:
+
+```jsonc
+{
+  "column": 9,
+  "line": 4,
+  "path": "src/main.toy",
+  "workspace_id": "ws_00000000000000000000000000002222"
+}
+```
+
+Result:
+
+```jsonc
+{
+  "content": [
+    {
+      "text": "<structuredContent as compact JSON>",
+      "type": "text"
+    }
+  ],
+  "isError": false,
+  "resultType": "complete",
+  "structuredContent": {
+    "coverage": {
+      "complete": false,
+      "gaps": [
+        {
+          "detail": "uses the project as a built file",
+          "path": "samples/app.toyproj",
+          "reason": "not_searched"
+        }
+      ]
+    },
+    "definitions": [
+      {
+        "kind": "workspace",
+        "lines": {
+          "first": 13,
+          "last": 13
+        },
+        "path": "src/widget.toy",
+        "range": {
+          "end": 126,
+          "start": 120
+        },
+        "span": {
+          "end": {
+            "column": 14,
+            "line": 13
+          },
+          "start": {
+            "column": 8,
+            "line": 13
+          }
+        }
+      },
+      {
+        "kind": "external",
+        "path": "C:\\sdk\\toy\\core.toy",
+        "range": {
+          "end": 9,
+          "start": 4
+        }
+      },
+      {
+        "generator": "ToyGen.Widgets",
+        "hint_name": "Widget.g.toy",
+        "kind": "generated",
+        "project": "src/app.toyproj",
+        "range": {
+          "end": 36,
+          "start": 30
+        }
+      }
+    ],
+    "project_id": "ctx_00000000000000000000000000000051",
+    "provenance": {
+      "provider": "toy-server",
+      "version": "2.0"
+    },
+    "revision": {
+      "sequence": "1763600000000",
+      "workspace_id": "ws_00000000000000000000000000002222"
+    }
+  }
+}
+```
 
 ### semantic_references
 
@@ -506,6 +2178,100 @@ Read-only: **yes** (`readOnlyHint`; a client may run it beside other calls)
 | `references` | array of [`WireLocation`](#wirelocation) | required |  |
 | `revision` | [`WireWorkspaceRevision`](#wireworkspacerevision) | required | The revision the answer is for. |
 
+#### Example
+
+Arguments:
+
+```jsonc
+{
+  "cursor": "ws_00000000000000000000000000002222.1763600000000.0a0b",
+  "include_declaration": false,
+  "limit": 3,
+  "offset": 120,
+  "path": "src/main.toy",
+  "workspace_id": "ws_00000000000000000000000000002222"
+}
+```
+
+Result:
+
+```jsonc
+{
+  "content": [
+    {
+      "text": "<structuredContent as compact JSON>",
+      "type": "text"
+    }
+  ],
+  "isError": false,
+  "resultType": "complete",
+  "structuredContent": {
+    "coverage": {
+      "complete": false,
+      "gaps": [
+        {
+          "detail": "uses the project as a built file",
+          "path": "samples/app.toyproj",
+          "reason": "not_searched"
+        }
+      ]
+    },
+    "next_cursor": "ws_00000000000000000000000000002222.1763600000000.0a0b",
+    "project_id": "ctx_00000000000000000000000000000051",
+    "provenance": {
+      "provider": "toy-server",
+      "version": "2.0"
+    },
+    "references": [
+      {
+        "kind": "workspace",
+        "lines": {
+          "first": 13,
+          "last": 13
+        },
+        "path": "src/widget.toy",
+        "range": {
+          "end": 126,
+          "start": 120
+        },
+        "span": {
+          "end": {
+            "column": 14,
+            "line": 13
+          },
+          "start": {
+            "column": 8,
+            "line": 13
+          }
+        }
+      },
+      {
+        "kind": "external",
+        "path": "C:\\sdk\\toy\\core.toy",
+        "range": {
+          "end": 9,
+          "start": 4
+        }
+      },
+      {
+        "generator": "ToyGen.Widgets",
+        "hint_name": "Widget.g.toy",
+        "kind": "generated",
+        "project": "src/app.toyproj",
+        "range": {
+          "end": 36,
+          "start": 30
+        }
+      }
+    ],
+    "revision": {
+      "sequence": "1763600000000",
+      "workspace_id": "ws_00000000000000000000000000002222"
+    }
+  }
+}
+```
+
 ### semantic_diagnostics
 
 The compiler's and analyzers' diagnostics for a file, or for the project it is interpreted in, as this workspace's files stand after every edit made before the call. Names what was analyzed, its revision and whether it is complete. Page with next_cursor while the revision holds.
@@ -534,6 +2300,95 @@ Read-only: **yes** (`readOnlyHint`; a client may run it beside other calls)
 | `provenance` | [`WireProvenance`](#wireprovenance) | required |  |
 | `revision` | [`WireWorkspaceRevision`](#wireworkspacerevision) | required | The revision the answer is for. |
 
+#### Example
+
+Arguments:
+
+```jsonc
+{
+  "path": "src/widget.toy",
+  "scope": "project",
+  "workspace_id": "ws_00000000000000000000000000002222"
+}
+```
+
+Result:
+
+```jsonc
+{
+  "content": [
+    {
+      "text": "<structuredContent as compact JSON>",
+      "type": "text"
+    }
+  ],
+  "isError": false,
+  "resultType": "complete",
+  "structuredContent": {
+    "analyzed": {
+      "kind": "file",
+      "path": "src/widget.toy"
+    },
+    "coverage": {
+      "complete": true,
+      "gaps": []
+    },
+    "diagnostics": [
+      {
+        "code": "TOY0103",
+        "location": {
+          "kind": "workspace",
+          "lines": {
+            "first": 13,
+            "last": 13
+          },
+          "path": "src/widget.toy",
+          "range": {
+            "end": 126,
+            "start": 120
+          },
+          "span": {
+            "end": {
+              "column": 14,
+              "line": 13
+            },
+            "start": {
+              "column": 8,
+              "line": 13
+            }
+          }
+        },
+        "message": "`Size` does not exist",
+        "severity": "error"
+      },
+      {
+        "location": {
+          "generator": "ToyGen.Widgets",
+          "hint_name": "Widget.g.toy",
+          "kind": "generated",
+          "project": "src/app.toyproj",
+          "range": {
+            "end": 36,
+            "start": 30
+          }
+        },
+        "message": "unused",
+        "severity": "warning"
+      }
+    ],
+    "project_id": "ctx_00000000000000000000000000000051",
+    "provenance": {
+      "provider": "toy-server",
+      "version": "2.0"
+    },
+    "revision": {
+      "sequence": "1763600000000",
+      "workspace_id": "ws_00000000000000000000000000002222"
+    }
+  }
+}
+```
+
 ### semantic_generated_text
 
 Read the text of a generated location's document, which exists on no disk: name the file the locating answer was asked about, the location's project, generator and hint_name, and the answer's revision. Its range is a byte range in this text. Once the workspace has moved past that revision the call answers revision_expired; ask the locating query again.
@@ -560,6 +2415,54 @@ Read-only: **yes** (`readOnlyHint`; a client may run it beside other calls)
 | `revision` | [`WireWorkspaceRevision`](#wireworkspacerevision) | required |  |
 | `text` | string | required | The document's text, against which the location's byte range is read. |
 
+#### Example
+
+Arguments:
+
+```jsonc
+{
+  "generator": "ToyGen.Widgets",
+  "hint_name": "Widget.g.toy",
+  "path": "src/main.toy",
+  "project": "src/app.toyproj",
+  "revision": {
+    "sequence": "1763600000000",
+    "workspace_id": "ws_00000000000000000000000000002222"
+  },
+  "workspace_id": "ws_00000000000000000000000000002222"
+}
+```
+
+Result:
+
+```jsonc
+{
+  "content": [
+    {
+      "text": "<structuredContent as compact JSON>",
+      "type": "text"
+    }
+  ],
+  "isError": false,
+  "resultType": "complete",
+  "structuredContent": {
+    "coverage": {
+      "complete": true,
+      "gaps": []
+    },
+    "provenance": {
+      "provider": "toy-server",
+      "version": "2.0"
+    },
+    "revision": {
+      "sequence": "1763600000000",
+      "workspace_id": "ws_00000000000000000000000000002222"
+    },
+    "text": "partial class Widget { int Size; }\n"
+  }
+}
+```
+
 ### semantic_hover
 
 What the language's compiler-backed provider says about the symbol at a position: its declaration, type or signature as `signature`, and its documentation as markdown, with the range it is about. Name the position as semantic.definition does. The answer reflects every edit made before the call; no hover, complete, means the provider has nothing to say there.
@@ -585,6 +2488,75 @@ Read-only: **yes** (`readOnlyHint`; a client may run it beside other calls)
 | `project_id` | string `^ctx_[0-9a-f]{32}$` | optional | The project the file was interpreted in, when the provider names one. |
 | `provenance` | [`WireProvenance`](#wireprovenance) | required |  |
 | `revision` | [`WireWorkspaceRevision`](#wireworkspacerevision) | required | The revision the answer is for. |
+
+#### Example
+
+Arguments:
+
+```jsonc
+{
+  "column": 9,
+  "line": 4,
+  "path": "src/main.toy",
+  "workspace_id": "ws_00000000000000000000000000002222"
+}
+```
+
+Result:
+
+```jsonc
+{
+  "content": [
+    {
+      "text": "<structuredContent as compact JSON>",
+      "type": "text"
+    }
+  ],
+  "isError": false,
+  "resultType": "complete",
+  "structuredContent": {
+    "coverage": {
+      "complete": true,
+      "gaps": []
+    },
+    "hover": {
+      "documentation": "The widget's size.",
+      "range": {
+        "kind": "workspace",
+        "lines": {
+          "first": 13,
+          "last": 13
+        },
+        "path": "src/widget.toy",
+        "range": {
+          "end": 126,
+          "start": 120
+        },
+        "span": {
+          "end": {
+            "column": 14,
+            "line": 13
+          },
+          "start": {
+            "column": 8,
+            "line": 13
+          }
+        }
+      },
+      "signature": "int Widget.Size"
+    },
+    "project_id": "ctx_00000000000000000000000000000051",
+    "provenance": {
+      "provider": "toy-server",
+      "version": "2.0"
+    },
+    "revision": {
+      "sequence": "1763600000000",
+      "workspace_id": "ws_00000000000000000000000000002222"
+    }
+  }
+}
+```
 
 ### semantic_implementations
 
@@ -614,6 +2586,99 @@ Read-only: **yes** (`readOnlyHint`; a client may run it beside other calls)
 | `project_id` | string `^ctx_[0-9a-f]{32}$` | optional | The project the file was interpreted in, when the provider names one. |
 | `provenance` | [`WireProvenance`](#wireprovenance) | required |  |
 | `revision` | [`WireWorkspaceRevision`](#wireworkspacerevision) | required | The revision the answer is for. |
+
+#### Example
+
+Arguments:
+
+```jsonc
+{
+  "cursor": "ws_00000000000000000000000000002222.1763600000000.0a0b",
+  "limit": 3,
+  "offset": 120,
+  "path": "src/main.toy",
+  "workspace_id": "ws_00000000000000000000000000002222"
+}
+```
+
+Result:
+
+```jsonc
+{
+  "content": [
+    {
+      "text": "<structuredContent as compact JSON>",
+      "type": "text"
+    }
+  ],
+  "isError": false,
+  "resultType": "complete",
+  "structuredContent": {
+    "coverage": {
+      "complete": false,
+      "gaps": [
+        {
+          "detail": "uses the project as a built file",
+          "path": "samples/app.toyproj",
+          "reason": "not_searched"
+        }
+      ]
+    },
+    "implementations": [
+      {
+        "kind": "workspace",
+        "lines": {
+          "first": 13,
+          "last": 13
+        },
+        "path": "src/widget.toy",
+        "range": {
+          "end": 126,
+          "start": 120
+        },
+        "span": {
+          "end": {
+            "column": 14,
+            "line": 13
+          },
+          "start": {
+            "column": 8,
+            "line": 13
+          }
+        }
+      },
+      {
+        "kind": "external",
+        "path": "C:\\sdk\\toy\\core.toy",
+        "range": {
+          "end": 9,
+          "start": 4
+        }
+      },
+      {
+        "generator": "ToyGen.Widgets",
+        "hint_name": "Widget.g.toy",
+        "kind": "generated",
+        "project": "src/app.toyproj",
+        "range": {
+          "end": 36,
+          "start": 30
+        }
+      }
+    ],
+    "next_cursor": "ws_00000000000000000000000000002222.1763600000000.0a0b",
+    "project_id": "ctx_00000000000000000000000000000051",
+    "provenance": {
+      "provider": "toy-server",
+      "version": "2.0"
+    },
+    "revision": {
+      "sequence": "1763600000000",
+      "workspace_id": "ws_00000000000000000000000000002222"
+    }
+  }
+}
+```
 
 ### semantic_call_hierarchy
 
@@ -646,6 +2711,141 @@ Read-only: **yes** (`readOnlyHint`; a client may run it beside other calls)
 | `provenance` | [`WireProvenance`](#wireprovenance) | required |  |
 | `revision` | [`WireWorkspaceRevision`](#wireworkspacerevision) | required | The revision the answer is for. |
 
+#### Example
+
+Arguments:
+
+```jsonc
+{
+  "direction": "outgoing",
+  "limit": 1,
+  "line": 4,
+  "path": "src/main.toy",
+  "workspace_id": "ws_00000000000000000000000000002222"
+}
+```
+
+Result:
+
+```jsonc
+{
+  "content": [
+    {
+      "text": "<structuredContent as compact JSON>",
+      "type": "text"
+    }
+  ],
+  "isError": false,
+  "resultType": "complete",
+  "structuredContent": {
+    "calls": [
+      {
+        "item": {
+          "detail": "Widget",
+          "kind": "function",
+          "location": {
+            "kind": "external",
+            "path": "C:\\sdk\\toy\\core.toy",
+            "range": {
+              "end": 9,
+              "start": 4
+            }
+          },
+          "name": "Clamp"
+        },
+        "sites": [
+          {
+            "kind": "workspace",
+            "lines": {
+              "first": 13,
+              "last": 13
+            },
+            "path": "src/widget.toy",
+            "range": {
+              "end": 126,
+              "start": 120
+            },
+            "span": {
+              "end": {
+                "column": 14,
+                "line": 13
+              },
+              "start": {
+                "column": 8,
+                "line": 13
+              }
+            }
+          },
+          {
+            "kind": "workspace",
+            "lines": {
+              "first": 13,
+              "last": 13
+            },
+            "path": "src/widget.toy",
+            "range": {
+              "end": 126,
+              "start": 120
+            },
+            "span": {
+              "end": {
+                "column": 14,
+                "line": 13
+              },
+              "start": {
+                "column": 8,
+                "line": 13
+              }
+            }
+          }
+        ]
+      }
+    ],
+    "coverage": {
+      "complete": true,
+      "gaps": []
+    },
+    "item": {
+      "detail": "Widget",
+      "kind": "method",
+      "location": {
+        "kind": "workspace",
+        "lines": {
+          "first": 13,
+          "last": 13
+        },
+        "path": "src/widget.toy",
+        "range": {
+          "end": 126,
+          "start": 120
+        },
+        "span": {
+          "end": {
+            "column": 14,
+            "line": 13
+          },
+          "start": {
+            "column": 8,
+            "line": 13
+          }
+        }
+      },
+      "name": "Grow"
+    },
+    "next_cursor": "ws_00000000000000000000000000002222.1763600000000.0a0b",
+    "project_id": "ctx_00000000000000000000000000000051",
+    "provenance": {
+      "provider": "toy-server",
+      "version": "2.0"
+    },
+    "revision": {
+      "sequence": "1763600000000",
+      "workspace_id": "ws_00000000000000000000000000002222"
+    }
+  }
+}
+```
+
 ### semantic_prepare_rename
 
 Preview renaming the symbol at a position, as the language's compiler-backed provider for this workspace resolves it: name the position as semantic.definition does, and the new name. Writes nothing. Returns every edit per file, with its lines, the text it replaces and the new text, and a plan_id bound to this workspace, its revision and the bytes of each file. Apply it with edit.apply. The answer says whether the rename found every use; an incomplete one says why.
@@ -674,6 +2874,129 @@ Read-only: **yes** (`readOnlyHint`; a client may run it beside other calls)
 | `provenance` | [`WireProvenance`](#wireprovenance) | required |  |
 | `revision` | [`WireWorkspaceRevision`](#wireworkspacerevision) | required | The revision the plan was computed at. `edit.apply` refuses it once the workspace has moved on. |
 
+#### Example
+
+Arguments:
+
+```jsonc
+{
+  "column": 13,
+  "line": 1,
+  "new_name": "Extent",
+  "path": "src/widget.toy",
+  "workspace_id": "ws_00000000000000000000000000002222"
+}
+```
+
+Result:
+
+```jsonc
+{
+  "content": [
+    {
+      "text": "<structuredContent as compact JSON>",
+      "type": "text"
+    }
+  ],
+  "isError": false,
+  "resultType": "complete",
+  "structuredContent": {
+    "coverage": {
+      "complete": true,
+      "gaps": []
+    },
+    "files": [
+      {
+        "edits": [
+          {
+            "lines": {
+              "first": 3,
+              "last": 3
+            },
+            "new_text": "Extent",
+            "old_text": "Size",
+            "range": {
+              "end": 44,
+              "start": 40
+            },
+            "span": {
+              "end": {
+                "column": 9,
+                "line": 3
+              },
+              "start": {
+                "column": 5,
+                "line": 3
+              }
+            }
+          }
+        ],
+        "path": "src/main.toy"
+      },
+      {
+        "edits": [
+          {
+            "lines": {
+              "first": 1,
+              "last": 1
+            },
+            "new_text": "Extent",
+            "old_text": "Size",
+            "range": {
+              "end": 16,
+              "start": 12
+            },
+            "span": {
+              "end": {
+                "column": 17,
+                "line": 1
+              },
+              "start": {
+                "column": 13,
+                "line": 1
+              }
+            }
+          },
+          {
+            "lines": {
+              "first": 7,
+              "last": 7
+            },
+            "new_text": "Extent",
+            "old_text": "Size",
+            "range": {
+              "end": 94,
+              "start": 90
+            },
+            "span": {
+              "end": {
+                "column": 13,
+                "line": 7
+              },
+              "start": {
+                "column": 9,
+                "line": 7
+              }
+            }
+          }
+        ],
+        "path": "src/widget.toy"
+      }
+    ],
+    "plan_id": "plan_00000000000000000000000000005555",
+    "project_id": "ctx_00000000000000000000000000000051",
+    "provenance": {
+      "provider": "toy-server",
+      "version": "2.0"
+    },
+    "revision": {
+      "sequence": "1763600000000",
+      "workspace_id": "ws_00000000000000000000000000002222"
+    }
+  }
+}
+```
+
 ### edit_apply
 
 Apply a plan from semantic.prepare_rename in the workspace it was prepared for. Checks before writing anything that every file still holds the bytes the plan was computed from and that the workspace has not moved past the plan's revision; otherwise answers plan_stale, naming the files that changed, and writes nothing: prepare it again. Keeps each file's encoding and line endings. Returns the files written, any an editor changed meanwhile (left as found), and the revision indexed from the written files, so the next search already sees the new name.
@@ -695,11 +3018,72 @@ Read-only: **no**
 | `conflicts` | array of string | required | Files an editor changed while the plan was applied, left as found. |
 | `revision` | [`WireWorkspaceRevision`](#wireworkspacerevision) | optional | The revision indexed from the written files, which every later read starts from. Absent when that pass did not complete; the next read catches up. |
 
+#### Example
+
+Arguments:
+
+```jsonc
+{
+  "plan_id": "plan_00000000000000000000000000005555",
+  "workspace_id": "ws_00000000000000000000000000002222"
+}
+```
+
+Result:
+
+```jsonc
+{
+  "content": [
+    {
+      "text": "<structuredContent as compact JSON>",
+      "type": "text"
+    }
+  ],
+  "isError": false,
+  "resultType": "complete",
+  "structuredContent": {
+    "applied": [
+      "src/main.toy"
+    ],
+    "conflicts": [
+      "src/widget.toy"
+    ],
+    "revision": {
+      "sequence": "43",
+      "workspace_id": "ws_00000000000000000000000000002222"
+    }
+  }
+}
+```
+
 ## Errors
 
 A failed call is an error tool result (`isError: true`) whose first text block is the human message and whose structured content is the typed error data: an object whose `code` string names the failure, with that failure's fields beside it ([ADR 0002, Transport](decisions/0002-identity-transport-and-backends.md)). Branch on `code`, never on the message. A tool name the server does not list fails the same way with `unknown_method`.
 
 Only a call the client itself cancels through MCP ends as a protocol error rather than a tool result. A call the daemon stops, such as when it shuts down, still answers `cancelled`, and one that runs out of time answers `deadline_exceeded`, both as error tool results.
+
+For example, a call naming a workspace whose checkout was deleted:
+
+```jsonc
+{
+  "content": [
+    {
+      "text": "The checkout no longer exists.",
+      "type": "text"
+    },
+    {
+      "text": "<structuredContent as compact JSON>",
+      "type": "text"
+    }
+  ],
+  "isError": true,
+  "resultType": "complete",
+  "structuredContent": {
+    "code": "workspace_gone",
+    "workspace_id": "ws_00000000000000000000000000002222"
+  }
+}
+```
 
 The typed Crosscut error: a stable snake_case `code` and that failure's fields beside it.
 
