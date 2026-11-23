@@ -50,13 +50,13 @@ Read-only: **no**
 
 | Name | Type | Required | Description |
 |---|---|---|---|
-| `attachment_id` | string `^att_[0-9a-f]{32}$` | required |  |
+| `attachment_id` | string `^att_[0-9a-f]{32}$` | required | An attachment's ID, from workspace.open; workspace.release ends it. |
 | `checkout_kind` | [`WireCheckoutKind`](#wirecheckoutkind) | required |  |
 | `nested` | array of [`WireNested`](#wirenested) | required |  |
-| `repository_id` | string `^repo_[0-9a-f]{32}$` | required |  |
+| `repository_id` | string `^repo_[0-9a-f]{32}$` | required | A repository's ID, from workspace.open. |
 | `repository_kind` | [`WireRepositoryKind`](#wirerepositorykind) | required |  |
 | `root` | string | required | Absolute resolved checkout root. It can differ from the opened path. |
-| `workspace_id` | string `^ws_[0-9a-f]{32}$` | required |  |
+| `workspace_id` | string `^ws_[0-9a-f]{32}$` | required | A workspace's ID, from workspace.open. |
 
 ### workspace_status
 
@@ -68,7 +68,7 @@ Read-only: **yes** (`readOnlyHint`; a client may run it beside other calls)
 
 | Name | Type | Required | Description |
 |---|---|---|---|
-| `workspace_id` | string `^ws_[0-9a-f]{32}$` | required |  |
+| `workspace_id` | string `^ws_[0-9a-f]{32}$` | required | A workspace's ID, from workspace.open. |
 
 #### Output
 
@@ -80,10 +80,10 @@ Read-only: **yes** (`readOnlyHint`; a client may run it beside other calls)
 | `languages` | array of [`WireLanguage`](#wirelanguage) | required |  |
 | `nested` | array of [`WireNested`](#wirenested) | required |  |
 | `recovered_edits` | array of [`WireRecoveredEdit`](#wirerecoverededit) | optional | Edit applications the daemon found unfinished when it started and recovery finished, until this workspace's next `edit.apply`. |
-| `repository_id` | string `^repo_[0-9a-f]{32}$` | required |  |
+| `repository_id` | string `^repo_[0-9a-f]{32}$` | required | A repository's ID, from workspace.open. |
 | `repository_kind` | [`WireRepositoryKind`](#wirerepositorykind) | required |  |
 | `root` | string | required | Absolute resolved checkout root. It can differ from the opened path. |
-| `workspace_id` | string `^ws_[0-9a-f]{32}$` | required |  |
+| `workspace_id` | string `^ws_[0-9a-f]{32}$` | required | A workspace's ID, from workspace.open. |
 
 ### workspace_release
 
@@ -95,8 +95,8 @@ Read-only: **no**
 
 | Name | Type | Required | Description |
 |---|---|---|---|
-| `attachment_id` | string `^att_[0-9a-f]{32}$` | required |  |
-| `workspace_id` | string `^ws_[0-9a-f]{32}$` | required |  |
+| `attachment_id` | string `^att_[0-9a-f]{32}$` | required | An attachment's ID, from workspace.open; workspace.release ends it. |
+| `workspace_id` | string `^ws_[0-9a-f]{32}$` | required | A workspace's ID, from workspace.open. |
 
 #### Output
 
@@ -114,7 +114,7 @@ Read-only: **no**
 
 | Name | Type | Required | Description |
 |---|---|---|---|
-| `workspace_id` | string `^ws_[0-9a-f]{32}$` | required |  |
+| `workspace_id` | string `^ws_[0-9a-f]{32}$` | required | A workspace's ID, from workspace.open. |
 
 #### Output
 
@@ -148,7 +148,7 @@ Read-only: **yes** (`readOnlyHint`; a client may run it beside other calls)
 | `matching` | [`WireNameMatch`](#wirenamematch) | optional, default `exact` | How `name` is matched; `exact` when absent. |
 | `name` | string | required | The name to find. Not empty. |
 | `under` | string | optional | Only definitions in files beneath this directory, a forward-slash path relative to the workspace root. |
-| `workspace_id` | string `^ws_[0-9a-f]{32}$` | required |  |
+| `workspace_id` | string `^ws_[0-9a-f]{32}$` | required | A workspace's ID, from workspace.open. |
 
 #### Output
 
@@ -173,7 +173,7 @@ Read-only: **yes** (`readOnlyHint`; a client may run it beside other calls)
 | `cursor` | string | optional | `next_cursor` of the previous page of the same outline. |
 | `limit` | integer | optional | Most symbols in the page, 1 to 1024; 100 when absent. |
 | `path` | string | required | The file, a forward-slash path relative to the workspace root. |
-| `workspace_id` | string `^ws_[0-9a-f]{32}$` | required |  |
+| `workspace_id` | string `^ws_[0-9a-f]{32}$` | required | A workspace's ID, from workspace.open. |
 
 #### Output
 
@@ -198,7 +198,7 @@ Read-only: **yes** (`readOnlyHint`; a client may run it beside other calls)
 | `cursor` | string | optional | `next_cursor` of the previous page of the same report. |
 | `limit` | integer | optional | Most gaps in the page, 1 to 1024; 100 when absent. A page holds at most 1023. |
 | `under` | string | optional | Only gaps in files beneath this directory, a forward-slash path relative to the workspace root. The totals are always the whole workspace's. |
-| `workspace_id` | string `^ws_[0-9a-f]{32}$` | required |  |
+| `workspace_id` | string `^ws_[0-9a-f]{32}$` | required | A workspace's ID, from workspace.open. |
 
 #### Output
 
@@ -228,7 +228,7 @@ Read-only: **yes** (`readOnlyHint`; a client may run it beside other calls)
 | `kinds` | array of [`WireEdgeKind`](#wireedgekind) | optional | Only edges of these kinds. Every kind when empty or absent. |
 | `limit` | integer | optional | Most sites in the page, 1 to 1024; 100 when absent. An ambiguous site gives one edge per candidate. |
 | `symbol` | string | required | A symbol's `handle`, from graph.search_symbols or an edge. |
-| `workspace_id` | string `^ws_[0-9a-f]{32}$` | required |  |
+| `workspace_id` | string `^ws_[0-9a-f]{32}$` | required | A workspace's ID, from workspace.open. |
 
 #### Output
 
@@ -254,7 +254,7 @@ Read-only: **yes** (`readOnlyHint`; a client may run it beside other calls)
 | `max_depth` | integer | optional | Most edges in a path, 1 to 16; 4 when absent. |
 | `max_paths` | integer | optional | Most paths returned, 1 to 64; 8 when absent. |
 | `to` | string | required | The `handle` of the symbol the paths end at. |
-| `workspace_id` | string `^ws_[0-9a-f]{32}$` | required |  |
+| `workspace_id` | string `^ws_[0-9a-f]{32}$` | required | A workspace's ID, from workspace.open. |
 
 #### Output
 
@@ -279,7 +279,7 @@ Read-only: **yes** (`readOnlyHint`; a client may run it beside other calls)
 | `commit` | string | optional | With `base: commit`, the commit as Git names one: a branch, a tag, an ID, `HEAD~1`. |
 | `depth` | integer | optional | How many edges of callers to follow from each changed symbol, 1 to 4; 1 when absent. |
 | `max_callers` | integer | optional | Most callers listed, 1 to 1024; 100 when absent. |
-| `workspace_id` | string `^ws_[0-9a-f]{32}$` | required |  |
+| `workspace_id` | string `^ws_[0-9a-f]{32}$` | required | A workspace's ID, from workspace.open. |
 
 #### Output
 
@@ -305,7 +305,7 @@ Read-only: **yes** (`readOnlyHint`; a client may run it beside other calls)
 | `max_entry_points` | integer | optional | Most entry points listed, 1 to 1024; 50 when absent. |
 | `max_packages` | integer | optional | Most packages listed, most files first, 1 to 1024; 50 when absent. |
 | `max_symbols` | integer | optional | Most connected symbols listed, 1 to 1024; 20 when absent. |
-| `workspace_id` | string `^ws_[0-9a-f]{32}$` | required |  |
+| `workspace_id` | string `^ws_[0-9a-f]{32}$` | required | A workspace's ID, from workspace.open. |
 
 #### Output
 
@@ -335,7 +335,7 @@ Read-only: **yes** (`readOnlyHint`; a client may run it beside other calls)
 | `by` | [`WireFanOrder`](#wirefanorder) | optional, default `total` | What to rank by; `total` when absent. |
 | `kinds` | array of [`WireSymbolKind`](#wiresymbolkind) | optional | Only symbols of these kinds. Every kind when empty or absent. |
 | `limit` | integer | optional | Most symbols listed, 1 to 1024; 20 when absent. |
-| `workspace_id` | string `^ws_[0-9a-f]{32}$` | required |  |
+| `workspace_id` | string `^ws_[0-9a-f]{32}$` | required | A workspace's ID, from workspace.open. |
 
 #### Output
 
@@ -360,7 +360,7 @@ Read-only: **yes** (`readOnlyHint`; a client may run it beside other calls)
 | `kinds` | array of [`WireSymbolKind`](#wiresymbolkind) | optional | Only symbols of these kinds. Every kind when empty or absent. |
 | `limit` | integer | optional | Most symbols in the page, 1 to 1024; 100 when absent. |
 | `under` | string | optional | Only symbols in files beneath this directory, a forward-slash path relative to the workspace root. |
-| `workspace_id` | string `^ws_[0-9a-f]{32}$` | required |  |
+| `workspace_id` | string `^ws_[0-9a-f]{32}$` | required | A workspace's ID, from workspace.open. |
 
 #### Output
 
@@ -383,7 +383,7 @@ Read-only: **yes** (`readOnlyHint`; a client may run it beside other calls)
 | Name | Type | Required | Description |
 |---|---|---|---|
 | `symbol` | string | required | A symbol's `handle`, from graph.search_symbols, an outline, an edge or a match. |
-| `workspace_id` | string `^ws_[0-9a-f]{32}$` | required |  |
+| `workspace_id` | string `^ws_[0-9a-f]{32}$` | required | A workspace's ID, from workspace.open. |
 
 #### Output
 
@@ -411,7 +411,7 @@ Read-only: **yes** (`readOnlyHint`; a client may run it beside other calls)
 | `pattern` | string | required | The text to find, or with `regex` a regular expression in Rust `regex` syntax, where `^` and `$` match at line ends. Not empty. |
 | `regex` | boolean | optional | Whether `pattern` is a regular expression; literal text when absent. |
 | `under` | string | optional | Only files beneath this directory, a forward-slash path relative to the workspace root. |
-| `workspace_id` | string `^ws_[0-9a-f]{32}$` | required |  |
+| `workspace_id` | string `^ws_[0-9a-f]{32}$` | required | A workspace's ID, from workspace.open. |
 
 #### Output
 
@@ -438,7 +438,7 @@ Read-only: **yes** (`readOnlyHint`; a client may run it beside other calls)
 | `limit` | integer | optional | Most symbols in the page, 1 to 1024; 100 when absent. |
 | `name` | string | required | The name as far as it is known: part of it, the starts of its words, or misspelt. Not empty. |
 | `under` | string | optional | Only definitions in files beneath this directory, a forward-slash path relative to the workspace root. |
-| `workspace_id` | string `^ws_[0-9a-f]{32}$` | required |  |
+| `workspace_id` | string `^ws_[0-9a-f]{32}$` | required | A workspace's ID, from workspace.open. |
 
 #### Output
 
@@ -464,7 +464,7 @@ Read-only: **yes** (`readOnlyHint`; a client may run it beside other calls)
 | `line` | integer ≥ 1 | optional | The line, numbered from 1. |
 | `offset` | integer | optional | A byte offset in the file, such as a symbol's `name_range.start`, instead of `line`. |
 | `path` | string | required | Forward-slash path relative to the workspace root. |
-| `workspace_id` | string `^ws_[0-9a-f]{32}$` | required |  |
+| `workspace_id` | string `^ws_[0-9a-f]{32}$` | required | A workspace's ID, from workspace.open. |
 
 #### Output
 
@@ -493,7 +493,7 @@ Read-only: **yes** (`readOnlyHint`; a client may run it beside other calls)
 | `line` | integer ≥ 1 | optional | The line, numbered from 1. |
 | `offset` | integer | optional | A byte offset in the file, such as a symbol's `name_range.start`, instead of `line`. |
 | `path` | string | required | Forward-slash path relative to the workspace root. |
-| `workspace_id` | string `^ws_[0-9a-f]{32}$` | required |  |
+| `workspace_id` | string `^ws_[0-9a-f]{32}$` | required | A workspace's ID, from workspace.open. |
 
 #### Output
 
@@ -520,7 +520,7 @@ Read-only: **yes** (`readOnlyHint`; a client may run it beside other calls)
 | `limit` | integer | optional | Most entries in the page, 1 to 1024; 100 when absent. |
 | `path` | string | required | Forward-slash path relative to the workspace root. |
 | `scope` | [`WireDiagnosticsScope`](#wirediagnosticsscope) | optional, default `file` | `file` when absent. |
-| `workspace_id` | string `^ws_[0-9a-f]{32}$` | required |  |
+| `workspace_id` | string `^ws_[0-9a-f]{32}$` | required | A workspace's ID, from workspace.open. |
 
 #### Output
 
@@ -549,7 +549,7 @@ Read-only: **yes** (`readOnlyHint`; a client may run it beside other calls)
 | `path` | string | required | The file the locating answer was asked about, which selects the project. |
 | `project` | string | required | The location's `project`, `generator` and `hint_name`. |
 | `revision` | [`WireWorkspaceRevision`](#wireworkspacerevision) | required | The locating answer's `revision`. A workspace that has moved past it answers `revision_expired`: ask the query again. |
-| `workspace_id` | string `^ws_[0-9a-f]{32}$` | required |  |
+| `workspace_id` | string `^ws_[0-9a-f]{32}$` | required | A workspace's ID, from workspace.open. |
 
 #### Output
 
@@ -574,7 +574,7 @@ Read-only: **yes** (`readOnlyHint`; a client may run it beside other calls)
 | `line` | integer ≥ 1 | optional | The line, numbered from 1. |
 | `offset` | integer | optional | A byte offset in the file, such as a symbol's `name_range.start`, instead of `line`. |
 | `path` | string | required | Forward-slash path relative to the workspace root. |
-| `workspace_id` | string `^ws_[0-9a-f]{32}$` | required |  |
+| `workspace_id` | string `^ws_[0-9a-f]{32}$` | required | A workspace's ID, from workspace.open. |
 
 #### Output
 
@@ -602,7 +602,7 @@ Read-only: **yes** (`readOnlyHint`; a client may run it beside other calls)
 | `line` | integer ≥ 1 | optional | The line, numbered from 1. |
 | `offset` | integer | optional | A byte offset in the file, such as a symbol's `name_range.start`, instead of `line`. |
 | `path` | string | required | Forward-slash path relative to the workspace root. |
-| `workspace_id` | string `^ws_[0-9a-f]{32}$` | required |  |
+| `workspace_id` | string `^ws_[0-9a-f]{32}$` | required | A workspace's ID, from workspace.open. |
 
 #### Output
 
@@ -632,7 +632,7 @@ Read-only: **yes** (`readOnlyHint`; a client may run it beside other calls)
 | `line` | integer ≥ 1 | optional | The line, numbered from 1. |
 | `offset` | integer | optional | A byte offset in the file, such as a symbol's `name_range.start`, instead of `line`. |
 | `path` | string | required | Forward-slash path relative to the workspace root. |
-| `workspace_id` | string `^ws_[0-9a-f]{32}$` | required |  |
+| `workspace_id` | string `^ws_[0-9a-f]{32}$` | required | A workspace's ID, from workspace.open. |
 
 #### Output
 
@@ -661,7 +661,7 @@ Read-only: **yes** (`readOnlyHint`; a client may run it beside other calls)
 | `new_name` | string | required | The symbol's new name. |
 | `offset` | integer | optional | A byte offset in the file, such as a symbol's `name_range.start`, instead of `line`. |
 | `path` | string | required | Forward-slash path relative to the workspace root. |
-| `workspace_id` | string `^ws_[0-9a-f]{32}$` | required |  |
+| `workspace_id` | string `^ws_[0-9a-f]{32}$` | required | A workspace's ID, from workspace.open. |
 
 #### Output
 
@@ -684,8 +684,8 @@ Read-only: **no**
 
 | Name | Type | Required | Description |
 |---|---|---|---|
-| `plan_id` | string `^plan_[0-9a-f]{32}$` | required |  |
-| `workspace_id` | string `^ws_[0-9a-f]{32}$` | required |  |
+| `plan_id` | string `^plan_[0-9a-f]{32}$` | required | An edit plan's ID, from semantic.prepare_rename; edit.apply takes it. |
+| `workspace_id` | string `^ws_[0-9a-f]{32}$` | required | A workspace's ID, from workspace.open. |
 
 #### Output
 
@@ -697,7 +697,9 @@ Read-only: **no**
 
 ## Errors
 
-A failed call is an error tool result (`isError: true`) whose first text block is the human message and whose structured content is the typed error data: an object whose `code` string names the failure, with that failure's fields beside it ([ADR 0002, Transport](decisions/0002-identity-transport-and-backends.md)). Branch on `code`, never on the message. A tool name the server does not list fails the same way with `unknown_method`. A cancelled call is an MCP protocol error, not a tool result.
+A failed call is an error tool result (`isError: true`) whose first text block is the human message and whose structured content is the typed error data: an object whose `code` string names the failure, with that failure's fields beside it ([ADR 0002, Transport](decisions/0002-identity-transport-and-backends.md)). Branch on `code`, never on the message. A tool name the server does not list fails the same way with `unknown_method`.
+
+Only a call the client itself cancels through MCP ends as a protocol error rather than a tool result. A call the daemon stops, such as when it shuts down, still answers `cancelled`, and one that runs out of time answers `deadline_exceeded`, both as error tool results.
 
 The typed Crosscut error: a stable snake_case `code` and that failure's fields beside it.
 
@@ -709,11 +711,12 @@ No workspace has this ID.
 
 | Name | Type | Required | Description |
 |---|---|---|---|
-| `workspace_id` | string `^ws_[0-9a-f]{32}$` | required |  |
+| `workspace_id` | string `^ws_[0-9a-f]{32}$` | required | The ID the caller presented. |
 
 **`code`: `workspace_replaced`**
 
-Fields of `workspace_replaced`.
+Another checkout now occupies the workspace's path: a different directory, or the same
+directory registered under another repository.
 
 | Name | Type | Required | Description |
 |---|---|---|---|
@@ -722,29 +725,31 @@ Fields of `workspace_replaced`.
 
 **`code`: `workspace_gone`**
 
-Fields of `unknown_workspace` and `workspace_gone`.
+The checkout no longer exists at its last known path. Opening it where it now is
+returns the same workspace ID, unless it has since become part of another repository.
 
 | Name | Type | Required | Description |
 |---|---|---|---|
-| `workspace_id` | string `^ws_[0-9a-f]{32}$` | required |  |
+| `workspace_id` | string `^ws_[0-9a-f]{32}$` | required | The ID the caller presented. |
 
 **`code`: `revision_expired`**
 
-Fields of `revision_expired`.
+The revision the call was pinned to, such as by a cursor, is no longer kept. Start the
+call again without the cursor.
 
 | Name | Type | Required | Description |
 |---|---|---|---|
-| `current` | [`WireWorkspaceRevision`](#wireworkspacerevision) | required |  |
-| `requested` | [`WireWorkspaceRevision`](#wireworkspacerevision) | required |  |
+| `current` | [`WireWorkspaceRevision`](#wireworkspacerevision) | required | The workspace's latest revision. |
+| `requested` | [`WireWorkspaceRevision`](#wireworkspacerevision) | required | The revision the call was pinned to. |
 
 **`code`: `wrong_scope`**
 
-Fields of `wrong_scope`: the handle belongs to `expected`, but was presented with `actual`.
+A handle, cursor or plan was presented with a workspace it does not belong to.
 
 | Name | Type | Required | Description |
 |---|---|---|---|
-| `actual` | string `^ws_[0-9a-f]{32}$` | required |  |
-| `expected` | string `^ws_[0-9a-f]{32}$` | required |  |
+| `actual` | string `^ws_[0-9a-f]{32}$` | required | The workspace it was presented with. |
+| `expected` | string `^ws_[0-9a-f]{32}$` | required | The workspace the handle, cursor or plan belongs to. |
 
 **`code`: `unknown_plan`**
 
@@ -753,7 +758,7 @@ restarted. Prepare it again.
 
 | Name | Type | Required | Description |
 |---|---|---|---|
-| `plan_id` | string `^plan_[0-9a-f]{32}$` | required |  |
+| `plan_id` | string `^plan_[0-9a-f]{32}$` | required | The ID the caller presented. |
 
 **`code`: `plan_stale`**
 
@@ -761,39 +766,39 @@ The plan no longer matches its workspace; nothing was written. Prepare it again.
 
 | Name | Type | Required | Description |
 |---|---|---|---|
-| `detail` | string | required |  |
+| `detail` | string | required | What keeps the plan from applying, as a human sentence. |
 | `paths` | array of string | required | Files whose bytes changed since the plan was prepared; empty when something else moved, such as another file of the workspace or the project's configuration. |
 
 **`code`: `unavailable`**
 
-Fields of `unavailable`.
+The workspace cannot answer this operation, such as for a language with no rules or
+no compiler for it; `reason` says why.
 
 | Name | Type | Required | Description |
 |---|---|---|---|
-| `operation` | [`WireOperation`](#wireoperation) | required |  |
-| `reason` | string | required |  |
+| `operation` | [`WireOperation`](#wireoperation) | required | The operation asked for. |
+| `reason` | string | required | Why it is unavailable, as a human sentence. |
 
 **`code`: `ambiguous`**
 
-Fields of `ambiguous`: the project contexts the caller can choose between.
+Several project contexts apply to the file and the choice changes the answer.
 
 | Name | Type | Required | Description |
 |---|---|---|---|
-| `alternatives` | array of [`WireCandidate`](#wirecandidate) | required |  |
+| `alternatives` | array of [`WireCandidate`](#wirecandidate) | required | Every project context that applies. |
 
 **`code`: `invalid_root`**
 
-Fields of `invalid_root`: why the path was refused. An interrupted inspection is not a
-reason; it is reported as `cancelled` or `deadline_exceeded`.
+The path given to `workspace.open` is not a usable checkout root; `reason` says why.
 
 And one of these, told apart by `reason`:
 
-- `reason`: `not_absolute`
-- `reason`: `not_found`
-- `reason`: `not_a_directory`
+- `reason`: `not_absolute`. The path is not absolute.
+- `reason`: `not_found`. The path does not exist.
+- `reason`: `not_a_directory`. The path is not a directory.
 - `reason`: `no_checkout`, with `worktrees` (array of string). A bare repository. `worktrees` lists the checkouts a client could open instead.
-- `reason`: `io`, with `detail` (string)
-- `reason`: `git`, with `detail` (string)
+- `reason`: `io`, with `detail` (string). The path could not be read.
+- `reason`: `git`, with `detail` (string). Git could not inspect the path.
 
 **`code`: `invalid_argument`**
 
@@ -801,11 +806,16 @@ The parameters are malformed, or a value in them is out of range.
 
 | Name | Type | Required | Description |
 |---|---|---|---|
-| `detail` | string | required |  |
+| `detail` | string | required | What went wrong, as a human sentence. |
 
 **`code`: `cancelled`**
 
+The request was stopped before it finished: by the client, or by the daemon, such as
+when it shuts down.
+
 **`code`: `deadline_exceeded`**
+
+The request ran out of time before it finished.
 
 **`code`: `busy`**
 
@@ -823,17 +833,16 @@ A well-formed request: it travels as an operation failure, never as invalid para
 
 **`code`: `store`**
 
-Fields of `store`: which kind of storage failure occurred. A full store queue is `busy`
-and an interrupted store call is `cancelled` or `deadline_exceeded`, never a kind here.
+The daemon's store failed; `kind` says how.
 
 And one of these, told apart by `kind`:
 
-- `kind`: `constraint`, with `detail` (string)
-- `kind`: `corrupt`, with `detail` (string)
+- `kind`: `constraint`, with `detail` (string). A write broke a schema rule, such as a reference to a missing record.
+- `kind`: `corrupt`, with `detail` (string). A stored value cannot be decoded, or the file is damaged.
 - `kind`: `incompatible`, with `found` (integer), `supported` (integer). The database was written by a newer schema. Upgrade Crosscut.
-- `kind`: `unrepresentable`, with `detail` (string)
+- `kind`: `unrepresentable`, with `detail` (string). A value cannot be stored faithfully, such as a path that is not valid Unicode.
 - `kind`: `batch_too_large`, with `items` (integer). A write carried more items than one batch may. A defect in Crosscut.
-- `kind`: `io`, with `detail` (string)
+- `kind`: `io`, with `detail` (string). The database could not be read or written.
 - `kind`: `internal`, with `detail` (string). A defect in the store itself, not damage to the database. Retrying will not help.
 
 **`code`: `io`**
@@ -842,7 +851,7 @@ The filesystem refused a query about a registered checkout, such as access denie
 
 | Name | Type | Required | Description |
 |---|---|---|---|
-| `detail` | string | required |  |
+| `detail` | string | required | What went wrong, as a human sentence. |
 
 **`code`: `internal`**
 
@@ -850,7 +859,7 @@ A defect in Crosscut. Retrying will not help.
 
 | Name | Type | Required | Description |
 |---|---|---|---|
-| `detail` | string | required |  |
+| `detail` | string | required | What went wrong, as a human sentence. |
 
 **`code`: `unknown_method`**
 
@@ -858,7 +867,7 @@ The JSON-RPC method is not one Crosscut serves.
 
 | Name | Type | Required | Description |
 |---|---|---|---|
-| `method` | string | required |  |
+| `method` | string | required | The name the caller presented. |
 
 **`code`: `parse_error`**
 
@@ -866,7 +875,7 @@ A direct-mode line that is not valid JSON. Its response has a null `id`.
 
 | Name | Type | Required | Description |
 |---|---|---|---|
-| `detail` | string | required |  |
+| `detail` | string | required | What went wrong, as a human sentence. |
 
 **`code`: `invalid_request`**
 
@@ -874,7 +883,7 @@ A direct-mode line that is JSON but not a JSON-RPC 2.0 request object.
 
 | Name | Type | Required | Description |
 |---|---|---|---|
-| `detail` | string | required |  |
+| `detail` | string | required | What went wrong, as a human sentence. |
 
 
 ## Types
@@ -944,11 +953,13 @@ A function in a call hierarchy.
 
 ### WireCandidate
 
+A project context a file can be interpreted in.
+
 | Name | Type | Required | Description |
 |---|---|---|---|
 | `anchor` | string | optional | Forward-slash path of the file that defines the project, when there is one. |
-| `display_name` | string | required |  |
-| `key` | string | required |  |
+| `display_name` | string | required | The context's name, shown to users. |
+| `key` | string | required | Opaque: names this context to the caller's next request. |
 | `kind_label` | string | required | Plugin-declared label. Shown to users, never matched on. |
 
 ### WireCapability
@@ -1389,7 +1400,7 @@ An edit application recovery finished after a stop.
 |---|---|---|---|
 | `conflicts` | array of string | required |  |
 | `files` | array of string | required | Every file of the plan. |
-| `plan_id` | string `^plan_[0-9a-f]{32}$` | required |  |
+| `plan_id` | string `^plan_[0-9a-f]{32}$` | required | An edit plan's ID, from semantic.prepare_rename; edit.apply takes it. |
 | `state` | [`WireRecoveredState`](#wirerecoveredstate) | required |  |
 
 ### WireRecoveredState
@@ -1466,9 +1477,9 @@ One match of a text search.
 
 ### WireWorkspaceRevision
 
-A workspace revision as it appears in error data.
+One published revision of a workspace's index.
 
 | Name | Type | Required | Description |
 |---|---|---|---|
-| `sequence` | string `^[0-9]{1,20}$` | required |  |
-| `workspace_id` | string `^ws_[0-9a-f]{32}$` | required |  |
+| `sequence` | string `^[0-9]{1,20}$` | required | Its sequence number; a later revision has a greater one. |
+| `workspace_id` | string `^ws_[0-9a-f]{32}$` | required | The workspace the revision belongs to. |

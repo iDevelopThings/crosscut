@@ -4,10 +4,11 @@
 //!
 //! A tool's name, description, annotation and parameters come from its listed [`Tool`]. The
 //! tools carry no output schema (an error result's structured content is the error data, not
-//! the response), so the output comes from the same operation list, through the serialize
-//! contract the server writes.
+//! the response), so each output, and every type the doc links to, comes from the protocol's
+//! wire schema: the one owner of the response schemas, from which the direct client's types
+//! are generated too.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::future::Future;
 use std::path::Path;
@@ -15,9 +16,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 use crosscut_mcp::{McpServer, tool_name};
-use crosscut_protocol::{Calls, ErrorData, OperationVisitor, WireError, visit_operations};
-use schemars::JsonSchema;
-use schemars::generate::{SchemaGenerator, SchemaSettings};
+use crosscut_protocol::{Calls, WireError, wire_schema};
 use serde_json::{Map, Value};
 
 struct NoCalls;
@@ -52,27 +51,8 @@ fn the_checked_in_mcp_tools_doc_is_current() {
     );
 }
 
-/// The response type of each operation, keyed by tool name, from one generator so a type
-/// several responses share is one definition.
-struct Responses {
-    generator: SchemaGenerator,
-    by_tool: HashMap<String, Value>,
-    order: Vec<String>,
-}
-
-impl OperationVisitor for Responses {
-    fn operation<Request, Response>(&mut self, method: &'static str, _: &'static str)
-    where
-        Request: JsonSchema + 'static,
-        Response: JsonSchema + 'static,
-    {
-        let schema = self.generator.subschema_for::<Response>().to_value();
-        self.by_tool.insert(tool_name(method), schema);
-        self.order.push(tool_name(method));
-    }
-}
-
-/// Every named type the doc can link to, from the tools' input schemas and the responses.
+/// Every named type the doc can link to: the wire schema's, which the tools' input schemas
+/// must agree with.
 #[derive(Default)]
 struct Defs(BTreeMap<String, Value>);
 
@@ -137,6 +117,57 @@ fn description(schema: &Value) -> Option<&str> {
     schema["description"].as_str()
 }
 
+/// The keywords the doc shows. Any other would be dropped from it without a word, so a
+/// schema that uses one fails the render instead, until the renderer learns to show it.
+const SHOWN: &[&str] = &[
+    "$schema",
+    "$defs",
+    "$ref",
+    "description",
+    "type",
+    "properties",
+    "required",
+    "additionalProperties",
+    "items",
+    "anyOf",
+    "oneOf",
+    "enum",
+    "const",
+    "pattern",
+    "default",
+    // Of an integer only, where they say no more than its width and sign.
+    "format",
+    "minimum",
+];
+
+fn check(schema: &Value) {
+    let Some(object) = schema.as_object() else {
+        return;
+    };
+    let unshown: Vec<&String> = object
+        .keys()
+        .filter(|key| !SHOWN.contains(&key.as_str()))
+        .collect();
+    assert!(
+        unshown.is_empty(),
+        "the doc renderer does not show {unshown:?}, in {schema}"
+    );
+    if object.contains_key("format") || object.contains_key("minimum") {
+        let integer = match &schema["type"] {
+            Value::String(kind) => kind == "integer",
+            Value::Array(kinds) => kinds.iter().all(|k| k == "integer" || k == "null"),
+            _ => false,
+        };
+        assert!(integer, "an unshown format or bound, in {schema}");
+    }
+    if object.contains_key("properties") {
+        assert!(
+            !schema["additionalProperties"].is_object(),
+            "a map beside named fields, in {schema}"
+        );
+    }
+}
+
 /// The schema without a null alternative, and whether there was one.
 fn without_null(schema: &Value) -> (&Value, bool) {
     if let Some(any) = schema["anyOf"].as_array() {
@@ -169,7 +200,9 @@ impl Renderer<'_> {
 
     /// A type as one table cell: a link for a named type, the scalar otherwise.
     fn type_label(&mut self, schema: &Value) -> String {
+        check(schema);
         let (schema, _) = without_null(schema);
+        check(schema);
         if let Some(name) = ref_name(schema) {
             if self.defs.is_scalar(name) {
                 return self.type_label(&self.defs.get(name).clone());
@@ -186,7 +219,7 @@ impl Renderer<'_> {
         if let Some(values) = schema["enum"].as_array() {
             return values
                 .iter()
-                .map(|v| format!("`{v}`"))
+                .map(|v| format!("`{}`", literal(v)))
                 .collect::<Vec<_>>()
                 .join(" \\| ");
         }
@@ -224,13 +257,20 @@ impl Renderer<'_> {
                 None => "string".to_owned(),
             },
             [kind] => (*kind).to_owned(),
-            [] => "any".to_owned(),
+            [] => {
+                let keys = schema.as_object().map_or(0, |o| {
+                    o.keys().filter(|k| k.as_str() != "description").count()
+                });
+                assert_eq!(keys, 0, "a schema the doc cannot name, {schema}");
+                "any".to_owned()
+            }
             many => many.join(" or "),
         }
     }
 
     /// The fields of an object as table rows, inline objects expanded under `prefix`.
     fn rows(&mut self, out: &mut Vec<[String; 4]>, prefix: &str, schema: &Value, skip: &str) {
+        check(schema);
         let Some(properties) = schema["properties"].as_object() else {
             return;
         };
@@ -242,6 +282,7 @@ impl Renderer<'_> {
             if name == skip {
                 continue;
             }
+            check(field);
             let (inner, nullable) = without_null(field);
             let mut need = if required.contains(name.as_str()) && !nullable {
                 "required".to_owned()
@@ -251,8 +292,14 @@ impl Renderer<'_> {
             if let Some(default) = field.get("default") {
                 write!(need, ", default `{}`", literal(default)).unwrap();
             }
+            // A field without its own words takes an ID's or a revision's, which are written in
+            // place rather than linked.
+            let scalar = ref_name(inner)
+                .filter(|name| self.defs.is_scalar(name))
+                .map(|name| self.defs.get(name));
             let text = description(field)
                 .or_else(|| description(inner))
+                .or_else(|| scalar.and_then(description))
                 .map(cell)
                 .unwrap_or_default();
             let path = format!("{prefix}{name}");
@@ -307,6 +354,7 @@ impl Renderer<'_> {
     /// One variant of a tagged union: a heading, then its fields and any union inside it,
     /// whose variants are listed with their fields in line.
     fn variant(&mut self, out: &mut String, variant: &Value, tag: &str) {
+        check(variant);
         let value = literal(&variant["properties"][tag]["const"]);
         writeln!(out, "**`{tag}`: `{value}`**\n").unwrap();
         if let Some(text) = description(variant) {
@@ -345,6 +393,7 @@ impl Renderer<'_> {
 
     /// The body of a type's section, or of an inline object's.
     fn definition(&mut self, out: &mut String, schema: &Value) {
+        check(schema);
         if let Some(text) = description(schema) {
             writeln!(out, "{}\n", text.trim()).unwrap();
         }
@@ -366,6 +415,7 @@ impl Renderer<'_> {
         {
             out.push_str("One of:\n\n| Value | Description |\n|---|---|\n");
             for variant in variants {
+                check(variant);
                 let text = description(variant).map(cell).unwrap_or_default();
                 let values = match variant["enum"].as_array() {
                     Some(values) => values.clone(),
@@ -407,27 +457,29 @@ impl Renderer<'_> {
 
 fn render() -> String {
     let tools = McpServer::new(Arc::new(NoCalls)).tools().to_vec();
-    let mut responses = Responses {
-        generator: SchemaSettings::draft2020_12()
-            .for_serialize()
-            .into_generator(),
-        by_tool: HashMap::new(),
-        order: Vec::new(),
-    };
-    visit_operations(&mut responses);
+    let wire = wire_schema();
+    let operations = wire["operations"].as_array().unwrap();
     let names: Vec<&str> = tools.iter().map(|t| t.name.as_ref()).collect();
-    assert_eq!(names, responses.order, "the catalog is the operation list");
-    let error = responses.generator.subschema_for::<ErrorData>().to_value();
+    let methods: Vec<String> = operations
+        .iter()
+        .map(|o| tool_name(o["method"].as_str().unwrap()))
+        .collect();
+    assert_eq!(
+        names, methods,
+        "the catalog is the wire schema's operation list"
+    );
+    let responses: Vec<&Value> = operations.iter().map(|o| &o["response"]).collect();
+    let error = &wire["messages"]["error_data"];
 
     let mut defs = Defs::default();
+    defs.add(wire["$defs"].as_object().unwrap());
     for tool in &tools {
         if let Some(Value::Object(tool_defs)) = tool.input_schema.get("$defs") {
             defs.add(tool_defs);
         }
     }
-    defs.add(&responses.generator.take_definitions(true));
 
-    let error_name = ref_name(&error).expect("ErrorData is a named type");
+    let error_name = ref_name(error).expect("ErrorData is a named type");
     let mut r = Renderer {
         defs: &defs,
         error: error_name,
@@ -435,7 +487,7 @@ fn render() -> String {
     };
     let mut body = String::new();
     body.push_str("## Tools\n\n");
-    for tool in &tools {
+    for (tool, response) in tools.iter().zip(&responses) {
         let name = tool.name.as_ref();
         let read_only = tool
             .annotations
@@ -464,7 +516,7 @@ fn render() -> String {
         let input = Value::Object((*tool.input_schema).clone());
         r.table(&mut body, &input, "");
         body.push_str("#### Output\n\n");
-        let response = &responses.by_tool[name];
+
         // The response type is the output itself, so it is written here, not linked.
         let response = match ref_name(response) {
             Some(def) => defs.get(def),
@@ -532,7 +584,11 @@ fn render() -> String {
          `code` string names the failure, with that failure's fields beside it ([ADR 0002, \
          Transport](decisions/0002-identity-transport-and-backends.md)). Branch on `code`, \
          never on the message. A tool name the server does not list fails the same way with \
-         `unknown_method`. A cancelled call is an MCP protocol error, not a tool result.\n\n\
+         `unknown_method`.\n\n\
+         Only a call the client itself cancels through MCP ends as a protocol error rather than \
+         a tool result. A call the daemon stops, such as when it shuts down, still answers \
+         `cancelled`, and one that runs out of time answers `deadline_exceeded`, both as error \
+         tool results.\n\n\
          {errors}"
     )
     .unwrap();

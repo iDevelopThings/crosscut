@@ -166,6 +166,7 @@
       "type": "object"
     },
     "AttachmentIdStr": {
+      "description": "An attachment's ID, from workspace.open; workspace.release ends it.",
       "pattern": "^att_[0-9a-f]{32}$",
       "type": "string"
     },
@@ -418,6 +419,7 @@
       "type": "object"
     },
     "ContextIdStr": {
+      "description": "A project context's ID: the project an answer was interpreted in.",
       "pattern": "^ctx_[0-9a-f]{32}$",
       "type": "string"
     },
@@ -878,6 +880,7 @@
       "type": "object"
     },
     "EditPlanIdStr": {
+      "description": "An edit plan's ID, from semantic.prepare_rename; edit.apply takes it.",
       "pattern": "^plan_[0-9a-f]{32}$",
       "type": "string"
     },
@@ -893,7 +896,8 @@
               "type": "string"
             },
             "workspace_id": {
-              "$ref": "#/$defs/WorkspaceIdStr"
+              "$ref": "#/$defs/WorkspaceIdStr",
+              "description": "The ID the caller presented."
             }
           },
           "required": [
@@ -904,7 +908,7 @@
         },
         {
           "additionalProperties": false,
-          "description": "Fields of `workspace_replaced`.",
+          "description": "Another checkout now occupies the workspace's path: a different directory, or the same\ndirectory registered under another repository.",
           "properties": {
             "code": {
               "const": "workspace_replaced",
@@ -934,14 +938,15 @@
         },
         {
           "additionalProperties": false,
-          "description": "Fields of `unknown_workspace` and `workspace_gone`.",
+          "description": "The checkout no longer exists at its last known path. Opening it where it now is\nreturns the same workspace ID, unless it has since become part of another repository.",
           "properties": {
             "code": {
               "const": "workspace_gone",
               "type": "string"
             },
             "workspace_id": {
-              "$ref": "#/$defs/WorkspaceIdStr"
+              "$ref": "#/$defs/WorkspaceIdStr",
+              "description": "The ID the caller presented."
             }
           },
           "required": [
@@ -952,17 +957,19 @@
         },
         {
           "additionalProperties": false,
-          "description": "Fields of `revision_expired`.",
+          "description": "The revision the call was pinned to, such as by a cursor, is no longer kept. Start the\ncall again without the cursor.",
           "properties": {
             "code": {
               "const": "revision_expired",
               "type": "string"
             },
             "current": {
-              "$ref": "#/$defs/WireWorkspaceRevision"
+              "$ref": "#/$defs/WireWorkspaceRevision",
+              "description": "The workspace's latest revision."
             },
             "requested": {
-              "$ref": "#/$defs/WireWorkspaceRevision"
+              "$ref": "#/$defs/WireWorkspaceRevision",
+              "description": "The revision the call was pinned to."
             }
           },
           "required": [
@@ -974,17 +981,19 @@
         },
         {
           "additionalProperties": false,
-          "description": "Fields of `wrong_scope`: the handle belongs to `expected`, but was presented with `actual`.",
+          "description": "A handle, cursor or plan was presented with a workspace it does not belong to.",
           "properties": {
             "actual": {
-              "$ref": "#/$defs/WorkspaceIdStr"
+              "$ref": "#/$defs/WorkspaceIdStr",
+              "description": "The workspace it was presented with."
             },
             "code": {
               "const": "wrong_scope",
               "type": "string"
             },
             "expected": {
-              "$ref": "#/$defs/WorkspaceIdStr"
+              "$ref": "#/$defs/WorkspaceIdStr",
+              "description": "The workspace the handle, cursor or plan belongs to."
             }
           },
           "required": [
@@ -1003,7 +1012,8 @@
               "type": "string"
             },
             "plan_id": {
-              "$ref": "#/$defs/EditPlanIdStr"
+              "$ref": "#/$defs/EditPlanIdStr",
+              "description": "The ID the caller presented."
             }
           },
           "required": [
@@ -1021,6 +1031,7 @@
               "type": "string"
             },
             "detail": {
+              "description": "What keeps the plan from applying, as a human sentence.",
               "type": "string"
             },
             "paths": {
@@ -1040,16 +1051,18 @@
         },
         {
           "additionalProperties": false,
-          "description": "Fields of `unavailable`.",
+          "description": "The workspace cannot answer this operation, such as for a language with no rules or\nno compiler for it; `reason` says why.",
           "properties": {
             "code": {
               "const": "unavailable",
               "type": "string"
             },
             "operation": {
-              "$ref": "#/$defs/WireOperation"
+              "$ref": "#/$defs/WireOperation",
+              "description": "The operation asked for."
             },
             "reason": {
+              "description": "Why it is unavailable, as a human sentence.",
               "type": "string"
             }
           },
@@ -1062,9 +1075,10 @@
         },
         {
           "additionalProperties": false,
-          "description": "Fields of `ambiguous`: the project contexts the caller can choose between.",
+          "description": "Several project contexts apply to the file and the choice changes the answer.",
           "properties": {
             "alternatives": {
+              "description": "Every project context that applies.",
               "items": {
                 "$ref": "#/$defs/WireCandidate"
               },
@@ -1082,9 +1096,10 @@
           "type": "object"
         },
         {
-          "description": "Fields of `invalid_root`: why the path was refused. An interrupted inspection is not a\nreason; it is reported as `cancelled` or `deadline_exceeded`.",
+          "description": "The path given to `workspace.open` is not a usable checkout root; `reason` says why.",
           "oneOf": [
             {
+              "description": "The path is not absolute.",
               "properties": {
                 "reason": {
                   "const": "not_absolute",
@@ -1097,6 +1112,7 @@
               "type": "object"
             },
             {
+              "description": "The path does not exist.",
               "properties": {
                 "reason": {
                   "const": "not_found",
@@ -1109,6 +1125,7 @@
               "type": "object"
             },
             {
+              "description": "The path is not a directory.",
               "properties": {
                 "reason": {
                   "const": "not_a_directory",
@@ -1141,6 +1158,7 @@
               "type": "object"
             },
             {
+              "description": "The path could not be read.",
               "properties": {
                 "detail": {
                   "type": "string"
@@ -1157,6 +1175,7 @@
               "type": "object"
             },
             {
+              "description": "Git could not inspect the path.",
               "properties": {
                 "detail": {
                   "type": "string"
@@ -1193,6 +1212,7 @@
               "type": "string"
             },
             "detail": {
+              "description": "What went wrong, as a human sentence.",
               "type": "string"
             }
           },
@@ -1203,6 +1223,7 @@
           "type": "object"
         },
         {
+          "description": "The request was stopped before it finished: by the client, or by the daemon, such as\nwhen it shuts down.",
           "properties": {
             "code": {
               "const": "cancelled",
@@ -1215,6 +1236,7 @@
           "type": "object"
         },
         {
+          "description": "The request ran out of time before it finished.",
           "properties": {
             "code": {
               "const": "deadline_exceeded",
@@ -1268,9 +1290,10 @@
           "type": "object"
         },
         {
-          "description": "Fields of `store`: which kind of storage failure occurred. A full store queue is `busy`\nand an interrupted store call is `cancelled` or `deadline_exceeded`, never a kind here.",
+          "description": "The daemon's store failed; `kind` says how.",
           "oneOf": [
             {
+              "description": "A write broke a schema rule, such as a reference to a missing record.",
               "properties": {
                 "detail": {
                   "type": "string"
@@ -1287,6 +1310,7 @@
               "type": "object"
             },
             {
+              "description": "A stored value cannot be decoded, or the file is damaged.",
               "properties": {
                 "detail": {
                   "type": "string"
@@ -1328,6 +1352,7 @@
               "type": "object"
             },
             {
+              "description": "A value cannot be stored faithfully, such as a path that is not valid Unicode.",
               "properties": {
                 "detail": {
                   "type": "string"
@@ -1363,6 +1388,7 @@
               "type": "object"
             },
             {
+              "description": "The database could not be read or written.",
               "properties": {
                 "detail": {
                   "type": "string"
@@ -1416,6 +1442,7 @@
               "type": "string"
             },
             "detail": {
+              "description": "What went wrong, as a human sentence.",
               "type": "string"
             }
           },
@@ -1434,6 +1461,7 @@
               "type": "string"
             },
             "detail": {
+              "description": "What went wrong, as a human sentence.",
               "type": "string"
             }
           },
@@ -1452,6 +1480,7 @@
               "type": "string"
             },
             "method": {
+              "description": "The name the caller presented.",
               "type": "string"
             }
           },
@@ -1470,6 +1499,7 @@
               "type": "string"
             },
             "detail": {
+              "description": "What went wrong, as a human sentence.",
               "type": "string"
             }
           },
@@ -1488,6 +1518,7 @@
               "type": "string"
             },
             "detail": {
+              "description": "What went wrong, as a human sentence.",
               "type": "string"
             }
           },
@@ -2809,6 +2840,7 @@
       "type": "object"
     },
     "RepositoryIdStr": {
+      "description": "A repository's ID, from workspace.open.",
       "pattern": "^repo_[0-9a-f]{32}$",
       "type": "string"
     },
@@ -3898,6 +3930,7 @@
     },
     "WireCandidate": {
       "additionalProperties": false,
+      "description": "A project context a file can be interpreted in.",
       "properties": {
         "anchor": {
           "description": "Forward-slash path of the file that defines the project, when there is one.",
@@ -3907,9 +3940,11 @@
           ]
         },
         "display_name": {
+          "description": "The context's name, shown to users.",
           "type": "string"
         },
         "key": {
+          "description": "Opaque: names this context to the caller's next request.",
           "type": "string"
         },
         "kind_label": {
@@ -5426,6 +5461,7 @@
       "type": "object"
     },
     "WireRevision": {
+      "description": "A revision's sequence number, as a decimal string; a later revision of a workspace has a greater one.",
       "pattern": "^[0-9]{1,20}$",
       "type": "string"
     },
@@ -5939,13 +5975,15 @@
       "type": "object"
     },
     "WireWorkspaceRevision": {
-      "description": "A workspace revision as it appears in error data.",
+      "description": "One published revision of a workspace's index.",
       "properties": {
         "sequence": {
-          "$ref": "#/$defs/WireRevision"
+          "$ref": "#/$defs/WireRevision",
+          "description": "Its sequence number; a later revision has a greater one."
         },
         "workspace_id": {
-          "$ref": "#/$defs/WorkspaceIdStr"
+          "$ref": "#/$defs/WorkspaceIdStr",
+          "description": "The workspace the revision belongs to."
         }
       },
       "required": [
@@ -5987,6 +6025,7 @@
       "type": "object"
     },
     "WorkspaceIdStr": {
+      "description": "A workspace's ID, from workspace.open.",
       "pattern": "^ws_[0-9a-f]{32}$",
       "type": "string"
     },
