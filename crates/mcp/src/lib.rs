@@ -65,6 +65,11 @@ impl OperationVisitor for Catalog {
         if reads_only(method) {
             tool = tool.with_annotations(ToolAnnotations::new().read_only(true));
         }
+        if ALWAYS_LOAD.contains(&method) {
+            let mut meta = rmcp::model::JsonObject::new();
+            meta.insert(ALWAYS_LOAD_KEY.to_owned(), Value::Bool(true));
+            tool = tool.with_meta(rmcp::model::MetaObject(meta));
+        }
         self.tools.push(tool);
         self.methods.insert(name, (method, shape));
     }
@@ -78,6 +83,26 @@ fn catalog() -> Arc<Catalog> {
     visit_operations(&mut catalog);
     Arc::new(catalog)
 }
+
+/// The `_meta` key with which Claude Code loads a tool's schema into the prompt up front
+/// rather than behind its tool search.
+const ALWAYS_LOAD_KEY: &str = "anthropic/alwaysLoad";
+
+/// The core tools a model reaches for on most tasks, loaded up front; the rest stay behind
+/// tool search, so every prompt does not carry every schema.
+const ALWAYS_LOAD: &[&str] = &[
+    "workspace.open",
+    "graph.search_symbols",
+    "graph.search_text",
+    "graph.symbol_source",
+    "graph.file_outline",
+    "graph.neighbors",
+    "graph.change_impact",
+    "semantic.definition",
+    "semantic.references",
+    "semantic.hover",
+    "semantic.diagnostics",
+];
 
 /// The parameter every tool takes beside its request's.
 const FORMAT: &str = "format";

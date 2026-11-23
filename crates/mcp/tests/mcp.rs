@@ -246,6 +246,29 @@ async fn tools_are_the_protocol_operations_with_their_request_schemas() {
         ]
     );
     assert!(open.get("annotations").is_none(), "{open}");
+    // The core tools are marked for Claude Code to load up front; the rest stay behind its
+    // tool search.
+    let up_front: Vec<&str> = tools
+        .iter()
+        .filter(|t| t["_meta"]["anthropic/alwaysLoad"] == json!(true))
+        .map(|t| t["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        up_front,
+        [
+            "workspace_open",
+            "graph_search_symbols",
+            "graph_file_outline",
+            "graph_neighbors",
+            "graph_change_impact",
+            "graph_symbol_source",
+            "graph_search_text",
+            "semantic_definition",
+            "semantic_references",
+            "semantic_diagnostics",
+            "semantic_hover"
+        ]
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

@@ -8,35 +8,35 @@ Every tool also takes `format`. By default, `compact`, a result is one text bloc
 
 Each example is the protocol's wire fixture for that tool, as the compact text a model receives: the values (the `toy` language, the IDs, the paths) are synthetic, but the shapes are exact. The arguments cut an array of more than 3 elements after 2, counting the rest in a `// …` comment; the fixtures in `crates/protocol/fixtures` are whole, and are the json form.
 
-| Tool | Read-only |
-|---|---|
-| [`workspace_open`](#workspace_open) | no |
-| [`workspace_status`](#workspace_status) | yes |
-| [`workspace_release`](#workspace_release) | no |
-| [`workspace_index`](#workspace_index) | no |
-| [`graph_search_symbols`](#graph_search_symbols) | yes |
-| [`graph_file_outline`](#graph_file_outline) | yes |
-| [`graph_index_coverage`](#graph_index_coverage) | yes |
-| [`graph_neighbors`](#graph_neighbors) | yes |
-| [`graph_trace_paths`](#graph_trace_paths) | yes |
-| [`graph_change_impact`](#graph_change_impact) | yes |
-| [`graph_architecture`](#graph_architecture) | yes |
-| [`graph_fan`](#graph_fan) | yes |
-| [`graph_unreferenced`](#graph_unreferenced) | yes |
-| [`graph_symbol_source`](#graph_symbol_source) | yes |
-| [`graph_search_text`](#graph_search_text) | yes |
-| [`graph_rank_symbols`](#graph_rank_symbols) | yes |
-| [`semantic_definition`](#semantic_definition) | yes |
-| [`semantic_references`](#semantic_references) | yes |
-| [`semantic_diagnostics`](#semantic_diagnostics) | yes |
-| [`semantic_generated_text`](#semantic_generated_text) | yes |
-| [`semantic_hover`](#semantic_hover) | yes |
-| [`semantic_implementations`](#semantic_implementations) | yes |
-| [`semantic_call_hierarchy`](#semantic_call_hierarchy) | yes |
-| [`semantic_prepare_rename`](#semantic_prepare_rename) | yes |
-| [`edit_apply`](#edit_apply) | no |
-| [`anchor_create`](#anchor_create) | yes |
-| [`anchor_resolve`](#anchor_resolve) | yes |
+| Tool | Read-only | Loaded up front |
+|---|---|---|
+| [`workspace_open`](#workspace_open) | no | yes |
+| [`workspace_status`](#workspace_status) | yes | no |
+| [`workspace_release`](#workspace_release) | no | no |
+| [`workspace_index`](#workspace_index) | no | no |
+| [`graph_search_symbols`](#graph_search_symbols) | yes | yes |
+| [`graph_file_outline`](#graph_file_outline) | yes | yes |
+| [`graph_index_coverage`](#graph_index_coverage) | yes | no |
+| [`graph_neighbors`](#graph_neighbors) | yes | yes |
+| [`graph_trace_paths`](#graph_trace_paths) | yes | no |
+| [`graph_change_impact`](#graph_change_impact) | yes | yes |
+| [`graph_architecture`](#graph_architecture) | yes | no |
+| [`graph_fan`](#graph_fan) | yes | no |
+| [`graph_unreferenced`](#graph_unreferenced) | yes | no |
+| [`graph_symbol_source`](#graph_symbol_source) | yes | yes |
+| [`graph_search_text`](#graph_search_text) | yes | yes |
+| [`graph_rank_symbols`](#graph_rank_symbols) | yes | no |
+| [`semantic_definition`](#semantic_definition) | yes | yes |
+| [`semantic_references`](#semantic_references) | yes | yes |
+| [`semantic_diagnostics`](#semantic_diagnostics) | yes | yes |
+| [`semantic_generated_text`](#semantic_generated_text) | yes | no |
+| [`semantic_hover`](#semantic_hover) | yes | yes |
+| [`semantic_implementations`](#semantic_implementations) | yes | no |
+| [`semantic_call_hierarchy`](#semantic_call_hierarchy) | yes | no |
+| [`semantic_prepare_rename`](#semantic_prepare_rename) | yes | no |
+| [`edit_apply`](#edit_apply) | no | no |
+| [`anchor_create`](#anchor_create) | yes | no |
+| [`anchor_resolve`](#anchor_resolve) | yes | no |
 
 ## Tools
 
@@ -45,6 +45,8 @@ Each example is the protocol's wire fixture for that tool, as the compact text a
 Register the Git checkout containing an absolute path and attach to it. Returns the workspace ID that every other call names, its repository and canonical root, and an attachment that lasts until workspace.release or until this connection closes.
 
 Read-only: **no**
+
+Loaded up front: **yes** (`_meta` `anthropic/alwaysLoad`: Claude Code puts its schema in the prompt)
 
 #### Parameters
 
@@ -93,6 +95,8 @@ nested: 1  (cols: kind relative_root)
 Describe a registered workspace: its checkout, live attachments and which operations each language supports, with the reason when one is unavailable.
 
 Read-only: **yes** (`readOnlyHint`; a client may run it beside other calls)
+
+Loaded up front: **no** (Claude Code finds it through tool search)
 
 #### Parameters
 
@@ -175,6 +179,8 @@ Release an attachment acquired by workspace.open. Releasing twice is not an erro
 
 Read-only: **no**
 
+Loaded up front: **no** (Claude Code finds it through tool search)
+
 #### Parameters
 
 | Name | Type | Required | Description |
@@ -211,6 +217,8 @@ released: true
 Index a workspace now and wait for the pass: walk its checkout, publish a revision and store the facts its files lack. workspace.open already starts a pass without waiting; this one starts after the call, so it sees every edit made before it.
 
 Read-only: **no**
+
+Loaded up front: **no** (Claude Code finds it through tool search)
 
 #### Parameters
 
@@ -265,6 +273,8 @@ unextracted: 1
 Find definitions by name in a workspace's latest indexed revision: the exact name, or a case-insensitive prefix, optionally only some kinds or beneath one directory. Every answer names its revision, the provider and whether it is complete; an incomplete one lists the files it may have missed. Waits for the first index pass of a workspace that has none. Page with next_cursor.
 
 Read-only: **yes** (`readOnlyHint`; a client may run it beside other calls)
+
+Loaded up front: **yes** (`_meta` `anthropic/alwaysLoad`: Claude Code puts its schema in the prompt)
 
 #### Parameters
 
@@ -328,6 +338,8 @@ List the declarations of one file in a workspace's latest indexed revision, with
 
 Read-only: **yes** (`readOnlyHint`; a client may run it beside other calls)
 
+Loaded up front: **yes** (`_meta` `anthropic/alwaysLoad`: Claude Code puts its schema in the prompt)
+
 #### Parameters
 
 | Name | Type | Required | Description |
@@ -380,6 +392,8 @@ next_cursor: ws_00000000000000000000000000002222.1763600000000.outline.0a0b.2
 Report what a workspace's latest indexed revision covers: how many files it holds, how many are indexed and how many did not parse throughout, the files beneath an optional directory that a structural answer may miss and why, and workspace-wide gaps such as a language no rules index. Page the gaps with next_cursor.
 
 Read-only: **yes** (`readOnlyHint`; a client may run it beside other calls)
+
+Loaded up front: **no** (Claude Code finds it through tool search)
 
 #### Parameters
 
@@ -439,6 +453,8 @@ next_cursor: ws_00000000000000000000000000002222.1763600000000.gaps.0a0b
 List the edges into (incoming: callers, references, the containing definition) or out of (outgoing: callees, references, contained definitions) a symbol, in the workspace's latest revision. Name it by the path and first line of a listed symbol's `at` (`{"path", "line"}`), by a qualified name (`{"name"}`), or by a handle; a name matching several definitions answers for each, up to 8, each labelled, and says how many matched. Edges are matched by name: a candidate edge's target is one of `candidates` same-named definitions, so more than 1 means ambiguous; containment is resolved, but for a member declared in another file than its type. References include fields and properties read or written through a value. Implementations are implements edges: of a type to its interfaces, and of a method to the interface method it implements. Each edge gives its site's path and byte range. The answer reflects every edit made before the call and says whether it is complete. Page with next_cursor.
 
 Read-only: **yes** (`readOnlyHint`; a client may run it beside other calls)
+
+Loaded up front: **yes** (`_meta` `anthropic/alwaysLoad`: Claude Code puts its schema in the prompt)
 
 #### Parameters
 
@@ -514,6 +530,8 @@ Find call and reference paths from one symbol to another, shortest first, each a
 
 Read-only: **yes** (`readOnlyHint`; a client may run it beside other calls)
 
+Loaded up front: **no** (Claude Code finds it through tool search)
+
 #### Parameters
 
 | Name | Type | Required | Description |
@@ -585,6 +603,8 @@ What a workspace's changes touch: against Git's index (base unstaged, the defaul
 
 Read-only: **yes** (`readOnlyHint`; a client may run it beside other calls)
 
+Loaded up front: **yes** (`_meta` `anthropic/alwaysLoad`: Claude Code puts its schema in the prompt)
+
 #### Parameters
 
 | Name | Type | Required | Description |
@@ -647,6 +667,8 @@ hint: candidates and counts are name matches; for compiler-resolved results call
 Overview of a workspace's latest revision: its packages or projects as each language groups files (most files first), the dependencies between them found by name (sites whose name only the other package defines, so a floor), the cycles among them, the entry points by each language's conventions (main, tests), and the most connected symbols by fan-in plus fan-out. Every list is bounded and says so when cut; coverage states what name matching cannot see.
 
 Read-only: **yes** (`readOnlyHint`; a client may run it beside other calls)
+
+Loaded up front: **no** (Claude Code finds it through tool search)
 
 #### Parameters
 
@@ -716,6 +738,8 @@ Rank a workspace's symbols by fan-in (reference sites that may name them), fan-o
 
 Read-only: **yes** (`readOnlyHint`; a client may run it beside other calls)
 
+Loaded up front: **no** (Claude Code finds it through tool search)
+
 #### Parameters
 
 | Name | Type | Required | Description |
@@ -768,6 +792,8 @@ hint: candidates and counts are name matches; for compiler-resolved results call
 List symbols nothing in the workspace refers to by name, in path order, optionally of some kinds or beneath a directory: candidates for dead code. Namespaces and what holds an entry point are left out; entry points, members whose name an interface declares and kinds whose bare-name uses the language's rules do not capture are left out and counted. The answer is never complete: coverage says it cannot see uses through reflection, dynamic dispatch, generated code or other repositories. Page with next_cursor.
 
 Read-only: **yes** (`readOnlyHint`; a client may run it beside other calls)
+
+Loaded up front: **no** (Claude Code finds it through tool search)
 
 #### Parameters
 
@@ -825,6 +851,8 @@ Read a symbol's declaration, named as graph.neighbors takes a symbol (a listed s
 
 Read-only: **yes** (`readOnlyHint`; a client may run it beside other calls)
 
+Loaded up front: **yes** (`_meta` `anthropic/alwaysLoad`: Claude Code puts its schema in the prompt)
+
 #### Parameters
 
 | Name | Type | Required | Description |
@@ -876,6 +904,8 @@ answers: 1  (cols: qualified_name kind at)
 Search the text of a workspace's own files for a literal string or a regular expression, optionally ignoring case or only beneath one directory: the files as they stand after every edit made before the call, unstaged and untracked ones included and ignored ones left out, whether or not a language indexes them, but not files holding NUL bytes. Each match gives its path, byte range, line and column span, a preview of its line and the innermost symbol it falls in, with a handle. In path order; a page reads at most 4096 files or 64 MiB, so page with next_cursor until it is absent before concluding there are no more matches.
 
 Read-only: **yes** (`readOnlyHint`; a client may run it beside other calls)
+
+Loaded up front: **yes** (`_meta` `anthropic/alwaysLoad`: Claude Code puts its schema in the prompt)
 
 #### Parameters
 
@@ -936,6 +966,8 @@ Find definitions by a name that need not be exact: part of it, the starts of its
 
 Read-only: **yes** (`readOnlyHint`; a client may run it beside other calls)
 
+Loaded up front: **no** (Claude Code finds it through tool search)
+
 #### Parameters
 
 | Name | Type | Required | Description |
@@ -994,6 +1026,8 @@ Go to the definition of the symbol at a position, resolved by the language's com
 
 Read-only: **yes** (`readOnlyHint`; a client may run it beside other calls)
 
+Loaded up front: **yes** (`_meta` `anthropic/alwaysLoad`: Claude Code puts its schema in the prompt)
+
 #### Parameters
 
 | Name | Type | Required | Description |
@@ -1048,6 +1082,8 @@ definitions: 3  (cols: kind at range generator hint_name project)
 Find the references to the symbol at a position, resolved by the language's compiler-backed provider for this workspace, its declarations included unless include_declaration is false: the position as semantic.definition names it. The answer reflects every edit made before the call and says whether the search was complete; a project it did not search, such as one using the symbol's project as a built file, is a not_searched gap. Page with next_cursor while the revision holds.
 
 Read-only: **yes** (`readOnlyHint`; a client may run it beside other calls)
+
+Loaded up front: **yes** (`_meta` `anthropic/alwaysLoad`: Claude Code puts its schema in the prompt)
 
 #### Parameters
 
@@ -1111,6 +1147,8 @@ The compiler's and analyzers' diagnostics for a file, or for the project it is i
 
 Read-only: **yes** (`readOnlyHint`; a client may run it beside other calls)
 
+Loaded up front: **yes** (`_meta` `anthropic/alwaysLoad`: Claude Code puts its schema in the prompt)
+
 #### Parameters
 
 | Name | Type | Required | Description |
@@ -1164,6 +1202,8 @@ diagnostics: 2  (cols: code location location.kind severity location.generator l
 Read the text of a generated location's document, which exists on no disk: name the file the locating answer was asked about, the location's project, generator and hint_name, and the answer's revision. Its range is a byte range in this text. Once the workspace has moved past that revision the call answers revision_expired; ask the locating query again.
 
 Read-only: **yes** (`readOnlyHint`; a client may run it beside other calls)
+
+Loaded up front: **no** (Claude Code finds it through tool search)
 
 #### Parameters
 
@@ -1220,6 +1260,8 @@ What the language's compiler-backed provider says about the symbol at a position
 
 Read-only: **yes** (`readOnlyHint`; a client may run it beside other calls)
 
+Loaded up front: **yes** (`_meta` `anthropic/alwaysLoad`: Claude Code puts its schema in the prompt)
+
 #### Parameters
 
 | Name | Type | Required | Description |
@@ -1272,6 +1314,8 @@ hover:
 Find the implementations of the interface, abstract or virtual member, or type, at a position, resolved by the language's compiler-backed provider for this workspace: the types that implement an interface and the members that implement or override a member. Name the position as semantic.definition does. Exact, unlike the graph's candidate implements edges; a project the search did not reach is a gap. Page with next_cursor while the revision holds.
 
 Read-only: **yes** (`readOnlyHint`; a client may run it beside other calls)
+
+Loaded up front: **no** (Claude Code finds it through tool search)
 
 #### Parameters
 
@@ -1332,6 +1376,8 @@ next_cursor: ws_00000000000000000000000000002222.1763600000000.0a0b
 List the exact calls into (incoming: its callers) or out of (outgoing: its callees) the function at a position, one level deep, as the language's compiler-backed provider resolves them for this workspace: each call names the function at its other end, where it is declared, and the call sites. graph.neighbors gives the index's candidate calls edges instead, quickly and without a provider. Name the position as semantic.definition does; ask again at a call's item location to go a level on. Page with next_cursor while the revision holds.
 
 Read-only: **yes** (`readOnlyHint`; a client may run it beside other calls)
+
+Loaded up front: **no** (Claude Code finds it through tool search)
 
 #### Parameters
 
@@ -1399,6 +1445,8 @@ Preview renaming the symbol at a position, as the language's compiler-backed pro
 
 Read-only: **yes** (`readOnlyHint`; a client may run it beside other calls)
 
+Loaded up front: **no** (Claude Code finds it through tool search)
+
 #### Parameters
 
 | Name | Type | Required | Description |
@@ -1460,6 +1508,8 @@ Apply a plan from semantic.prepare_rename in the workspace it was prepared for. 
 
 Read-only: **no**
 
+Loaded up front: **no** (Claude Code finds it through tool search)
+
 #### Parameters
 
 | Name | Type | Required | Description |
@@ -1502,6 +1552,8 @@ conflicts: 1
 Anchor an item to a file, a byte range of one, or a symbol (qualified name and language) in the workspace's latest revision, uncommitted edits included. Returns the anchor to keep: the commit HEAD names, the hash of its text as Crosscut computes it (BLAKE3 with CR LF read as LF; a client never hashes), and for a symbol which of the definitions sharing its name it is. A range of text the commit also holds is kept in the commit's coordinates.
 
 Read-only: **yes** (`readOnlyHint`; a client may run it beside other calls)
+
+Loaded up front: **no** (Claude Code finds it through tool search)
 
 #### Parameters
 
@@ -1554,6 +1606,8 @@ shared_by: 1
 Say where each of up to 256 anchors, as anchor.create returned them, is at the workspace's latest revision, uncommitted edits included: live, moved (its text elsewhere: a renamed file, another place in its file, another file for a symbol), changed (its text differs from its hash), gone, or ambiguous (several places). A range is mapped from its commit through the line changes since and confirmed by its hash; a symbol is found again by name.
 
 Read-only: **yes** (`readOnlyHint`; a client may run it beside other calls)
+
+Loaded up front: **no** (Claude Code finds it through tool search)
 
 #### Parameters
 

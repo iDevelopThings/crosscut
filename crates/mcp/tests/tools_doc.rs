@@ -603,6 +603,16 @@ fn render() -> String {
             }
         )
         .unwrap();
+        writeln!(
+            body,
+            "Loaded up front: {}\n",
+            if always_load(tool) {
+                "**yes** (`_meta` `anthropic/alwaysLoad`: Claude Code puts its schema in the prompt)"
+            } else {
+                "**no** (Claude Code finds it through tool search)"
+            }
+        )
+        .unwrap();
         body.push_str("#### Parameters\n\n");
         let input = Value::Object((*tool.input_schema).clone());
         r.table(&mut body, &input, "");
@@ -683,7 +693,7 @@ fn render() -> String {
         SHOWN_ELEMENTS + 1
     )
     .unwrap();
-    doc.push_str("| Tool | Read-only |\n|---|---|\n");
+    doc.push_str("| Tool | Read-only | Loaded up front |\n|---|---|---|\n");
     for tool in &tools {
         let name = tool.name.as_ref();
         let read_only = tool
@@ -693,8 +703,9 @@ fn render() -> String {
             .unwrap_or(false);
         writeln!(
             doc,
-            "| [`{name}`](#{name}) | {} |",
-            if read_only { "yes" } else { "no" }
+            "| [`{name}`](#{name}) | {} | {} |",
+            if read_only { "yes" } else { "no" },
+            if always_load(tool) { "yes" } else { "no" }
         )
         .unwrap();
     }
@@ -726,4 +737,12 @@ fn render() -> String {
         .collect::<Vec<_>>()
         .join("\n")
         + "\n"
+}
+
+/// Whether the tool is marked for Claude Code to load up front.
+fn always_load(tool: &rmcp::model::Tool) -> bool {
+    tool.meta
+        .as_ref()
+        .and_then(|meta| meta.0.get("anthropic/alwaysLoad"))
+        == Some(&Value::Bool(true))
 }
