@@ -1,5 +1,5 @@
 {
-  "about": "Anchors (plan milestone 6, ADR 0002 §2): files, ranges and symbols anchored at the baseline commit with Crosscut's hash, then resolved per worktree. In a: lines inserted above (live, shifted), an edited line and an edited function (changed), a range made over uncommitted lines above kept in the commit's coordinates; after a commit, a function moved to another file (moved), a line moved within its file (moved), a file renamed with git mv (moved), a file deleted (gone), a symbol deleted (gone), and a function copied twice (ambiguous). b, a second worktree of the same repository, keeps its own unstaged edit and answers for its own files throughout.",
+  "about": "Anchors (plan milestone 6, ADR 0002 §2): files, ranges and symbols anchored at the baseline commit with Crosscut's hash, then resolved per worktree. In a: lines inserted above (live, shifted), an edited line and an edited function (changed); in b, a one-line signature that gained a parameter and a result (changed, not gone), a range made over uncommitted lines above kept in the commit's coordinates; after a commit, a function moved to another file (moved), a line moved within its file (moved), a file renamed with git mv (moved), a file deleted (gone), a symbol deleted (gone), and a function copied twice (ambiguous). b, a second worktree of the same repository, keeps its own unstaged edit and answers for its own files throughout.",
   "servers": false,
   "checkouts": {
     "a": {
@@ -40,6 +40,10 @@
      "call": "anchor.create", "params": {"workspace_id": "$a", "target": {"kind": "range", "path": "shapes/errs.go", "range": {"start": 33, "end": 45}}},
      "expect": {"anchor": {"range": {"start": 33, "end": 45}, "uncommitted": null}},
      "capture": {"rn": "/anchor"}},
+    {"about": "A one-line signature range, to gain a parameter and a result later.",
+     "call": "anchor.create", "params": {"workspace_id": "$a", "target": {"kind": "range", "path": "shapes/errs.go", "range": {"start": 48, "end": 64}}},
+     "expect": {"anchor": {"range": {"start": 48, "end": 64}, "uncommitted": null}, "location": {"lines": {"first": 7, "last": 7}}},
+     "capture": {"rs": "/anchor"}},
     {"call": "anchor.create", "params": {"workspace_id": "$a", "target": {"kind": "range", "path": "shapes/notes.go", "range": {"start": 63, "end": 110}}},
      "capture": {"rt": "/anchor"}},
     {"call": "anchor.create", "params": {"workspace_id": "$a", "target": {"kind": "range", "path": "shapes/notes.go", "range": {"start": 111, "end": 158}}},
@@ -150,6 +154,10 @@
      "replace": [{"path": "a/shapes/errs.go", "replace": "A() error {\n\treturn nil", "with": "A() error {\n\treturn ErrA"}],
      "call": "anchor.resolve", "params": {"workspace_id": "$a", "anchors": ["$rn"]},
      "expect": {"anchors": [{"status": "changed", "location": {"path": "shapes/errs.go", "range": {"start": 33, "end": 46}, "lines": {"first": 4, "last": 4}}}]}},
+    {"about": "A one-line signature that gained a parameter and a result shares few of its old words split on spaces, yet the line its hunk replaced is still the function: changed there, never gone.",
+     "replace": [{"path": "b/shapes/errs.go", "replace": "func B() error {", "with": "func B(n int) (int, error) {"}],
+     "call": "anchor.resolve", "params": {"workspace_id": "$b", "anchors": ["$rs"]},
+     "expect": {"anchors": [{"status": "changed", "location": {"path": "shapes/errs.go", "range": {"start": 48, "end": 77}, "lines": {"first": 7, "last": 7}}}]}},
     {"call": "anchor.resolve", "params": {"workspace_id": "$b", "anchors": ["$fa", "$fm", "$fg", "$rh", "$rt", "$r3", "$rg", "$sa", "$ss", "$sh"]},
      "expect": {"anchors": [
        {"status": "live"}, {"status": "live"}, {"status": "live"},
