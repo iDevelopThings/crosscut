@@ -298,17 +298,20 @@ impl Run<'_> {
             Ok(symbol) => symbol,
             Err(lines) => return lines,
         };
-        let answer = self.harness.registry.neighbors(
-            &cx(),
-            self.workspace,
-            NeighborQuery {
-                symbol: SymbolRef::Handle(symbol.handle),
-                direction,
-                kinds: Vec::new(),
-                page: page(),
-            },
-        )
-        .map(only_edges);
+        let answer = self
+            .harness
+            .registry
+            .neighbors(
+                &cx(),
+                self.workspace,
+                NeighborQuery {
+                    symbol: SymbolRef::Handle(symbol.handle),
+                    direction,
+                    kinds: Vec::new(),
+                    page: page(),
+                },
+            )
+            .map(only_edges);
         sorted(lines(answer, |items| {
             assert!(items.next.is_none(), "{key} needs a second page");
             items.items.iter().map(|edge| self.edge(edge)).collect()
@@ -324,17 +327,20 @@ impl Run<'_> {
             (Ok(from), Ok(to)) => (from, to),
             (Err(lines), _) | (_, Err(lines)) => return lines,
         };
-        let answer = self.harness.registry.trace_paths(
-            &cx(),
-            self.workspace,
-            TraceQuery {
-                from: SymbolRef::Handle(from.handle),
-                to: SymbolRef::Handle(to.handle),
-                max_depth: depth.parse().unwrap(),
-                max_paths: paths.parse().unwrap(),
-            },
-        )
-        .map(only_paths);
+        let answer = self
+            .harness
+            .registry
+            .trace_paths(
+                &cx(),
+                self.workspace,
+                TraceQuery {
+                    from: SymbolRef::Handle(from.handle),
+                    to: SymbolRef::Handle(to.handle),
+                    max_depth: depth.parse().unwrap(),
+                    max_paths: paths.parse().unwrap(),
+                },
+            )
+            .map(only_paths);
         lines(answer, |found| {
             found
                 .iter()

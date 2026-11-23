@@ -34,7 +34,7 @@ use crosscut_contracts::evidence::{Confidence, Coverage, CoverageGap, Cursor, Ga
 use crosscut_contracts::graph::{
     Direction, Edge, EdgeKind, EdgeTarget, FileFacts, GraphResult, MATCHES_ANSWERED, Matched,
     NeighborQuery, Neighbors, Reach, ReferenceFact, SiteLocation, Symbol, SymbolEdges,
-    SymbolHandle, SymbolKind, TraceQuery, TracePair, Traces,
+    SymbolHandle, SymbolKind, TracePair, TraceQuery, Traces,
 };
 use crosscut_contracts::plugin::LanguageId;
 use crosscut_contracts::resource::RequestContext;
@@ -189,7 +189,8 @@ pub(crate) fn trace(
         .flat_map(|from| tos.located.iter().map(move |to| (from, to)))
         .collect();
     let traced = pairs.len().min(MATCHES_ANSWERED as usize);
-    let pair_of = |from: &Located, to: &Located| format!("{} to {}", cite(&from.symbol), cite(&to.symbol));
+    let pair_of =
+        |from: &Located, to: &Located| format!("{} to {}", cite(&from.symbol), cite(&to.symbol));
     if pairs.len() > traced {
         let rest: Vec<String> = pairs[traced..]
             .iter()
@@ -220,7 +221,11 @@ pub(crate) fn trace(
     let answered = |ends: &Resolved, of: fn(&TracePair) -> &Symbol| -> u32 {
         ends.located
             .iter()
-            .filter(|end| answers.iter().any(|pair| of(pair).handle == end.symbol.handle))
+            .filter(|end| {
+                answers
+                    .iter()
+                    .any(|pair| of(pair).handle == end.symbol.handle)
+            })
             .count() as u32
     };
     let from = Matched {

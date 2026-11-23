@@ -146,20 +146,22 @@ fn neighbors(
     symbol: &SymbolHandle,
     direction: Direction,
 ) -> GraphResult<Page<Edge>> {
-    harness.registry.neighbors(
-        &cx(),
-        workspace,
-        NeighborQuery {
-            symbol: SymbolRef::Handle(symbol.clone()),
-            direction,
-            kinds: Vec::new(),
-            page: PageRequest {
-                limit: 100,
-                after: None,
+    harness
+        .registry
+        .neighbors(
+            &cx(),
+            workspace,
+            NeighborQuery {
+                symbol: SymbolRef::Handle(symbol.clone()),
+                direction,
+                kinds: Vec::new(),
+                page: PageRequest {
+                    limit: 100,
+                    after: None,
+                },
             },
-        },
-    )
-    .map(only_edges)
+        )
+        .map(only_edges)
 }
 
 fn trace(
@@ -170,17 +172,19 @@ fn trace(
     max_depth: u32,
     max_paths: u32,
 ) -> GraphResult<Vec<Vec<Edge>>> {
-    harness.registry.trace_paths(
-        &cx(),
-        workspace,
-        TraceQuery {
-            from: SymbolRef::Handle(from.handle.clone()),
-            to: SymbolRef::Handle(to.handle.clone()),
-            max_depth,
-            max_paths,
-        },
-    )
-    .map(only_paths)
+    harness
+        .registry
+        .trace_paths(
+            &cx(),
+            workspace,
+            TraceQuery {
+                from: SymbolRef::Handle(from.handle.clone()),
+                to: SymbolRef::Handle(to.handle.clone()),
+                max_depth,
+                max_paths,
+            },
+        )
+        .map(only_paths)
 }
 
 fn target(edge: &Edge) -> Option<&Symbol> {
@@ -581,17 +585,19 @@ fn another_workspaces_handle_or_cursor_is_refused() {
         assert_eq!(trace(&harness, a, &theirs, &mine, 2, 2).unwrap_err(), wrong);
 
         let page = |workspace, symbol: &Symbol, direction, after: Option<Cursor>| {
-            harness.registry.neighbors(
-                &cx(),
-                workspace,
-                NeighborQuery {
-                    symbol: SymbolRef::Handle(symbol.handle.clone()),
-                    direction,
-                    kinds: Vec::new(),
-                    page: PageRequest { limit: 1, after },
-                },
-            )
-            .map(only_edges)
+            harness
+                .registry
+                .neighbors(
+                    &cx(),
+                    workspace,
+                    NeighborQuery {
+                        symbol: SymbolRef::Handle(symbol.handle.clone()),
+                        direction,
+                        kinds: Vec::new(),
+                        page: PageRequest { limit: 1, after },
+                    },
+                )
+                .map(only_edges)
         };
         let out = Direction::Outgoing;
         let their_cursor = page(b, &theirs, out, None).unwrap().value.next.unwrap();

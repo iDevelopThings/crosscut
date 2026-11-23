@@ -18,8 +18,8 @@ use std::sync::Arc;
 use crosscut_contracts::error::DomainError;
 use crosscut_contracts::evidence::{Coverage, CoverageGap, Cursor, GapReason, Page};
 use crosscut_contracts::graph::{
-    FileFacts, GraphResult, RankBasis, RankQuery, RankedSymbol, Sources, SymbolRef,
-    SymbolSource, TextMatch, TextQuery,
+    FileFacts, GraphResult, RankBasis, RankQuery, RankedSymbol, Sources, SymbolRef, SymbolSource,
+    TextMatch, TextQuery,
 };
 use crosscut_contracts::plugin::LanguageId;
 use crosscut_contracts::resource::RequestContext;

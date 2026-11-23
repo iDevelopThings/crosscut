@@ -249,9 +249,7 @@ mod tests {
     use std::sync::Arc;
 
     use crosscut_contracts::evidence::{GapReason, ProviderInfo};
-    use crosscut_contracts::graph::{
-        DefinitionFact, EdgeKind, FactKey, FileFacts, SymbolKind,
-    };
+    use crosscut_contracts::graph::{DefinitionFact, EdgeKind, FactKey, FileFacts, SymbolKind};
     use crosscut_contracts::resource::RequestContext;
     use crosscut_contracts::revision::FileEntry;
     use crosscut_contracts::scope::{Timestamp, WorkspaceId, WorkspaceRevision};
@@ -304,7 +302,10 @@ mod tests {
                             end: at * 10 + 8,
                         },
                         name_line: at,
-                        body_lines: LineSpan { first: at, last: at },
+                        body_lines: LineSpan {
+                            first: at,
+                            last: at,
+                        },
                         container: None,
                     },
                     containers: vec![format!("T{}", at + 1)],
@@ -435,8 +436,9 @@ mod tests {
         let (matched, gaps) = sizes(5, 3);
         assert_eq!((matched.total, matched.total_exact), (3, false));
         assert!(
-            gaps.iter()
-                .any(|gap| gap.starts_with("only the first 3 definitions named by a part of `Size`")),
+            gaps.iter().any(
+                |gap| gap.starts_with("only the first 3 definitions named by a part of `Size`")
+            ),
             "{gaps:?}"
         );
         // Within the scan, every one is counted and nothing is said.

@@ -36,9 +36,9 @@ use crosscut_contracts::edit::{
 use crosscut_contracts::error::DomainError;
 use crosscut_contracts::evidence::{Answer, Coverage, CoverageGap, GapReason, Page, PageRequest};
 use crosscut_contracts::graph::{
-    CoverageReport, GraphProvider, GraphResult, NeighborQuery, Neighbors, RankQuery,
-    RankedSymbol, Sources, StructuralQueries, Symbol, SymbolKind, SymbolQuery, SymbolRef,
-    TextMatch, TextQuery, TraceQuery, Traces,
+    CoverageReport, GraphProvider, GraphResult, NeighborQuery, Neighbors, RankQuery, RankedSymbol,
+    Sources, StructuralQueries, Symbol, SymbolKind, SymbolQuery, SymbolRef, TextMatch, TextQuery,
+    TraceQuery, Traces,
 };
 use crosscut_contracts::host::{CheckoutProbe, ProbeError, ProbedCheckout};
 use crosscut_contracts::manage::{

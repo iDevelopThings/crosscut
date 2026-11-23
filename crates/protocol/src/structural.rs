@@ -4,8 +4,8 @@ use crosscut_contracts::evidence::{
     Answer, Confidence, Coverage, CoverageGap, Cursor, GapReason, Page, PageRequest,
 };
 use crosscut_contracts::graph::{
-    CoverageReport, Direction, Edge, EdgeKind, EdgeTarget, NeighborQuery, RankBasis, RankQuery,
-    Matched, Neighbors, RankedSymbol, SiteLocation, Sources, Symbol, SymbolHandle, SymbolKind,
+    CoverageReport, Direction, Edge, EdgeKind, EdgeTarget, Matched, NeighborQuery, Neighbors,
+    RankBasis, RankQuery, RankedSymbol, SiteLocation, Sources, Symbol, SymbolHandle, SymbolKind,
     SymbolQuery, SymbolRef, TextMatch, TextQuery, TraceQuery, Traces,
 };
 use crosscut_contracts::scope::WorkspaceRevision;
@@ -568,7 +568,8 @@ impl<'de> Deserialize<'de> for WireSymbolRef {
     /// By shape, so a malformed reference is told which forms there are.
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let value = serde_json::Value::deserialize(deserializer)?;
-        let shaped = |error: serde_json::Error| D::Error::custom(format!("{error}; {SYMBOL_FORMS}"));
+        let shaped =
+            |error: serde_json::Error| D::Error::custom(format!("{error}; {SYMBOL_FORMS}"));
         match value {
             serde_json::Value::String(handle) => Ok(Self::Handle(handle)),
             serde_json::Value::Object(ref map)
@@ -576,9 +577,9 @@ impl<'de> Deserialize<'de> for WireSymbolRef {
             {
                 serde_json::from_value(value).map(Self::At).map_err(shaped)
             }
-            serde_json::Value::Object(_) => {
-                serde_json::from_value(value).map(Self::Name).map_err(shaped)
-            }
+            serde_json::Value::Object(_) => serde_json::from_value(value)
+                .map(Self::Name)
+                .map_err(shaped),
             _ => Err(D::Error::custom(SYMBOL_FORMS)),
         }
     }

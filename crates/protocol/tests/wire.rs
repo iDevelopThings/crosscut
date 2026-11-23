@@ -28,8 +28,8 @@ use crosscut_contracts::evidence::{
 use crosscut_contracts::graph::{
     CoverageReport, Direction, Edge, EdgeKind, EdgeTarget, GraphResult, Matched, NeighborQuery,
     Neighbors, RankBasis, RankQuery, RankedSymbol, SiteLocation, Sources, StructuralQueries,
-    Symbol, SymbolEdges, SymbolHandle, SymbolKind, SymbolQuery, SymbolRef, SymbolSource,
-    TextMatch, TextQuery, TraceQuery, TracePair, Traces,
+    Symbol, SymbolEdges, SymbolHandle, SymbolKind, SymbolQuery, SymbolRef, SymbolSource, TextMatch,
+    TextQuery, TracePair, TraceQuery, Traces,
 };
 use crosscut_contracts::host::ProbeError;
 use crosscut_contracts::manage::*;
@@ -388,43 +388,43 @@ fn neighbors_answer() -> Answer<Neighbors> {
         site: site(180, 4),
     };
     let edges = Page {
-            items: vec![
-                Edge {
-                    from: Some(symbol(
-                        "src/widget.toy",
-                        &[],
-                        "Widget",
-                        SymbolKind::Type,
-                        120,
-                    )),
-                    to: EdgeTarget::Symbol(render.clone()),
-                    kind: EdgeKind::Contains,
-                    confidence: Confidence::Resolved,
-                    candidates: 1,
-                    site: site(160, 6),
-                },
-                call(draw("src/canvas.toy", 40), 2),
-                call(draw("src/paper.toy", 70), 2),
-                Edge {
-                    to: EdgeTarget::Unresolved("blit".into()),
-                    candidates: 0,
-                    site: site(190, 4),
-                    ..call(draw("src/canvas.toy", 40), 0)
-                },
-                Edge {
-                    from: None,
-                    to: EdgeTarget::Symbol(render.clone()),
-                    kind: EdgeKind::References,
-                    confidence: Confidence::Inferred,
-                    candidates: 1,
-                    site: site(20, 6),
-                },
-            ],
-            next: Some(Cursor {
-                revision: revision(),
-                token: "o160.4".into(),
-            }),
-        };
+        items: vec![
+            Edge {
+                from: Some(symbol(
+                    "src/widget.toy",
+                    &[],
+                    "Widget",
+                    SymbolKind::Type,
+                    120,
+                )),
+                to: EdgeTarget::Symbol(render.clone()),
+                kind: EdgeKind::Contains,
+                confidence: Confidence::Resolved,
+                candidates: 1,
+                site: site(160, 6),
+            },
+            call(draw("src/canvas.toy", 40), 2),
+            call(draw("src/paper.toy", 70), 2),
+            Edge {
+                to: EdgeTarget::Unresolved("blit".into()),
+                candidates: 0,
+                site: site(190, 4),
+                ..call(draw("src/canvas.toy", 40), 0)
+            },
+            Edge {
+                from: None,
+                to: EdgeTarget::Symbol(render.clone()),
+                kind: EdgeKind::References,
+                confidence: Confidence::Inferred,
+                candidates: 1,
+                site: site(20, 6),
+            },
+        ],
+        next: Some(Cursor {
+            revision: revision(),
+            token: "o160.4".into(),
+        }),
+    };
     Answer {
         revision: revision(),
         provenance: toy_provenance(),
@@ -1931,7 +1931,13 @@ fn error_cases() -> Vec<(&'static str, DomainError)> {
                 line: 14,
                 name: None,
                 nearest: vec![
-                    symbol("src/widget.toy", &["Widget"], "render", SymbolKind::Method, 160),
+                    symbol(
+                        "src/widget.toy",
+                        &["Widget"],
+                        "render",
+                        SymbolKind::Method,
+                        160,
+                    ),
                     symbol("src/widget.toy", &[], "Widget", SymbolKind::Type, 120),
                 ],
             },
@@ -4098,7 +4104,11 @@ fn dispatch_runs_a_symbol_source_a_text_search_and_a_ranked_search_with_every_pa
         .unwrap_err();
         assert_eq!(error.code(), RPC_INVALID_PARAMS, "{symbol}");
     }
-    assert_eq!(operations.sources.lock().unwrap().len(), 4, "no malformed call ran");
+    assert_eq!(
+        operations.sources.lock().unwrap().len(),
+        4,
+        "no malformed call ran"
+    );
 
     let response = call(
         METHOD_SEARCH_TEXT,
