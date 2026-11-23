@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 use crosscut_protocol::Mode;
 use crosscut_protocol::rpc::JSONRPC;
 use serde_json::{Value, json};
-use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::sync::mpsc::Receiver;
 
 use crate::connect::{self, Connection, Failure, Reach};
@@ -85,7 +85,8 @@ impl Session {
         }
     }
 
-    /// Answers every request the daemon left unanswered, and forgets the partial lines.
+    /// Answers every request the daemon left unanswered, and forgets the daemon's partial line.
+    /// A partial host line is kept: its rest completes it for the next connection.
     pub fn fail_pending(&mut self, output: &std::sync::mpsc::Sender<Vec<u8>>, message: &str) {
         for (_, id) in std::mem::take(&mut self.pending) {
             let error = json!({
@@ -95,7 +96,6 @@ impl Session {
             });
             let _ = output.send(format!("{error}\n").into_bytes());
         }
-        self.upstream = Lines::default();
         self.downstream = Lines::default();
     }
 }
@@ -127,21 +127,25 @@ impl Lines {
 }
 
 /// Copies whole lines both ways until one side ends.
-pub async fn run(
-    connection: &mut Connection,
+pub async fn run<R: AsyncRead + Unpin, W: AsyncWrite + Unpin>(
+    read: &mut R,
+    write: &mut W,
     chunks: &mut Receiver<Vec<u8>>,
     output: &std::sync::mpsc::Sender<Vec<u8>>,
     session: &mut Session,
 ) -> Ended {
-    let (read, write) = connection;
     let mut buffer = vec![0u8; 64 * 1024];
     loop {
         tokio::select! {
             chunk = chunks.recv() => {
                 let Some(chunk) = chunk else { return Ended::Host };
-                for line in session.upstream.push(&chunk) {
-                    // Noted before it is sent: a request the daemon may never see is answered.
-                    session.sent(&line);
+                let lines = session.upstream.push(&chunk);
+                // Every line is noted before any is sent: a request the daemon never took,
+                // because a write before it failed, is answered too.
+                for line in &lines {
+                    session.sent(line);
+                }
+                for line in lines {
                     if write.write_all(&line).await.is_err() {
                         return Ended::Daemon;
                     }
@@ -251,5 +255,72 @@ mod tests {
         assert_eq!(answer["id"], "a");
         assert_eq!(answer["error"]["data"]["code"], "cancelled");
         assert!(answers.try_recv().is_err());
+    }
+
+    /// A daemon that takes nothing: every write fails, as on a pipe whose server is gone.
+    struct Gone;
+
+    impl AsyncWrite for Gone {
+        fn poll_write(
+            self: std::pin::Pin<&mut Self>,
+            _: &mut std::task::Context<'_>,
+            _: &[u8],
+        ) -> std::task::Poll<std::io::Result<usize>> {
+            std::task::Poll::Ready(Err(std::io::ErrorKind::BrokenPipe.into()))
+        }
+
+        fn poll_flush(
+            self: std::pin::Pin<&mut Self>,
+            _: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<std::io::Result<()>> {
+            std::task::Poll::Ready(Ok(()))
+        }
+
+        fn poll_shutdown(
+            self: std::pin::Pin<&mut Self>,
+            _: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<std::io::Result<()>> {
+            std::task::Poll::Ready(Ok(()))
+        }
+    }
+
+    /// Two requests arrive in one chunk just as the daemon goes: the first write fails, and
+    /// both are still answered, so the host waits for neither.
+    #[tokio::test]
+    async fn every_request_of_a_chunk_the_daemon_never_took_is_answered() {
+        let mut session = Session::default();
+        // A daemon side that never sends anything, so only the write can end the relay.
+        let (_daemon, mut read) = tokio::io::duplex(64);
+        let (input, mut chunks) = tokio::sync::mpsc::channel(1);
+        input
+            .send(
+                b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\"}\n\
+                  {\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\"}\n"
+                    .to_vec(),
+            )
+            .await
+            .unwrap();
+        let (output, answers) = std::sync::mpsc::channel();
+        let ended = run(&mut read, &mut Gone, &mut chunks, &output, &mut session).await;
+        assert!(matches!(ended, Ended::Daemon));
+        session.fail_pending(&output, RESUMED);
+        let mut ids: Vec<Value> = answers
+            .try_iter()
+            .map(|line| serde_json::from_slice::<Value>(&line).unwrap()["id"].clone())
+            .collect();
+        ids.sort_by_key(Value::to_string);
+        assert_eq!(ids, [json!(1), json!(2)]);
+    }
+
+    /// A host line half read when the daemon goes is the host's: its rest completes it on the
+    /// next connection.
+    #[test]
+    fn a_host_line_split_across_a_reconnect_arrives_whole() {
+        let mut session = Session::default();
+        let line = b"{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\"}\n";
+        assert!(session.upstream.push(&line[..20]).is_empty());
+        let (output, _answers) = std::sync::mpsc::channel();
+        session.fail_pending(&output, RESUMED);
+        assert_eq!(session.upstream.push(&line[20..]), [line.to_vec()]);
     }
 }

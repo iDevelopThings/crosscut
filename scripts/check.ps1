@@ -395,6 +395,8 @@ try {
     $required.Add('peer::tests::a_pipe_served_by_another_account_is_refused', 0)
     $required.Add('peer::tests::the_owner_check_accepts_this_user_and_refuses_any_other', 0)
     $required.Add('relay::tests::the_session_tracks_unanswered_requests_and_the_handshake_across_split_lines', 0)
+    $required.Add('relay::tests::every_request_of_a_chunk_the_daemon_never_took_is_answered', 0)
+    $required.Add('relay::tests::a_host_line_split_across_a_reconnect_arrives_whole', 0)
     $required.Add('server::tests::the_gopls_description_is_consistent', 0)
     $required.Add('server::tests::the_typescript_language_server_description_is_consistent', 0)
     $required.Add('native::tests::the_native_typescript_description_is_consistent', 0)

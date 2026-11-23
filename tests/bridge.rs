@@ -63,11 +63,21 @@ impl Home {
 
     /// The running daemon's process ID, from its `daemon.status`.
     fn daemon_pid(&self) -> u32 {
-        let pipe = std::fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .open(endpoint::pipe_name(&self.0))
-            .unwrap();
+        // Every instance can be taken for a moment, while bridges reconnect.
+        let deadline = std::time::Instant::now() + WAIT;
+        let pipe = loop {
+            match std::fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(endpoint::pipe_name(&self.0))
+            {
+                Ok(pipe) => break pipe,
+                Err(e) if e.raw_os_error() == Some(231) && std::time::Instant::now() < deadline => {
+                    thread::sleep(Duration::from_millis(10));
+                }
+                Err(e) => panic!("cannot open the daemon's pipe: {e}"),
+            }
+        };
         let mut writer = &pipe;
         writeln!(
             writer,

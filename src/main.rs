@@ -98,7 +98,15 @@ async fn bridge() -> Result<(), String> {
 
     let mut session = relay::Session::default();
     loop {
-        match relay::run(&mut connection, &mut chunks, &output, &mut session).await {
+        match relay::run(
+            &mut connection.0,
+            &mut connection.1,
+            &mut chunks,
+            &output,
+            &mut session,
+        )
+        .await
+        {
             // End of stdin: the host is done. Closing the pipe ends the daemon's connection.
             relay::Ended::Host => break,
             // The daemon stopped: replaced by a newer build, or by `crosscut daemon stop`.
