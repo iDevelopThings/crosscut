@@ -1507,6 +1507,10 @@ pub(crate) fn serve(
 }
 
 /// A raw pipe client speaking MCP, after the preamble and the `initialize` handshake.
+#[path = "../../../tests/support/mcp_json.rs"]
+pub(crate) mod mcp_json;
+use mcp_json::json_call;
+
 pub(crate) struct Mcp {
     lines: tokio::io::Lines<
         tokio::io::BufReader<tokio::io::ReadHalf<tokio::net::windows::named_pipe::NamedPipeClient>>,
@@ -1590,11 +1594,9 @@ impl Mcp {
         }
     }
 
-    /// A tool's structured result, failing the test on an error result.
+    /// A tool's structured result (the json form), failing the test on an error result.
     pub(crate) async fn tool(&mut self, name: &str, arguments: Value) -> Value {
-        let response = self
-            .request("tools/call", json!({"name": name, "arguments": arguments}))
-            .await;
+        let response = self.request("tools/call", json_call(name, arguments)).await;
         let result = &response["result"];
         assert_ne!(result["isError"], json!(true), "{response}");
         result["structuredContent"].clone()
@@ -1636,13 +1638,17 @@ fn an_edit_made_while_a_definition_runs_makes_it_partial_and_the_next_one_comple
         let (first, second, workspace) = world.runtime.block_on(async {
             let mut client = Mcp::connect(&name, fake::WAIT).await;
             let opened = client
-                .tool("workspace_open", json!({"root": worktree.display().to_string()}))
+                .tool(
+                    "workspace_open",
+                    json!({"root": worktree.display().to_string()}),
+                )
                 .await;
             let workspace = opened["workspace_id"].as_str().unwrap().to_owned();
             client
                 .tool("workspace_index", json!({"workspace_id": workspace}))
                 .await;
-            let ask = json!({"workspace_id": workspace, "path": "p1/main.toy", "line": 2, "column": 5});
+            let ask =
+                json!({"workspace_id": workspace, "path": "p1/main.toy", "line": 2, "column": 5});
             // The first call opens the view; the second is held in the server while the
             // file changes on disk.
             let warm = client.tool("semantic_definition", ask.clone()).await;
@@ -1656,7 +1662,7 @@ fn an_edit_made_while_a_definition_runs_makes_it_partial_and_the_next_one_comple
                 client.next_id += 1;
                 client
                     .send(&json!({"jsonrpc": "2.0", "id": id, "method": "tools/call",
-                        "params": {"name": "semantic_definition", "arguments": ask}}))
+                        "params": json_call("semantic_definition", ask)}))
                     .await;
                 id
             };
@@ -1665,7 +1671,10 @@ fn an_edit_made_while_a_definition_runs_makes_it_partial_and_the_next_one_comple
                 .unwrap();
             std::fs::write(&file, source(2)).unwrap();
             let revision = warm["revision"].clone();
-            let id: WorkspaceId = workspace.parse::<crosscut_protocol::WorkspaceIdStr>().unwrap().0;
+            let id: WorkspaceId = workspace
+                .parse::<crosscut_protocol::WorkspaceIdStr>()
+                .unwrap()
+                .0;
             let activity = world.indexer.activity(id).unwrap();
             let sequence: u64 = revision["sequence"].as_str().unwrap().parse().unwrap();
             let deadline = Instant::now() + fake::WAIT;
@@ -1683,8 +1692,13 @@ fn an_edit_made_while_a_definition_runs_makes_it_partial_and_the_next_one_comple
                     break message["result"]["structuredContent"].clone();
                 }
             };
-            let second = client.tool("semantic_definition", json!({"workspace_id": workspace,
-                "path": "p1/main.toy", "line": 4, "column": 5})).await;
+            let second = client
+                .tool(
+                    "semantic_definition",
+                    json!({"workspace_id": workspace,
+                "path": "p1/main.toy", "line": 4, "column": 5}),
+                )
+                .await;
             (first, second, id)
         });
         assert_eq!(first["coverage"]["complete"], json!(false), "{first}");

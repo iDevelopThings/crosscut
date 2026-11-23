@@ -1,6 +1,7 @@
 //! The real daemon binary on its real pipe, as a test starts it: a disposable daemon with
 //! its own `CROSSCUT_HOME`, and raw, direct and MCP clients of its pipe. Shared by the
-//! daemon's integration tests through `#[path = "support/daemon.rs"] mod daemon;`.
+//! daemon's integration tests through `#[path = "support/daemon.rs"] mod daemon;`, each of
+//! which also includes `tests/support/mcp_json.rs` as `mcp_json`.
 
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
@@ -13,6 +14,7 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines, ReadHalf, Writ
 use tokio::net::windows::named_pipe::{ClientOptions, NamedPipeClient};
 
 use crate::git_scratch;
+use crate::mcp_json::json_call;
 
 pub const WAIT: Duration = Duration::from_secs(20);
 pub const ERROR_PIPE_BUSY: i32 = 231;
@@ -226,9 +228,10 @@ impl Client {
         self.response(id).await
     }
 
+    /// A tool call in the json form, since these tests read the structured answer.
     pub async fn call_tool(&mut self, id: i64, tool: &str, arguments: Value) {
         self.send(&json!({"jsonrpc": "2.0", "id": id, "method": "tools/call",
-            "params": {"name": tool, "arguments": arguments}}))
+            "params": json_call(tool, arguments)}))
             .await;
     }
 

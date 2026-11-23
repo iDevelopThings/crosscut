@@ -25,6 +25,7 @@ use serde_json::{Value, json};
 
 use crate::indexing_tests::git_scratch::{Scratch, add_worktree, git, on_one_root};
 use crate::indexing_tests::{cx, path};
+use crate::semantic_tests::mcp_json::json_call;
 use crate::semantic_tests::{Mcp, serve};
 use crate::shipped_tests::{World, copy_tree, pick, settled, write};
 use crate::spawned::Started;
@@ -556,12 +557,12 @@ async fn until(what: &str, done: impl Fn() -> bool) {
     }
 }
 
-/// A `tools/call` of `semantic_definition` with the client's next ID, unsent.
+/// A `tools/call` of `semantic_definition` in the json form with the client's next ID, unsent.
 fn definition_call(client: &mut Mcp, arguments: Value) -> (i64, Value) {
     let id = client.next_id;
     client.next_id += 1;
     let message = json!({"jsonrpc": "2.0", "id": id, "method": "tools/call",
-        "params": {"name": "semantic_definition", "arguments": arguments}});
+        "params": json_call("semantic_definition", arguments)});
     (id, message)
 }
 

@@ -249,23 +249,109 @@ async fn tools_are_the_protocol_operations_with_their_request_schemas() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_result_is_structured_content_and_a_failure_is_an_error_result_with_typed_data() {
+async fn every_tool_takes_a_format_that_defaults_to_compact() {
     let (mut client, _, _) = start();
     client.initialize().await;
+    client
+        .send(json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}))
+        .await;
+    let reply = client.response(1).await;
+    for tool in reply["result"]["tools"].as_array().unwrap() {
+        let format = &tool["inputSchema"]["properties"]["format"];
+        assert_eq!(format["enum"], json!(["compact", "json"]), "{tool}");
+        assert_eq!(format["default"], "compact", "{tool}");
+        let description = format["description"].as_str().unwrap();
+        assert!(!description.contains("  "), "{description:?}");
+        let required = tool["inputSchema"]["required"].as_array();
+        assert!(
+            required.is_none_or(|r| !r.contains(&json!("format"))),
+            "{tool}"
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_result_is_compact_text_by_default_and_structured_content_in_json() {
+    let (mut client, _, _) = start();
+    client.initialize().await;
+    // Compact: the rendering alone, as the one text block, with no structured content for a
+    // client to show instead. `format` never reaches the operation.
     client
         .call(1, "workspace_status", json!({"workspace_id": "x"}))
         .await;
     let ok = client.response(1).await;
     assert_eq!(ok["result"]["isError"], false, "{ok}");
+    assert!(ok["result"].get("structuredContent").is_none(), "{ok}");
     assert_eq!(
-        ok["result"]["structuredContent"],
-        json!({"echo": {"workspace_id": "x"}})
+        ok["result"]["content"],
+        json!([{"type": "text", "text": "echo: workspace_id=x\n"}])
     );
+    client
+        .call(
+            2,
+            "workspace_status",
+            json!({"workspace_id": "x", "format": "compact"}),
+        )
+        .await;
+    assert_eq!(client.response(2).await["result"], ok["result"]);
 
-    client.call(2, "workspace_release", json!({})).await;
-    let failed = client.response(2).await;
+    // Json: the response as structured content, and again as its text.
+    client
+        .call(
+            3,
+            "workspace_status",
+            json!({"workspace_id": "x", "format": "json"}),
+        )
+        .await;
+    let full = client.response(3).await;
+    assert_eq!(full["result"]["isError"], false, "{full}");
+    let echo = json!({"echo": {"workspace_id": "x"}});
+    assert_eq!(full["result"]["structuredContent"], echo);
+    assert_eq!(full["result"]["content"][0]["text"], echo.to_string());
+
+    // Neither is a value of `format`, and the call is refused before it runs.
+    client
+        .call(
+            4,
+            "workspace_status",
+            json!({"workspace_id": "x", "format": "yaml"}),
+        )
+        .await;
+    let refused = client.response(4).await;
+    assert_eq!(refused["result"]["isError"], true, "{refused}");
+    assert!(
+        refused["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .starts_with("error: invalid_argument detail="),
+        "{refused}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_failure_is_an_error_result_with_its_typed_code_in_either_format() {
+    let (mut client, _, _) = start();
+    client.initialize().await;
+    // Compact: the code and its fields on the first line, the message on the next, and no
+    // structured content, which Codex would show instead of the message.
+    client.call(1, "workspace_release", json!({})).await;
+    let failed = client.response(1).await;
     let result = &failed["result"];
     assert!(failed.get("error").is_none(), "{failed}");
+    assert_eq!(result["isError"], true);
+    assert!(result.get("structuredContent").is_none(), "{failed}");
+    assert_eq!(
+        result["content"],
+        json!([{"type": "text", "text": "error: invalid_argument detail=\"missing field `attachment_id`\"\n\
+            Invalid parameters: missing field `attachment_id`.\n"}])
+    );
+
+    // Json: the typed data as structured content, the message first among the text blocks.
+    client
+        .call(2, "workspace_release", json!({"format": "json"}))
+        .await;
+    let failed = client.response(2).await;
+    let result = &failed["result"];
     assert_eq!(result["isError"], true);
     assert_eq!(
         result["structuredContent"],
@@ -276,12 +362,20 @@ async fn a_result_is_structured_content_and_a_failure_is_an_error_result_with_ty
         "Invalid parameters: missing field `attachment_id`."
     );
 
-    client.call(3, "workspace_delete", json!({})).await;
+    client
+        .call(3, "workspace_delete", json!({"format": "json"}))
+        .await;
     let unknown = client.response(3).await;
     assert_eq!(unknown["result"]["isError"], true);
     assert_eq!(
         unknown["result"]["structuredContent"],
         json!({"code": "unknown_method", "method": "workspace_delete"})
+    );
+    client.call(4, "workspace_delete", json!({})).await;
+    let unknown = client.response(4).await;
+    assert_eq!(
+        unknown["result"]["content"][0]["text"],
+        "error: unknown_method method=workspace_delete\nUnknown method workspace_delete.\n"
     );
 }
 
@@ -291,7 +385,7 @@ async fn a_stateless_request_is_served_without_initialize() {
     client
         .send(
             json!({"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": {
-            "name": "workspace_status", "arguments": {"workspace_id": "y"},
+            "name": "workspace_status", "arguments": {"workspace_id": "y", "format": "json"},
             "_meta": {
                 "io.modelcontextprotocol/protocolVersion": "2026-07-28",
                 "io.modelcontextprotocol/clientCapabilities": {},
@@ -311,7 +405,11 @@ async fn calls_on_one_connection_run_concurrently_and_a_cancelled_one_is_dropped
     let (mut client, script, _) = start();
     client.initialize().await;
     client
-        .call(1, "workspace_open", json!({"root": "C:/a"}))
+        .call(
+            1,
+            "workspace_open",
+            json!({"root": "C:/a", "format": "json"}),
+        )
         .await;
     script.started.notified().await;
     // The held call does not hold up the next one.

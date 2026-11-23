@@ -83,7 +83,7 @@ class Mcp {
     /** A tool call's structured content and its round-trip milliseconds; a tool error throws. */
     async tool(name: string, args: unknown): Promise<{answer: any; ms: number}> {
         const start = performance.now();
-        const reply = await this.request("tools/call", {name, arguments: args});
+        const reply = await this.request("tools/call", {name, arguments: {...(args as object), format: "json"}});
         const ms = performance.now() - start;
         if (reply.error || reply.result?.isError) {
             throw new Error(`${name} ${JSON.stringify(args)}: ${JSON.stringify(reply.error ?? reply.result)}`);
