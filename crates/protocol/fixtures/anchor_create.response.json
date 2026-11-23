@@ -1,0 +1,58 @@
+{
+  "anchor": {
+    "commit": "0123456789abcdef0123456789abcdef01234567",
+    "hash": "blake3:5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a",
+    "kind": "symbol",
+    "language": "toy",
+    "name": "render",
+    "ordinal": 0,
+    "path": "src/widget.toy",
+    "qualified_name": "Widget.render",
+    "repository_id": "repo_00000000000000000000000000001111"
+  },
+  "coverage": {
+    "complete": true,
+    "gaps": []
+  },
+  "location": {
+    "lines": {
+      "first": 17,
+      "last": 19
+    },
+    "path": "src/widget.toy",
+    "range": {
+      "end": 200,
+      "start": 154
+    },
+    "symbol": {
+      "body": {
+        "end": 200,
+        "start": 154
+      },
+      "body_lines": {
+        "first": 17,
+        "last": 19
+      },
+      "handle": "ws_00000000000000000000000000002222.1763600000000.160.166.14.src/widget.toyWidget.render",
+      "kind": "method",
+      "language": "toy",
+      "line": 17,
+      "name": "render",
+      "name_range": {
+        "end": 166,
+        "start": 160
+      },
+      "path": "src/widget.toy",
+      "qualified_name": "Widget.render"
+    }
+  },
+  "provenance": {
+    "provider": "tree-sitter",
+    "version": "0.1.0"
+  },
+  "revision": {
+    "sequence": "1763600000000",
+    "workspace_id": "ws_00000000000000000000000000002222"
+  },
+  "shared_by": 1
+}

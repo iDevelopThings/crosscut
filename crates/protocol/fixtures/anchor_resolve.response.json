@@ -1,0 +1,77 @@
+{
+  "anchors": [
+    {
+      "location": {
+        "lines": {
+          "first": 17,
+          "last": 19
+        },
+        "path": "src/widget.toy",
+        "range": {
+          "end": 200,
+          "start": 154
+        },
+        "symbol": {
+          "body": {
+            "end": 200,
+            "start": 154
+          },
+          "body_lines": {
+            "first": 17,
+            "last": 19
+          },
+          "handle": "ws_00000000000000000000000000002222.1763600000000.160.166.14.src/widget.toyWidget.render",
+          "kind": "method",
+          "language": "toy",
+          "line": 17,
+          "name": "render",
+          "name_range": {
+            "end": 166,
+            "start": 160
+          },
+          "path": "src/widget.toy",
+          "qualified_name": "Widget.render"
+        }
+      },
+      "status": "live"
+    },
+    {
+      "location": {
+        "lines": {
+          "first": 13,
+          "last": 17
+        },
+        "path": "src/widget.toy",
+        "range": {
+          "end": 170,
+          "start": 114
+        }
+      },
+      "status": "changed"
+    },
+    {
+      "status": "unlocated"
+    },
+    {
+      "status": "gone"
+    }
+  ],
+  "coverage": {
+    "complete": false,
+    "gaps": [
+      {
+        "detail": "anchor 2 (`src/draft.toy`): its text was never committed and is nowhere in its file now, so nothing says where it went",
+        "path": "src/draft.toy",
+        "reason": "other"
+      }
+    ]
+  },
+  "provenance": {
+    "provider": "tree-sitter",
+    "version": "0.1.0"
+  },
+  "revision": {
+    "sequence": "1763600000000",
+    "workspace_id": "ws_00000000000000000000000000002222"
+  }
+}

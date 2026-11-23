@@ -1,0 +1,49 @@
+{
+  "anchors": [
+    {
+      "commit": "0123456789abcdef0123456789abcdef01234567",
+      "hash": "blake3:5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a",
+      "kind": "symbol",
+      "language": "toy",
+      "name": "render",
+      "ordinal": 0,
+      "path": "src/widget.toy",
+      "qualified_name": "Widget.render",
+      "repository_id": "repo_00000000000000000000000000001111"
+    },
+    {
+      "commit": "0123456789abcdef0123456789abcdef01234567",
+      "hash": "blake3:3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c",
+      "kind": "range",
+      "path": "src/widget.toy",
+      "range": {
+        "end": 160,
+        "start": 114
+      },
+      "repository_id": "repo_00000000000000000000000000001111"
+    },
+    {
+      "commit": "0123456789abcdef0123456789abcdef01234567",
+      "hash": "blake3:7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e",
+      "kind": "range",
+      "path": "src/draft.toy",
+      "range": {
+        "end": 20,
+        "start": 8
+      },
+      "repository_id": "repo_00000000000000000000000000001111",
+      "uncommitted": {
+        "column": 8,
+        "end_column": 20,
+        "lines": 0
+      }
+    },
+    {
+      "commit": "0123456789abcdef0123456789abcdef01234567",
+      "kind": "file",
+      "path": "README.md",
+      "repository_id": "repo_00000000000000000000000000001111"
+    }
+  ],
+  "workspace_id": "ws_00000000000000000000000000002222"
+}

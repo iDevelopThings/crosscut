@@ -11,6 +11,10 @@ use crosscut_contracts::analysis::{
     ChangedFileSummary, ChangedSymbol, EntryPoint, FanOrder, FanQuery, ImpactCaller, ImpactQuery,
     Package, PackageDependency, Ranked, UnreferencedQuery,
 };
+use crosscut_contracts::anchor::{
+    Anchor, AnchorLocation, AnchorStatus, AnchorTarget, CommitId, CreatedAnchor, RangeShape,
+    TextHash,
+};
 use crosscut_contracts::capability::{Availability, CapabilitySet, Operation};
 use crosscut_contracts::edit::{
     EditOperations, EditOutcome, EditPlanId, JournalOperation, JournalRecord, JournalState,
@@ -1535,6 +1539,25 @@ fn lifecycle_request_fixtures() {
             plan_id: EditPlanId(PLAN).into(),
         },
     );
+    check(
+        "anchor_create.request",
+        &CreateAnchorRequest {
+            workspace_id: WorkspaceId(WS).into(),
+            target: WireAnchorTarget::Symbol {
+                qualified_name: "Widget.render".into(),
+                language: "toy".into(),
+                path: Some("src/widget.toy".into()),
+                ordinal: None,
+            },
+        },
+    );
+    check(
+        "anchor_resolve.request",
+        &ResolveAnchorsRequest {
+            workspace_id: WorkspaceId(WS).into(),
+            anchors: toy_anchors().iter().map(WireAnchor::from).collect(),
+        },
+    );
 }
 
 #[test]
@@ -1681,6 +1704,109 @@ fn lifecycle_response_fixtures_map_from_domain_values() {
         "workspace_status.index_failed",
         &WireIndexStatus::from(&failed),
     );
+    check(
+        "anchor_create.response",
+        &CreateAnchorResponse::from(&Answer {
+            revision: revision(),
+            provenance: toy_provenance(),
+            coverage: Coverage::Complete,
+            value: CreatedAnchor {
+                anchor: toy_anchors().remove(0),
+                location: render_location(),
+                shared_by: 1,
+            },
+        }),
+    );
+    let mut changed = render_location();
+    changed.symbol = None;
+    // `Widget`'s body, grown by a line since the commit.
+    changed.range = Some(ByteRange::new(114, 170).unwrap());
+    changed.lines = Some(LineSpan {
+        first: 12,
+        last: 16,
+    });
+    check(
+        "anchor_resolve.response",
+        &ResolveAnchorsResponse::from(&Answer {
+            revision: revision(),
+            provenance: toy_provenance(),
+            coverage: Coverage::Partial(vec![CoverageGap {
+                reason: GapReason::Other,
+                path: Some(WorkspacePath::new("src/draft.toy").unwrap()),
+                detail: "anchor 2 (`src/draft.toy`): its text was never committed and is \
+                         nowhere in its file now, so nothing says where it went"
+                    .into(),
+            }]),
+            value: vec![
+                AnchorStatus::Live(render_location()),
+                AnchorStatus::Changed(changed),
+                AnchorStatus::Unlocated,
+                AnchorStatus::Gone,
+            ],
+        }),
+    );
+}
+
+const COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
+
+/// A symbol, a committed range, an uncommitted range and a file, as `anchor.create` made them.
+fn toy_anchors() -> Vec<Anchor> {
+    let anchor = |path: &str, target| Anchor {
+        repository: RepositoryId(REPO),
+        commit: CommitId(COMMIT.into()),
+        path: WorkspacePath::new(path).unwrap(),
+        target,
+    };
+    vec![
+        anchor(
+            "src/widget.toy",
+            AnchorTarget::Symbol {
+                name: "render".into(),
+                qualified_name: "Widget.render".into(),
+                language: LanguageId("toy".into()),
+                ordinal: 0,
+                hash: TextHash([0x5a; 32]),
+            },
+        ),
+        anchor(
+            "src/widget.toy",
+            AnchorTarget::Range {
+                range: ByteRange::new(114, 160).unwrap(),
+                uncommitted: None,
+                hash: TextHash([0x3c; 32]),
+            },
+        ),
+        anchor(
+            "src/draft.toy",
+            AnchorTarget::Range {
+                range: ByteRange::new(8, 20).unwrap(),
+                uncommitted: Some(RangeShape {
+                    column: 8,
+                    lines: 0,
+                    end_column: Some(20),
+                }),
+                hash: TextHash([0x7e; 32]),
+            },
+        ),
+        anchor("README.md", AnchorTarget::File),
+    ]
+}
+
+/// Where `Widget.render` is: its whole definition, with the symbol and its handle.
+fn render_location() -> AnchorLocation {
+    let render = symbol(
+        "src/widget.toy",
+        &["Widget"],
+        "render",
+        SymbolKind::Method,
+        160,
+    );
+    AnchorLocation {
+        path: WorkspacePath::new("src/widget.toy").unwrap(),
+        range: Some(render.body),
+        lines: Some(render.body_lines),
+        symbol: Some(render),
+    }
 }
 
 #[test]
@@ -2944,6 +3070,22 @@ fn every_fixture_validates_against_its_generated_schema() {
         (
             "semantic_warm.response",
             serde_json::to_value(schema_for!(WarmResponse)).unwrap(),
+        ),
+        (
+            "anchor_create.request",
+            serde_json::to_value(schema_for!(CreateAnchorRequest)).unwrap(),
+        ),
+        (
+            "anchor_create.response",
+            serde_json::to_value(schema_for!(CreateAnchorResponse)).unwrap(),
+        ),
+        (
+            "anchor_resolve.request",
+            serde_json::to_value(schema_for!(ResolveAnchorsRequest)).unwrap(),
+        ),
+        (
+            "anchor_resolve.response",
+            serde_json::to_value(schema_for!(ResolveAnchorsResponse)).unwrap(),
         ),
     ];
     let mut checked = 0;
