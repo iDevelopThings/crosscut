@@ -21,28 +21,5 @@
         ]
       }
     }
-  ],
-  "misses": {
-    "step 1 neighbors in area.go#Circle.Area": {
-      "reason": "name match only: a method's receiver type is matched by name, not within its package, so a same-named type in another package also holds it",
-      "tree_sitter": [
-        "Circle@other/circle.go:3 -Contains-> Circle.Area@area.go:3 (2) at 3:18-3:22",
-        "Circle@shapes.go:3 -Contains-> Circle.Area@area.go:3 (2) at 3:18-3:22"
-      ]
-    },
-    "step 1 neighbors out shapes.go#Circle": {
-      "reason": "name match only: a method's receiver type is matched by name, not within its package, so a same-named type in another package also holds it",
-      "tree_sitter": [
-        "Circle@shapes.go:3 -Contains-> Circle.Area@area.go:3 (2) at 3:18-3:22",
-        "Circle@shapes.go:3 -Contains-> Circle.R@shapes.go:3 (1, resolved) at 3:21-3:22"
-      ]
-    },
-    "step 1 neighbors out other/circle.go#Circle": {
-      "reason": "name match only: a method's receiver type is matched by name, not within its package, so a same-named type in another package also holds it",
-      "tree_sitter": [
-        "Circle@other/circle.go:3 -Contains-> Circle.Area@area.go:3 (2) at 3:18-3:22",
-        "Circle@other/circle.go:3 -Contains-> Circle.Name@other/circle.go:5 (1, resolved) at 5:15-5:19"
-      ]
-    }
-  }
+  ]
 }

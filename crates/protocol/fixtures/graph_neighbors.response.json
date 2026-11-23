@@ -278,6 +278,9 @@
     "provider": "tree-sitter",
     "version": "0.1.0"
   },
+  "resolve_with": [
+    "semantic.definition"
+  ],
   "revision": {
     "sequence": "1763600000000",
     "workspace_id": "ws_00000000000000000000000000002222"

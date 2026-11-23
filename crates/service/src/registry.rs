@@ -46,7 +46,7 @@ use crosscut_contracts::manage::{
     MaintenanceStatus, Management, Notifier, RetiredWorkspace, WarmReport, WorkerNumber,
     WorkerState, WorkspaceCursor, WorkspaceEntry, WorkspacePage,
 };
-use crosscut_contracts::plugin::LanguagePlugin;
+use crosscut_contracts::plugin::{LanguageId, LanguagePlugin};
 use crosscut_contracts::resource::{RequestContext, Share};
 use crosscut_contracts::revision::Snapshot;
 use crosscut_contracts::scope::{
@@ -1854,6 +1854,21 @@ impl Registry {
 }
 
 impl SemanticQueries for Registry {
+    fn compiler_backed(
+        &self,
+        workspace: WorkspaceId,
+        language: &LanguageId,
+        operation: Operation,
+    ) -> bool {
+        let (Some(_), Some(semantic)) = (&self.indexer, &self.semantic) else {
+            return false;
+        };
+        self.plugins.iter().any(|plugin| {
+            plugin.id() == *language
+                && plugin.capabilities().get(operation) == Availability::Available
+        }) && semantic.failure(workspace, language).is_none()
+    }
+
     fn definition(
         &self,
         cx: &RequestContext,

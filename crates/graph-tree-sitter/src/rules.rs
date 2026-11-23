@@ -22,6 +22,9 @@ pub(crate) struct Compiled {
     pub(crate) roles: Vec<Role>,
     /// By pattern index: the `#name!` regex narrowing the pattern's `@name`, if any.
     pub(crate) names: Vec<Option<Regex>>,
+    /// By pattern index: the capture whose start a `#body-from!` pattern's definition body
+    /// starts at, if any.
+    pub(crate) body_from: Vec<Option<u32>>,
     /// The grammars for nodes of a kind this one leaves unparsed, by that kind.
     pub(crate) injections: Vec<(String, Compiled)>,
 }
@@ -51,8 +54,10 @@ fn compile_query(grammar: GrammarEntry, tags_query: &str) -> Result<Compiled, St
         .map(|name| role(name).ok_or_else(|| format!("unknown capture @{name}")))
         .collect::<Result<Vec<_>, _>>()?;
     let mut names = Vec::with_capacity(query.pattern_count());
+    let mut body_from = Vec::with_capacity(query.pattern_count());
     for pattern in 0..query.pattern_count() {
         let mut name = None;
+        let mut from = None;
         let mut others = Vec::new();
         for predicate in query.general_predicates(pattern) {
             match (&*predicate.operator, &*predicate.args) {
@@ -72,10 +77,21 @@ fn compile_query(grammar: GrammarEntry, tags_query: &str) -> Result<Compiled, St
                         "pattern {pattern}: #name! takes @name and one regex, once"
                     ));
                 }
+                ("body-from!", [QueryPredicateArg::Capture(capture)])
+                    if roles[*capture as usize] == Role::Helper && from.is_none() =>
+                {
+                    from = Some(*capture);
+                }
+                ("body-from!", _) => {
+                    return Err(format!(
+                        "pattern {pattern}: #body-from! takes one `@_` capture, once"
+                    ));
+                }
                 _ => others.push(predicate),
             }
         }
         names.push(name);
+        body_from.push(from);
         let unsupported = others
             .iter()
             .map(|predicate| format!("#{}", predicate.operator))
@@ -103,6 +119,7 @@ fn compile_query(grammar: GrammarEntry, tags_query: &str) -> Result<Compiled, St
         query,
         roles,
         names,
+        body_from,
         injections: Vec::new(),
     })
 }

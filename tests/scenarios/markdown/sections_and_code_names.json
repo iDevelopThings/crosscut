@@ -74,10 +74,11 @@
          "text": "## Correction causes\n\nA wrong `Square.Area()` changes `Scale`; `go test ./...` names nothing.\n\n### Details\n\nOnly prose here.\n\n"
        }]
      }},
-    {"about": "A section's outgoing edges: its subsection, resolved, and the Go symbols its code names name, candidates; `go test ./...` names nothing.",
+    {"about": "A section's outgoing edges: its subsection, resolved, and the Go symbols its code names name, candidates; `go test ./...` names nothing. No compiler-backed provider reads a Markdown site, so nothing is named to resolve them.",
      "call": "graph.neighbors", "params": {"workspace_id": "$a", "symbol": "$causes", "direction": "outgoing"},
      "expect": {
        "coverage": {"complete": true, "gaps": []},
+       "resolve_with": null,
        "answers": [{"edges": {"$unordered": [
          {"kind": "contains", "confidence": "resolved", "to": {"qualified_name": "Plan.Correction causes.Details"}},
          {"kind": "references", "confidence": "candidate", "candidates": 1, "name": "Area",
@@ -91,9 +92,10 @@
     {"call": "graph.search_symbols", "params": {"workspace_id": "$a", "name": "Scale"},
      "expect": {"symbols": [{"qualified_name": "Scale", "language": "go"}]},
      "capture": {"scale": "/symbols/0/handle"}},
-    {"about": "A Go symbol's incoming edges include the sections that name it.",
+    {"about": "A Go symbol's incoming edges include the sections that name it, and gopls resolves the references to it.",
      "call": "graph.neighbors", "params": {"workspace_id": "$a", "symbol": "$scale", "direction": "incoming"},
      "expect": {
+       "resolve_with": ["semantic.references"],
        "answers": [{"edges": {"$unordered": [
          {"kind": "calls", "confidence": "candidate", "from": {"name": "main", "language": "go"},
           "site": {"path": "app/main.go", "line": 14}},

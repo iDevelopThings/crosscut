@@ -34,6 +34,7 @@ use crate::message::{
     IndexRequest, IndexResponse, OpenRequest, OpenResponse, ReleaseRequest, ReleaseResponse,
     StatusRequest, StatusResponse,
 };
+use crate::resolve::{self, resolve_with};
 use crate::semantic::{
     CallHierarchyRequest, CallHierarchyResponse, DefinitionRequest, DefinitionResponse,
     DiagnosticsRequest, DiagnosticsResponse, GeneratedTextRequest, GeneratedTextResponse,
@@ -646,20 +647,36 @@ pub fn dispatch(
         METHOD_NEIGHBORS => {
             let request: NeighborsRequest = parse(params)?;
             let query = request.query()?;
-            let answer = operations.neighbors(cx, request.workspace_id.0, query)?;
-            encode(&NeighborsResponse::from(&answer))
+            let direction = query.direction;
+            let workspace = request.workspace_id.0;
+            let answer = operations.neighbors(cx, workspace, query)?;
+            let mut response = NeighborsResponse::from(&answer);
+            response.resolve_with = resolve_with(
+                operations,
+                workspace,
+                resolve::neighbors(&answer.value, direction),
+            );
+            encode(&response)
         }
         METHOD_TRACE_PATHS => {
             let request: TracePathsRequest = parse(params)?;
             let query = request.query()?;
-            let answer = operations.trace_paths(cx, request.workspace_id.0, query)?;
-            encode(&TracePathsResponse::from(&answer))
+            let workspace = request.workspace_id.0;
+            let answer = operations.trace_paths(cx, workspace, query)?;
+            let mut response = TracePathsResponse::from(&answer);
+            response.resolve_with =
+                resolve_with(operations, workspace, resolve::traces(&answer.value));
+            encode(&response)
         }
         METHOD_CHANGE_IMPACT => {
             let request: ChangeImpactRequest = parse(params)?;
             let query = request.query()?;
-            let answer = operations.change_impact(cx, request.workspace_id.0, query)?;
-            encode(&ChangeImpactResponse::from(&answer))
+            let workspace = request.workspace_id.0;
+            let answer = operations.change_impact(cx, workspace, query)?;
+            let mut response = ChangeImpactResponse::from(&answer);
+            response.resolve_with =
+                resolve_with(operations, workspace, resolve::change_impact(&answer.value));
+            encode(&response)
         }
         METHOD_ARCHITECTURE => {
             let request: ArchitectureRequest = parse(params)?;
@@ -670,14 +687,22 @@ pub fn dispatch(
         METHOD_FAN => {
             let request: FanRequest = parse(params)?;
             let query = request.query()?;
-            let answer = operations.fan(cx, request.workspace_id.0, query)?;
-            encode(&FanResponse::from(&answer))
+            let workspace = request.workspace_id.0;
+            let answer = operations.fan(cx, workspace, query)?;
+            let mut response = FanResponse::from(&answer);
+            response.resolve_with =
+                resolve_with(operations, workspace, resolve::fan(&answer.value));
+            encode(&response)
         }
         METHOD_UNREFERENCED => {
             let request: UnreferencedRequest = parse(params)?;
             let query = request.query()?;
-            let answer = operations.unreferenced(cx, request.workspace_id.0, query)?;
-            encode(&UnreferencedResponse::from(&answer))
+            let workspace = request.workspace_id.0;
+            let answer = operations.unreferenced(cx, workspace, query)?;
+            let mut response = UnreferencedResponse::from(&answer);
+            response.resolve_with =
+                resolve_with(operations, workspace, resolve::unreferenced(&answer.value));
+            encode(&response)
         }
         METHOD_SYMBOL_SOURCE => {
             let request: SymbolSourceRequest = parse(params)?;

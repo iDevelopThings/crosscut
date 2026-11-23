@@ -29,6 +29,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
 
+use crosscut_contracts::analysis::ArchitectureRules;
 use crosscut_contracts::error::DomainError;
 use crosscut_contracts::evidence::{Confidence, Coverage, CoverageGap, Cursor, GapReason, Page};
 use crosscut_contracts::graph::{
@@ -43,6 +44,7 @@ use crosscut_contracts::scope::WorkspaceRevision;
 use crosscut_contracts::source::{ContentId, WorkspacePath};
 use crosscut_contracts::store::{BATCH_LIMIT, HitCursor, PAGE_LIMIT, ReferenceHit, SymbolIndex};
 
+use crate::analysis::directory;
 use crate::graph::{EDGES_TOKEN, StoredGraph, foreign_cursor, symbol_of_hit, token_of};
 use crate::refs::{Resolved, cite};
 
@@ -501,6 +503,7 @@ pub(crate) struct View<'a> {
     pub(crate) symbols: &'a dyn SymbolIndex,
     method_sets: &'a HashSet<LanguageId>,
     any_language: &'a HashSet<LanguageId>,
+    architecture: &'a HashMap<LanguageId, ArchitectureRules>,
     pub(crate) cx: &'a RequestContext,
     pub(crate) revision: WorkspaceRevision,
     files: RefCell<HashMap<WorkspacePath, Option<Rc<File>>>>,
@@ -586,6 +589,7 @@ impl<'a> View<'a> {
             symbols: &*graph.symbols,
             method_sets: &graph.method_sets,
             any_language: &graph.any_language,
+            architecture: &graph.architecture,
             cx,
             revision,
             files: RefCell::new(HashMap::new()),
@@ -738,8 +742,26 @@ impl<'a> View<'a> {
             .unwrap_or_default())
     }
 
-    /// The types `at`'s name may be, when `at` holds a member from outside its body: those in
-    /// the member's own file if there are any, which are then resolved, else every candidate.
+    /// Whether a member declared at `member` outside its type's body can belong to a type
+    /// declared at `holder`: in a language whose package is its directory
+    /// ([`ArchitectureRules::package_per_directory`]), only a type of the member's own
+    /// directory can hold it.
+    fn may_hold(
+        &self,
+        language: &LanguageId,
+        member: &WorkspacePath,
+        holder: &WorkspacePath,
+    ) -> bool {
+        !self
+            .architecture
+            .get(language)
+            .is_some_and(|rules| rules.package_per_directory)
+            || directory(member.as_str()) == directory(holder.as_str())
+    }
+
+    /// The types `at`'s name may be, when `at` holds a member from outside its body: of those
+    /// that may hold it ([`Self::may_hold`]), the ones in the member's own file if there are
+    /// any, which are then resolved, else every candidate.
     fn holders(
         &self,
         name: &str,
@@ -750,7 +772,9 @@ impl<'a> View<'a> {
         let types: Vec<Symbol> = self
             .candidates_of(name, language, gaps)?
             .into_iter()
-            .filter(|symbol| is_type(&symbol.kind))
+            .filter(|symbol| {
+                is_type(&symbol.kind) && self.may_hold(language, path, &symbol.handle.path)
+            })
             .collect();
         let local: Vec<Symbol> = types
             .iter()
@@ -809,8 +833,8 @@ impl<'a> View<'a> {
     }
 
     /// The definitions `at` holds from outside its body, as `Contains` edges: each member
-    /// whose `Contains` reference names `at`, unless the member's own file defines a type of
-    /// that name, which holds it instead.
+    /// whose `Contains` reference names `at` and that `at` may hold ([`Self::may_hold`]),
+    /// unless the member's own file defines a type of that name, which holds it instead.
     fn held(&self, at: &Located, gaps: &mut Gaps) -> Result<Vec<Edge>, DomainError> {
         let hits = self.all_references_to(
             &at.symbol.name,
@@ -841,6 +865,9 @@ impl<'a> View<'a> {
                 });
                 continue;
             }
+            if !self.may_hold(&at.file.language, &hit.path, &at.symbol.handle.path) {
+                continue;
+            }
             let local_type = file
                 .facts
                 .definitions
@@ -855,7 +882,14 @@ impl<'a> View<'a> {
                     let found = self
                         .candidates_of(&at.symbol.name, &at.file.language, gaps)?
                         .iter()
-                        .filter(|symbol| is_type(&symbol.kind))
+                        .filter(|symbol| {
+                            is_type(&symbol.kind)
+                                && self.may_hold(
+                                    &at.file.language,
+                                    &at.symbol.handle.path,
+                                    &symbol.handle.path,
+                                )
+                        })
                         .count()
                         .max(1) as u32;
                     *count.insert(found)

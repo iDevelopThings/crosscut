@@ -1,0 +1,111 @@
+{
+  "about": "A graph answer holding items matched by name names, in `resolve_with`, the compiler-backed operations that resolve them, and one holding none names nothing (Graph operations, the hint for inferred results): outgoing candidates and a trace's steps resolve at their site with semantic.definition, incoming candidates, a change's callers, fan counts and unreferenced symbols with semantic.references at the symbol, and implementations found by method set with semantic.implementations. Resolved containment, a change with no callers and a ranked search name nothing. The operation named answers at the name's path, line and column.",
+  "checkouts": {
+    "a": {
+      "repository": [],
+      "files": {
+        "go.mod": "module example.com/resolve\n\ngo 1.22\n",
+        "figures/figures.go": [
+          "package figures\n",
+          "\n",
+          "type Shape interface {\n",
+          "\tArea() float64\n",
+          "}\n",
+          "\n",
+          "type Circle struct{ R float64 }\n",
+          "\n",
+          "func (c Circle) Area() float64 { return 3 * c.R * c.R }\n",
+          "\n",
+          "type Square struct{ S float64 }\n",
+          "\n",
+          "func (s Square) Area() float64 { return s.S * s.S }\n",
+          "\n",
+          "func Total(c Circle, s Square) float64 {\n",
+          "\treturn c.Area() + s.Area()\n",
+          "}\n"
+        ]
+      }
+    }
+  },
+  "steps": [
+    {"open": "a"},
+    {"about": "Total's calls are candidates: each resolves at its site.",
+     "call": "graph.neighbors",
+     "params": {"workspace_id": "$a", "symbol": {"path": "figures/figures.go", "line": 15}, "direction": "outgoing", "kinds": ["calls"]},
+     "expect": {
+       "answers": [{"symbol": {"qualified_name": "Total"}, "edges": {"$select": {"to": {"qualified_name": "Circle.Area"}}, "$are": [{"confidence": "candidate", "candidates": 3}, {"confidence": "candidate", "candidates": 3}]}}],
+       "resolve_with": ["semantic.definition"]
+     }},
+    {"about": "Circle.Area's callers are candidates: the references to it resolve them.",
+     "call": "graph.neighbors",
+     "params": {"workspace_id": "$a", "symbol": {"path": "figures/figures.go", "line": 9}, "direction": "incoming", "kinds": ["calls"]},
+     "expect": {
+       "answers": [{"symbol": {"qualified_name": "Circle.Area"}, "edges": [{"name": "Area", "confidence": "candidate", "from": {"qualified_name": "Total"}, "site": {"line": 16}}, {"name": "Area", "confidence": "candidate", "from": {"qualified_name": "Total"}, "site": {"line": 16}}]}],
+       "resolve_with": ["semantic.references"]
+     }},
+    {"about": "A name matching three definitions answers each with its candidate callers, and the answer names what resolves them once, at its top level, never per definition.",
+     "call": "graph.neighbors",
+     "params": {"workspace_id": "$a", "symbol": {"name": "Area"}, "direction": "incoming", "kinds": ["calls"]},
+     "expect": {
+       "matched": {"total": 3, "answered": 3, "total_exact": true},
+       "answers": {"$unordered": [
+         {"symbol": {"qualified_name": "Circle.Area"}, "edges": {"$select": {"confidence": "candidate"}, "$are": [{"name": "Area"}, {"name": "Area"}]}, "resolve_with": null},
+         {"symbol": {"qualified_name": "Square.Area"}, "edges": {"$select": {"confidence": "candidate"}, "$are": [{"name": "Area"}, {"name": "Area"}]}, "resolve_with": null},
+         {"symbol": {"qualified_name": "Shape.Area"}, "edges": {"$select": {"confidence": "candidate"}, "$are": [{"name": "Area"}, {"name": "Area"}]}, "resolve_with": null}
+       ]},
+       "resolve_with": ["semantic.references"]
+     }},
+    {"about": "Shape's implementations are found by method names: semantic.implementations resolves them.",
+     "call": "graph.neighbors",
+     "params": {"workspace_id": "$a", "symbol": {"name": "Shape"}, "direction": "incoming", "kinds": ["implements"]},
+     "expect": {
+       "answers": [{"edges": {"$unordered": [
+         {"kind": "implements", "confidence": "candidate", "from": {"qualified_name": "Circle"}},
+         {"kind": "implements", "confidence": "candidate", "from": {"qualified_name": "Square"}}
+       ]}}],
+       "resolve_with": ["semantic.implementations"]
+     }},
+    {"about": "What Circle holds is read from the parse, resolved: nothing to resolve.",
+     "call": "graph.neighbors",
+     "params": {"workspace_id": "$a", "symbol": {"path": "figures/figures.go", "line": 7, "name": "Circle"}, "direction": "outgoing", "kinds": ["contains"]},
+     "expect": {
+       "answers": [{"edges": {"$unordered": [
+         {"kind": "contains", "confidence": "resolved", "to": {"qualified_name": "Circle.R"}},
+         {"kind": "contains", "confidence": "resolved", "to": {"qualified_name": "Circle.Area"}}
+       ]}}],
+       "resolve_with": null
+     }},
+    {"about": "The operation named resolves what the graph guessed: gopls finds Circle.Area's one call, at the name's path, line and column.",
+     "call": "semantic.references",
+     "params": {"workspace_id": "$a", "path": "figures/figures.go", "line": 9, "column": 17, "include_declaration": false},
+     "expect": {"references": [{"path": "figures/figures.go", "lines": {"first": 16, "last": 16}}]}},
+    {"call": "graph.trace_paths",
+     "params": {"workspace_id": "$a", "from": {"name": "Total"}, "to": {"name": "Circle.Area"}},
+     "expect": {
+       "answers": [{"paths": [{"edges": [{"name": "Area", "confidence": "candidate"}]}]}],
+       "resolve_with": ["semantic.definition"]
+     }},
+    {"about": "Fan-in counts are of references to each symbol; fan-out counts are of sites, each resolved where it is.",
+     "call": "graph.fan", "params": {"workspace_id": "$a", "by": "fan_in"},
+     "expect": {"symbols": {"$select": {"symbol": {"qualified_name": "Circle.Area"}}, "$are": [{"fan_in": 2}]}, "resolve_with": ["semantic.references", "semantic.definition"]}},
+    {"about": "Total is called by nothing and calls Area twice: only its sites need resolving.",
+     "call": "graph.fan", "params": {"workspace_id": "$a", "by": "fan_out", "kinds": ["function"]},
+     "expect": {"symbols": [{"symbol": {"qualified_name": "Total"}, "fan_in": 0, "fan_out": {"$above": 0}}], "resolve_with": ["semantic.definition"]}},
+    {"call": "graph.unreferenced", "params": {"workspace_id": "$a"},
+     "expect": {"symbols": {"$select": {"name": "Total"}, "$are": [{"path": "figures/figures.go"}]}, "resolve_with": ["semantic.references"]}},
+    {"about": "No change, no callers: nothing to resolve.",
+     "call": "graph.change_impact", "params": {"workspace_id": "$a"},
+     "expect": {"callers": [], "resolve_with": null}},
+    {"about": "A change to Circle.Area has its callers by name.",
+     "replace": [{"path": "a/figures/figures.go", "replace": "return 3 * c.R", "with": "return 4 * c.R"}],
+     "call": "graph.change_impact", "params": {"workspace_id": "$a"},
+     "expect": {
+       "symbols": [{"qualified_name": "Circle.Area"}],
+       "callers": {"$select": {"edge": {"from": {"qualified_name": "Total"}}}, "$are": [{"edge": {"confidence": "candidate"}}, {"edge": {"confidence": "candidate"}}]},
+       "resolve_with": ["semantic.references"]
+     }},
+    {"about": "A ranked search lists definitions, which nothing infers.",
+     "call": "graph.rank_symbols", "params": {"workspace_id": "$a", "name": "Area"},
+     "expect": {"resolve_with": null}}
+  ]
+}

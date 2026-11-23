@@ -397,6 +397,13 @@
         "provenance": {
           "$ref": "#/$defs/WireProvenance"
         },
+        "resolve_with": {
+          "description": "Compiler-backed operations that resolve what this answer matched by name, for the\nlanguages a provider serves in this workspace; absent when nothing is inferred or\nnothing serves it.",
+          "items": {
+            "$ref": "#/$defs/WireResolver"
+          },
+          "type": "array"
+        },
         "revision": {
           "$ref": "#/$defs/WireWorkspaceRevision",
           "description": "The revision callers and symbols' handles belong to."
@@ -1613,6 +1620,13 @@
         "provenance": {
           "$ref": "#/$defs/WireProvenance"
         },
+        "resolve_with": {
+          "description": "Compiler-backed operations that resolve what this answer matched by name, for the\nlanguages a provider serves in this workspace; absent when nothing is inferred or\nnothing serves it.",
+          "items": {
+            "$ref": "#/$defs/WireResolver"
+          },
+          "type": "array"
+        },
         "revision": {
           "$ref": "#/$defs/WireWorkspaceRevision"
         },
@@ -2360,6 +2374,13 @@
         },
         "provenance": {
           "$ref": "#/$defs/WireProvenance"
+        },
+        "resolve_with": {
+          "description": "Compiler-backed operations that resolve what this answer matched by name, for the\nlanguages a provider serves in this workspace; absent when nothing is inferred or\nnothing serves it.",
+          "items": {
+            "$ref": "#/$defs/WireResolver"
+          },
+          "type": "array"
         },
         "revision": {
           "$ref": "#/$defs/WireWorkspaceRevision",
@@ -3321,6 +3342,13 @@
         "provenance": {
           "$ref": "#/$defs/WireProvenance"
         },
+        "resolve_with": {
+          "description": "Compiler-backed operations that resolve what this answer matched by name, for the\nlanguages a provider serves in this workspace; absent when nothing is inferred or\nnothing serves it.",
+          "items": {
+            "$ref": "#/$defs/WireResolver"
+          },
+          "type": "array"
+        },
         "revision": {
           "$ref": "#/$defs/WireWorkspaceRevision",
           "description": "The revision every edge belongs to."
@@ -3392,6 +3420,13 @@
         },
         "provenance": {
           "$ref": "#/$defs/WireProvenance"
+        },
+        "resolve_with": {
+          "description": "Compiler-backed operations that resolve what this answer matched by name, for the\nlanguages a provider serves in this workspace; absent when nothing is inferred or\nnothing serves it.",
+          "items": {
+            "$ref": "#/$defs/WireResolver"
+          },
+          "type": "array"
         },
         "revision": {
           "$ref": "#/$defs/WireWorkspaceRevision"
@@ -5499,6 +5534,26 @@
         "plain"
       ],
       "type": "string"
+    },
+    "WireResolver": {
+      "description": "A compiler-backed operation that resolves what a graph answer matched by name.",
+      "oneOf": [
+        {
+          "const": "semantic.references",
+          "description": "`semantic.references` at a symbol's name: the references to it.",
+          "type": "string"
+        },
+        {
+          "const": "semantic.definition",
+          "description": "`semantic.definition` at an edge's site: what the reference there names.",
+          "type": "string"
+        },
+        {
+          "const": "semantic.implementations",
+          "description": "`semantic.implementations` at an interface's or its member's name.",
+          "type": "string"
+        }
+      ]
     },
     "WireRetiredWorkspace": {
       "properties": {

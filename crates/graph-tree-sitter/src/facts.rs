@@ -167,10 +167,16 @@ fn collect(
     while let Some(found) = matches.next() {
         let mut role = None;
         let mut name = None;
+        let body_from = rules.body_from[found.pattern_index];
+        let mut from = None;
         for capture in found.captures() {
             match &rules.roles[capture.index as usize] {
                 Role::Name => name = Some(capture.node),
-                Role::Helper => {}
+                Role::Helper => {
+                    if body_from == Some(capture.index) {
+                        from = Some(capture.node);
+                    }
+                }
                 other => {
                     if role.replace((other.clone(), capture.node)).is_some() {
                         return Err(ExtractError::Incomplete(format!(
@@ -212,7 +218,17 @@ fn collect(
                 .into_owned();
         match role {
             Role::Definition(kind) => {
-                let body_range = range(node)?;
+                let mut body_range = range(node)?;
+                if let Some(from) = from {
+                    body_range = ByteRange::new(range(from)?.start, body_range.end)
+                        .filter(|_| from.start_byte() >= node.start_byte())
+                        .ok_or_else(|| {
+                            ExtractError::Incomplete(format!(
+                                "pattern {}: #body-from! names a node outside the definition",
+                                found.pattern_index
+                            ))
+                        })?;
+                }
                 definitions.push((
                     first_pattern + found.pattern_index,
                     DefinitionFact {
