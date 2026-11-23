@@ -1,0 +1,793 @@
+{
+  "about": "ADR 0003 \u00a72 and the follow-up \"A workspace on TypeScript 7 or later is still served by typescript-language-server\": the TypeScript a checkout installs chooses its server. Checkouts on TypeScript 7 answer definition, references, diagnostics and rename through tsc --lsp from their own node_modules, each worktree a process of its own; one on 5.9 through typescript-language-server until it upgrades.",
+  "checkouts": {
+    "seven": {
+      "repository": [
+        "typescript-native/baseline",
+        "typescript-native/seven"
+      ]
+    },
+    "worktree": {
+      "worktree_of": "seven",
+      "copy": [
+        [
+          "typescript-native/change",
+          "."
+        ]
+      ]
+    },
+    "five": {
+      "repository": [
+        "typescript-native/baseline",
+        "typescript-native/five"
+      ]
+    }
+  },
+  "steps": [
+    {
+      "run": {
+        "in": "seven",
+        "command": [
+          "bun",
+          "install",
+          "--frozen-lockfile"
+        ]
+      },
+      "about": "Each checkout installs its own packages, as a developer does: TypeScript 7.0.2 in seven and its worktree, 5.9.3 in five."
+    },
+    {
+      "run": {
+        "in": "worktree",
+        "command": [
+          "bun",
+          "install",
+          "--frozen-lockfile"
+        ]
+      }
+    },
+    {
+      "run": {
+        "in": "five",
+        "command": [
+          "bun",
+          "install",
+          "--frozen-lockfile"
+        ]
+      }
+    },
+    {
+      "open": "seven"
+    },
+    {
+      "open": "worktree"
+    },
+    {
+      "open": "five"
+    },
+    {
+      "about": "The same definition at once: seven and its worktree from tsc --lsp (typescript-go), each from its own checkout's compiler; five from typescript-language-server.",
+      "together": [
+        {
+          "call": "semantic.definition",
+          "params": {
+            "workspace_id": "$seven",
+            "path": "src/main.ts",
+            "line": 3,
+            "column": 30
+          },
+          "expect": {
+            "revision": {
+              "workspace_id": "$seven"
+            },
+            "coverage": {
+              "complete": true
+            },
+            "definitions": [
+              {
+                "kind": "workspace",
+                "path": "src/math.ts",
+                "lines": {
+                  "first": 1
+                }
+              }
+            ],
+            "provenance": {
+              "provider": "typescript-go",
+              "version": "7.0.2"
+            }
+          }
+        },
+        {
+          "call": "semantic.definition",
+          "params": {
+            "workspace_id": "$worktree",
+            "path": "src/main.ts",
+            "line": 3,
+            "column": 30
+          },
+          "expect": {
+            "revision": {
+              "workspace_id": "$worktree"
+            },
+            "coverage": {
+              "complete": true
+            },
+            "definitions": [
+              {
+                "kind": "workspace",
+                "path": "src/math.ts",
+                "lines": {
+                  "first": 2
+                }
+              }
+            ],
+            "provenance": {
+              "provider": "typescript-go",
+              "version": "7.0.2"
+            }
+          }
+        },
+        {
+          "call": "semantic.definition",
+          "params": {
+            "workspace_id": "$five",
+            "path": "src/main.ts",
+            "line": 3,
+            "column": 30
+          },
+          "expect": {
+            "provenance": {
+              "provider": "typescript-language-server"
+            },
+            "coverage": {
+              "complete": true
+            },
+            "definitions": [
+              {
+                "kind": "workspace",
+                "path": "src/math.ts",
+                "lines": {
+                  "first": 1
+                }
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "about": "A process per view on its own checkout.",
+      "placement": {
+        "of": "seven",
+        "shared": false,
+        "anchor": "tsconfig.json",
+        "key_not_as": [
+          "worktree",
+          "five"
+        ]
+      }
+    },
+    {
+      "call": "semantic.references",
+      "params": {
+        "workspace_id": "$seven",
+        "path": "src/math.ts",
+        "line": 1,
+        "column": 17,
+        "include_declaration": true,
+        "limit": 1024
+      },
+      "expect": {
+        "provenance": {
+          "provider": "typescript-go",
+          "version": "7.0.2"
+        },
+        "coverage": {
+          "complete": true
+        },
+        "references": {
+          "$unordered": [
+            {
+              "kind": "workspace",
+              "path": "src/main.ts",
+              "lines": {
+                "first": 1
+              }
+            },
+            {
+              "kind": "workspace",
+              "path": "src/main.ts",
+              "lines": {
+                "first": 3
+              }
+            },
+            {
+              "kind": "workspace",
+              "path": "src/math.ts",
+              "lines": {
+                "first": 1
+              }
+            }
+          ]
+        },
+        "next_cursor": null
+      }
+    },
+    {
+      "call": "semantic.references",
+      "params": {
+        "workspace_id": "$worktree",
+        "path": "src/math.ts",
+        "line": 2,
+        "column": 17,
+        "include_declaration": true,
+        "limit": 1024
+      },
+      "expect": {
+        "provenance": {
+          "provider": "typescript-go",
+          "version": "7.0.2"
+        },
+        "coverage": {
+          "complete": true
+        },
+        "references": {
+          "$unordered": [
+            {
+              "kind": "workspace",
+              "path": "src/extra.ts",
+              "lines": {
+                "first": 1
+              }
+            },
+            {
+              "kind": "workspace",
+              "path": "src/extra.ts",
+              "lines": {
+                "first": 3
+              }
+            },
+            {
+              "kind": "workspace",
+              "path": "src/main.ts",
+              "lines": {
+                "first": 1
+              }
+            },
+            {
+              "kind": "workspace",
+              "path": "src/main.ts",
+              "lines": {
+                "first": 3
+              }
+            },
+            {
+              "kind": "workspace",
+              "path": "src/math.ts",
+              "lines": {
+                "first": 2
+              }
+            }
+          ]
+        },
+        "next_cursor": null
+      },
+      "about": "The worktree's added caller, in its references alone."
+    },
+    {
+      "call": "semantic.diagnostics",
+      "params": {
+        "workspace_id": "$seven",
+        "path": "src/main.ts"
+      },
+      "expect": {
+        "provenance": {
+          "provider": "typescript-go",
+          "version": "7.0.2"
+        },
+        "diagnostics": [],
+        "coverage": {
+          "complete": true
+        }
+      }
+    },
+    {
+      "call": "semantic.diagnostics",
+      "params": {
+        "workspace_id": "$worktree",
+        "path": "src/main.ts"
+      },
+      "expect": {
+        "provenance": {
+          "provider": "typescript-go",
+          "version": "7.0.2"
+        },
+        "diagnostics": [],
+        "coverage": {
+          "complete": true
+        }
+      }
+    },
+    {
+      "about": "An unstaged signature change: the call in src/main.ts breaks, in the worktree alone, asked by pull.",
+      "replace": [
+        {
+          "path": "worktree/src/math.ts",
+          "replace": "b: number)",
+          "with": "b: number, c: number)"
+        }
+      ]
+    },
+    {
+      "call": "semantic.diagnostics",
+      "params": {
+        "workspace_id": "$worktree",
+        "path": "src/main.ts"
+      },
+      "expect": {
+        "provenance": {
+          "provider": "typescript-go",
+          "version": "7.0.2"
+        },
+        "diagnostics": [
+          {
+            "location": {
+              "kind": "workspace",
+              "path": "src/main.ts",
+              "lines": {
+                "first": 3
+              }
+            },
+            "code": "2554",
+            "message": {
+              "$starts": "Expected 3 arguments"
+            }
+          }
+        ],
+        "coverage": {
+          "complete": true
+        }
+      }
+    },
+    {
+      "call": "semantic.diagnostics",
+      "params": {
+        "workspace_id": "$seven",
+        "path": "src/main.ts"
+      },
+      "expect": {
+        "provenance": {
+          "provider": "typescript-go",
+          "version": "7.0.2"
+        },
+        "diagnostics": [],
+        "coverage": {
+          "complete": true
+        }
+      }
+    },
+    {
+      "about": "Then positions after non-ASCII text and a byte-order mark, in seven: the server counts UTF-8 bytes, the wire characters, as typescript-language-server's UTF-16 scenario shows.",
+      "write": {
+        "seven/src/decl.ts": [
+          "\ufeff/* e\u0301\ud83d\ude00 */ export function target(): number { return 1; }\r\n"
+        ],
+        "seven/src/use.ts": [
+          "import { target } from \"./decl\";\r\n",
+          "\r\n",
+          "export const n = /* e\u0301\ud83d\ude00 */ target() + /* e\u0301\ud83d\ude00 */ target();\r\n",
+          "export const m = /* e\u0301\ud83d\ude00 */ missing;\r\n"
+        ]
+      }
+    },
+    {
+      "about": "A definition asked by line and character column inside the last use, after the most non-ASCII text on its line.",
+      "call": "semantic.definition",
+      "params": {
+        "workspace_id": "$seven",
+        "path": "src/use.ts",
+        "line": 3,
+        "column": 50
+      },
+      "expect": {
+        "coverage": {
+          "complete": true
+        },
+        "definitions": [
+          {
+            "kind": "workspace",
+            "path": "src/decl.ts",
+            "range": {
+              "start": 33,
+              "end": 39
+            },
+            "lines": {
+              "first": 1,
+              "last": 1
+            },
+            "span": {
+              "start": {
+                "line": 1,
+                "column": 27
+              },
+              "end": {
+                "line": 1,
+                "column": 33
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "about": "References, declaration included, asked at the declaration on the line after the byte-order mark.",
+      "call": "semantic.references",
+      "params": {
+        "workspace_id": "$seven",
+        "path": "src/decl.ts",
+        "line": 1,
+        "column": 27,
+        "include_declaration": true
+      },
+      "expect": {
+        "references": {
+          "$unordered": [
+            {
+              "kind": "workspace",
+              "path": "src/decl.ts",
+              "range": {
+                "start": 33,
+                "end": 39
+              },
+              "lines": {
+                "first": 1,
+                "last": 1
+              },
+              "span": {
+                "start": {
+                  "line": 1,
+                  "column": 27
+                },
+                "end": {
+                  "line": 1,
+                  "column": 33
+                }
+              }
+            },
+            {
+              "kind": "workspace",
+              "path": "src/use.ts",
+              "range": {
+                "start": 9,
+                "end": 15
+              },
+              "lines": {
+                "first": 1,
+                "last": 1
+              },
+              "span": {
+                "start": {
+                  "line": 1,
+                  "column": 10
+                },
+                "end": {
+                  "line": 1,
+                  "column": 16
+                }
+              }
+            },
+            {
+              "kind": "workspace",
+              "path": "src/use.ts",
+              "range": {
+                "start": 67,
+                "end": 73
+              },
+              "lines": {
+                "first": 3,
+                "last": 3
+              },
+              "span": {
+                "start": {
+                  "line": 3,
+                  "column": 28
+                },
+                "end": {
+                  "line": 3,
+                  "column": 34
+                }
+              }
+            },
+            {
+              "kind": "workspace",
+              "path": "src/use.ts",
+              "range": {
+                "start": 92,
+                "end": 98
+              },
+              "lines": {
+                "first": 3,
+                "last": 3
+              },
+              "span": {
+                "start": {
+                  "line": 3,
+                  "column": 49
+                },
+                "end": {
+                  "line": 3,
+                  "column": 55
+                }
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "about": "The undefined name's diagnostic, after the same text.",
+      "call": "semantic.diagnostics",
+      "params": {
+        "workspace_id": "$seven",
+        "path": "src/use.ts"
+      },
+      "expect": {
+        "diagnostics": {
+          "$select": {
+            "code": "2304"
+          },
+          "$are": [
+            {
+              "location": {
+                "kind": "workspace",
+                "path": "src/use.ts",
+                "range": {
+                  "start": 134,
+                  "end": 141
+                },
+                "lines": {
+                  "first": 4,
+                  "last": 4
+                },
+                "span": {
+                  "start": {
+                    "line": 4,
+                    "column": 28
+                  },
+                  "end": {
+                    "line": 4,
+                    "column": 35
+                  }
+                }
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "about": "A rename asked at the declaration: each edit located as the others are.",
+      "call": "semantic.prepare_rename",
+      "params": {
+        "workspace_id": "$seven",
+        "path": "src/decl.ts",
+        "line": 1,
+        "column": 27,
+        "new_name": "gr\u00f6\u00dfe"
+      },
+      "expect": {
+        "files": [
+          {
+            "path": "src/decl.ts",
+            "edits": [
+              {
+                "range": {
+                  "start": 33,
+                  "end": 39
+                },
+                "lines": {
+                  "first": 1,
+                  "last": 1
+                },
+                "span": {
+                  "start": {
+                    "line": 1,
+                    "column": 27
+                  },
+                  "end": {
+                    "line": 1,
+                    "column": 33
+                  }
+                },
+                "old_text": "target"
+              }
+            ]
+          },
+          {
+            "path": "src/use.ts",
+            "edits": [
+              {
+                "range": {
+                  "start": 9,
+                  "end": 15
+                },
+                "lines": {
+                  "first": 1,
+                  "last": 1
+                },
+                "span": {
+                  "start": {
+                    "line": 1,
+                    "column": 10
+                  },
+                  "end": {
+                    "line": 1,
+                    "column": 16
+                  }
+                },
+                "old_text": "target"
+              },
+              {
+                "range": {
+                  "start": 67,
+                  "end": 73
+                },
+                "lines": {
+                  "first": 3,
+                  "last": 3
+                },
+                "span": {
+                  "start": {
+                    "line": 3,
+                    "column": 28
+                  },
+                  "end": {
+                    "line": 3,
+                    "column": 34
+                  }
+                },
+                "old_text": "target"
+              },
+              {
+                "range": {
+                  "start": 92,
+                  "end": 98
+                },
+                "lines": {
+                  "first": 3,
+                  "last": 3
+                },
+                "span": {
+                  "start": {
+                    "line": 3,
+                    "column": 49
+                  },
+                  "end": {
+                    "line": 3,
+                    "column": 55
+                  }
+                },
+                "old_text": "target"
+              }
+            ]
+          }
+        ]
+      },
+      "capture": {
+        "positions_plan": "/plan_id"
+      }
+    },
+    {
+      "about": "Applied, the files' bytes change in the name alone.",
+      "call": "edit.apply",
+      "params": {
+        "workspace_id": "$seven",
+        "plan_id": "$positions_plan"
+      },
+      "expect": {
+        "conflicts": []
+      },
+      "files": {
+        "seven/src/decl.ts": [
+          "\ufeff/* e\u0301\ud83d\ude00 */ export function gr\u00f6\u00dfe(): number { return 1; }\r\n"
+        ],
+        "seven/src/use.ts": [
+          "import { gr\u00f6\u00dfe } from \"./decl\";\r\n",
+          "\r\n",
+          "export const n = /* e\u0301\ud83d\ude00 */ gr\u00f6\u00dfe() + /* e\u0301\ud83d\ude00 */ gr\u00f6\u00dfe();\r\n",
+          "export const m = /* e\u0301\ud83d\ude00 */ missing;\r\n"
+        ]
+      }
+    },
+    {
+      "about": "tsc --lsp renames to any text too; a name that is not an identifier is refused before it is asked.",
+      "call": "semantic.prepare_rename",
+      "params": {
+        "workspace_id": "$seven",
+        "path": "src/math.ts",
+        "line": 1,
+        "column": 17,
+        "new_name": "not a name"
+      },
+      "error": {
+        "code": "invalid_argument",
+        "detail": {
+          "$contains": "identifier"
+        }
+      }
+    },
+    {
+      "about": "At an import path tsc --lsp's own answer renames the module's file, which the edit service does not yet apply (ADR 0007 \u00a72), so the rename is unavailable, as below 7.",
+      "call": "semantic.prepare_rename",
+      "params": {
+        "workspace_id": "$seven",
+        "path": "src/main.ts",
+        "line": 1,
+        "column": 23,
+        "new_name": "calc"
+      },
+      "error": {
+        "code": "unavailable",
+        "operation": "prepare_rename",
+        "reason": {
+          "$contains": "src/math.ts to src/calc.ts"
+        }
+      }
+    },
+    {
+      "about": "Upgrading five to TypeScript 7 moves its next answer to tsc --lsp.",
+      "run": {
+        "in": "five",
+        "command": [
+          "bun",
+          "add",
+          "--dev",
+          "--exact",
+          "typescript@7.0.2"
+        ]
+      }
+    },
+    {
+      "call": "semantic.definition",
+      "params": {
+        "workspace_id": "$five",
+        "path": "src/main.ts",
+        "line": 3,
+        "column": 30
+      },
+      "expect": {
+        "revision": {
+          "workspace_id": "$five"
+        },
+        "coverage": {
+          "complete": true
+        },
+        "definitions": [
+          {
+            "kind": "workspace",
+            "path": "src/math.ts",
+            "lines": {
+              "first": 1
+            }
+          }
+        ],
+        "provenance": {
+          "provider": "typescript-go",
+          "version": "7.0.2"
+        }
+      }
+    },
+    {
+      "placement": {
+        "of": "seven",
+        "started": 1
+      }
+    },
+    {
+      "placement": {
+        "of": "worktree",
+        "started": 1
+      }
+    }
+  ]
+}

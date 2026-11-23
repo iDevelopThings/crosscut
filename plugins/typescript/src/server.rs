@@ -2,8 +2,8 @@
 //!
 //! One process per view rooted at the view's own checkout, using the workspace's own TypeScript.
 //! Gate C in ADR 0003 found that a process rooted at a base checkout answers wrongly for files a
-//! view adds or deletes. Workspaces on TypeScript 7 or later get `tsc --lsp` instead; that server
-//! negotiates UTF-8 and is described separately when it lands.
+//! view adds or deletes. Workspaces on TypeScript 7 or later get `tsc --lsp` instead
+//! ([`crate::native`]); what both servers share is here.
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -56,7 +56,7 @@ fn protocol_diagnostic(item: &Value) -> Option<Value> {
 }
 
 /// Why `name` cannot be a new name: an identifier's, or a module file's when `module`.
-fn new_name_problem(name: &str, module: bool) -> Option<String> {
+pub(crate) fn new_name_problem(name: &str, module: bool) -> Option<String> {
     if module {
         return if name.is_empty() || name.contains(['/', '\\']) {
             Some(format!("{name:?} is not a file name for the module"))
@@ -90,6 +90,57 @@ fn moved_file(answer: &Value, new_name: &str) -> Option<MovedFile> {
     }
     let to = from.parent()?.join(name);
     Some(MovedFile { from, to })
+}
+
+/// Packages the checkout's `package.json` declares that its `node_modules` lacks: each
+/// view reads its own checkout's, and the compiler reports a missing one only as an error in
+/// the files that import it.
+pub(crate) fn missing_packages(view: &ViewContext<'_>) -> Vec<CoverageGap> {
+    let root = view.paths.server_root();
+    let Some(manifest) = std::fs::read(root.join("package.json"))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+    else {
+        return Vec::new();
+    };
+    let mut missing: Vec<&str> = DEPENDENCY_LISTS
+        .iter()
+        .filter_map(|&list| manifest.get(list)?.as_object())
+        .flat_map(|list| list.keys())
+        .map(String::as_str)
+        .filter(|name| !root.join("node_modules").join(name).is_dir())
+        .collect();
+    missing.sort_unstable();
+    missing.dedup();
+    if missing.is_empty() {
+        return Vec::new();
+    }
+    let mut named = missing[..missing.len().min(NAMED)].join(", ");
+    if missing.len() > NAMED {
+        named.push_str(&format!(" and {} more", missing.len() - NAMED));
+    }
+    vec![CoverageGap {
+        reason: GapReason::Other,
+        path: WorkspacePath::new("package.json").ok(),
+        detail: format!(
+            "the checkout's node_modules lacks {named}, so their types resolve nowhere; install the packages in this checkout"
+        ),
+    }]
+}
+
+/// The document kind of a file both servers take as one.
+pub(crate) fn language_id(path: &WorkspacePath) -> Option<String> {
+    let key = path.comparison_key();
+    let extension = key.rsplit_once('.').map(|(_, e)| e)?;
+    let id = match extension {
+        "ts" | "mts" | "cts" => "typescript",
+        "tsx" => "typescriptreact",
+        "js" | "mjs" | "cjs" => "javascript",
+        "jsx" => "javascriptreact",
+        // tsconfig, package.json and JSON modules are semantic inputs, read from disk.
+        _ => return None,
+    };
+    Some(id.into())
 }
 
 impl LspServer for TypeScriptLanguageServer {
@@ -220,40 +271,8 @@ impl LspServer for TypeScriptLanguageServer {
         moved_file(answer, new_name)
     }
 
-    /// Packages the checkout's `package.json` declares that its `node_modules` lacks: each
-    /// view reads its own checkout's, and tsserver reports a missing one only as an error in
-    /// the files that import it.
     fn missing_from_checkout(&self, view: &ViewContext<'_>) -> Vec<CoverageGap> {
-        let root = view.paths.server_root();
-        let Some(manifest) = std::fs::read(root.join("package.json"))
-            .ok()
-            .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
-        else {
-            return Vec::new();
-        };
-        let mut missing: Vec<&str> = DEPENDENCY_LISTS
-            .iter()
-            .filter_map(|&list| manifest.get(list)?.as_object())
-            .flat_map(|list| list.keys())
-            .map(String::as_str)
-            .filter(|name| !root.join("node_modules").join(name).is_dir())
-            .collect();
-        missing.sort_unstable();
-        missing.dedup();
-        if missing.is_empty() {
-            return Vec::new();
-        }
-        let mut named = missing[..missing.len().min(NAMED)].join(", ");
-        if missing.len() > NAMED {
-            named.push_str(&format!(" and {} more", missing.len() - NAMED));
-        }
-        vec![CoverageGap {
-            reason: GapReason::Other,
-            path: WorkspacePath::new("package.json").ok(),
-            detail: format!(
-                "the checkout's node_modules lacks {named}, so their types resolve nowhere; install the packages in this checkout"
-            ),
-        }]
+        missing_packages(view)
     }
 
     fn deleted_file(&self) -> DeletedFile {
@@ -272,17 +291,7 @@ impl LspServer for TypeScriptLanguageServer {
     }
 
     fn language_id(&self, path: &WorkspacePath) -> Option<String> {
-        let key = path.comparison_key();
-        let extension = key.rsplit_once('.').map(|(_, e)| e)?;
-        let id = match extension {
-            "ts" | "mts" | "cts" => "typescript",
-            "tsx" => "typescriptreact",
-            "js" | "mjs" | "cjs" => "javascript",
-            "jsx" => "javascriptreact",
-            // tsconfig, package.json and JSON modules are semantic inputs, read from disk.
-            _ => return None,
-        };
-        Some(id.into())
+        language_id(path)
     }
 }
 

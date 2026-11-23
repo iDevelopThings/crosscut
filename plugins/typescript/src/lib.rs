@@ -1,11 +1,15 @@
-//! TypeScript and TSX extraction rules, project discovery and the typescript-language-server
-//! backend (ADR 0003 §2).
+//! TypeScript and TSX extraction rules, project discovery and the language-server backend
+//! (ADR 0003 §2).
 //!
-//! Every view is a process of its own on its own checkout ([`server`]), which uses the
-//! checkout's TypeScript, project configuration and `node_modules`.
+//! Every view is a process of its own on its own checkout, which uses the checkout's
+//! TypeScript, project configuration and `node_modules`. The installed TypeScript chooses the
+//! server ([`installed`]): `tsc --lsp` from 7 on ([`native`]), typescript-language-server
+//! below ([`server`]).
 
 mod backend;
 mod discovery;
+mod installed;
+pub mod native;
 pub mod server;
 
 use std::path::PathBuf;
@@ -33,7 +37,7 @@ const RULES_VERSION: u32 = 2;
 const EXTENSIONS: &[&str] = &[".ts", ".tsx", ".mts", ".cts"];
 const TREES: &[&str] = &["node_modules", "dist"];
 
-/// What [`TypeScriptPlugin`] answers through typescript-language-server.
+/// What [`TypeScriptPlugin`] answers through either server.
 const SEMANTIC_OPERATIONS: [Operation; 7] = [
     Operation::Definition,
     Operation::References,

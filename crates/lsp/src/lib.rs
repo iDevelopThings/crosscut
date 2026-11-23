@@ -80,6 +80,10 @@ pub enum Program {
     /// A program shipped beside the daemon, at this path beneath the daemon's directory,
     /// resolved by [`ProcessHost::bundled_program`](crosscut_contracts::resource::ProcessHost::bundled_program).
     Bundled(PathBuf),
+    /// A program the checkout installs for itself, as a package manager installs a project's
+    /// own compiler, at this relative path beneath the directory the server is pointed at
+    /// ([`ArgPart::ServerRoot`]). Absent, the view is unavailable, naming it.
+    InServerRoot(PathBuf),
 }
 
 /// The Crosscut extensions to the language-server protocol a server implements
@@ -370,6 +374,14 @@ pub fn validate(server: &dyn LspServer) -> Result<(), String> {
         && method.is_empty()
     {
         return Err("a readiness signal needs a name".into());
+    }
+    if let Program::Bundled(path) | Program::InServerRoot(path) = &launch.program
+        && !path.is_relative()
+    {
+        return Err(format!(
+            "{} is a path relative to where the program is installed",
+            path.display()
+        ));
     }
     if launch.expected_bytes == 0 {
         return Err("a server process is never free; give its expected commit".into());
