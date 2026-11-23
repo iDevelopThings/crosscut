@@ -92,6 +92,7 @@ try {
     $required.Add('rpc::tests::requests_notifications_and_each_malformed_line_parse_as_json_rpc_says', 0)
     $required.Add('rpc::tests::a_response_carries_its_id_and_either_a_result_or_the_wire_error', 0)
     $required.Add('tools_are_the_protocol_operations_with_their_request_schemas', 0)
+    $required.Add('the_checked_in_mcp_tools_doc_is_current', 0)
     $required.Add('a_result_is_structured_content_and_a_failure_is_an_error_result_with_typed_data', 0)
     $required.Add('a_stateless_request_is_served_without_initialize', 0)
     $required.Add('calls_on_one_connection_run_concurrently_and_a_cancelled_one_is_dropped', 0)

@@ -5,6 +5,7 @@ Crosscut is a planned Windows code-intelligence service for coding agents. One p
 ## Start here
 
 - Read [AGENTS.md](AGENTS.md) for contribution rules and [the implementation plan](plan.md) for current status and the next assignment. Claude Code loads the shared rules through [CLAUDE.md](CLAUDE.md).
+- The [MCP tool reference](docs/mcp-tools.md) lists every tool a model sees, with its parameters, output and errors. It is generated from the catalog; rerun `CROSSCUT_BLESS=1 cargo test -p crosscut-mcp --test tools_doc` after changing a tool.
 - Use [ADR 0001](docs/decisions/0001-service-boundaries.md) to find the owner of a change. Use the [overload fixture](tests/fixtures/overload/README.md) to understand the first isolation failure the service must detect.
 
 ## Check the scaffold
