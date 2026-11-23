@@ -8,6 +8,7 @@
 import type { Socket } from "bun";
 
 import { HOME_ENV, pipeName, stateDir as defaultStateDir } from "./endpoint.ts";
+import { pipeOwner } from "./owner.ts";
 import {
   ConnectionClosedError,
   CrosscutError,
@@ -227,9 +228,21 @@ function errorCode(error: unknown): string | undefined {
   return (error as { code?: string } | null)?.code;
 }
 
-/** Opens the pipe, or `undefined` when no daemon is listening. Retries a busy pipe. */
+/**
+ * Opens the pipe, or `undefined` when no daemon is listening. Retries a busy pipe. Refuses a
+ * pipe served by another user's process before sending it anything.
+ */
 async function openPipe(pipe: string, deadline: number): Promise<Line | undefined> {
   for (;;) {
+    const owner = pipeOwner(pipe);
+    if (owner === "missing") return undefined;
+    if (owner === "busy") {
+      if (Date.now() >= deadline) {
+        throw new DaemonUnavailableError(`Every instance of ${pipe} stayed busy.`);
+      }
+      await Bun.sleep(10);
+      continue;
+    }
     try {
       return await Line.open(pipe);
     } catch (error) {

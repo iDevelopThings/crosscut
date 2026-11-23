@@ -455,6 +455,8 @@ async fn serve_connection(daemon: Arc<Daemon>, stream: NamedPipeServer, _active:
     let mut read = BufReader::new(read);
     let preamble = match read_preamble(&mut read).await {
         Ok(preamble) => preamble,
+        // A client that checked who serves the pipe and closed it unused.
+        Err(refused) if refused.unused => return,
         Err(refused) => {
             eprintln!("crosscutd: refused a connection: {}", refused.message);
             let _ = reply(&mut write, Some(&refused)).await;
@@ -531,6 +533,8 @@ async fn serve_connection(daemon: Arc<Daemon>, stream: NamedPipeServer, _active:
 struct Refusal {
     message: String,
     stopping: bool,
+    /// The client closed the connection before sending a byte.
+    unused: bool,
 }
 
 impl From<String> for Refusal {
@@ -538,6 +542,7 @@ impl From<String> for Refusal {
         Self {
             message,
             stopping: false,
+            unused: false,
         }
     }
 }
@@ -556,6 +561,14 @@ async fn read_preamble<R: tokio::io::AsyncBufRead + Unpin>(
     let reading = limited.read_until(b'\n', &mut line);
     match tokio::time::timeout(PREAMBLE_WAIT, reading).await {
         Err(_) => return Err("no preamble within ten seconds".into()),
+        // The direct client opens an instance to check who serves the pipe, and sends nothing.
+        Ok(Ok(0) | Err(_)) if line.is_empty() => {
+            return Err(Refusal {
+                message: "the client sent nothing".into(),
+                stopping: false,
+                unused: true,
+            });
+        }
         Ok(Err(e)) => return Err(format!("reading the preamble failed: {e}").into()),
         Ok(Ok(_)) if !line.ends_with(b"\n") => {
             return Err("the connection ended before a complete preamble line".into());
@@ -576,6 +589,21 @@ async fn read_preamble<R: tokio::io::AsyncBufRead + Unpin>(
                      {PROTOCOL_VERSION}; it is stopping so the client can start its own."
                 ),
                 stopping: true,
+                unused: false,
+            });
+        }
+        // What follows an MCP preamble is MCP, which negotiates its own version, so a bridge
+        // of another build that reconnects after this daemon replaced its own is served.
+        Some(version) if value.get("mode").and_then(Value::as_str) == Some("mcp") => {
+            let client = value
+                .get("client")
+                .and_then(Value::as_str)
+                .unwrap_or("unnamed");
+            return Ok(Preamble {
+                crosscut: u32::try_from(version).unwrap_or(u32::MAX),
+                mode: Mode::Mcp,
+                client: client.to_owned(),
+                replace: false,
             });
         }
         Some(version) => {

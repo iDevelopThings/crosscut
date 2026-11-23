@@ -33,13 +33,18 @@ impl Home {
     }
 
     fn command(&self, args: &[&str]) -> Command {
-        let daemon = Path::new(env!("CARGO_BIN_EXE_crosscut")).with_file_name("crosscutd.exe");
+        self.command_from(Path::new(env!("CARGO_BIN_EXE_crosscut")), args)
+    }
+
+    /// `crosscut` of the install at `exe`, which starts the daemon beside it.
+    fn command_from(&self, exe: &Path, args: &[&str]) -> Command {
+        let daemon = exe.with_file_name("crosscutd.exe");
         assert!(
             daemon.is_file(),
             "{} is missing; build the workspace (`cargo test --workspace` does)",
             daemon.display()
         );
-        let mut command = Command::new(env!("CARGO_BIN_EXE_crosscut"));
+        let mut command = Command::new(exe);
         command
             .args(args)
             .env("CROSSCUT_HOME", &self.0)
@@ -120,8 +125,12 @@ struct Bridge {
 
 impl Bridge {
     fn start(home: &Home) -> Self {
+        Self::start_from(home, Path::new(env!("CARGO_BIN_EXE_crosscut")))
+    }
+
+    fn start_from(home: &Home, exe: &Path) -> Self {
         let mut child = home
-            .command(&["mcp"])
+            .command_from(exe, &["mcp"])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -346,4 +355,116 @@ fn the_bridge_tries_again_when_a_daemon_closes_without_answering() {
         .block_on(async { tokio::time::timeout(WAIT, served).await })
         .expect("the stand-in served both connections")
         .unwrap();
+}
+
+/// A copy of this build's `crosscut` and `crosscutd`, as an install the user runs. Inside the
+/// target directory, so scratch stays in the checkout.
+fn install(name: &str) -> PathBuf {
+    let built = Path::new(env!("CARGO_BIN_EXE_crosscut"));
+    let dir = built
+        .parent()
+        .unwrap()
+        .join("bridge-installs")
+        .join(format!("{name}-{}", std::process::id()));
+    // A copy a failed run left is no longer running.
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    for exe in ["crosscut.exe", "crosscutd.exe"] {
+        std::fs::copy(built.with_file_name(exe), dir.join(exe)).unwrap();
+    }
+    dir.join("crosscut.exe")
+}
+
+/// A new build put where the running daemon's file is. Windows refuses to remove or
+/// overwrite a running executable but lets it be renamed aside, so that is how it is done.
+fn rebuild(exe: &Path) {
+    let daemon = exe.with_file_name("crosscutd.exe");
+    let fresh = std::fs::read(&daemon).unwrap();
+    std::fs::rename(&daemon, daemon.with_extension("old")).unwrap();
+    std::fs::write(&daemon, fresh).unwrap();
+}
+
+fn exited(pid: u32) -> bool {
+    // SAFETY: plain Win32 calls; the handle is checked, polled with a timeout and closed.
+    unsafe {
+        let process = OpenProcess(PROCESS_SYNCHRONIZE, 0, pid);
+        if process.is_null() {
+            return true;
+        }
+        let done = WaitForSingleObject(process, 5_000) == WAIT_OBJECT_0;
+        CloseHandle(process);
+        done
+    }
+}
+
+fn tools_list(bridge: &mut Bridge, id: u32) -> Value {
+    bridge.send(&format!(
+        "{}\n",
+        json!({"jsonrpc": "2.0", "id": id, "method": "tools/list"})
+    ));
+    bridge.next()
+}
+
+#[test]
+fn a_bridge_replaces_a_daemon_of_another_build_and_open_sessions_carry_on() {
+    let home = Home::new("replace");
+    let first = install("first");
+    let second = install("second");
+    let initialized = format!(
+        "{}\n",
+        json!({"jsonrpc": "2.0", "method": "notifications/initialized"})
+    );
+
+    let mut old = Bridge::start_from(&home, &first);
+    old.send(&initialize(1));
+    assert_eq!(old.next()["id"], 1);
+    old.send(&initialized);
+    let first_daemon = home.daemon_pid();
+
+    // Another install's bridge stops the daemon it did not start and starts its own.
+    let mut new = Bridge::start_from(&home, &second);
+    new.send(&initialize(1));
+    assert_eq!(new.next()["id"], 1, "{}", home.log());
+    new.send(&initialized);
+    let second_daemon = home.daemon_pid();
+    assert_ne!(first_daemon, second_daemon);
+    assert!(exited(first_daemon), "the replaced daemon exits");
+
+    // The open session goes on, on the current daemon, without its host doing anything.
+    let tools = tools_list(&mut old, 2);
+    assert!(
+        tools["result"]["tools"].is_array(),
+        "{tools}\n{}",
+        home.log()
+    );
+    // Reconnecting never replaces: the older bridge took the daemon it found.
+    assert_eq!(home.daemon_pid(), second_daemon);
+
+    // A rebuild in place: the daemon's file is written anew while it runs, and the next
+    // bridge started from it replaces the daemon.
+    rebuild(&second);
+    let mut rebuilt = Bridge::start_from(&home, &second);
+    rebuilt.send(&initialize(1));
+    assert_eq!(rebuilt.next()["id"], 1, "{}", home.log());
+    let third_daemon = home.daemon_pid();
+    assert_ne!(third_daemon, second_daemon);
+    assert!(exited(second_daemon));
+    for (bridge, id) in [(&mut old, 3), (&mut new, 2)] {
+        let tools = tools_list(bridge, id);
+        assert!(
+            tools["result"]["tools"].is_array(),
+            "{tools}\n{}",
+            home.log()
+        );
+    }
+    // A bridge of the current build leaves its daemon alone.
+    let mut same = Bridge::start_from(&home, &second);
+    same.send(&initialize(1));
+    assert_eq!(same.next()["id"], 1);
+    assert_eq!(home.daemon_pid(), third_daemon);
+
+    let log = home.log();
+    assert_eq!(log.matches(": listening on").count(), 3, "{log}");
+    drop(old.child.stdin.take());
+    assert!(old.stderr().contains("reconnected"));
 }

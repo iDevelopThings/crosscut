@@ -1,7 +1,7 @@
 // A transparent recorder in front of an MCP stdio server: `bun record-mcp.ts <log> <command>
 // [args...]`. It forwards every byte unchanged both ways and appends one JSON line per message
 // to the log, with when it passed, its direction, its JSON-RPC ID and, for a tool call, the
-// tool's name and arguments. Not a double: the server it starts answers every request. It
+// tool's name and arguments, after a `start` line for the launch. Not a double: the server it starts answers every request. It
 // lets a test see whether a client had two requests in flight on one connection.
 import {appendFileSync} from "node:fs";
 
@@ -9,6 +9,8 @@ const [log, command, ...args] = process.argv.slice(2);
 if (!log || !command) throw new Error("usage: record-mcp.ts <log> <command> [args...]");
 
 const server = Bun.spawn([command, ...args], {stdin: "pipe", stdout: "pipe", stderr: "inherit", env: process.env});
+// One line per launch, so a test can tell a client that restarted its server.
+appendFileSync(log, JSON.stringify({at: performance.now(), direction: "start", pid: server.pid}) + "\n");
 
 function record(direction: "request" | "response", line: string) {
     let message: Record<string, any>;
