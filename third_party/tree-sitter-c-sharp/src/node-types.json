@@ -1011,6 +1011,10 @@
         "required": true,
         "types": [
           {
+            "type": "invocation_expression",
+            "named": true
+          },
+          {
             "type": "lvalue_expression",
             "named": true
           }
@@ -1686,6 +1690,10 @@
           "named": true
         },
         {
+          "type": "preproc_if",
+          "named": true
+        },
+        {
           "type": "preproc_if_in_attribute_list",
           "named": true
         },
@@ -2243,6 +2251,10 @@
           "named": true
         },
         {
+          "type": "preproc_if",
+          "named": true
+        },
+        {
           "type": "preproc_if_in_attribute_list",
           "named": true
         },
@@ -2425,6 +2437,10 @@
           "named": true
         },
         {
+          "type": "preproc_if",
+          "named": true
+        },
+        {
           "type": "preproc_if_in_attribute_list",
           "named": true
         }
@@ -2542,6 +2558,10 @@
           "named": true
         },
         {
+          "type": "preproc_if",
+          "named": true
+        },
+        {
           "type": "preproc_if_in_attribute_list",
           "named": true
         }
@@ -2562,6 +2582,10 @@
         },
         {
           "type": "modifier",
+          "named": true
+        },
+        {
+          "type": "preproc_if",
           "named": true
         },
         {
@@ -2744,6 +2768,10 @@
         },
         {
           "type": "modifier",
+          "named": true
+        },
+        {
+          "type": "preproc_if",
           "named": true
         },
         {
@@ -3351,6 +3379,10 @@
           "named": true
         },
         {
+          "type": "preproc_if",
+          "named": true
+        },
+        {
           "type": "preproc_if_in_attribute_list",
           "named": true
         }
@@ -3425,6 +3457,10 @@
         },
         {
           "type": "modifier",
+          "named": true
+        },
+        {
+          "type": "preproc_if",
           "named": true
         },
         {
@@ -3849,6 +3885,10 @@
       "types": [
         {
           "type": "modifier",
+          "named": true
+        },
+        {
+          "type": "preproc_if",
           "named": true
         },
         {
@@ -4920,6 +4960,10 @@
           "named": true
         },
         {
+          "type": "modifier",
+          "named": true
+        },
+        {
           "type": "statement",
           "named": true
         },
@@ -4987,6 +5031,10 @@
         },
         {
           "type": "global_attribute",
+          "named": true
+        },
+        {
+          "type": "modifier",
           "named": true
         },
         {
@@ -5134,6 +5182,10 @@
         },
         {
           "type": "global_attribute",
+          "named": true
+        },
+        {
+          "type": "modifier",
           "named": true
         },
         {
@@ -5418,6 +5470,10 @@
           "named": true
         },
         {
+          "type": "preproc_if",
+          "named": true
+        },
+        {
           "type": "preproc_if_in_attribute_list",
           "named": true
         }
@@ -5649,6 +5705,10 @@
         },
         {
           "type": "parameter_list",
+          "named": true
+        },
+        {
+          "type": "preproc_if",
           "named": true
         },
         {
@@ -6005,6 +6065,10 @@
         },
         {
           "type": "parameter_list",
+          "named": true
+        },
+        {
+          "type": "preproc_if",
           "named": true
         },
         {
@@ -7048,6 +7112,10 @@
   },
   {
     "type": "alias",
+    "named": false
+  },
+  {
+    "type": "allows",
     "named": false
   },
   {

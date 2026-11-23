@@ -63,14 +63,37 @@ module.exports = function defineGrammar(dialect) {
       [$.decorator_call_expression, $.decorator],
       [$.literal_type, $.pattern],
       [$.predefined_type, $.pattern],
-      [$.call_expression, $._type_query_call_expression],
-      [$.call_expression, $._type_query_call_expression_in_type_annotation],
       [$.new_expression, $.primary_expression],
       [$.meta_property, $.primary_expression],
       [$.construct_signature, $._property_name],
     ]),
 
     conflicts: ($, previous) => previous.concat([
+      [$.expression, $._typed_template_call],
+      [$.expression, $._typed_template_call, $._typed_call],
+      [$.new_expression, $._typed_call],
+      // Both pairs moved here from `precedences`, where they ranked the two rules
+      // statically. `call_expression` takes `import` as a `function` directly
+      // (`choice($.expression, $.import)`), so with `import` -- and only with
+      // `import`, since an `identifier` must reduce to `primary_expression`
+      // first -- `call_expression` and the type-side rule both reach
+      // `import arguments •` in a single state. A reduce/reduce conflict is
+      // settled by precedence BEFORE any declared conflict is consulted, so the
+      // ordering killed the type-side reading outright and the parser committed
+      // to reading `f<...>` as a comparison, then failed at `>()`. Every other
+      // position parses because the comparison reading is not live there. As
+      // conflicts instead, GLR carries both readings until `>` decides -- which
+      // is what already happens for `f<typeof g('m')>()`, whose `identifier`
+      // function never pairs this way.
+      //
+      // `_type_query_call_expression` is the `typeof import('m')` half;
+      // `_type_query_call_expression_in_type_annotation` is the bare
+      // `import('m')` half, which `type` reaches via
+      // `prec(-1, alias(..., $.call_expression))`. Same cause, same fix, and the
+      // two are kept together so one regeneration covers both.
+      [$.call_expression, $._type_query_call_expression],
+      [$.call_expression, $._type_query_call_expression_in_type_annotation],
+
       [$.call_expression, $.instantiation_expression, $.binary_expression],
       [$.call_expression, $.instantiation_expression, $.binary_expression, $.unary_expression],
       [$.call_expression, $.instantiation_expression, $.binary_expression, $.update_expression],
@@ -171,15 +194,17 @@ module.exports = function defineGrammar(dialect) {
       ),
 
       call_expression: $ => choice(
-        prec('call', seq(
+        prec.dynamic(2, prec('call', seq(
           field('function', choice($.expression, $.import)),
           field('type_arguments', optional($.type_arguments)),
           field('arguments', $.arguments),
-        )),
+        ))),
         prec('template_call', seq(
           field('function', choice($.primary_expression, $.new_expression)),
           field('arguments', $.template_string),
         )),
+        $._typed_template_call,
+        $._typed_call,
         prec('member', seq(
           field('function', $.primary_expression),
           '?.',
@@ -188,11 +213,45 @@ module.exports = function defineGrammar(dialect) {
         )),
       ),
 
-      new_expression: $ => prec.right('new', seq(
-        'new',
-        field('constructor', $.primary_expression),
-        field('type_arguments', optional($.type_arguments)),
-        field('arguments', optional($.arguments)),
+      // A tagged template with type arguments, `sql<{ a: string }>`x``. The callee
+      // is a primary_expression, as for the template above, so a prefix, binary or
+      // update operator in front binds to the whole tagged template, as in tsc
+      // (`await sql<T>`x`` is await (sql<T>`x`)). It conflicts with reducing the
+      // callee to an `expression` for a call or an instantiation. Dynamic
+      // precedence settles the readings that both parse: the template wins over
+      // the comparison `(a < b) > template`, and a plain call outranks the
+      // template reading so `c ? f<R<S>>(d) : e` still reads as a call.
+      _typed_template_call: $ => prec.dynamic(1, seq(
+        field('function', choice($.primary_expression, $.new_expression)),
+        field('type_arguments', $.type_arguments),
+        field('arguments', $.template_string),
+      )),
+
+      // A call with type arguments, `f<T>()`. The callee is a primary_expression, so
+      // an operator in front binds to the whole call, as in tsc: `await f<T>()` is
+      // await (f<T>()), `a + f<T>()` is a + (f<T>()). The call above takes any
+      // expression as its callee, and with type arguments its conflicts keep both
+      // readings alive; the higher dynamic precedence here settles them.
+      _typed_call: $ => prec.dynamic(3, seq(
+        field('function', $.primary_expression),
+        field('type_arguments', $.type_arguments),
+        field('arguments', $.arguments),
+      )),
+
+      // With type arguments, `new C<T>()` would also read as `new (C<T>())` through
+      // _typed_call above; the higher dynamic precedence keeps them on the new.
+      new_expression: $ => prec.right('new', choice(
+        prec.dynamic(4, seq(
+          'new',
+          field('constructor', $.primary_expression),
+          field('type_arguments', $.type_arguments),
+          field('arguments', optional($.arguments)),
+        )),
+        seq(
+          'new',
+          field('constructor', $.primary_expression),
+          field('arguments', optional($.arguments)),
+        ),
       )),
 
       assignment_expression: $ => prec.right('assign', seq(

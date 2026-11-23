@@ -90,6 +90,7 @@ module.exports = grammar({
     [$.qualified_type, $._expression],
     [$.generic_type, $._simple_type],
     [$.parameter_declaration, $._simple_type],
+    [$.type_parameter_declaration, $._simple_type],
     [$.type_parameter_declaration, $._simple_type, $._expression],
     [$.type_parameter_declaration, $._expression],
     [$.type_parameter_declaration, $._simple_type, $.generic_type, $._expression],
@@ -231,6 +232,7 @@ module.exports = grammar({
       'func',
       field('receiver', $.parameter_list),
       field('name', $._field_identifier),
+      field('type_parameters', optional($.type_parameter_list)),
       field('parameters', $.parameter_list),
       field('result', optional(choice($.parameter_list, $._simple_type))),
       field('body', optional($.block)),
@@ -709,7 +711,9 @@ module.exports = grammar({
     special_argument_list: $ => seq(
       '(',
       optional(seq(
-        $._type,
+        // Go 1.26: `new` takes a value as well as a type. The type reading is
+        // preferred (dynamic precedence) so `new(int)` / `new(T)` are unchanged.
+        choice(prec.dynamic(2, $._type), $._expression),
         repeat(seq(',', $._expression)),
         optional(','),
       )),

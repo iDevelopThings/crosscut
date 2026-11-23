@@ -4832,3 +4832,133 @@ var a = new List<PointUi>(points) { point };
                 (identifier)))
             initializer: (initializer_expression
               (identifier))))))))
+
+================================================================================
+Assignment to a call returning by reference
+================================================================================
+
+class A {
+  void M() {
+    Unsafe.As<Payload, T>(ref payload) = value;
+    world.Get<State>(entry.Id) = default;
+    world.Pool<ChildOf>().Get(grandkid) = new ChildOf(other);
+    F(a.b) = v;
+    array.GetOrAllocate(index + 1) += 0;
+  }
+}
+
+--------------------------------------------------------------------------------
+
+(compilation_unit
+  (class_declaration
+    (identifier)
+    (declaration_list
+      (method_declaration
+        (predefined_type)
+        (identifier)
+        (parameter_list)
+        (block
+          (expression_statement
+            (assignment_expression
+              (invocation_expression
+                (member_access_expression
+                  (identifier)
+                  (generic_name
+                    (identifier)
+                    (type_argument_list
+                      (identifier)
+                      (identifier))))
+                (argument_list
+                  (argument
+                    (identifier))))
+              (identifier)))
+          (expression_statement
+            (assignment_expression
+              (invocation_expression
+                (member_access_expression
+                  (identifier)
+                  (generic_name
+                    (identifier)
+                    (type_argument_list
+                      (identifier))))
+                (argument_list
+                  (argument
+                    (member_access_expression
+                      (identifier)
+                      (identifier)))))
+              (default_expression)))
+          (expression_statement
+            (assignment_expression
+              (invocation_expression
+                (member_access_expression
+                  (invocation_expression
+                    (member_access_expression
+                      (identifier)
+                      (generic_name
+                        (identifier)
+                        (type_argument_list
+                          (identifier))))
+                    (argument_list))
+                  (identifier))
+                (argument_list
+                  (argument
+                    (identifier))))
+              (object_creation_expression
+                (identifier)
+                (argument_list
+                  (argument
+                    (identifier))))))
+          (expression_statement
+            (assignment_expression
+              (invocation_expression
+                (identifier)
+                (argument_list
+                  (argument
+                    (member_access_expression
+                      (identifier)
+                      (identifier)))))
+              (identifier)))
+          (expression_statement
+            (assignment_expression
+              (invocation_expression
+                (member_access_expression
+                  (identifier)
+                  (identifier))
+                (argument_list
+                  (argument
+                    (binary_expression
+                      (identifier)
+                      (integer_literal)))))
+              (integer_literal))))))))
+
+================================================================================
+Assignment to a ref conditional
+================================================================================
+
+class A {
+  void M() {
+    (live ? ref a : ref b) = 0;
+  }
+}
+
+--------------------------------------------------------------------------------
+
+(compilation_unit
+  (class_declaration
+    (identifier)
+    (declaration_list
+      (method_declaration
+        (predefined_type)
+        (identifier)
+        (parameter_list)
+        (block
+          (expression_statement
+            (assignment_expression
+              (parenthesized_expression
+                (conditional_expression
+                  (identifier)
+                  (ref_expression
+                    (identifier))
+                  (ref_expression
+                    (identifier))))
+              (integer_literal))))))))

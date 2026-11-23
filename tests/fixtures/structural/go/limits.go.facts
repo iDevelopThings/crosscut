@@ -1,15 +1,11 @@
 def Module limits at 1:9 lines 1-1 in -
 def Type Store at 5:6 lines 5-5 in -
-def Variable zero at 8:6 lines 8-8 in -
+def Method Query at 7:17 lines 7-10 in Store
 def Function Title at 12:6 lines 12-14 in -
 def Function After at 16:6 lines 16-16 in -
-ref References Store at 7:10 in -
-ref References Query at 7:17 in -
-ref References T at 8:11 in zero
+ref References Store at 7:10 in Query
+ref Contains Store at 7:10 in Query
+ref References T at 7:42 in Query
+ref References T at 8:11 in Query
 ref Calls new at 13:9 in Title
-ref References title at 13:14 in Title
 ref Calls Count at 16:27 in After
-error at 7:1
-error at 10:1
-error at 13:13
-error at 13:19

@@ -866,3 +866,65 @@ class C {
     (integer_literal)
     (string_literal
       (string_literal_content))))
+
+================================================================================
+Directives between the modifiers of a declaration
+================================================================================
+
+namespace N {
+#if GENERATOR
+    internal
+#else
+    public
+#endif
+        enum Kind { One }
+
+    public
+#if NET9
+    sealed
+#endif
+    partial class P {
+#if DEBUG
+      public
+#else
+      internal
+#endif
+      static void M() {}
+    }
+}
+
+--------------------------------------------------------------------------------
+
+(compilation_unit
+  (namespace_declaration
+    (identifier)
+    (declaration_list
+      (enum_declaration
+        (preproc_if
+          (identifier)
+          (modifier)
+          (preproc_else
+            (modifier)))
+        (identifier)
+        (enum_member_declaration_list
+          (enum_member_declaration
+            (identifier))))
+      (class_declaration
+        (modifier)
+        (preproc_if
+          (identifier)
+          (modifier))
+        (modifier)
+        (identifier)
+        (declaration_list
+          (method_declaration
+            (preproc_if
+              (identifier)
+              (modifier)
+              (preproc_else
+                (modifier)))
+            (modifier)
+            (predefined_type)
+            (identifier)
+            (parameter_list)
+            (block)))))))

@@ -24,11 +24,11 @@ use crosscut_contracts::source::WorkspacePath;
 use backend::Backend;
 use discovery::Discovery;
 
-/// The grammar crate the rules parse with, and its version as locked: the crate's version,
-/// then the commit of its repository Cargo builds, while that is not a published release.
+/// The grammar crate the rules parse with, and its version as locked: the vendored copy in
+/// `third_party/`, upstream's version with `+crosscut.N` for Crosscut's patches.
 #[cfg(test)]
 const GRAMMAR_CRATE: &str = "tree-sitter-c-sharp";
-const GRAMMAR_VERSION: &str = "0.24.0+e3971fcb53bf5573a7e0d4ff6db46d2a77a4bf71";
+const GRAMMAR_VERSION: &str = "0.24.0+crosscut.1";
 const TAGS_QUERY: &str = include_str!("../queries/tags.scm");
 /// Bump when `queries/tags.scm` changes.
 const RULES_VERSION: u32 = 3;
@@ -156,18 +156,35 @@ mod tests {
         let lock =
             std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../Cargo.lock"))
                 .expect("the workspace lock file");
-        let (version, commit) = GRAMMAR_VERSION
-            .split_once('+')
-            .expect("a version and a commit");
-        let entry = format!("name = \"{GRAMMAR_CRATE}\"\nversion = \"{version}\"\nsource = \"git+");
-        let lock = lock.replace("\r\n", "\n");
-        let locked = lock
-            .split("\n\n")
-            .find(|package| package.contains(&entry))
-            .unwrap_or_else(|| panic!("{entry} is not locked"));
+        let entry = format!("name = \"{GRAMMAR_CRATE}\"\nversion = \"{GRAMMAR_VERSION}\"");
         assert!(
-            locked.contains(&format!("#{commit}\"")),
-            "{GRAMMAR_CRATE} is not locked at {commit}"
+            lock.replace("\r\n", "\n").contains(&entry),
+            "{entry} is not locked"
+        );
+    }
+
+    /// The vendored grammar's generated sources, hashed when its version was last set:
+    /// regenerating or patching it fails here until the `+crosscut.N` suffix is bumped in its
+    /// `Cargo.toml` and in [`GRAMMAR_VERSION`] and the hash below is updated, so stored facts
+    /// are never served from another grammar under the same version.
+    #[test]
+    fn the_vendored_csharp_grammar_is_the_one_its_version_names() {
+        const HASHED_AT: &str = "0.24.0+crosscut.1";
+        const HASH: &str = "1926fde88e388d37aa73f9c2e9d5738f2b41be49743644c8c31ba2418b50eb22";
+        let root = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../third_party/tree-sitter-c-sharp/"
+        );
+        let mut hasher = blake3::Hasher::new();
+        for file in ["src/parser.c", "src/scanner.c"] {
+            let bytes = std::fs::read(format!("{root}{file}")).expect("a vendored source");
+            hasher.update(&bytes);
+        }
+        let hash = hasher.finalize().to_hex().to_string();
+        assert_eq!(
+            (GRAMMAR_VERSION, hash.as_str()),
+            (HASHED_AT, HASH),
+            "bump the grammar's version suffix, then record its hash"
         );
     }
 

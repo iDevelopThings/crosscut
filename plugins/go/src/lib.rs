@@ -22,10 +22,11 @@ use crosscut_contracts::source::WorkspacePath;
 use backend::Backend;
 use discovery::Discovery;
 
-/// The grammar crate the rules parse with, and its version as locked.
+/// The grammar crate the rules parse with, and its version as locked: the vendored copy in
+/// `third_party/`, upstream's version with `+crosscut.N` for Crosscut's patches.
 #[cfg(test)]
 const GRAMMAR_CRATE: &str = "tree-sitter-go";
-const GRAMMAR_VERSION: &str = "0.25.0";
+const GRAMMAR_VERSION: &str = "0.25.0+crosscut.1";
 const TAGS_QUERY: &str = include_str!("../queries/tags.scm");
 /// Bump when `queries/tags.scm` changes.
 const RULES_VERSION: u32 = 2;
@@ -161,6 +162,27 @@ mod tests {
         assert!(
             lock.replace("\r\n", "\n").contains(&entry),
             "{entry} is not locked"
+        );
+    }
+
+    /// The vendored grammar's generated sources, hashed when its version was last set:
+    /// regenerating or patching it fails here until the `+crosscut.N` suffix is bumped in its
+    /// `Cargo.toml` and in [`GRAMMAR_VERSION`] and the hash below is updated, so stored facts
+    /// are never served from another grammar under the same version.
+    #[test]
+    fn the_vendored_go_grammar_is_the_one_its_version_names() {
+        const HASHED_AT: &str = "0.25.0+crosscut.1";
+        const HASH: &str = "82d3a7aff0c5ec3a5859a6544a35e3cbd3c415e8ff83d7bfb74452cc9750d03c";
+        let tables = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../third_party/tree-sitter-go/src/parser.c"
+        );
+        let bytes = std::fs::read(tables).expect("the vendored parser");
+        let hash = blake3::hash(&bytes).to_hex().to_string();
+        assert_eq!(
+            (GRAMMAR_VERSION, hash.as_str()),
+            (HASHED_AT, HASH),
+            "bump the grammar's version suffix, then record its hash"
         );
     }
 

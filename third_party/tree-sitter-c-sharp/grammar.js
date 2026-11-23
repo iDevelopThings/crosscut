@@ -108,6 +108,8 @@ export default grammar({
     [$.base_list],
     [$.using_directive, $.modifier],
     [$.using_directive],
+    [$._declaration_modifier, $.preproc_if_in_modifiers],
+    [$._declaration_modifier, $.preproc_else_in_modifiers],
 
     [$._constructor_declaration_initializer, $._simple_name],
 
@@ -308,7 +310,7 @@ export default grammar({
 
     _class_declaration_initializer: $ => seq(
       repeat($._attribute_list),
-      repeat($.modifier),
+      repeat($._declaration_modifier),
       'class',
       field('name', $.identifier),
       repeat(choice($.type_parameter_list, $.parameter_list, $.base_list)),
@@ -322,11 +324,11 @@ export default grammar({
 
     _struct_declaration_initializer: $ => seq(
       repeat($._attribute_list),
-      repeat($.modifier),
+      repeat($._declaration_modifier),
       // C# requires `partial` to be the LAST modifier before the type keyword,
       // so the legal order is `ref partial struct`. A modifier after `ref` is a
       // `modifier` node, like the ones before it.
-      optional(seq('ref', repeat($.modifier))),
+      optional(seq('ref', repeat($._declaration_modifier))),
       'struct',
       field('name', $.identifier),
       repeat(choice($.type_parameter_list, $.parameter_list, $.base_list)),
@@ -343,7 +345,7 @@ export default grammar({
 
     _enum_declaration_initializer: $ => seq(
       repeat($._attribute_list),
-      repeat($.modifier),
+      repeat($._declaration_modifier),
       'enum',
       field('name', $.identifier),
       optional($.base_list),
@@ -372,7 +374,7 @@ export default grammar({
 
     _interface_declaration_initializer: $ => seq(
       repeat($._attribute_list),
-      repeat($.modifier),
+      repeat($._declaration_modifier),
       'interface',
       field('name', $.identifier),
       field('type_parameters', optional($.type_parameter_list)),
@@ -388,7 +390,7 @@ export default grammar({
 
     _delegate_declaration_initializer: $ => seq(
       repeat($._attribute_list),
-      repeat($.modifier),
+      repeat($._declaration_modifier),
       'delegate',
       field('type', $.type),
       field('name', $.identifier),
@@ -403,7 +405,7 @@ export default grammar({
 
     _record_declaration_initializer: $ => seq(
       repeat($._attribute_list),
-      repeat($.modifier),
+      repeat($._declaration_modifier),
       'record',
       optional(choice('class', 'struct')),
       field('name', $.identifier),
@@ -475,6 +477,8 @@ export default grammar({
       'struct',
       'notnull',
       'unmanaged',
+      // C# 13 anti-constraint: the type argument may be a ref struct.
+      seq('allows', 'ref', 'struct'),
       $.constructor_constraint,
       field('type', $.type),
     ),
@@ -483,7 +487,7 @@ export default grammar({
 
     operator_declaration: $ => seq(
       repeat($._attribute_list),
-      repeat($.modifier),
+      repeat($._declaration_modifier),
       field('type', $.type),
       optional($.explicit_interface_specifier),
       'operator',
@@ -517,7 +521,7 @@ export default grammar({
 
     conversion_operator_declaration: $ => seq(
       repeat($._attribute_list),
-      repeat($.modifier),
+      repeat($._declaration_modifier),
       choice(
         'implicit',
         'explicit',
@@ -609,7 +613,7 @@ export default grammar({
 
     field_declaration: $ => seq(
       repeat($._attribute_list),
-      repeat($.modifier),
+      repeat($._declaration_modifier),
       $.variable_declaration,
       ';',
     ),
@@ -621,7 +625,7 @@ export default grammar({
 
     _constructor_declaration_initializer: $ => seq(
       repeat($._attribute_list),
-      repeat($.modifier),
+      repeat($._declaration_modifier),
       field('name', $.identifier),
       field('parameters', $.parameter_list),
       optional($.constructor_initializer),
@@ -638,7 +642,7 @@ export default grammar({
 
     method_declaration: $ => seq(
       repeat($._attribute_list),
-      repeat($.modifier),
+      repeat($._declaration_modifier),
       field('returns', $.type),
       optional($.explicit_interface_specifier),
       field('name', $.identifier),
@@ -650,7 +654,7 @@ export default grammar({
 
     event_declaration: $ => seq(
       repeat($._attribute_list),
-      repeat($.modifier),
+      repeat($._declaration_modifier),
       'event',
       field('type', $.type),
       optional($.explicit_interface_specifier),
@@ -663,7 +667,7 @@ export default grammar({
 
     event_field_declaration: $ => prec.dynamic(1, seq(
       repeat($._attribute_list),
-      repeat($.modifier),
+      repeat($._declaration_modifier),
       'event',
       $.variable_declaration,
       ';',
@@ -677,14 +681,14 @@ export default grammar({
 
     accessor_declaration: $ => seq(
       repeat($._attribute_list),
-      repeat($.modifier),
+      repeat($._declaration_modifier),
       field('name', choice('get', 'set', 'add', 'remove', 'init', $.identifier)),
       $._function_body,
     ),
 
     indexer_declaration: $ => seq(
       repeat($._attribute_list),
-      repeat($.modifier),
+      repeat($._declaration_modifier),
       field('type', $.type),
       optional($.explicit_interface_specifier),
       'this',
@@ -703,7 +707,7 @@ export default grammar({
 
     property_declaration: $ => seq(
       repeat($._attribute_list),
-      repeat($.modifier),
+      repeat($._declaration_modifier),
       field('type', $.type),
       optional($.explicit_interface_specifier),
       field('name', $.identifier),
@@ -1243,7 +1247,7 @@ export default grammar({
     local_declaration_statement: $ => seq(
       optional('await'),
       optional('using'),
-      repeat($.modifier),
+      repeat($._declaration_modifier),
       $.variable_declaration,
       ';',
     ),
@@ -1256,7 +1260,7 @@ export default grammar({
 
     _local_function_declaration: $ => seq(
       repeat($._attribute_list),
-      repeat($.modifier),
+      repeat($._declaration_modifier),
       field('type', $.type),
       field('name', $.identifier),
       field('type_parameters', optional($.type_parameter_list)),
@@ -1325,6 +1329,11 @@ export default grammar({
       )),
       field('arguments', $.argument_list),
     )),
+
+    _declaration_modifier: $ => choice(
+      $.modifier,
+      alias($.preproc_if_in_modifiers, $.preproc_if),
+    ),
 
     discard: _ => '_',
 
@@ -1542,7 +1551,10 @@ export default grammar({
     ),
 
     assignment_expression: $ => seq(
-      field('left', $.lvalue_expression),
+      // A call returning by reference and a parenthesized ref conditional are
+      // variables too: `Unsafe.As<A, B>(ref x) = v`, `list.At(i) += 1`,
+      // `(c ? ref a : ref b) = v`.
+      field('left', choice($.lvalue_expression, $.invocation_expression, $.parenthesized_expression)),
       field('operator',
         choice(
           '=',
@@ -2231,6 +2243,7 @@ export default grammar({
 
     _reserved_identifier: _ => choice(
       'alias',
+      'allows',
       'ascending',
       'by',
       'descending',
@@ -2289,6 +2302,9 @@ export default grammar({
     ...preprocIf('_in_initializer', $ => $._initializer_items, -2, false),
     ...preprocIf('_in_enum_member_declaration', $ => $.enum_member_declaration, 0, false),
     ...preprocIf('_in_attribute_list', $ => $.attribute_list, -1),
+    // A directive may choose between modifiers of one declaration:
+    // `#if X internal #else public #endif enum E {}`.
+    ...preprocIf('_in_modifiers', $ => $.modifier, -2),
 
     preproc_arg: _ => token(prec(-1, /\S([^/\n]|\/[^*]|\\\r?\n)*/)),
     preproc_directive: _ => /#[ \t]*[a-zA-Z0-9]\w*/,

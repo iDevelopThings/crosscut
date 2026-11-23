@@ -9,5 +9,9 @@ crosscut-contracts = { path = "../../crates/contracts" }
 crosscut-lsp = { path = "../../crates/lsp" }
 semver = "1.0.28"
 serde_json = "1.0.154"
-tree-sitter-typescript = "0.23.2"
+# 0.23.2 with Crosscut's patches; see third_party/tree-sitter-typescript/PATCHES.md.
+tree-sitter-typescript = { path = "../../third_party/tree-sitter-typescript" }
 unicode-ident = "1.0.27"
+
+[dev-dependencies]
+blake3 = "1.8.7"

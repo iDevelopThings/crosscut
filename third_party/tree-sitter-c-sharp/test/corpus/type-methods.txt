@@ -360,3 +360,68 @@ class C {
               (predefined_type)))
           name: (identifier))
         body: (block)))))
+
+================================================================================
+Method with the allows ref struct anti-constraint
+================================================================================
+
+class A {
+  void Provide<TSink>(ref TSink sink) where TSink : ISink, allows ref struct {}
+  void Q<T>() where T : struct, allows ref struct {}
+  void R<T>() where T : allows {}
+  int allows = 1;
+}
+
+--------------------------------------------------------------------------------
+
+(compilation_unit
+  (class_declaration
+    (identifier)
+    (declaration_list
+      (method_declaration
+        (predefined_type)
+        (identifier)
+        (type_parameter_list
+          (type_parameter
+            (identifier)))
+        (parameter_list
+          (parameter
+            (modifier)
+            (identifier)
+            (identifier)))
+        (type_parameter_constraints_clause
+          (identifier)
+          (type_parameter_constraint
+            (identifier))
+          (type_parameter_constraint))
+        (block))
+      (method_declaration
+        (predefined_type)
+        (identifier)
+        (type_parameter_list
+          (type_parameter
+            (identifier)))
+        (parameter_list)
+        (type_parameter_constraints_clause
+          (identifier)
+          (type_parameter_constraint)
+          (type_parameter_constraint))
+        (block))
+      (method_declaration
+        (predefined_type)
+        (identifier)
+        (type_parameter_list
+          (type_parameter
+            (identifier)))
+        (parameter_list)
+        (type_parameter_constraints_clause
+          (identifier)
+          (type_parameter_constraint
+            (identifier)))
+        (block))
+      (field_declaration
+        (variable_declaration
+          (predefined_type)
+          (variable_declarator
+            (identifier)
+            (integer_literal)))))))
