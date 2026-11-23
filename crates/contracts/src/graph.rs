@@ -55,12 +55,16 @@ pub struct StructuralRules {
     /// does not repeat an `inherits` or `implements` site.
     ///
     /// Text predicates (`#eq?`, `#match?`, `#any-of?` and their negations) are honoured, and
-    /// one directive:
+    /// these directives:
     ///
     /// - `(#name! @name "<regex>")`: the name is the part of the captured text the regex's
     ///   first group matches (its whole match when it has no group), at that part's range.
     ///   Where the regex does not match, the match is dropped. For a name that is not a node
     ///   of its own, such as the last part of a dotted path inside a code span.
+    /// - `(#body-from! @_from)`: the definition's body starts where the `@_from` capture
+    ///   starts, inside the definition's node, and ends where that node ends. For a
+    ///   declaration that holds the rest of its parent though the grammar ends it early,
+    ///   such as a namespace declared for the rest of a file: what precedes it stays outside.
     ///
     /// Any other capture name or predicate makes the rules unusable, so a mistake is reported
     /// rather than ignored.

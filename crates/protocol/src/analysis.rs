@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::WireError;
 use crate::id::{WireWorkspaceRevision, WorkspaceIdStr};
+use crate::resolve::WireResolver;
 use crate::structural::{
     WireCoverage, WireEdge, WireLines, WireProvenance, WireSite, WireSymbol, WireSymbolKind,
     coverage, encode_cursor, page_request, path_param, provenance,
@@ -174,6 +175,11 @@ pub struct ChangeImpactResponse {
     /// Breadth first: every caller at depth 1, then 2, each site once; a calling symbol's own
     /// callers are followed from where it is first found.
     pub callers: Vec<WireImpactCaller>,
+    /// Compiler-backed operations that resolve what this answer matched by name, for the
+    /// languages a provider serves in this workspace; absent when nothing is inferred or
+    /// nothing serves it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub resolve_with: Vec<WireResolver>,
 }
 
 impl From<&Answer<ChangeImpact>> for ChangeImpactResponse {
@@ -222,6 +228,7 @@ impl From<&Answer<ChangeImpact>> for ChangeImpactResponse {
                     edge: WireEdge::from(&caller.edge),
                 })
                 .collect(),
+            resolve_with: Vec::new(),
         }
     }
 }
@@ -440,6 +447,11 @@ pub struct FanResponse {
     pub coverage: WireCoverage,
     /// Highest first; symbols with nothing to count are left out.
     pub symbols: Vec<WireRanked>,
+    /// Compiler-backed operations that resolve what this answer matched by name, for the
+    /// languages a provider serves in this workspace; absent when nothing is inferred or
+    /// nothing serves it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub resolve_with: Vec<WireResolver>,
 }
 
 impl From<&Answer<Vec<Ranked>>> for FanResponse {
@@ -449,6 +461,7 @@ impl From<&Answer<Vec<Ranked>>> for FanResponse {
             provenance: provenance(answer),
             coverage: coverage(&answer.coverage),
             symbols: answer.value.iter().map(WireRanked::from).collect(),
+            resolve_with: Vec::new(),
         }
     }
 }
@@ -502,6 +515,11 @@ pub struct UnreferencedResponse {
     /// Present when there may be more: pass it as `cursor` to continue.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub next_cursor: Option<String>,
+    /// Compiler-backed operations that resolve what this answer matched by name, for the
+    /// languages a provider serves in this workspace; absent when nothing is inferred or
+    /// nothing serves it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub resolve_with: Vec<WireResolver>,
 }
 
 impl From<&Answer<Page<Symbol>>> for UnreferencedResponse {
@@ -512,6 +530,7 @@ impl From<&Answer<Page<Symbol>>> for UnreferencedResponse {
             coverage: coverage(&answer.coverage),
             symbols: answer.value.items.iter().map(WireSymbol::from).collect(),
             next_cursor: answer.value.next.as_ref().map(encode_cursor),
+            resolve_with: Vec::new(),
         }
     }
 }

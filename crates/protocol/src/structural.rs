@@ -19,6 +19,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::error::WireError;
 use crate::id::{WireWorkspaceRevision, WorkspaceIdStr};
+use crate::resolve::WireResolver;
 
 /// Symbols per page when a request names no limit.
 pub const DEFAULT_SYMBOL_LIMIT: u32 = 100;
@@ -816,6 +817,11 @@ pub struct NeighborsResponse {
     /// One per definition answered, by qualified name, then path and line; empty when a
     /// name matched none.
     pub answers: Vec<WireSymbolEdges>,
+    /// Compiler-backed operations that resolve what this answer matched by name, for the
+    /// languages a provider serves in this workspace; absent when nothing is inferred or
+    /// nothing serves it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub resolve_with: Vec<WireResolver>,
 }
 
 impl NeighborsRequest {
@@ -858,6 +864,7 @@ impl From<&Answer<Neighbors>> for NeighborsResponse {
                     next_cursor: found.edges.next.as_ref().map(encode_cursor),
                 })
                 .collect(),
+            resolve_with: Vec::new(),
         }
     }
 }
@@ -916,6 +923,11 @@ pub struct TracePathsResponse {
     /// One per pair traced, every `from` with every `to` in order, at most 8; a coverage gap
     /// names the pairs left out.
     pub answers: Vec<WireTracePair>,
+    /// Compiler-backed operations that resolve what this answer matched by name, for the
+    /// languages a provider serves in this workspace; absent when nothing is inferred or
+    /// nothing serves it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub resolve_with: Vec<WireResolver>,
 }
 
 impl TracePathsRequest {
@@ -964,6 +976,7 @@ impl From<&Answer<Traces>> for TracePathsResponse {
                         .collect(),
                 })
                 .collect(),
+            resolve_with: Vec::new(),
         }
     }
 }

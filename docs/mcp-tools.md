@@ -460,6 +460,7 @@ Read-only: **yes** (`readOnlyHint`; a client may run it beside other calls)
 | `coverage` | [`WireCoverage`](#wirecoverage) | required |  |
 | `matched` | [`WireMatched`](#wirematched) | required | What `symbol` matched. |
 | `provenance` | [`WireProvenance`](#wireprovenance) | required |  |
+| `resolve_with` | array of [`WireResolver`](#wireresolver) | optional | Compiler-backed operations that resolve what this answer matched by name, for the languages a provider serves in this workspace; absent when nothing is inferred or nothing serves it. |
 | `revision` | [`WireWorkspaceRevision`](#wireworkspacerevision) | required | The revision every edge belongs to. |
 
 #### Example
@@ -504,6 +505,7 @@ refs: 4  (cols: ref qualified_name kind at)
   #2 Widget.render method src/widget.toy:17-19
   #3 draw function src/canvas.toy:5-7
   #4 draw function src/paper.toy:8-10
+hint: candidates and counts are name matches; for compiler-resolved results call semantic_definition at a site (path, line, column)
 ```
 
 ### graph_trace_paths
@@ -531,6 +533,7 @@ Read-only: **yes** (`readOnlyHint`; a client may run it beside other calls)
 | `coverage` | [`WireCoverage`](#wirecoverage) | required | Incomplete, with a `limit_reached` gap, when a bound stopped a trace: more paths may exist than are listed, even when none are. Of several pairs, a gap of one pair's trace starts with the pair it is of. |
 | `matched` | [`WireTraceMatched`](#wiretracematched) | required | What `from` and `to` matched. |
 | `provenance` | [`WireProvenance`](#wireprovenance) | required |  |
+| `resolve_with` | array of [`WireResolver`](#wireresolver) | optional | Compiler-backed operations that resolve what this answer matched by name, for the languages a provider serves in this workspace; absent when nothing is inferred or nothing serves it. |
 | `revision` | [`WireWorkspaceRevision`](#wireworkspacerevision) | required | The revision every edge belongs to. |
 
 #### Example
@@ -573,6 +576,7 @@ refs: 4  (cols: ref qualified_name kind at)
   #2 run function src/main.toy:7-9
   #3 draw function src/canvas.toy:5-7
   #4 draw function src/paper.toy:8-10
+hint: candidates and counts are name matches; for compiler-resolved results call semantic_definition at a site (path, line, column)
 ```
 
 ### graph_change_impact
@@ -600,6 +604,7 @@ Read-only: **yes** (`readOnlyHint`; a client may run it beside other calls)
 | `coverage` | [`WireCoverage`](#wirecoverage) | required |  |
 | `files` | array of [`WireChangedFile`](#wirechangedfile) | required | Changed files in path order. |
 | `provenance` | [`WireProvenance`](#wireprovenance) | required |  |
+| `resolve_with` | array of [`WireResolver`](#wireresolver) | optional | Compiler-backed operations that resolve what this answer matched by name, for the languages a provider serves in this workspace; absent when nothing is inferred or nothing serves it. |
 | `revision` | [`WireWorkspaceRevision`](#wireworkspacerevision) | required | The revision callers and symbols' handles belong to. |
 | `symbols` | array of [`WireChangedSymbol`](#wirechangedsymbol) | required |  |
 
@@ -634,6 +639,7 @@ symbols: 2  (cols: qualified_name kind at change)
 refs: 2  (cols: ref qualified_name kind at)
   #1 main function src/main.toy:2-4
   #2 Widget.render method src/widget.toy:17-19
+hint: candidates and counts are name matches; for compiler-resolved results call semantic_references at a symbol's name (path, line, column)
 ```
 
 ### graph_architecture
@@ -726,6 +732,7 @@ Read-only: **yes** (`readOnlyHint`; a client may run it beside other calls)
 |---|---|---|---|
 | `coverage` | [`WireCoverage`](#wirecoverage) | required | Always incomplete: it says what name matching cannot see. |
 | `provenance` | [`WireProvenance`](#wireprovenance) | required |  |
+| `resolve_with` | array of [`WireResolver`](#wireresolver) | optional | Compiler-backed operations that resolve what this answer matched by name, for the languages a provider serves in this workspace; absent when nothing is inferred or nothing serves it. |
 | `revision` | [`WireWorkspaceRevision`](#wireworkspacerevision) | required |  |
 | `symbols` | array of [`WireRanked`](#wireranked) | required | Highest first; symbols with nothing to count are left out. |
 
@@ -753,6 +760,7 @@ revision: sequence=1763600000000 workspace_id=ws_0000000000000000000000000000222
 symbols: 2  (cols: qualified_name kind at fan_in fan_out sole_fan_in)
   draw function lib/canvas.toy:5-7 3 1 2
   main function app/main.toy:2-4 1 2 0
+hint: candidates and counts are name matches; for compiler-resolved results call semantic_references at a symbol's name (path, line, column)
 ```
 
 ### graph_unreferenced
@@ -779,6 +787,7 @@ Read-only: **yes** (`readOnlyHint`; a client may run it beside other calls)
 | `coverage` | [`WireCoverage`](#wirecoverage) | required | Always incomplete: it says what name matching cannot see, and what was left out as run without a caller. |
 | `next_cursor` | string | optional | Present when there may be more: pass it as `cursor` to continue. |
 | `provenance` | [`WireProvenance`](#wireprovenance) | required |  |
+| `resolve_with` | array of [`WireResolver`](#wireresolver) | optional | Compiler-backed operations that resolve what this answer matched by name, for the languages a provider serves in this workspace; absent when nothing is inferred or nothing serves it. |
 | `revision` | [`WireWorkspaceRevision`](#wireworkspacerevision) | required |  |
 | `symbols` | array of [`WireSymbol`](#wiresymbol) | required | In path order. |
 
@@ -807,6 +816,7 @@ revision: sequence=1763600000000 workspace_id=ws_0000000000000000000000000000222
 symbols: 1  (cols: qualified_name kind at)
   spare function lib/old.toy:3-5
 next_cursor: ws_00000000000000000000000000002222.1763600000000.unref.0a0b.0.1
+hint: candidates and counts are name matches; for compiler-resolved results call semantic_references at a symbol's name (path, line, column)
 ```
 
 ### graph_symbol_source
@@ -2530,6 +2540,18 @@ One of:
 ### WireRepositoryKind
 
 One of: `git`, `plain`.
+
+### WireResolver
+
+A compiler-backed operation that resolves what a graph answer matched by name.
+
+One of:
+
+| Value | Description |
+|---|---|
+| `semantic.references` | `semantic.references` at a symbol's name: the references to it. |
+| `semantic.definition` | `semantic.definition` at an edge's site: what the reference there names. |
+| `semantic.implementations` | `semantic.implementations` at an interface's or its member's name. |
 
 ### WireSeverity
 

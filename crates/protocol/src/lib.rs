@@ -12,6 +12,7 @@ pub mod error;
 pub mod id;
 pub mod manage;
 pub mod message;
+pub mod resolve;
 pub mod rpc;
 pub mod schema;
 pub mod semantic;
@@ -49,6 +50,7 @@ pub use id::{
 };
 pub use manage::*;
 pub use message::*;
+pub use resolve::WireResolver;
 pub use schema::wire_schema;
 pub use semantic::*;
 pub use structural::*;

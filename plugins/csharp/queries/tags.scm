@@ -4,10 +4,11 @@
 
 (namespace_declaration name: [(identifier) (qualified_name)] @name) @definition.namespace
 ; A file-scoped namespace holds the rest of the file, but the grammar ends it at its `;`, so
-; its body is the whole file: what follows it nests inside it, and so do the `using`
-; directives above it.
-(compilation_unit
-  (file_scoped_namespace_declaration name: [(identifier) (qualified_name)] @name)) @definition.namespace
+; its body runs from its declaration to the end of the file: what follows it nests inside it,
+; and the `using` directives above it stay outside.
+((compilation_unit
+  (file_scoped_namespace_declaration name: [(identifier) (qualified_name)] @name) @_from) @definition.namespace
+  (#body-from! @_from))
 
 (class_declaration name: (identifier) @name) @definition.type
 (struct_declaration name: (identifier) @name) @definition.type

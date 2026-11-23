@@ -17,6 +17,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crate::BoxFuture;
+use crate::capability::Operation;
 use crate::edit::FileOperation;
 use crate::error::DomainError;
 use crate::evidence::{Answer, Page, PageRequest, ProviderInfo};
@@ -742,4 +743,16 @@ pub trait SemanticQueries: Send + Sync {
         workspace: WorkspaceId,
         query: GeneratedTextQuery,
     ) -> SemanticResult<String>;
+
+    /// Whether `operation` can be answered for files of `language` in `workspace`: this
+    /// composition has compiler-backed providers, the language's plugin declares the
+    /// operation available, and its worker has not been given up for the workspace. What a
+    /// graph answer points to for resolving its inferred items. Starts and asks no worker,
+    /// so a file no project of the plugin interprets can still be unavailable when asked.
+    fn compiler_backed(
+        &self,
+        workspace: WorkspaceId,
+        language: &LanguageId,
+        operation: Operation,
+    ) -> bool;
 }

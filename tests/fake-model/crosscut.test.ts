@@ -677,8 +677,9 @@ const goFixture = resolve(import.meta.dir, "../fixtures/go-module");
 const edgeCases = resolve(import.meta.dir, "../fixtures/edges/cases.json");
 const structural = resolve(import.meta.dir, "../fixtures/structural");
 
-function neighbors(workspace_id: string, symbol: string, direction: "incoming" | "outgoing"): Step {
-    const input = {workspace_id, symbol, direction};
+function neighbors(workspace_id: string, symbol: string | {name: string}, direction: "incoming" | "outgoing",
+    kinds?: string[]): Step {
+    const input = {workspace_id, symbol, direction, ...(kinds ? {kinds} : {})};
     return {
         call: {name: "mcp__crosscut__graph_neighbors", input},
         codex: {namespace: "mcp__crosscut", name: "graph_neighbors", input},
@@ -761,6 +762,8 @@ for (const provider of ["claude", "codex"] as const satisfies readonly Provider[
             neighborsAtRow(workspace, cases.container.outer, cases.container.path, "outgoing"),
             json(neighbors(workspace, handles.caller, "outgoing")),
             json(trace(workspace, handles.a, handles.d)),
+            neighbors(workspace, handles.caller, "outgoing"),
+            neighbors(workspace, {name: cases.container.outer}, "outgoing", ["contains"]),
             {text: "Edges received."},
         ]});
         try {
@@ -771,9 +774,9 @@ for (const provider of ["claude", "codex"] as const satisfies readonly Provider[
             });
             expect(model.errors).toEqual([]);
             const calls = model.calls.filter(call => call.provider === provider && call.script === "edges");
-            expect(calls.map(call => call.turn)).toEqual([0, 1, 2, 3, 4, 5]);
+            expect(calls.map(call => call.turn)).toEqual([0, 1, 2, 3, 4, 5, 6, 7]);
             // The model opens the workspace first, so the checkout is watched while it asks.
-            const [, searched, contained, called, traced] = results(calls[5]);
+            const [, searched, contained, called, traced, hinted, unhinted] = results(calls[7]);
 
             // The compact search rows name each symbol by its place and qualified name, with no
             // handle, and the model passed the C# class's place to graph_neighbors.
@@ -820,6 +823,20 @@ for (const provider of ["claude", "codex"] as const satisfies readonly Provider[
             expect(paths.answers.length).toBe(1);
             expect(paths.answers[0]!.paths.map(path => path.edges.map(edge => edge.to?.qualified_name)))
                 .toEqual([["c", "d"], ["b", "c", "d"]]);
+
+            // In compact, an answer with candidate edges ends with one line naming the
+            // compiler-backed tool that resolves them; one of resolved containment alone has none.
+            const hint = "hint: candidates and counts are name matches; for compiler-resolved results call "
+                + "semantic_definition at a site (path, line, column)";
+            expect(hinted.name).toBe("mcp__crosscut__graph_neighbors");
+            const hintedText = textOf(hinted.content);
+            expect(hintedText).toContain(" candidate ");
+            expect(hintedText.trimEnd().split("\n").at(-1)).toBe(hint);
+            expect(unhinted.name).toBe("mcp__crosscut__graph_neighbors");
+            const unhintedText = textOf(unhinted.content);
+            expect(unhintedText).toContain(" resolved ");
+            expect(unhintedText).not.toContain(" candidate ");
+            expect(unhintedText).not.toContain("hint:");
             expect(final).toBe("Edges received.");
         } finally {
             await model.stop();

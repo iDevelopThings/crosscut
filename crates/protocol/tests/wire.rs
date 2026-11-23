@@ -1610,10 +1610,7 @@ fn lifecycle_response_fixtures_map_from_domain_values() {
         "graph_index_coverage.response",
         &IndexCoverageResponse::from(&coverage_answer()),
     );
-    check(
-        "graph_neighbors.response",
-        &NeighborsResponse::from(&neighbors_answer()),
-    );
+    check("graph_neighbors.response", &neighbors_response());
     check(
         "graph_symbol_source.response",
         &SymbolSourceResponse::from(&source_answer()),
@@ -1626,23 +1623,14 @@ fn lifecycle_response_fixtures_map_from_domain_values() {
         "graph_rank_symbols.response",
         &RankSymbolsResponse::from(&rank_answer()),
     );
-    check(
-        "graph_trace_paths.response",
-        &TracePathsResponse::from(&trace_answer()),
-    );
-    check(
-        "graph_change_impact.response",
-        &ChangeImpactResponse::from(&impact_answer()),
-    );
+    check("graph_trace_paths.response", &trace_response());
+    check("graph_change_impact.response", &impact_response());
     check(
         "graph_architecture.response",
         &ArchitectureResponse::from(&architecture_answer()),
     );
-    check("graph_fan.response", &FanResponse::from(&fan_answer()));
-    check(
-        "graph_unreferenced.response",
-        &UnreferencedResponse::from(&unreferenced_answer()),
-    );
+    check("graph_fan.response", &fan_response());
+    check("graph_unreferenced.response", &unreferenced_response());
     check(
         "semantic_definition.response",
         &DefinitionResponse::from(&definition_answer()),
@@ -3244,10 +3232,49 @@ fn the_schema_validator_rejects_values_the_schema_forbids() {
 
 // --- dispatch against a lifecycle double ---
 
+/// What dispatch answers for each graph answer holding inferred items, where the `toy`
+/// language has a compiler-backed provider.
+fn neighbors_response() -> NeighborsResponse {
+    NeighborsResponse {
+        resolve_with: vec![WireResolver::Definition],
+        ..NeighborsResponse::from(&neighbors_answer())
+    }
+}
+
+fn trace_response() -> TracePathsResponse {
+    TracePathsResponse {
+        resolve_with: vec![WireResolver::Definition],
+        ..TracePathsResponse::from(&trace_answer())
+    }
+}
+
+fn impact_response() -> ChangeImpactResponse {
+    ChangeImpactResponse {
+        resolve_with: vec![WireResolver::References],
+        ..ChangeImpactResponse::from(&impact_answer())
+    }
+}
+
+fn fan_response() -> FanResponse {
+    FanResponse {
+        resolve_with: vec![WireResolver::References],
+        ..FanResponse::from(&fan_answer())
+    }
+}
+
+fn unreferenced_response() -> UnreferencedResponse {
+    UnreferencedResponse {
+        resolve_with: vec![WireResolver::References],
+        ..UnreferencedResponse::from(&unreferenced_answer())
+    }
+}
+
 /// Follows the [`WorkspaceLifecycle`] contract for one registered workspace, `WS`, with one
 /// live attachment, `ATT`.
 #[derive(Default)]
 struct Fake {
+    /// Whether no compiler-backed provider serves the `toy` language.
+    no_compiler: bool,
     /// Connection, path and request deadline of each `open`.
     calls: Mutex<Vec<(ConnectionId, String, Option<Instant>)>>,
     /// Request deadline of each `status`.
@@ -3308,6 +3335,10 @@ impl EditOperations for Fake {
 }
 
 impl SemanticQueries for Fake {
+    fn compiler_backed(&self, workspace: WorkspaceId, language: &LanguageId, _: Operation) -> bool {
+        !self.no_compiler && workspace == WorkspaceId(WS) && language.0 == "toy"
+    }
+
     fn definition(
         &self,
         _: &RequestContext,
@@ -4330,10 +4361,7 @@ fn dispatch_runs_each_graph_analysis_with_every_parameter_and_its_defaults() {
         }),
     )
     .unwrap();
-    assert_eq!(
-        response,
-        serde_json::to_value(ChangeImpactResponse::from(&impact_answer())).unwrap()
-    );
+    assert_eq!(response, serde_json::to_value(impact_response()).unwrap());
     assert_eq!(response["callers"][1]["edge"]["candidates"], json!(0));
     call(METHOD_CHANGE_IMPACT, json!({"workspace_id": workspace})).unwrap();
     call(
@@ -4429,10 +4457,7 @@ fn dispatch_runs_each_graph_analysis_with_every_parameter_and_its_defaults() {
         }),
     )
     .unwrap();
-    assert_eq!(
-        response,
-        serde_json::to_value(FanResponse::from(&fan_answer())).unwrap()
-    );
+    assert_eq!(response, serde_json::to_value(fan_response()).unwrap());
     call(
         METHOD_FAN,
         json!({"workspace_id": workspace, "by": "fan_in"}),
@@ -4475,7 +4500,7 @@ fn dispatch_runs_each_graph_analysis_with_every_parameter_and_its_defaults() {
     .unwrap();
     assert_eq!(
         response,
-        serde_json::to_value(UnreferencedResponse::from(&unreferenced_answer())).unwrap()
+        serde_json::to_value(unreferenced_response()).unwrap()
     );
     assert_eq!(response["next_cursor"], json!(unreferenced_cursor_text()));
     call(METHOD_UNREFERENCED, json!({"workspace_id": workspace})).unwrap();
@@ -4542,18 +4567,20 @@ fn dispatch_runs_neighbors_and_a_trace_with_every_parameter() {
     .unwrap();
     assert_eq!(
         response,
-        serde_json::to_value(NeighborsResponse::from(&neighbors_answer())).unwrap()
+        serde_json::to_value(neighbors_response()).unwrap()
     );
     assert_eq!(
         response["answers"][0]["edges"][1]["confidence"],
         json!("candidate")
     );
     assert_eq!(response["answers"][0]["edges"][1]["candidates"], json!(2));
-    call(
+    // Incoming candidates resolve as the references to the symbol, outgoing ones at a site.
+    let incoming = call(
         METHOD_NEIGHBORS,
         json!({"workspace_id": workspace, "symbol": handle_text(&render), "direction": "incoming"}),
     )
     .unwrap();
+    assert_eq!(incoming["resolve_with"], json!(["semantic.references"]));
     assert_eq!(
         *operations.neighbors.lock().unwrap(),
         vec![
@@ -4598,10 +4625,7 @@ fn dispatch_runs_neighbors_and_a_trace_with_every_parameter() {
         }),
     )
     .unwrap();
-    assert_eq!(
-        response,
-        serde_json::to_value(TracePathsResponse::from(&trace_answer())).unwrap()
-    );
+    assert_eq!(response, serde_json::to_value(trace_response()).unwrap());
     assert_eq!(response["coverage"]["complete"], json!(false));
     call(
         METHOD_TRACE_PATHS,
@@ -5462,4 +5486,44 @@ fn dispatch_runs_hover_implementations_and_call_hierarchy() {
         "{error:?}"
     );
     assert_eq!(operations.calls_asked.lock().unwrap().len(), 1);
+}
+
+/// A graph answer names the compiler-backed operations for its inferred items only where a
+/// provider serves their language in the workspace.
+#[test]
+fn a_graph_answer_points_to_compiler_backed_operations_only_where_a_provider_serves_them() {
+    let cx = RequestContext::interactive();
+    let params = json!({
+        "workspace_id": WorkspaceIdStr(WorkspaceId(WS)),
+        "symbol": {"name": "render"},
+        "direction": "outgoing",
+    });
+    let served = Fake::default();
+    let response = dispatch(
+        &served,
+        &cx,
+        ConnectionId(1),
+        METHOD_NEIGHBORS,
+        params.clone(),
+    )
+    .unwrap();
+    assert_eq!(response["resolve_with"], json!(["semantic.definition"]));
+    let unserved = Fake {
+        no_compiler: true,
+        ..Fake::default()
+    };
+    for (method, params) in [
+        (METHOD_NEIGHBORS, params),
+        (
+            METHOD_FAN,
+            json!({"workspace_id": WorkspaceIdStr(WorkspaceId(WS))}),
+        ),
+        (
+            METHOD_UNREFERENCED,
+            json!({"workspace_id": WorkspaceIdStr(WorkspaceId(WS))}),
+        ),
+    ] {
+        let response = dispatch(&unserved, &cx, ConnectionId(1), method, params).unwrap();
+        assert_eq!(response.get("resolve_with"), None, "{method}");
+    }
 }

@@ -311,6 +311,15 @@ fn read(text: &str) -> Value {
             "refs are numbered in order"
         );
     }
+    // Rule: `resolve_with` is the `hint:` line naming each operation's tool.
+    if let Some(Value::String(hint)) = map.remove("hint") {
+        let tools: Vec<Value> = hint
+            .split(|c: char| !(c.is_alphanumeric() || c == '_'))
+            .filter_map(|word| word.strip_prefix("semantic_"))
+            .map(|operation| Value::String(format!("semantic.{operation}")))
+            .collect();
+        map.insert("resolve_with".into(), Value::Array(tools));
+    }
     let mut value = Value::Object(map);
     resolve(&mut value, &refs);
     value
@@ -667,4 +676,33 @@ fn a_compact_error_leads_with_its_code_and_fields_then_the_message() {
         assert!(diffs.is_empty(), "{stem}: {diffs:?}\n{text}");
     }
     assert!(seen > 10, "the error fixtures are where they were");
+}
+
+/// The hint is the answer's, said once at the end: an answer of several definitions, each with
+/// several candidate edges, has one `hint:` line, and an answer naming nothing to resolve has
+/// none.
+#[test]
+fn an_answer_of_several_definitions_with_candidates_has_one_hint_line() {
+    let shape = compact::shape("graph.neighbors").unwrap();
+    let mut value = fixture("graph_neighbors.response");
+    let answer = value["answers"][0].clone();
+    let candidates = answer["edges"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|edge| edge["confidence"] == "candidate")
+        .count();
+    assert!(
+        candidates > 1,
+        "the fixture's answer has several candidate edges"
+    );
+    value["answers"] = json!([answer.clone(), answer]);
+    let text = compact::render(shape, &value);
+    let hints: Vec<&str> = text.lines().filter(|line| line.contains("hint:")).collect();
+    assert_eq!(hints.len(), 1, "{text}");
+    assert_eq!(text.lines().last(), Some(hints[0]), "{text}");
+    assert!(hints[0].starts_with("hint: "), "{text}");
+
+    value.as_object_mut().unwrap().remove("resolve_with");
+    assert!(!compact::render(shape, &value).contains("hint:"));
 }

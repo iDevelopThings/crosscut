@@ -25,6 +25,9 @@
 //!   go, since a model never passes them back. A byte range with nothing in lines beside it
 //!   is `start..end`.
 //!
+//! - `resolve_with`, the operations that resolve what a graph answer matched by name, is one
+//!   `hint:` line at the end naming each one's tool and where to call it.
+//!
 //! Compact drops what another field it shows already says, and handles:
 //!
 //! - a symbol's `handle`: a later call names the symbol by its `at` (path and first line) or
@@ -113,6 +116,9 @@ pub fn render(shape: &Shape, value: &Value) -> String {
         Value::Object(map) => {
             let mut fields = Vec::new();
             for (key, field) in map {
+                if key == RESOLVE_WITH {
+                    continue;
+                }
                 if shape.verbatim.contains(&key.as_str()) {
                     fields.push((key.clone(), Node::Json(field.clone())));
                 } else if let Some(node) = node(field, &mut refs) {
@@ -137,7 +143,39 @@ pub fn render(shape: &Shape, value: &Value) -> String {
     }
     let mut out = String::new();
     block(&mut out, 0, &fields);
+    if let Some(hint) = value.get(RESOLVE_WITH).and_then(hint) {
+        out.push_str(&hint);
+    }
     out
+}
+
+/// The top-level field naming what resolves an answer's inferred items.
+const RESOLVE_WITH: &str = "resolve_with";
+
+/// The `hint:` line for an answer's `resolve_with`, or `None` when it names nothing.
+fn hint(resolvers: &Value) -> Option<String> {
+    let calls: Vec<String> = resolvers
+        .as_array()?
+        .iter()
+        .filter_map(Value::as_str)
+        .map(|method| {
+            let at = match method {
+                "semantic.references" => " at a symbol's name",
+                "semantic.definition" => " at a site",
+                "semantic.implementations" => " at an interface's name",
+                _ => "",
+            };
+            format!("{}{at}", crate::tool_name(method))
+        })
+        .collect();
+    if calls.is_empty() {
+        return None;
+    }
+    Some(format!(
+        "hint: candidates and counts are name matches; for compiler-resolved results call {} \
+         (path, line, column)\n",
+        calls.join(" or ")
+    ))
 }
 
 /// A failure as compact text: the typed code and its scalar and list fields on the first line, so a
