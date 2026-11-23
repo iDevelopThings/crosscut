@@ -3,9 +3,9 @@
 //! `crosscut mcp` is what an MCP host launches. It finds or starts the daemon, replacing one
 //! of another build, sends the preamble, then copies lines between its stdio and the pipe
 //! until the host ends; when the daemon goes away it reconnects and replays the host's
-//! handshake (ADR 0002, section 2). `crosscut daemon start` and `crosscut daemon stop`
-//! manage the daemon of the current state directory (`CROSSCUT_HOME`, or the per-user
-//! default).
+//! handshake and workspace opens (ADR 0002, section 2). `crosscut daemon start` (which also
+//! replaces a daemon of another build) and `crosscut daemon stop` manage the daemon of the
+//! current state directory (`CROSSCUT_HOME`, or the per-user default).
 
 mod connect;
 mod peer;
@@ -111,7 +111,7 @@ async fn bridge() -> Result<(), String> {
             relay::Ended::Host => break,
             // The daemon stopped: replaced by a newer build, or by `crosscut daemon stop`.
             // The host's session goes on with the daemon that answers now.
-            relay::Ended::Daemon => match relay::resume(&state, &session).await {
+            relay::Ended::Daemon => match relay::resume(&state, &mut session).await {
                 Ok(next) => {
                     eprintln!("crosscut: the daemon went away; reconnected to the current one");
                     session.fail_pending(&output, relay::RESUMED);
@@ -131,11 +131,14 @@ async fn bridge() -> Result<(), String> {
     std::process::exit(0);
 }
 
+/// Starts this install's daemon unless it runs: one of another build is replaced, as a
+/// starting bridge replaces it, so a direct client that runs this after an install reaches
+/// the new build.
 async fn start() -> Result<(), String> {
     let state = endpoint::state_dir()?;
     let reach = Reach {
         start: true,
-        replace_other_build: false,
+        replace_other_build: true,
     };
     connect::open(&state, Mode::Direct, reach)
         .await

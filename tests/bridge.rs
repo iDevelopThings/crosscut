@@ -478,3 +478,137 @@ fn a_bridge_replaces_a_daemon_of_another_build_and_open_sessions_carry_on() {
     drop(old.child.stdin.take());
     assert!(old.stderr().contains("reconnected"));
 }
+
+/// A `tools/call` of `tool` in json, answered with its structured content, or the whole
+/// answer when the call failed.
+fn call(bridge: &mut Bridge, id: u32, tool: &str, mut arguments: Value) -> Value {
+    arguments["format"] = json!("json");
+    bridge.send(&format!(
+        "{}\n",
+        json!({"jsonrpc": "2.0", "id": id, "method": "tools/call",
+            "params": {"name": tool, "arguments": arguments}})
+    ));
+    let answer = bridge.next();
+    assert_eq!(answer["id"], id, "{answer}");
+    if answer["result"]["isError"] == true || answer["result"]["structuredContent"].is_null() {
+        return answer;
+    }
+    answer["result"]["structuredContent"].clone()
+}
+
+/// A Git checkout with one committed file, inside the target directory.
+fn checkout(name: &str) -> PathBuf {
+    let built = Path::new(env!("CARGO_BIN_EXE_crosscut"));
+    let dir = built
+        .parent()
+        .unwrap()
+        .join("bridge-checkouts")
+        .join(format!("{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("notes.md"), "# Before\n").unwrap();
+    for args in [
+        &["init", "-q"][..],
+        &["add", "-A"],
+        &[
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@t",
+            "commit",
+            "-q",
+            "-m",
+            "initial",
+        ],
+    ] {
+        let status = Command::new("git")
+            .args(args)
+            .current_dir(&dir)
+            .status()
+            .unwrap();
+        assert!(status.success());
+    }
+    dir
+}
+
+#[test]
+fn a_session_keeps_its_workspace_attached_and_watched_across_a_daemon_swap() {
+    let home = Home::new("reattach");
+    let repo = checkout("reattach");
+    let mut bridge = Bridge::start(&home);
+    bridge.send(&initialize(1));
+    assert_eq!(bridge.next()["id"], 1);
+    bridge.send(&format!(
+        "{}\n",
+        json!({"jsonrpc": "2.0", "method": "notifications/initialized"})
+    ));
+    let opened = call(&mut bridge, 2, "workspace_open", json!({"root": repo}));
+    let workspace = opened["workspace_id"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{opened}"))
+        .to_owned();
+    let attachment = opened["attachment_id"].as_str().unwrap().to_owned();
+    let first = home.daemon_pid();
+
+    // The daemon is replaced while the host waits; nothing tells the host. Its next message
+    // finds the connection closed and the bridge reconnects.
+    assert!(home.run(&["daemon", "stop"]).status.success());
+    assert!(exited(first));
+    let listed = tools_list(&mut bridge, 3);
+    assert!(listed["result"]["tools"].is_array(), "{listed}");
+    assert_ne!(home.daemon_pid(), first);
+
+    // An edit made after the swap is seen by the old session's next call: the bridge put its
+    // attachment back, so the successor watches the checkout. (Without an attachment the
+    // successor's first call indexes the checkout once, and later ones answer stale.)
+    let before = call(
+        &mut bridge,
+        8,
+        "graph_search_symbols",
+        json!({"workspace_id": workspace, "name": "Before"}),
+    );
+    assert_eq!(before["coverage"]["complete"], true, "{before}");
+    std::fs::write(repo.join("notes.md"), "# AfterSwap\n").unwrap();
+    let found = call(
+        &mut bridge,
+        4,
+        "graph_search_symbols",
+        json!({"workspace_id": workspace, "name": "AfterSwap"}),
+    );
+    assert_eq!(
+        found["coverage"]["complete"],
+        true,
+        "{found}\n{}",
+        home.log()
+    );
+    assert_eq!(
+        found["symbols"].as_array().map(Vec::len),
+        Some(1),
+        "{found}"
+    );
+
+    // Releasing the attachment the host was given ends the one the bridge holds for it.
+    let status = call(
+        &mut bridge,
+        5,
+        "workspace_status",
+        json!({"workspace_id": workspace}),
+    );
+    assert_eq!(status["attachments"], 1, "{status}");
+    let released = call(
+        &mut bridge,
+        6,
+        "workspace_release",
+        json!({"workspace_id": workspace, "attachment_id": attachment}),
+    );
+    assert_eq!(released["released"], true, "{released}");
+    let status = call(
+        &mut bridge,
+        7,
+        "workspace_status",
+        json!({"workspace_id": workspace}),
+    );
+    assert_eq!(status["attachments"], 0, "{status}");
+    drop(bridge);
+    let _ = std::fs::remove_dir_all(&repo);
+}
