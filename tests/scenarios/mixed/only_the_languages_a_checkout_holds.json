@@ -1,0 +1,87 @@
+{
+  "about": "A plugin offers a project only where the checkout holds a source file of its language (ADR 0003 §2): warming a C# checkout with no Go or TypeScript file starts only a C# view, so no gopls or TypeScript server runs for it; a Go and a TypeScript file added later each bring their language's view at the next warm.",
+  "checkouts": {
+    "c": {
+      "repository": [
+        [
+          "overload/baseline",
+          "cs"
+        ]
+      ],
+      "files": {
+        "package.json": [
+          "{\"private\": true}\n"
+        ],
+        "docs/README.md": [
+          "# Notes\n"
+        ]
+      }
+    }
+  },
+  "steps": [
+    {
+      "open": "c"
+    },
+    {
+      "about": "Only C#: neither the Go plugin nor the TypeScript one has a file to answer for.",
+      "call": "semantic.warm",
+      "params": {
+        "workspace_id": "$c"
+      },
+      "expect": {
+        "workspace_id": "$c",
+        "views": [
+          {
+            "language": "csharp"
+          }
+        ]
+      }
+    },
+    {
+      "call": "semantic.workers",
+      "params": {
+        "workspace_id": "$c"
+      },
+      "expect": {
+        "workers": [
+          {
+            "language": "csharp"
+          }
+        ]
+      }
+    },
+    {
+      "about": "A Go file and a TypeScript file added beside the C# project bring a view of each.",
+      "write": {
+        "c/tool/main.go": [
+          "package main\n",
+          "\n",
+          "func main() {}\n"
+        ],
+        "c/web/app.ts": [
+          "export const answer = 42;\n"
+        ]
+      },
+      "call": "semantic.warm",
+      "params": {
+        "workspace_id": "$c"
+      },
+      "expect": {
+        "workspace_id": "$c",
+        "views": {
+          "$unordered": [
+            {
+              "language": "csharp"
+            },
+            {
+              "language": "go"
+            },
+            {
+              "language": "typescript"
+            }
+          ]
+        }
+      }
+    }
+  ]
+}

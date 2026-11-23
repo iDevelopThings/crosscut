@@ -173,7 +173,13 @@ impl ProjectDiscovery for Discovery {
         after: Option<&str>,
         limit: u32,
     ) -> Result<Vec<ProjectCandidate>, DomainError> {
-        if limit == 0 || after.is_some_and(|after| after >= PROJECT_KEY) {
+        // A checkout with no TypeScript file has nothing for a server to answer, whatever
+        // package.json or tsconfig.json it holds, so no project: warming it starts no
+        // server. A file asked about directly still finds one (`contexts_for`).
+        if limit == 0
+            || after.is_some_and(|after| after >= PROJECT_KEY)
+            || self.scan(cx, snapshot)?.sources == 0
+        {
             return Ok(Vec::new());
         }
         Ok(vec![self.candidate(cx, snapshot)?])

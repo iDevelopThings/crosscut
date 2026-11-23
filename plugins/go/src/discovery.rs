@@ -67,6 +67,8 @@ struct Scan {
     modules: Vec<WorkspacePath>,
     /// `//go:embed` targets, as gitignore-syntax patterns.
     embedded: Vec<String>,
+    /// Whether the revision holds a Go file: without one there is no project to offer.
+    has_sources: bool,
 }
 
 #[derive(Default)]
@@ -195,6 +197,7 @@ impl Discovery {
                 if MODULE_FILES.contains(&name(path)) {
                     scan.modules.push(path.clone());
                 } else if path.as_str().ends_with(".go") {
+                    scan.has_sources = true;
                     for pattern in self
                         .directives_of(cx, snapshot, path, entry.content)?
                         .iter()
@@ -279,7 +282,12 @@ impl ProjectDiscovery for Discovery {
         after: Option<&str>,
         limit: u32,
     ) -> Result<Vec<ProjectCandidate>, DomainError> {
-        if limit == 0 || after.is_some_and(|after| after >= PROJECT_KEY) {
+        // A checkout with no Go file has nothing for gopls to answer, so no project: warming
+        // it starts no server. A file asked about directly still finds one (`contexts_for`).
+        if limit == 0
+            || after.is_some_and(|after| after >= PROJECT_KEY)
+            || !self.scan(cx, snapshot)?.has_sources
+        {
             return Ok(Vec::new());
         }
         Ok(vec![self.candidate(cx, snapshot)?])
