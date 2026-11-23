@@ -41,6 +41,14 @@ foreach ($pkg in $packages) {
         $directory = [IO.Path]::GetFullPath($dep.path)
         $target = $byDirectory[$directory]
         if (!$target) {
+            # Vendored grammar crates live outside the workspace, and only a plugin parses.
+            $vendored = (Join-Path $root 'third_party') + [IO.Path]::DirectorySeparatorChar
+            if ($directory.StartsWith($vendored, [StringComparison]::OrdinalIgnoreCase)) {
+                if ($plugins -notcontains $pkg.name) {
+                    $errors += "Only a plugin may depend on the vendored crate '$directory': $($pkg.name)"
+                }
+                continue
+            }
             $prefix = $root + [IO.Path]::DirectorySeparatorChar
             if ($directory.StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase)) {
                 $errors += "Local crate '$directory' needs a workspace owner."

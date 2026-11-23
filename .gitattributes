@@ -1,3 +1,8 @@
 # Every text file is checked out with LF whatever core.autocrlf says, so a fresh worktree
 # holds the bytes the tests and fixtures were written with.
 * text=auto eol=lf
+
+# Vendored grammars: generated tables, regenerated as each third_party/*/PATCHES.md says.
+third_party/**/src/parser.c linguist-generated -diff
+third_party/**/src/grammar.json linguist-generated
+third_party/**/src/node-types.json linguist-generated

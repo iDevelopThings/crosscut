@@ -305,6 +305,7 @@ dependencies = [
 name = "crosscut-lang-typescript"
 version = "0.1.0"
 dependencies = [
+ "blake3",
  "crosscut-contracts",
  "crosscut-lsp",
  "semver",
@@ -2511,8 +2512,7 @@ dependencies = [
 
 [[package]]
 name = "tree-sitter-c-sharp"
-version = "0.24.0"
-source = "git+https://github.com/tree-sitter/tree-sitter-c-sharp?rev=e3971fcb53bf5573a7e0d4ff6db46d2a77a4bf71#e3971fcb53bf5573a7e0d4ff6db46d2a77a4bf71"
+version = "0.24.0+crosscut.1"
 dependencies = [
  "cc",
  "tree-sitter-language",
@@ -2520,9 +2520,7 @@ dependencies = [
 
 [[package]]
 name = "tree-sitter-go"
-version = "0.25.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c8560a4d2f835cc0d4d2c2e03cbd0dde2f6114b43bc491164238d333e28b16ea"
+version = "0.25.0+crosscut.1"
 dependencies = [
  "cc",
  "tree-sitter-language",
@@ -2546,9 +2544,7 @@ dependencies = [
 
 [[package]]
 name = "tree-sitter-typescript"
-version = "0.23.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6c5f76ed8d947a75cc446d5fccd8b602ebf0cde64ccf2ffa434d873d7a575eff"
+version = "0.23.2+crosscut.1"
 dependencies = [
  "cc",
  "tree-sitter-language",

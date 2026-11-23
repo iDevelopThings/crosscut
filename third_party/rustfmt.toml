@@ -1,0 +1,2 @@
+# Vendored upstream sources keep upstream's formatting.
+disable_all_formatting = true
