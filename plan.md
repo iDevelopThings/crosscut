@@ -727,7 +727,6 @@ Keep Tree-sitter if it passes the correctness fixtures, yields the expected navi
 
 - [x] Definitions, references, on-demand diagnostics, and preview/apply rename across all baseline languages ([C# plugin](#c-plugin), [Go and TypeScript plugins](#go-and-typescript-plugins), [Edit service](#edit-service)).
 - [x] Provider restart, stale diagnostics, configuration-only edits, Unicode positions, cancellation, and edit recovery ([Restart, positions and configuration](#restart-positions-and-configuration)).
-- [ ] The eight-client benchmark.
 
 **Milestone 5 — What agents ask after definition and references.** Each operation is a new entry in the operation list, through dispatch, MCP and the direct client, with its coverage and revision like every answer, and proven by scenarios ([AGENTS.md](AGENTS.md#write-tests-as-scenarios)). The four groups have different owners and can be built in parallel; the shared operation list, wire schema, MCP catalog and client types are merged by the lead. General graph queries wait until recorded agent tasks show which questions these cannot answer. Code actions come after, behind the edit contracts, once the edit service creates, deletes and renames files.
 
