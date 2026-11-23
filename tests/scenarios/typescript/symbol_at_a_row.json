@@ -1,0 +1,45 @@
+{
+  "about": "A symbol named by the place a listed row shows (ADR 0002 §4, symbol references): a decorated class's body starts on its decorator's line, above its name, so its `at` starts there, and that first line names the class as its name's line does.",
+  "checkouts": {
+    "a": {
+      "repository": [],
+      "files": {
+        "package.json": "{\"name\": \"rows\", \"private\": true}\n",
+        "src/greeter.ts": [
+          "function sealed(target: Function) {}\n",
+          "\n",
+          "@sealed\n",
+          "class Greeter {\n",
+          "  greet() { return \"hi\"; }\n",
+          "}\n"
+        ]
+      }
+    }
+  },
+  "steps": [
+    {
+      "open": "a"
+    },
+    {
+      "about": "The row: its body starts on line 3, its name on line 4.",
+      "call": "graph.search_symbols",
+      "params": {"workspace_id": "$a", "name": "Greeter"},
+      "expect": {"symbols": [{"qualified_name": "Greeter", "path": "src/greeter.ts", "line": 4, "body_lines": {"first": 3, "last": 6}}]}
+    },
+    {
+      "about": "The first line of its `at` names it.",
+      "call": "graph.symbol_source",
+      "params": {"workspace_id": "$a", "symbol": {"path": "src/greeter.ts", "line": 3}},
+      "expect": {
+        "matched": {"total": 1, "answered": 1, "total_exact": true},
+        "answers": [{"symbol": {"qualified_name": "Greeter", "line": 4}, "text": "@sealed\nclass Greeter {\n  greet() { return \"hi\"; }\n}"}]
+      }
+    },
+    {
+      "about": "So does its name's line, which a row shows as `line` when it differs.",
+      "call": "graph.symbol_source",
+      "params": {"workspace_id": "$a", "symbol": {"path": "src/greeter.ts", "line": 4}},
+      "expect": {"answers": [{"symbol": {"qualified_name": "Greeter"}}]}
+    }
+  ]
+}

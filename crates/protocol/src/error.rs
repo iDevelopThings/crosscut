@@ -28,6 +28,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
 
 use crate::id::{EditPlanIdStr, WireWorkspaceRevision, WorkspaceIdStr};
 use crate::message::WireOperation;
+use crate::structural::WireSymbol;
 
 /// JSON-RPC 2.0: the line is not valid JSON.
 pub const RPC_PARSE_ERROR: i32 = -32700;
@@ -80,6 +81,9 @@ pub enum ErrorData {
     InvalidRoot(InvalidRootData),
     /// The parameters are malformed, or a value in them is out of range.
     InvalidArgument(DetailData),
+    /// No definition starts on the line a symbol reference named; `nearest` are the file's
+    /// definitions closest to it, to name one of them instead.
+    NoSymbolAt(NoSymbolAtData),
     /// The request was stopped before it finished: by the client, or by the daemon, such as
     /// when it shuts down.
     Cancelled,
@@ -121,6 +125,7 @@ impl ErrorData {
             | Self::PlanStale(_)
             | Self::Unavailable(_)
             | Self::Ambiguous(_)
+            | Self::NoSymbolAt(_)
             | Self::InvalidRoot(_)
             | Self::Cancelled
             | Self::DeadlineExceeded
@@ -280,6 +285,21 @@ pub enum StoreData {
 pub struct DetailData {
     /// What went wrong, as a human sentence.
     pub detail: String,
+}
+
+/// The line a symbol reference named, and the definitions nearest it.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct NoSymbolAtData {
+    /// Forward-slash path relative to the workspace root.
+    pub path: String,
+    /// The line asked for, numbered from 1.
+    pub line: u32,
+    /// The name asked for, when one was.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// The file's definitions closest to `line`, nearest first, at most 5.
+    pub nearest: Vec<WireSymbol>,
 }
 
 /// The method or tool a call named.
@@ -592,6 +612,27 @@ impl From<&DomainError> for WireError {
             DomainError::InvalidArgument(text) => Self::new(
                 format!("Invalid argument: {text}"),
                 ErrorData::InvalidArgument(detail(text)),
+            ),
+            DomainError::NoSymbolAt {
+                path,
+                line,
+                name,
+                nearest,
+            } => Self::new(
+                format!(
+                    "No definition{} starts on line {} of {}; the nearest are listed.",
+                    name.as_ref()
+                        .map(|name| format!(" named `{name}`"))
+                        .unwrap_or_default(),
+                    line.saturating_add(1),
+                    path.as_str()
+                ),
+                ErrorData::NoSymbolAt(NoSymbolAtData {
+                    path: path.as_str().to_owned(),
+                    line: line.saturating_add(1),
+                    name: name.clone(),
+                    nearest: nearest.iter().map(WireSymbol::from).collect(),
+                }),
             ),
             DomainError::Cancelled => interrupted(Interruption::Cancelled),
             DomainError::DeadlineExceeded => interrupted(Interruption::DeadlineExceeded),

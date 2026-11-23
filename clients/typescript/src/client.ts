@@ -684,17 +684,20 @@ export class CrosscutConnection implements AsyncDisposable {
   }
 
   /**
-   * The edges into or out of one symbol (`graph.neighbors`), named by a symbol's `handle`, a
-   * page at a time. A `candidate` edge was matched by name and is one of `candidates`
-   * same-named definitions; containment is `resolved`.
+   * The edges into or out of a symbol (`graph.neighbors`), a page at a time. `symbol` is a
+   * symbol's `handle`, `{path, line}` or `{name}`; a location or a name matching several
+   * definitions answers for each (up to 8), one `answers` item per definition with its own
+   * `next_cursor`, and `matched` says how many matched. A `candidate` edge was matched by name
+   * and is one of `candidates` same-named definitions; containment is `resolved`.
    */
   neighbors(request: NeighborsRequest, options?: CallOptions): Promise<NeighborsResponse> {
     return this.call("graph.neighbors", request, options);
   }
 
   /**
-   * Paths of outgoing edges from one symbol to another (`graph.trace_paths`), shortest first.
-   * A trace a bound cut short is incomplete with a `limit_reached` gap.
+   * Paths of outgoing edges from one symbol to another (`graph.trace_paths`), shortest first,
+   * each end named as `neighbors` takes a symbol; one `answers` item per pair of matched ends
+   * (up to 8). A trace a bound cut short is incomplete with a `limit_reached` gap.
    */
   tracePaths(request: TracePathsRequest, options?: CallOptions): Promise<TracePathsResponse> {
     return this.call("graph.trace_paths", request, options);
@@ -732,9 +735,10 @@ export class CrosscutConnection implements AsyncDisposable {
   }
 
   /**
-   * One symbol's declaration text (`graph.symbol_source`), named by a symbol's `handle`, at the
-   * workspace's latest revision, with its byte range and lines. `text` is absent only when the
-   * file changed on disk since that revision, which `coverage` then says.
+   * A symbol's declaration text (`graph.symbol_source`), named as `neighbors` takes a symbol,
+   * at the workspace's latest revision: one `answers` item per definition matched (up to 8),
+   * with its byte range and lines. An item's `text` is absent only when the file changed on
+   * disk since that revision, which `coverage` then says.
    */
   symbolSource(request: SymbolSourceRequest, options?: CallOptions): Promise<SymbolSourceResponse> {
     return this.call("graph.symbol_source", request, options);

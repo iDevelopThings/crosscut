@@ -32,17 +32,19 @@ use std::sync::Arc;
 use crosscut_contracts::error::DomainError;
 use crosscut_contracts::evidence::{Confidence, Coverage, CoverageGap, Cursor, GapReason, Page};
 use crosscut_contracts::graph::{
-    Direction, Edge, EdgeKind, EdgeTarget, FileFacts, GraphResult, NeighborQuery, Reach,
-    ReferenceFact, SiteLocation, Symbol, SymbolHandle, SymbolKind, TraceQuery,
+    Direction, Edge, EdgeKind, EdgeTarget, FileFacts, GraphResult, MATCHES_ANSWERED, Matched,
+    NeighborQuery, Neighbors, Reach, ReferenceFact, SiteLocation, Symbol, SymbolEdges,
+    SymbolHandle, SymbolKind, TraceQuery, TracePair, Traces,
 };
 use crosscut_contracts::plugin::LanguageId;
 use crosscut_contracts::resource::RequestContext;
 use crosscut_contracts::revision::Snapshot;
 use crosscut_contracts::scope::WorkspaceRevision;
-use crosscut_contracts::source::WorkspacePath;
+use crosscut_contracts::source::{ContentId, WorkspacePath};
 use crosscut_contracts::store::{BATCH_LIMIT, HitCursor, PAGE_LIMIT, ReferenceHit, SymbolIndex};
 
 use crate::graph::{EDGES_TOKEN, StoredGraph, foreign_cursor, symbol_of_hit, token_of};
+use crate::refs::{Resolved, cite};
 
 /// Most definitions of one name an edge counts as its candidates. A name with more makes the
 /// answer partial.
@@ -63,80 +65,89 @@ pub const DERIVED_REFERENCES: usize = 4 * PAGE_LIMIT as usize;
 /// [`CANDIDATES`], to tell a full list from a cut one, within [`BATCH_LIMIT`] rows.
 const NAMES_PER_LOOKUP: usize = BATCH_LIMIT / (CANDIDATES as usize + 1);
 
-/// One page of [`NeighborQuery`]'s edges. `limit` counts sites: an ambiguous site gives one
-/// edge per candidate.
+/// One page of [`NeighborQuery`]'s edges for each definition its reference matches.
+/// `limit` counts sites, per definition: an ambiguous site gives one edge per candidate.
 pub(crate) fn neighbors(
     graph: &StoredGraph,
     cx: &RequestContext,
     snapshot: &dyn Snapshot,
     query: &NeighborQuery,
-) -> GraphResult<Page<Edge>> {
+) -> GraphResult<Neighbors> {
     let view = View::new(graph, cx, snapshot.revision());
     let token = token_of(&query.page, view.revision)?;
-    let at = view.locate(&query.symbol)?;
     let limit = query.page.limit.clamp(1, PAGE_LIMIT) as usize;
     let mut gaps = Gaps::default();
-    // A cursor names its operation, direction and symbol, so one of another call is refused
-    // rather than read as a position among other edges.
-    let mark = format!(
-        "{EDGES_TOKEN}{}{}.",
-        match query.direction {
-            Direction::Incoming => 'i',
-            Direction::Outgoing => 'o',
-        },
-        at.symbol.handle.name_range.start
-    );
-    let position = match token {
-        None => None,
-        Some(token) => Some(
-            token
-                .strip_prefix(mark.as_str())
-                .ok_or_else(foreign_cursor)?,
-        ),
-    };
+    let Resolved {
+        mut matched,
+        located,
+    } = view.resolve(&query.symbol, &mut gaps)?;
     let wanted = |kind: EdgeKind| query.kinds.is_empty() || query.kinds.contains(&kind);
-    let (items, next) = match query.direction {
-        Direction::Outgoing => {
-            let from = match position {
-                None => 0,
-                Some(position) => position.parse().map_err(|_| foreign_cursor())?,
-            };
-            let (items, next) = view.outgoing(&at, &wanted, Follow::All, from, limit, &mut gaps)?;
-            (items, next.map(|next| next.to_string()))
+    let mut answers = Vec::new();
+    for at in located {
+        // A cursor names its operation, direction and definition (its file, that file's
+        // content and its name's offset there), so one of another call or definition is
+        // refused rather than read as a position among other edges, and of several matches
+        // only the one it continues is answered.
+        let mark = format!(
+            "{EDGES_TOKEN}{}{}.{}.{}.",
+            match query.direction {
+                Direction::Incoming => 'i',
+                Direction::Outgoing => 'o',
+            },
+            hex::encode(at.symbol.handle.path.as_str()),
+            hex::encode(at.file.content.0),
+            at.symbol.handle.name_range.start
+        );
+        let position = match token {
+            None => None,
+            Some(token) => match token.strip_prefix(mark.as_str()) {
+                Some(position) => Some(position),
+                None => continue,
+            },
+        };
+        let (items, next) = match query.direction {
+            Direction::Outgoing => {
+                let from = match position {
+                    None => 0,
+                    Some(position) => position.parse().map_err(|_| foreign_cursor())?,
+                };
+                let (items, next) =
+                    view.outgoing(&at, &wanted, Follow::All, from, limit, &mut gaps)?;
+                (items, next.map(|next| next.to_string()))
+            }
+            Direction::Incoming => {
+                // `None`: the first page. `Some(None)`: the references from their start.
+                let after = match position {
+                    None => None,
+                    Some("") => Some(None),
+                    Some(position) => Some(Some(HitCursor(
+                        hex::decode(position).map_err(|_| foreign_cursor())?,
+                    ))),
+                };
+                let (items, next) =
+                    view.incoming(&at, &query.kinds, &wanted, after, limit, &mut gaps)?;
+                let next =
+                    next.map(|after| after.map(|after| hex::encode(after.0)).unwrap_or_default());
+                (items, next)
+            }
+        };
+        let next = next.map(|position| Cursor {
+            revision: view.revision,
+            token: format!("{mark}{position}"),
+        });
+        answers.push(SymbolEdges {
+            symbol: at.symbol,
+            edges: Page { items, next },
+        });
+    }
+    if token.is_some() {
+        // A definition is one file's name at one offset, so a cursor continues one at most.
+        if answers.is_empty() {
+            return Err(foreign_cursor());
         }
-        Direction::Incoming => {
-            // `None`: the first page. `Some(None)`: the references from their start.
-            let after = match position {
-                None => None,
-                Some("") => Some(None),
-                Some(position) => Some(Some(HitCursor(
-                    hex::decode(position).map_err(|_| foreign_cursor())?,
-                ))),
-            };
-            let (items, next) =
-                view.incoming(&at, &query.kinds, &wanted, after, limit, &mut gaps)?;
-            let next =
-                next.map(|after| after.map(|after| hex::encode(after.0)).unwrap_or_default());
-            (items, next)
-        }
-    };
-    let next = next.map(|position| Cursor {
-        revision: view.revision,
-        token: format!("{mark}{position}"),
-    });
-    answer(graph, cx, snapshot, gaps, Page { items, next })
-}
-
-/// The definition `handle` names at `revision`, found again as [`SymbolHandle`] says, with
-/// its file's facts.
-pub(crate) fn locate(
-    graph: &StoredGraph,
-    cx: &RequestContext,
-    revision: WorkspaceRevision,
-    handle: &SymbolHandle,
-) -> Result<(Symbol, Arc<FileFacts>), DomainError> {
-    let at = View::new(graph, cx, revision).locate(handle)?;
-    Ok((at.symbol, at.file.facts.clone()))
+        matched.answered = 1;
+    }
+    answer(graph, cx, snapshot, gaps, Neighbors { matched, answers })
 }
 
 /// An answer at the snapshot's revision: the store's gaps for the whole view, since an edge
@@ -159,23 +170,86 @@ pub(crate) fn answer<T>(
     Ok(graph.answer(snapshot.revision(), coverage, value))
 }
 
-/// [`TraceQuery`]'s paths, breadth first so shorter paths come first. A path visits a symbol
-/// at most once. Whatever a bound leaves unexplored makes the answer partial, with one gap
-/// per bound that says how much it cut.
+/// [`TraceQuery`]'s paths for each pair of the definitions its ends match, every `from` with
+/// every `to` in order, at most [`MATCHES_ANSWERED`] pairs. Of several pairs, each one's gaps
+/// say which pair they are of.
 pub(crate) fn trace(
     graph: &StoredGraph,
     cx: &RequestContext,
     snapshot: &dyn Snapshot,
     query: &TraceQuery,
-) -> GraphResult<Vec<Vec<Edge>>> {
+) -> GraphResult<Traces> {
     let view = View::new(graph, cx, snapshot.revision());
-    let start = view.locate(&query.from)?.symbol.handle;
-    let goal_symbol = view.locate(&query.to)?.symbol;
+    let mut gaps = Gaps::default();
+    let froms = view.resolve(&query.from, &mut gaps)?;
+    let tos = view.resolve(&query.to, &mut gaps)?;
+    let pairs: Vec<(&Located, &Located)> = froms
+        .located
+        .iter()
+        .flat_map(|from| tos.located.iter().map(move |to| (from, to)))
+        .collect();
+    let traced = pairs.len().min(MATCHES_ANSWERED as usize);
+    let pair_of = |from: &Located, to: &Located| format!("{} to {}", cite(&from.symbol), cite(&to.symbol));
+    if pairs.len() > traced {
+        let rest: Vec<String> = pairs[traced..]
+            .iter()
+            .map(|(from, to)| pair_of(from, to))
+            .collect();
+        gaps.push(
+            GapReason::LimitReached,
+            format!(
+                "the ends make {} pairs and the first {MATCHES_ANSWERED} are traced; not \
+                 traced: {}. Name one end by its path and line",
+                pairs.len(),
+                rest.join(", ")
+            ),
+        );
+    }
+    let labelled = traced > 1;
+    let mut answers = Vec::new();
+    for (from, to) in pairs.into_iter().take(traced) {
+        let (paths, pair_gaps) = trace_pair(&view, &from.symbol, &to.symbol, query)?;
+        let label = labelled.then(|| pair_of(from, to));
+        gaps.extend(label.as_deref(), pair_gaps);
+        answers.push(TracePair {
+            from: from.symbol.clone(),
+            to: to.symbol.clone(),
+            paths,
+        });
+    }
+    let answered = |ends: &Resolved, of: fn(&TracePair) -> &Symbol| -> u32 {
+        ends.located
+            .iter()
+            .filter(|end| answers.iter().any(|pair| of(pair).handle == end.symbol.handle))
+            .count() as u32
+    };
+    let from = Matched {
+        answered: answered(&froms, |pair| &pair.from),
+        ..froms.matched
+    };
+    let to = Matched {
+        answered: answered(&tos, |pair| &pair.to),
+        ..tos.matched
+    };
+    answer(graph, cx, snapshot, gaps, Traces { from, to, answers })
+}
+
+/// The paths from `start` to `goal`, breadth first so shorter paths come first. A path
+/// visits a symbol at most once. Whatever a bound leaves unexplored is in the gaps, one per
+/// bound that says how much it cut.
+fn trace_pair(
+    view: &View<'_>,
+    start: &Symbol,
+    goal: &Symbol,
+    query: &TraceQuery,
+) -> Result<(Vec<Vec<Edge>>, Gaps), DomainError> {
+    let start = start.handle.clone();
+    let goal_symbol = goal.clone();
     let goal = goal_symbol.handle.clone();
     let max_depth = query.max_depth.max(1) as usize;
     let max_paths = query.max_paths.max(1) as usize;
     let mut walk = Walk {
-        view: &view,
+        view,
         goal: goal_symbol,
         expanded: HashMap::new(),
         unexpanded: HashSet::new(),
@@ -227,7 +301,7 @@ pub(crate) fn trace(
         }
     }
     let Walk { gaps, .. } = walk;
-    answer(graph, cx, snapshot, gaps, found)
+    Ok((found, gaps))
 }
 
 fn target(edge: &Edge) -> Option<SymbolHandle> {
@@ -335,6 +409,18 @@ impl Gaps {
         }
     }
 
+    /// Another operation's gaps beside these, each detail after `label` when there is one.
+    pub(crate) fn extend(&mut self, label: Option<&str>, other: Gaps) {
+        for mut gap in other.into_gaps() {
+            if let Some(label) = label {
+                gap.detail = format!("{label}: {}", gap.detail);
+            }
+            if !self.other.contains(&gap) {
+                self.other.push(gap);
+            }
+        }
+    }
+
     pub(crate) fn into_gaps(self) -> Vec<CoverageGap> {
         let limit = |detail: String| CoverageGap {
             reason: GapReason::LimitReached,
@@ -391,6 +477,8 @@ impl Gaps {
 /// A file of the view whose facts are stored.
 pub(crate) struct File {
     pub(crate) language: LanguageId,
+    /// The content the facts were extracted from.
+    pub(crate) content: ContentId,
     pub(crate) facts: Arc<FileFacts>,
     /// Each definition's containers ([`FileFacts::containers`]).
     pub(crate) containers: Vec<Vec<String>>,
@@ -405,7 +493,7 @@ pub(crate) struct Located {
 
 /// The files of one revision, each read from the store at most once per call.
 pub(crate) struct View<'a> {
-    symbols: &'a dyn SymbolIndex,
+    pub(crate) symbols: &'a dyn SymbolIndex,
     method_sets: &'a HashSet<LanguageId>,
     any_language: &'a HashSet<LanguageId>,
     pub(crate) cx: &'a RequestContext,
@@ -507,6 +595,7 @@ impl<'a> View<'a> {
             Some((entry, Some(facts))) => entry.extraction.map(|profile| {
                 Rc::new(File {
                     language: profile.language,
+                    content: entry.content,
                     containers: facts.containers(),
                     facts,
                 })

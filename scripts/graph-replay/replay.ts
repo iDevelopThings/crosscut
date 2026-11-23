@@ -1,9 +1,9 @@
 // Graph replay (milestone 3): everyday navigation tasks on a disposable clone of each benchmark
 // repository, through the real `crosscut mcp` bridge and the daemon it starts.
 //
-//   bun scripts/graph-replay/replay.ts <scratch> [--samples 20] [--crosscut target\release\crosscut.exe] [--only name]
+//   bun scripts/graph-replay/replay.ts <scratch> [--samples 20] [--crosscut target\release\crosscut.exe] [--only name] [--tasks file]
 //
-// Clones each repository of tasks.json with `git clone --no-hardlinks` into <scratch>\<name> at its
+// Clones each repository of tasks.json (or of --tasks) with `git clone --no-hardlinks` into <scratch>\<name> at its
 // commit (an existing clone is reused), opens it, waits for one index pass and runs every task once
 // for its answer and then `--samples` more times, after two warm-ups, for warm latency. The daemon
 // state lives in <scratch>\home. Writes <scratch>\replay.json and prints a summary.
@@ -17,11 +17,11 @@ const flag = (name: string, fallback: string) => {
     return at >= 0 ? argv[at + 1]! : fallback;
 };
 const scratch = resolve(argv[0] ?? "");
-if (!argv[0]) throw new Error("usage: replay.ts <scratch> [--samples n] [--crosscut exe] [--only name]");
+if (!argv[0]) throw new Error("usage: replay.ts <scratch> [--samples n] [--crosscut exe] [--only name] [--tasks file]");
 const samples = Number(flag("--samples", "20"));
 const crosscut = resolve(flag("--crosscut", resolve(import.meta.dir, "../../target/release/crosscut.exe")));
 const only = flag("--only", "");
-const spec = JSON.parse(await readFile(join(import.meta.dir, "tasks.json"), "utf8"));
+const spec = JSON.parse(await readFile(resolve(flag("--tasks", join(import.meta.dir, "tasks.json"))), "utf8"));
 
 function run(cwd: string, ...args: string[]): string {
     const out = Bun.spawnSync(args, {cwd, stderr: "pipe"});
@@ -138,9 +138,11 @@ async function edges(mcp: Mcp, workspace_id: string, symbol: string, direction: 
     let coverage;
     do {
         const {answer} = await mcp.tool("graph_neighbors", {workspace_id, symbol, direction, limit: 1024, ...(cursor ? {cursor} : {})});
-        all.push(...answer.edges);
+        // A handle names one definition, so the answer holds one.
+        const [only] = answer.answers as {edges: Edge[]; next_cursor?: string | null}[];
+        all.push(...only!.edges);
         coverage = answer.coverage;
-        cursor = answer.next_cursor ?? undefined;
+        cursor = only!.next_cursor ?? undefined;
     } while (cursor);
     return {edges: all.filter(edge => edge.kind !== "contains"), coverage};
 }
@@ -219,10 +221,12 @@ async function task(repo: string, root: string, mcp: Mcp, workspace_id: string, 
         const to = await find(mcp, workspace_id, t.to);
         const args = {workspace_id, from: from.handle, to: to.handle};
         const {answer} = await mcp.tool("graph_trace_paths", args);
-        const chains: string[][] = (answer.paths as {edges: Edge[]}[]).map(path => path.edges.map(edge => edge.to?.name ?? "?"));
+        // Two handles make one pair.
+        const paths: {edges: Edge[]}[] = answer.answers[0].paths;
+        const chains: string[][] = paths.map(path => path.edges.map(edge => edge.to?.name ?? "?"));
         const rank = chains.findIndex(chain => JSON.stringify(chain) === JSON.stringify(t.path));
         Object.assign(row, {expected: t.path, paths: chains.length, rank: rank < 0 ? null : rank + 1,
-            shortest: (answer.paths as {edges: Edge[]}[])[0]?.edges.map(edge => `${edge.to?.name} (${edge.to?.path})`) ?? [],
+            shortest: paths[0]?.edges.map(edge => `${edge.to?.name} (${edge.to?.path})`) ?? [],
             coverage: answer.coverage, right: rank >= 0});
         await measure(repo, mcp, "graph_trace_paths", args);
     } else if (t.op === "coverage") {

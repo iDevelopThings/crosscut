@@ -20,9 +20,9 @@ use crosscut_contracts::evidence::{
     Answer, Coverage, CoverageGap, Cursor, GapReason, Page, PageRequest, Provenance, ProviderInfo,
 };
 use crosscut_contracts::graph::{
-    CoverageReport, DefinitionFact, Edge, GraphProvider, GraphResult, NeighborQuery, RankQuery,
-    RankedSymbol, Symbol, SymbolHandle, SymbolQuery, SymbolSource, TextMatch, TextQuery,
-    TraceQuery,
+    CoverageReport, DefinitionFact, GraphProvider, GraphResult, NeighborQuery, Neighbors,
+    RankQuery, RankedSymbol, Sources, Symbol, SymbolHandle, SymbolQuery, SymbolRef, TextMatch,
+    TextQuery, TraceQuery, Traces,
 };
 use crosscut_contracts::plugin::{LanguageId, LanguagePlugin};
 use crosscut_contracts::resource::RequestContext;
@@ -445,7 +445,7 @@ impl GraphProvider for StoredGraph {
         cx: &'a RequestContext,
         snapshot: Arc<dyn Snapshot>,
         query: NeighborQuery,
-    ) -> BoxFuture<'a, GraphResult<Page<Edge>>> {
+    ) -> BoxFuture<'a, GraphResult<Neighbors>> {
         Box::pin(async move { crate::edges::neighbors(self, cx, &*snapshot, &query) })
     }
 
@@ -454,7 +454,7 @@ impl GraphProvider for StoredGraph {
         cx: &'a RequestContext,
         snapshot: Arc<dyn Snapshot>,
         query: TraceQuery,
-    ) -> BoxFuture<'a, GraphResult<Vec<Vec<Edge>>>> {
+    ) -> BoxFuture<'a, GraphResult<Traces>> {
         Box::pin(async move { crate::edges::trace(self, cx, &*snapshot, &query) })
     }
 
@@ -472,9 +472,9 @@ impl GraphProvider for StoredGraph {
         &'a self,
         cx: &'a RequestContext,
         snapshot: Arc<dyn Snapshot>,
-        handle: SymbolHandle,
-    ) -> BoxFuture<'a, GraphResult<SymbolSource>> {
-        Box::pin(async move { crate::reads::symbol_source(self, cx, &*snapshot, &handle) })
+        symbol: SymbolRef,
+    ) -> BoxFuture<'a, GraphResult<Sources>> {
+        Box::pin(async move { crate::reads::symbol_source(self, cx, &*snapshot, &symbol) })
     }
 
     fn search_text<'a>(

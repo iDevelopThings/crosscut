@@ -26,9 +26,10 @@ use crosscut_contracts::evidence::{
     ProviderInfo,
 };
 use crosscut_contracts::graph::{
-    CoverageReport, Direction, Edge, EdgeKind, EdgeTarget, GraphResult, NeighborQuery, RankBasis,
-    RankQuery, RankedSymbol, SiteLocation, StructuralQueries, Symbol, SymbolHandle, SymbolKind,
-    SymbolQuery, SymbolSource, TextMatch, TextQuery, TraceQuery,
+    CoverageReport, Direction, Edge, EdgeKind, EdgeTarget, GraphResult, Matched, NeighborQuery,
+    Neighbors, RankBasis, RankQuery, RankedSymbol, SiteLocation, Sources, StructuralQueries,
+    Symbol, SymbolEdges, SymbolHandle, SymbolKind, SymbolQuery, SymbolRef, SymbolSource,
+    TextMatch, TextQuery, TraceQuery, TracePair, Traces,
 };
 use crosscut_contracts::host::ProbeError;
 use crosscut_contracts::manage::*;
@@ -360,9 +361,9 @@ fn toy_provenance() -> Provenance {
     }
 }
 
-/// A call from `Widget.render` to a name two files define, one to a name none defines, one
-/// at file level, and the containment of `render`, with more to come.
-fn neighbors_answer() -> Answer<Page<Edge>> {
+/// `Widget.render`, named by its location, with a call to a name two files define, one to a
+/// name none defines, one at file level, and the containment of `render`, with more to come.
+fn neighbors_answer() -> Answer<Neighbors> {
     let render = symbol(
         "src/widget.toy",
         &["Widget"],
@@ -386,11 +387,7 @@ fn neighbors_answer() -> Answer<Page<Edge>> {
         candidates,
         site: site(180, 4),
     };
-    Answer {
-        revision: revision(),
-        provenance: toy_provenance(),
-        coverage: Coverage::Complete,
-        value: Page {
+    let edges = Page {
             items: vec![
                 Edge {
                     from: Some(symbol(
@@ -427,15 +424,28 @@ fn neighbors_answer() -> Answer<Page<Edge>> {
                 revision: revision(),
                 token: "o160.4".into(),
             }),
+        };
+    Answer {
+        revision: revision(),
+        provenance: toy_provenance(),
+        coverage: Coverage::Complete,
+        value: Neighbors {
+            matched: Matched::ONE,
+            answers: vec![SymbolEdges {
+                symbol: render,
+                edges,
+            }],
         },
     }
 }
 
-/// One path of two calls, from a trace its depth cut short.
-fn trace_answer() -> Answer<Vec<Vec<Edge>>> {
+/// A trace from `main` to `draw`, a name two files define: one path of two calls to the
+/// first, which its depth cut short, and none to the second.
+fn trace_answer() -> Answer<Traces> {
     let main = symbol("src/main.toy", &[], "main", SymbolKind::Function, 10);
     let run = symbol("src/main.toy", &[], "run", SymbolKind::Function, 60);
     let draw = symbol("src/canvas.toy", &[], "draw", SymbolKind::Function, 40);
+    let other_draw = symbol("src/paper.toy", &[], "draw", SymbolKind::Function, 70);
     let call = |from: &Symbol, to: &Symbol, at: u32| Edge {
         from: Some(from.clone()),
         to: EdgeTarget::Symbol(to.clone()),
@@ -454,9 +464,30 @@ fn trace_answer() -> Answer<Vec<Vec<Edge>>> {
         coverage: Coverage::Partial(vec![CoverageGap {
             reason: GapReason::LimitReached,
             path: None,
-            detail: "the trace stopped at max_depth, 2 edges".into(),
+            detail: "main (function, src/main.toy:2) to draw (function, src/canvas.toy:5): the \
+                     trace stopped at max_depth, 2 edges"
+                .into(),
         }]),
-        value: vec![vec![call(&main, &run, 30), call(&run, &draw, 80)]],
+        value: Traces {
+            from: Matched::ONE,
+            to: Matched {
+                total: 2,
+                total_exact: true,
+                answered: 2,
+            },
+            answers: vec![
+                TracePair {
+                    from: main.clone(),
+                    to: draw.clone(),
+                    paths: vec![vec![call(&main, &run, 30), call(&run, &draw, 80)]],
+                },
+                TracePair {
+                    from: main.clone(),
+                    to: other_draw,
+                    paths: Vec::new(),
+                },
+            ],
+        },
     }
 }
 
@@ -697,16 +728,19 @@ fn outline_answer() -> Answer<Page<Symbol>> {
 }
 
 /// A symbol's declaration text.
-fn source_answer() -> Answer<SymbolSource> {
+fn source_answer() -> Answer<Sources> {
     let mut source = answer();
     source.coverage = Coverage::Complete;
     Answer {
         revision: source.revision,
         provenance: source.provenance,
         coverage: source.coverage,
-        value: SymbolSource {
-            symbol: source.value.items.remove(0),
-            text: Some("type Widget {\n  size: u32\n}".into()),
+        value: Sources {
+            matched: Matched::ONE,
+            answers: vec![SymbolSource {
+                symbol: source.value.items.remove(0),
+                text: Some("type Widget {\n  size: u32\n}".into()),
+            }],
         },
     }
 }
@@ -1315,13 +1349,9 @@ fn lifecycle_request_fixtures() {
         "graph_symbol_source.request",
         &SymbolSourceRequest {
             workspace_id: WorkspaceId(WS).into(),
-            symbol: handle_text(&symbol(
-                "src/widget.toy",
-                &[],
-                "Widget",
-                SymbolKind::Type,
-                120,
-            )),
+            symbol: WireSymbolRef::Name(WireSymbolName {
+                name: "Widget".into(),
+            }),
         },
     );
     check(
@@ -1351,13 +1381,11 @@ fn lifecycle_request_fixtures() {
         "graph_neighbors.request",
         &NeighborsRequest {
             workspace_id: WorkspaceId(WS).into(),
-            symbol: handle_text(&symbol(
-                "src/widget.toy",
-                &["Widget"],
-                "render",
-                SymbolKind::Method,
-                160,
-            )),
+            symbol: WireSymbolRef::At(WireSymbolAt {
+                path: "src/widget.toy".into(),
+                line: 17,
+                name: Some("render".into()),
+            }),
             direction: WireDirection::Outgoing,
             kinds: vec![WireEdgeKind::Calls, WireEdgeKind::Contains],
             limit: Some(4),
@@ -1368,20 +1396,16 @@ fn lifecycle_request_fixtures() {
         "graph_trace_paths.request",
         &TracePathsRequest {
             workspace_id: WorkspaceId(WS).into(),
-            from: handle_text(&symbol(
+            from: WireSymbolRef::Handle(handle_text(&symbol(
                 "src/main.toy",
                 &[],
                 "main",
                 SymbolKind::Function,
                 10,
-            )),
-            to: handle_text(&symbol(
-                "src/canvas.toy",
-                &[],
-                "draw",
-                SymbolKind::Function,
-                40,
-            )),
+            ))),
+            to: WireSymbolRef::Name(WireSymbolName {
+                name: "draw".into(),
+            }),
             max_depth: Some(2),
             max_paths: Some(3),
         },
@@ -1899,6 +1923,18 @@ fn error_cases() -> Vec<(&'static str, DomainError)> {
         (
             "invalid_argument",
             DomainError::InvalidArgument("limit must be positive".into()),
+        ),
+        (
+            "no_symbol_at",
+            DomainError::NoSymbolAt {
+                path: WorkspacePath::new("src/widget.toy").unwrap(),
+                line: 14,
+                name: None,
+                nearest: vec![
+                    symbol("src/widget.toy", &["Widget"], "render", SymbolKind::Method, 160),
+                    symbol("src/widget.toy", &[], "Widget", SymbolKind::Type, 120),
+                ],
+            },
         ),
         ("cancelled", DomainError::Cancelled),
         ("deadline_exceeded", DomainError::DeadlineExceeded),
@@ -3228,7 +3264,7 @@ struct Fake {
     outlines: Mutex<Vec<(WorkspaceId, WorkspacePath, PageRequest)>>,
     /// Workspace, directory and page of each `coverage`.
     coverages: Mutex<Vec<(WorkspaceId, Option<WorkspacePath>, PageRequest)>>,
-    sources: Mutex<Vec<(WorkspaceId, SymbolHandle)>>,
+    sources: Mutex<Vec<(WorkspaceId, SymbolRef)>>,
     texts: Mutex<Vec<(WorkspaceId, TextQuery)>>,
     ranks: Mutex<Vec<(WorkspaceId, RankQuery)>>,
     /// Workspace and query of each `definition`.
@@ -3356,7 +3392,7 @@ impl StructuralQueries for Fake {
         _: &RequestContext,
         workspace: WorkspaceId,
         query: NeighborQuery,
-    ) -> GraphResult<Page<Edge>> {
+    ) -> GraphResult<Neighbors> {
         self.neighbors.lock().unwrap().push((workspace, query));
         self.describe(workspace).map(|_| neighbors_answer())
     }
@@ -3366,7 +3402,7 @@ impl StructuralQueries for Fake {
         _: &RequestContext,
         workspace: WorkspaceId,
         query: TraceQuery,
-    ) -> GraphResult<Vec<Vec<Edge>>> {
+    ) -> GraphResult<Traces> {
         self.traces.lock().unwrap().push((workspace, query));
         self.describe(workspace).map(|_| trace_answer())
     }
@@ -3400,9 +3436,9 @@ impl StructuralQueries for Fake {
         &self,
         _: &RequestContext,
         workspace: WorkspaceId,
-        handle: SymbolHandle,
-    ) -> GraphResult<SymbolSource> {
-        self.sources.lock().unwrap().push((workspace, handle));
+        symbol: SymbolRef,
+    ) -> GraphResult<Sources> {
+        self.sources.lock().unwrap().push((workspace, symbol));
         self.describe(workspace).map(|_| source_answer())
     }
 
@@ -4000,10 +4036,69 @@ fn dispatch_runs_a_symbol_source_a_text_search_and_a_ranked_search_with_every_pa
         response,
         serde_json::to_value(SymbolSourceResponse::from(&source_answer())).unwrap()
     );
+    // The other two forms of a symbol: a location from a row's `at`, numbered from 1, and a
+    // name. Each reaches the operation as its own form; a malformed one never does.
+    call(
+        METHOD_SYMBOL_SOURCE,
+        json!({"workspace_id": workspace, "symbol": {"path": "src/widget.toy", "line": 13}}),
+    )
+    .unwrap();
+    call(
+        METHOD_SYMBOL_SOURCE,
+        json!({"workspace_id": workspace, "symbol": {"path": "src/widget.toy", "line": 13,
+            "name": "Widget"}}),
+    )
+    .unwrap();
+    call(
+        METHOD_SYMBOL_SOURCE,
+        json!({"workspace_id": workspace, "symbol": {"name": "Widget.render"}}),
+    )
+    .unwrap();
+    let path = WorkspacePath::new("src/widget.toy").unwrap();
     assert_eq!(
         *operations.sources.lock().unwrap(),
-        vec![(WorkspaceId(WS), widget.handle.clone())]
+        vec![
+            (WorkspaceId(WS), SymbolRef::Handle(widget.handle.clone())),
+            (
+                WorkspaceId(WS),
+                SymbolRef::At {
+                    path: path.clone(),
+                    line: 12,
+                    name: None
+                }
+            ),
+            (
+                WorkspaceId(WS),
+                SymbolRef::At {
+                    path,
+                    line: 12,
+                    name: Some("Widget".into())
+                }
+            ),
+            (WorkspaceId(WS), SymbolRef::Named("Widget.render".into())),
+        ]
     );
+    for symbol in [
+        json!({"path": "src/widget.toy", "line": 0}),
+        json!({"path": "src/widget.toy"}),
+        json!({"line": 3}),
+        json!({"path": "../widget.toy", "line": 3}),
+        json!({"path": "src/widget.toy", "line": 3, "name": ""}),
+        json!({"path": "src/widget.toy", "line": 3, "column": 1}),
+        json!({"name": ""}),
+        json!({"name": "Widget", "kind": "type"}),
+        json!({}),
+        json!(7),
+        json!("Widget"),
+    ] {
+        let error = call(
+            METHOD_SYMBOL_SOURCE,
+            json!({"workspace_id": workspace, "symbol": symbol.clone()}),
+        )
+        .unwrap_err();
+        assert_eq!(error.code(), RPC_INVALID_PARAMS, "{symbol}");
+    }
+    assert_eq!(operations.sources.lock().unwrap().len(), 4, "no malformed call ran");
 
     let response = call(
         METHOD_SEARCH_TEXT,
@@ -4138,7 +4233,7 @@ fn dispatch_runs_a_symbol_source_a_text_search_and_a_ranked_search_with_every_pa
             "{params}: {error:?}"
         );
     }
-    assert_eq!(operations.sources.lock().unwrap().len(), 1);
+    assert_eq!(operations.sources.lock().unwrap().len(), 4);
     assert_eq!(operations.texts.lock().unwrap().len(), 2);
     assert_eq!(operations.ranks.lock().unwrap().len(), 2);
 }
@@ -4439,8 +4534,11 @@ fn dispatch_runs_neighbors_and_a_trace_with_every_parameter() {
         response,
         serde_json::to_value(NeighborsResponse::from(&neighbors_answer())).unwrap()
     );
-    assert_eq!(response["edges"][1]["confidence"], json!("candidate"));
-    assert_eq!(response["edges"][1]["candidates"], json!(2));
+    assert_eq!(
+        response["answers"][0]["edges"][1]["confidence"],
+        json!("candidate")
+    );
+    assert_eq!(response["answers"][0]["edges"][1]["candidates"], json!(2));
     call(
         METHOD_NEIGHBORS,
         json!({"workspace_id": workspace, "symbol": handle_text(&render), "direction": "incoming"}),
@@ -4452,7 +4550,7 @@ fn dispatch_runs_neighbors_and_a_trace_with_every_parameter() {
             (
                 WorkspaceId(WS),
                 NeighborQuery {
-                    symbol: render.handle.clone(),
+                    symbol: SymbolRef::Handle(render.handle.clone()),
                     direction: Direction::Outgoing,
                     kinds: vec![EdgeKind::Calls, EdgeKind::Contains],
                     page: PageRequest {
@@ -4467,7 +4565,7 @@ fn dispatch_runs_neighbors_and_a_trace_with_every_parameter() {
             (
                 WorkspaceId(WS),
                 NeighborQuery {
-                    symbol: render.handle.clone(),
+                    symbol: SymbolRef::Handle(render.handle.clone()),
                     direction: Direction::Incoming,
                     kinds: Vec::new(),
                     page: PageRequest {
@@ -4497,7 +4595,7 @@ fn dispatch_runs_neighbors_and_a_trace_with_every_parameter() {
     assert_eq!(response["coverage"]["complete"], json!(false));
     call(
         METHOD_TRACE_PATHS,
-        json!({"workspace_id": workspace, "from": handle_text(&main), "to": handle_text(&draw)}),
+        json!({"workspace_id": workspace, "from": handle_text(&main), "to": {"name": "draw"}}),
     )
     .unwrap();
     assert_eq!(
@@ -4506,8 +4604,8 @@ fn dispatch_runs_neighbors_and_a_trace_with_every_parameter() {
             (
                 WorkspaceId(WS),
                 TraceQuery {
-                    from: main.handle.clone(),
-                    to: draw.handle.clone(),
+                    from: SymbolRef::Handle(main.handle.clone()),
+                    to: SymbolRef::Handle(draw.handle.clone()),
                     max_depth: 2,
                     max_paths: 3,
                 }
@@ -4515,8 +4613,8 @@ fn dispatch_runs_neighbors_and_a_trace_with_every_parameter() {
             (
                 WorkspaceId(WS),
                 TraceQuery {
-                    from: main.handle.clone(),
-                    to: draw.handle.clone(),
+                    from: SymbolRef::Handle(main.handle.clone()),
+                    to: SymbolRef::Named("draw".into()),
                     max_depth: DEFAULT_TRACE_DEPTH,
                     max_paths: DEFAULT_TRACE_PATHS,
                 }

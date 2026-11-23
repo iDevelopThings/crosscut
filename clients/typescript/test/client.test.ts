@@ -813,11 +813,15 @@ describe("stand-in daemons", () => {
       const covered = await client.indexCoverage(covering);
       expect(covered).toEqual(responses.get("graph.index_coverage") as never);
       expect(covered.gaps.map((gap) => gap.path)).toEqual(["src/broken.toy", "src/new.toy"]);
-      // An ambiguous call gives one candidate edge per definition; containment is resolved.
+      // A symbol named by its place is answered as one labelled definition. An ambiguous call
+      // gives one candidate edge per definition; containment is resolved.
       const neighbors = (await fixture("graph_neighbors.request")) as NeighborsRequest;
+      expect(neighbors.symbol).toEqual({ path: "src/widget.toy", line: 17, name: "render" });
       const neighbored = await client.neighbors(neighbors);
       expect(neighbored).toEqual(responses.get("graph.neighbors") as never);
-      expect(neighbored.edges.map((edge) => [edge.confidence, edge.candidates])).toEqual([
+      expect(neighbored.matched).toEqual({ total: 1, answered: 1, total_exact: true });
+      expect(neighbored.answers.map((answer) => answer.symbol.qualified_name)).toEqual(["Widget.render"]);
+      expect(neighbored.answers[0]!.edges.map((edge) => [edge.confidence, edge.candidates])).toEqual([
         ["resolved", 1],
         ["candidate", 2],
         ["candidate", 2],
@@ -828,6 +832,12 @@ describe("stand-in daemons", () => {
       const traced = await client.tracePaths(trace);
       expect(traced).toEqual(responses.get("graph.trace_paths") as never);
       expect(traced.coverage.gaps.map((gap) => gap.reason)).toEqual(["limit_reached"]);
+      // A trace to a name two files define traces each pair, labelled by its ends.
+      expect(traced.matched.to).toEqual({ total: 2, answered: 2, total_exact: true });
+      expect(traced.answers.map((pair) => [pair.from.qualified_name, pair.to.path, pair.paths.length])).toEqual([
+        ["main", "src/canvas.toy", 1],
+        ["main", "src/paper.toy", 0],
+      ]);
       // A removed symbol's caller has no target; a cycle names packages by index.
       const impact = (await fixture("graph_change_impact.request")) as ChangeImpactRequest;
       const impacted = await client.changeImpact(impact);
@@ -844,7 +854,7 @@ describe("stand-in daemons", () => {
       const source = (await fixture("graph_symbol_source.request")) as SymbolSourceRequest;
       const sourced = await client.symbolSource(source);
       expect(sourced).toEqual(responses.get("graph.symbol_source") as never);
-      expect(sourced.text).toBe("type Widget {\n  size: u32\n}");
+      expect(sourced.answers.map((answer) => answer.text)).toEqual(["type Widget {\n  size: u32\n}"]);
       const text = (await fixture("graph_search_text.request")) as SearchTextRequest;
       const found = await client.searchText(text);
       expect(found).toEqual(responses.get("graph.search_text") as never);

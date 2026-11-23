@@ -223,7 +223,7 @@ for (const provider of ["claude", "codex"] as const satisfies readonly Provider[
 
             // The search the model asked for, answered from the Tree-sitter index of that
             // workspace's latest revision, with every file covered: one row per symbol with its
-            // qualified name, kind, place and handle.
+            // qualified name, kind and place, which name it to a later call, and no handle.
             expect(searched.name).toBe("mcp__crosscut__graph_search_symbols");
             if (provider === "claude") expect(searched.error).toBe(false);
             const answer = textOf(searched.content);
@@ -234,7 +234,8 @@ for (const provider of ["claude", "codex"] as const satisfies readonly Provider[
             const symbols = rowsOf(answer, "symbols");
             expect(symbols.map(symbol => symbol.at!.replace(/:\d+(-\d+)?$/, "")).sort()).toEqual(cases.widgets.a);
             expect(symbols.every(symbol => /^\w+$/.test(symbol.kind!) && symbol.qualified_name!.includes("Widget")
-                && symbol.handle!.startsWith(`${workspace}.`))).toBe(true);
+                && !("handle" in symbol))).toBe(true);
+            expect(answer).not.toContain(`${workspace}.`);
 
             // The definition tool is listed and reaches the daemon for the opened workspace (an
             // unknown one would be refused as such), which routes the TypeScript file to
@@ -282,14 +283,16 @@ for (const provider of ["claude", "codex"] as const satisfies readonly Provider[
             expect(full.provenance?.provider).toBe("tree-sitter");
             expect(full.coverage).toEqual({complete: true, gaps: []});
             expect((full.symbols as {path: string}[]).map(symbol => symbol.path).sort()).toEqual(cases.widgets.a);
-            expect((full.symbols as {handle: string}[]).map(symbol => symbol.handle).sort())
-                .toEqual(symbols.map(symbol => symbol.handle).sort());
+            // The json form keeps each symbol's handle, which compact leaves out.
+            expect((full.symbols as {qualified_name: string}[]).map(symbol => symbol.qualified_name).sort())
+                .toEqual(symbols.map(symbol => symbol.qualified_name).sort());
+            expect((full.symbols as {handle: string}[]).every(symbol => symbol.handle.startsWith(`${workspace}.`)))
+                .toBe(true);
             // And its error is exactly the typed data, not wrapped in the JSON-RPC error object.
             if (provider === "claude") expect(refusedJson.error).toBe(true);
             expect(objects(refusedJson.content).find(object => "code" in object))
                 .toEqual({code: "invalid_root", reason: "not_absolute"});
-            // Compact costs the model a fraction of the json form of the same search; most of
-            // what is left is the handles.
+            // Compact costs the model a fraction of the json form of the same search.
             const sizes = {compact: textOf(searched.content).length, json: textOf(searchedJson.content).length};
             const raw = (content: unknown) => typeof content === "string" ? content.length : JSON.stringify(content).length;
             console.log(`${provider} graph_search_symbols: compact ${sizes.compact} B (${raw(searched.content)} B as passed), `
@@ -682,6 +685,30 @@ function neighbors(workspace_id: string, symbol: string, direction: "incoming" |
     };
 }
 
+/**
+ * `graph_neighbors`, in json, of the symbol in the compact search the model read last whose
+ * row has qualified name `qualified` and a place in `path`: the path and first line of that
+ * row's `at`, as a model copies them.
+ */
+function neighborsAtRow(workspace_id: string, qualified: string, path: string, direction: "incoming" | "outgoing"): Step {
+    const step: Step = {
+        call: {name: "mcp__crosscut__graph_neighbors", input: {}},
+        codex: {namespace: "mcp__crosscut", name: "graph_neighbors", input: {}},
+    };
+    step.before = call => {
+        const searched = results(call).filter(result => result.name === "mcp__crosscut__graph_search_symbols").at(-1);
+        if (!searched) throw new Error("no search before the neighbors call");
+        const row = rowsOf(textOf(searched.content), "symbols")
+            .find(row => row.qualified_name === qualified && row.at?.startsWith(`${path}:`));
+        const place = row && /^(.*):(\d+)(?:-\d+)?$/.exec(row.at!);
+        if (!place) throw new Error(`no row of ${qualified} in ${path}`);
+        const input = {workspace_id, symbol: {path: place[1], line: Number(place[2])}, direction, format: "json"};
+        step.call!.input = input;
+        step.codex!.input = input;
+    };
+    return step;
+}
+
 function trace(workspace_id: string, from: string, to: string): Step {
     const input = {workspace_id, from, to};
     return {
@@ -709,7 +736,9 @@ for (const provider of ["claude", "codex"] as const satisfies readonly Provider[
         git(repo, "add", "-A");
         git(repo, "commit", "-q", "-m", "initial");
         // The model is scripted, so it is given the handles the daemon returns for this
-        // revision, found first through the direct client.
+        // revision, found first through the direct client, for the calls that take a handle.
+        // The first neighbors call takes no handle: the model copies the place of a row of its
+        // own compact search.
         const direct = new CrosscutClient({name: "harness", stateDir: home, crosscut: bridge});
         let workspace: string;
         const handles: Record<string, string> = {};
@@ -722,14 +751,14 @@ for (const provider of ["claude", "codex"] as const satisfies readonly Provider[
                 expect(found.length).toBe(1);
                 return found[0]!.handle;
             };
-            handles.outer = await handle("Circle", cases.container.outer, cases.container.path);
             handles.caller = await handle(cases.calls[0].caller, cases.calls[0].caller, cases.calls[0].path);
             handles.a = await handle("a", "a", cases.chain.path);
             handles.d = await handle("d", "d", cases.chain.path);
         }
         const model = startFakeModel({edges: [
             json(open(repo)),
-            json(neighbors(workspace, handles.outer, "outgoing")),
+            search(workspace, "Circle"),
+            neighborsAtRow(workspace, cases.container.outer, cases.container.path, "outgoing"),
             json(neighbors(workspace, handles.caller, "outgoing")),
             json(trace(workspace, handles.a, handles.d)),
             {text: "Edges received."},
@@ -737,41 +766,59 @@ for (const provider of ["claude", "codex"] as const satisfies readonly Provider[
         try {
             const final = await runSession({
                 provider, model, script: "edges", serverName: "crosscut",
-                tools: ["workspace_open", "graph_neighbors", "graph_trace_paths"],
+                tools: ["workspace_open", "graph_search_symbols", "graph_neighbors", "graph_trace_paths"],
                 server: {command: bridge, args: ["mcp"], env},
             });
             expect(model.errors).toEqual([]);
             const calls = model.calls.filter(call => call.provider === provider && call.script === "edges");
-            expect(calls.map(call => call.turn)).toEqual([0, 1, 2, 3, 4]);
+            expect(calls.map(call => call.turn)).toEqual([0, 1, 2, 3, 4, 5]);
             // The model opens the workspace first, so the checkout is watched while it asks.
-            const [, contained, called, traced] = results(calls[4]);
+            const [, searched, contained, called, traced] = results(calls[5]);
 
-            // The C# class's outgoing edges include its member by containment, resolved.
+            // The compact search rows name each symbol by its place and qualified name, with no
+            // handle, and the model passed the C# class's place to graph_neighbors.
+            expect(searched.name).toBe("mcp__crosscut__graph_search_symbols");
+            const listed = textOf(searched.content);
+            expect(listed).not.toContain(`${workspace}.`);
+            const rows = rowsOf(listed, "symbols");
+            expect(rows.every(row => !("handle" in row))).toBe(true);
+            const row = rows.find(row => row.qualified_name === cases.container.outer)!;
+            expect(row.at).toMatch(new RegExp(`^${cases.container.path}:\\d+(-\\d+)?$`));
+            expect(contained.input).toEqual({workspace_id: workspace, direction: "outgoing", format: "json",
+                symbol: {path: cases.container.path, line: Number(/:(\d+)/.exec(row.at!)![1])}});
+
+            // The C# class's outgoing edges include its member by containment, resolved: the
+            // one definition its place names, answered at the latest revision.
             expect(contained.name).toBe("mcp__crosscut__graph_neighbors");
             if (provider === "claude") expect(contained.error).toBe(false);
-            const outer = answerOf<{revision: {workspace_id: string}; coverage: unknown; edges: Edge[]}>(contained, "edges");
+            const outer = answerOf<{revision: {workspace_id: string}; coverage: unknown;
+                matched: {total: number; answered: number; total_exact: boolean};
+                answers: {symbol: {qualified_name: string}; edges: Edge[]}[]}>(contained, "matched");
             expect(outer.revision?.workspace_id).toBe(workspace);
             expect(outer.coverage).toEqual({complete: true, gaps: []});
-            const member = outer.edges.filter(edge => edge.to?.qualified_name === cases.container.inner);
+            expect(outer.matched).toEqual({total: 1, answered: 1, total_exact: true});
+            expect(outer.answers.map(answer => answer.symbol.qualified_name)).toEqual([cases.container.outer]);
+            const member = outer.answers[0]!.edges.filter(edge => edge.to?.qualified_name === cases.container.inner);
             expect(member.map(edge => [edge.kind, edge.confidence, edge.candidates]))
                 .toEqual([["contains", "resolved", 1]]);
 
             // `register` is defined twice in Go, so the call from `NewCircle` is a candidate
-            // edge to each definition, and each says it is one of 2.
+            // edge to each definition, and each says it is one of 2. A handle still names it.
             expect(called.name).toBe("mcp__crosscut__graph_neighbors");
             if (provider === "claude") expect(called.error).toBe(false);
-            const caller = answerOf<{coverage: unknown; edges: Edge[]}>(called, "edges");
+            const caller = answerOf<{coverage: unknown; answers: {edges: Edge[]}[]}>(called, "matched");
             expect(caller.coverage).toEqual({complete: true, gaps: []});
-            const register = caller.edges.filter(edge => edge.name === cases.calls[0].callee);
+            const register = caller.answers[0]!.edges.filter(edge => edge.name === cases.calls[0].callee);
             expect(register.map(edge => [edge.kind, edge.confidence, edge.candidates, edge.to?.path]).sort())
                 .toEqual([["calls", "candidate", 2, cases.duplicate.path], ["calls", "candidate", 2, cases.calls[0].path]]);
 
             // From `a` to `d`, the shortcut through `c` first, then the path through `b`.
             expect(traced.name).toBe("mcp__crosscut__graph_trace_paths");
             if (provider === "claude") expect(traced.error).toBe(false);
-            const paths = answerOf<{coverage: unknown; paths: {edges: Edge[]}[]}>(traced, "paths");
+            const paths = answerOf<{coverage: unknown; answers: {paths: {edges: Edge[]}[]}[]}>(traced, "matched");
             expect(paths.coverage).toEqual({complete: true, gaps: []});
-            expect(paths.paths.map(path => path.edges.map(edge => edge.to?.qualified_name)))
+            expect(paths.answers.length).toBe(1);
+            expect(paths.answers[0]!.paths.map(path => path.edges.map(edge => edge.to?.qualified_name)))
                 .toEqual([["c", "d"], ["b", "c", "d"]]);
             expect(final).toBe("Edges received.");
         } finally {

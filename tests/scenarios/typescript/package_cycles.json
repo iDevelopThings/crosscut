@@ -53,10 +53,10 @@
      "capture": {"right": "/symbols/0/handle"}},
     {"about": "An edge's site carries its line, numbered from 1, beside its range.",
      "call": "graph.neighbors", "params": {"workspace_id": "$b", "symbol": "$right", "direction": "incoming"},
-     "expect": {"edges": {"$select": {"kind": "calls"}, "$are": [
+     "expect": {"answers": [{"edges": {"$select": {"kind": "calls"}, "$are": [
        {"from": {"name": "left"}, "name": "right",
         "site": {"path": "pkgs/left/left.ts", "range": {"start": 98, "end": 103}, "line": 3}}
-     ]}}},
+     ]}}]}},
     {"call": "graph.architecture", "params": {"workspace_id": "$b", "max_packages": 2},
      "expect": {
        "packages": [{"root": "src"}, {"root": "pkgs/leaf"}],

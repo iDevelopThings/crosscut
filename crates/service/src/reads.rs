@@ -18,8 +18,8 @@ use std::sync::Arc;
 use crosscut_contracts::error::DomainError;
 use crosscut_contracts::evidence::{Coverage, CoverageGap, Cursor, GapReason, Page};
 use crosscut_contracts::graph::{
-    FileFacts, GraphResult, RankBasis, RankQuery, RankedSymbol, SymbolHandle, SymbolSource,
-    TextMatch, TextQuery,
+    FileFacts, GraphResult, RankBasis, RankQuery, RankedSymbol, Sources, SymbolRef,
+    SymbolSource, TextMatch, TextQuery,
 };
 use crosscut_contracts::plugin::LanguageId;
 use crosscut_contracts::resource::RequestContext;
@@ -133,41 +133,66 @@ fn with_gaps(mut coverage: Coverage, gaps: Vec<CoverageGap>) -> Coverage {
 // A symbol's source
 // ---------------------------------------------------------------------------------------
 
+/// The text of each definition `reference` matches. A lookup by name may miss a definition in
+/// a file not yet indexed, so its answer carries the view's gaps; a handle or a location names
+/// its file, whose own gaps are the answer's.
 pub(crate) fn symbol_source(
     graph: &StoredGraph,
     cx: &RequestContext,
     snapshot: &dyn Snapshot,
-    handle: &SymbolHandle,
-) -> GraphResult<SymbolSource> {
+    reference: &SymbolRef,
+) -> GraphResult<Sources> {
     let revision = snapshot.revision();
-    let (symbol, facts) = crate::edges::locate(graph, cx, revision, handle)?;
-    let path = symbol.handle.path.clone();
-    let mut gaps = Vec::new();
-    let body = symbol.body;
-    if facts
-        .error_ranges
-        .iter()
-        .any(|error| error.start < body.end && body.start < error.end)
-    {
-        gaps.push(CoverageGap {
-            reason: GapReason::ParseError,
-            path: Some(path.clone()),
-            detail: "the parser could not read part of this declaration, so its range may \
-                     not be all of it"
-                .into(),
-        });
-    }
-    let text = match snapshot.read(cx, &path) {
-        Ok(bytes) => bytes
-            .get(body.start as usize..body.end as usize)
-            .map(|text| String::from_utf8_lossy(text).into_owned()),
-        Err(error) => {
-            gaps.push(unread(&path, error)?);
-            None
-        }
+    let view = crate::edges::View::new(graph, cx, revision);
+    let mut found = crate::edges::Gaps::default();
+    let resolved = view.resolve(reference, &mut found)?;
+    let mut coverage = match reference {
+        SymbolRef::Named(_) => graph.coverage_of(cx, snapshot, None)?,
+        SymbolRef::Handle(_) | SymbolRef::At { .. } => Coverage::Complete,
     };
-    let coverage = with_gaps(Coverage::Complete, gaps);
-    Ok(graph.answer(revision, coverage, SymbolSource { symbol, text }))
+    let mut gaps = found.into_gaps();
+    let mut answers = Vec::new();
+    for at in resolved.located {
+        let symbol = at.symbol;
+        let path = symbol.handle.path.clone();
+        let body = symbol.body;
+        if at
+            .file
+            .facts
+            .error_ranges
+            .iter()
+            .any(|error| error.start < body.end && body.start < error.end)
+        {
+            gaps.push(CoverageGap {
+                reason: GapReason::ParseError,
+                path: Some(path.clone()),
+                detail: format!(
+                    "the parser could not read part of the declaration of `{}`, so its range \
+                     may not be all of it",
+                    symbol.handle.qualified_name
+                ),
+            });
+        }
+        let text = match snapshot.read(cx, &path) {
+            Ok(bytes) => bytes
+                .get(body.start as usize..body.end as usize)
+                .map(|text| String::from_utf8_lossy(text).into_owned()),
+            Err(error) => {
+                let gap = unread(&path, error)?;
+                if !gaps.contains(&gap) {
+                    gaps.push(gap);
+                }
+                None
+            }
+        };
+        answers.push(SymbolSource { symbol, text });
+    }
+    coverage = with_gaps(coverage, gaps);
+    let sources = Sources {
+        matched: resolved.matched,
+        answers,
+    };
+    Ok(graph.answer(revision, coverage, sources))
 }
 
 // ---------------------------------------------------------------------------------------

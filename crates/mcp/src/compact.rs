@@ -11,7 +11,8 @@
 //! - An array of objects is a table: `key: N  (cols: a b c)`, then one row per element with
 //!   its cells separated by spaces, `-` where the element lacks a field. An array inside an
 //!   element is a table under its row, or a comma-separated cell when it holds scalars; an
-//!   empty one is `[]`. An array of strings or of arrays is `key: N`, then one element a line.
+//!   empty one is `[]`. A multi-line string of an element is a block scalar under its row.
+//!   An array of strings or of arrays is `key: N`, then one element a line.
 //! - A string is bare unless it would read as something else. A cell is a JSON string when it
 //!   is empty or `-`, holds a space, a quote or a control character, or starts with `#`, `{`
 //!   or `[`; a `key: value` line quotes it when it is empty, has a space at either end, holds
@@ -24,8 +25,10 @@
 //!   go, since a model never passes them back. A byte range with nothing in lines beside it
 //!   is `start..end`.
 //!
-//! Compact drops only what another field it shows already says:
+//! Compact drops what another field it shows already says, and handles:
 //!
+//! - a symbol's `handle`: a later call names the symbol by its `at` (path and first line) or
+//!   its qualified name, which the row shows, and the json form keeps the handle;
 //! - byte ranges (`range`, `body`, `name_range`) of a location given in lines;
 //! - `lines` beside a `span` over the same lines, and `line` when it is the first line shown;
 //! - `name` when the `qualified_name` beside it is it, or ends with it after a character that
@@ -38,9 +41,9 @@
 //!   `to`) is written once in a `refs` table and named `#n` where it occurs.
 //!
 //! Every name,
-//! kind, path, line, handle, ID, cursor, count, limit, coverage gap, revision and
-//! provenance stays, and the handles and cursors stay whole, since later calls take them.
-//! The `compact` tests hold every response fixture to that.
+//! kind, path, line, ID, cursor, count, limit, coverage gap, revision and provenance stays,
+//! and the cursors stay whole, since later calls take them. The `compact` tests hold every
+//! response fixture to that.
 
 use std::collections::HashMap;
 use std::fmt::Write as _;
@@ -257,6 +260,10 @@ const OWN: &str = "symbol";
 /// Applies the location, redundancy and symbol rules to an object's converted fields.
 fn record_fields(map: &Map<String, Value>, mut fields: Fields, merge_own: bool) -> Fields {
     let mut drop: Vec<&str> = Vec::new();
+    // A symbol is named back by its place or its qualified name.
+    if map.get("handle").is_some_and(Value::is_string) && map.contains_key("qualified_name") {
+        drop.push("handle");
+    }
     let at = location(map, &mut drop);
     if let (Some(Value::String(qualified)), Some(Value::String(name))) =
         (map.get("qualified_name"), map.get("name"))
@@ -556,7 +563,7 @@ fn block(out: &mut String, indent: usize, fields: &[(String, Node)]) {
 
 /// Columns first and last in a row; the rest keep the order they first appear in.
 const FIRST: &[&str] = &["ref", "qualified_name", "name", "kind", "at"];
-const LAST: &[&str] = &["detail", "message", "preview", "handle"];
+const LAST: &[&str] = &["detail", "message", "preview"];
 
 fn column_rank(column: &str) -> usize {
     if let Some(n) = FIRST.iter().position(|c| *c == column) {
@@ -571,17 +578,17 @@ fn column_rank(column: &str) -> usize {
     }
 }
 
-/// A row's cells by column, and the tables under it.
+/// A row's cells by column, and the tables and texts under it.
 fn cells(
     fields: &[(String, Node)],
     prefix: &str,
     row: &mut Vec<(String, String)>,
-    under: &mut Vec<(String, Vec<Fields>)>,
+    under: &mut Fields,
 ) {
     for (key, node) in fields {
         let column = format!("{prefix}{key}");
         match node {
-            Node::Records(rows) => under.push((column, rows.clone())),
+            Node::Records(_) | Node::Text(_) => under.push((column, node.clone())),
             Node::Record(inner) if inner.is_empty() => row.push((column, "{}".to_owned())),
             Node::Record(inner) => {
                 if let [(at, value)] = inner.as_slice()
@@ -657,9 +664,7 @@ fn table(out: &mut String, indent: usize, key: &str, rows: &[Fields]) {
         } else {
             writeln!(out, "{pad}  {}", line.join(" ")).unwrap();
         }
-        for (k, rows) in under {
-            table(out, indent + 4, &k, &rows);
-        }
+        block(out, indent + 4, &under);
     }
 }
 
@@ -703,7 +708,8 @@ mod tests {
             "files": [{"path": "src/a.x", "language": "x", "change": "modified"}],
             "packages": [{"root": "lib", "language": "x"}],
         }));
-        assert!(text.contains("  a function src/a.x:1-2 h\n"), "{text}");
+        // The symbol's handle goes too: its place names it.
+        assert!(text.contains("  a function src/a.x:1-2\n"), "{text}");
         assert!(
             text.contains("files: 1  (cols: at change language)\n  src/a.x modified x\n"),
             "{text}"
@@ -730,14 +736,14 @@ mod tests {
             {"status": "live", "symbol": {"qualified_name": "a", "kind": "type"}},
             // Not an object at all.
             {"status": "gone", "symbol": "a"},
-            // A symbol: it joins the row, less what the row repeats.
+            // A symbol: it joins the row, less what the row repeats and its handle.
             {"status": "live", "kind": "type", "symbol": {"qualified_name": "b", "kind": "type",
                 "handle": "hb"}},
         ]}));
         assert_eq!(
             text,
             "rows: 3  (cols: qualified_name kind status symbol.kind symbol.qualified_name \
-             symbol handle)\n  - - live type a - -\n  - - gone - - a -\n  b type live - - - hb\n",
+             symbol)\n  - - live type a -\n  - - gone - - a\n  b type live - - -\n",
             "{text}"
         );
     }

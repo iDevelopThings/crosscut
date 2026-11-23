@@ -5,8 +5,8 @@ use crosscut_contracts::evidence::{
 };
 use crosscut_contracts::graph::{
     CoverageReport, Direction, Edge, EdgeKind, EdgeTarget, NeighborQuery, RankBasis, RankQuery,
-    RankedSymbol, SiteLocation, Symbol, SymbolHandle, SymbolKind, SymbolQuery, SymbolSource,
-    TextMatch, TextQuery, TraceQuery,
+    Matched, Neighbors, RankedSymbol, SiteLocation, Sources, Symbol, SymbolHandle, SymbolKind,
+    SymbolQuery, SymbolRef, TextMatch, TextQuery, TraceQuery, Traces,
 };
 use crosscut_contracts::scope::WorkspaceRevision;
 use crosscut_contracts::source::{ByteRange, CharPosition, CharSpan, WorkspacePath};
@@ -14,7 +14,8 @@ use crosscut_contracts::store::NameMatch;
 use std::borrow::Cow;
 
 use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
-use serde::{Deserialize, Serialize};
+use serde::de::Error as _;
+use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::error::WireError;
 use crate::id::{WireWorkspaceRevision, WorkspaceIdStr};
@@ -146,9 +147,10 @@ pub struct WireRange {
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct WireSymbol {
-    /// Opaque: names this symbol to graph.neighbors and graph.trace_paths, at this revision
-    /// and, while the same file still defines it under the same qualified name, at later
-    /// ones.
+    /// Opaque: names this symbol to graph.neighbors, graph.trace_paths and
+    /// graph.symbol_source, at this revision and, while the same file still defines it under
+    /// the same qualified name, at later ones. Its `path` and `line`, or its `qualified_name`,
+    /// name it too, at the latest revision.
     pub handle: String,
     pub name: String,
     /// The names of the definitions it is inside, outermost first, then its own, joined by
@@ -521,6 +523,119 @@ pub(crate) fn decode_handle(text: &str) -> Result<SymbolHandle, WireError> {
     })
 }
 
+/// A symbol a call is about, in one of three forms. A handle names one definition at its
+/// revision; a location or a name answers at the workspace's latest revision (or a cursor's)
+/// and may match several definitions, each answered.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, JsonSchema)]
+#[serde(untagged)]
+pub enum WireSymbolRef {
+    /// A symbol's `handle`, from an earlier answer.
+    Handle(String),
+    At(WireSymbolAt),
+    Name(WireSymbolName),
+}
+
+/// The definition whose name starts on a line, as a listed symbol's `at` gives it.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct WireSymbolAt {
+    /// Forward-slash path relative to the workspace root: the path of a listed symbol's `at`.
+    pub path: String,
+    /// The line, numbered from 1: the first line of a listed symbol's `at` (or its `line`,
+    /// when one is shown). A definition whose name starts there, else one whose body does.
+    #[schemars(range(min = 1))]
+    pub line: u32,
+    /// The name or qualified name, only to tell apart two definitions on the line.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+}
+
+/// The definitions of a qualified name.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct WireSymbolName {
+    /// A qualified name such as `Widget.render`, or its last parts such as `render`: the
+    /// definitions whose qualified name it is, else those whose qualified name ends with it
+    /// after a `.`. Never refused for being ambiguous: every match is answered, up to 8.
+    pub name: String,
+}
+
+const SYMBOL_FORMS: &str = "a symbol is a `handle` string, {\"path\", \"line\"} from a listed \
+     symbol's `at` (with \"name\" to choose between two on one line), or {\"name\"} for a \
+     qualified name";
+
+impl<'de> Deserialize<'de> for WireSymbolRef {
+    /// By shape, so a malformed reference is told which forms there are.
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = serde_json::Value::deserialize(deserializer)?;
+        let shaped = |error: serde_json::Error| D::Error::custom(format!("{error}; {SYMBOL_FORMS}"));
+        match value {
+            serde_json::Value::String(handle) => Ok(Self::Handle(handle)),
+            serde_json::Value::Object(ref map)
+                if map.contains_key("path") || map.contains_key("line") =>
+            {
+                serde_json::from_value(value).map(Self::At).map_err(shaped)
+            }
+            serde_json::Value::Object(_) => {
+                serde_json::from_value(value).map(Self::Name).map_err(shaped)
+            }
+            _ => Err(D::Error::custom(SYMBOL_FORMS)),
+        }
+    }
+}
+
+impl WireSymbolRef {
+    /// The domain reference, after checking it. `field` names it in an error.
+    pub fn to_domain(&self, field: &str) -> Result<SymbolRef, WireError> {
+        match self {
+            Self::Handle(handle) => decode_handle(handle).map(SymbolRef::Handle),
+            Self::At(at) => {
+                if at.line == 0 {
+                    return Err(WireError::invalid_params(format!(
+                        "{field}.line is numbered from 1"
+                    )));
+                }
+                if at.name.as_deref() == Some("") {
+                    return Err(WireError::invalid_params(format!(
+                        "{field}.name must not be empty"
+                    )));
+                }
+                Ok(SymbolRef::At {
+                    path: path_param(&format!("{field}.path"), &at.path)?,
+                    line: at.line - 1,
+                    name: at.name.clone(),
+                })
+            }
+            Self::Name(named) if named.name.is_empty() => Err(WireError::invalid_params(format!(
+                "{field}.name must not be empty"
+            ))),
+            Self::Name(named) => Ok(SymbolRef::Named(named.name.clone())),
+        }
+    }
+}
+
+/// How many definitions a symbol reference matched, and how many the answer is for.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct WireMatched {
+    /// Definitions that matched; at least this many when not `total_exact`.
+    pub total: u32,
+    /// Answered, at most 8; each `answers` item is one. A coverage gap names the rest.
+    pub answered: u32,
+    /// Whether `total` counts every match; a name with thousands of definitions is counted
+    /// only as far as a bounded scan, which coverage then says.
+    pub total_exact: bool,
+}
+
+impl From<Matched> for WireMatched {
+    fn from(matched: Matched) -> Self {
+        Self {
+            total: matched.total,
+            answered: matched.answered,
+            total_exact: matched.total_exact,
+        }
+    }
+}
+
 /// Sites per page when a neighbors request names no limit.
 pub const DEFAULT_EDGE_LIMIT: u32 = 100;
 
@@ -658,19 +773,35 @@ impl From<&Edge> for WireEdge {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct NeighborsRequest {
     pub workspace_id: WorkspaceIdStr,
-    /// A symbol's `handle`, from graph.search_symbols or an edge.
-    pub symbol: String,
+    /// The symbol: `{"path", "line"}` from a listed symbol's `at` (path and first line),
+    /// `{"name"}` for a qualified name such as `Widget.render` or `render`, or a symbol's
+    /// `handle`. A name or a location matching several definitions answers for each.
+    pub symbol: WireSymbolRef,
     pub direction: WireDirection,
     /// Only edges of these kinds. Every kind when empty or absent.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub kinds: Vec<WireEdgeKind>,
-    /// Most sites in the page, 1 to 1024; 100 when absent. An ambiguous site gives one edge
-    /// per candidate.
+    /// Most sites in the page of each definition answered, 1 to 1024; 100 when absent. An
+    /// ambiguous site gives one edge per candidate.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limit: Option<u32>,
-    /// `next_cursor` of the previous page of the same call.
+    /// An answer's `next_cursor` from the previous page of the same call, with the same
+    /// `symbol`: only the definition it continues is answered.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cursor: Option<String>,
+}
+
+/// One answered definition's page of edges.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct WireSymbolEdges {
+    /// The definition, at the answer's revision.
+    pub symbol: WireSymbol,
+    pub edges: Vec<WireEdge>,
+    /// Present when the definition may have more edges: pass it as `cursor` with the same
+    /// `symbol` to continue. A page can hold fewer sites than `limit` and still have a
+    /// cursor.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_cursor: Option<String>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -679,11 +810,11 @@ pub struct NeighborsResponse {
     pub revision: WireWorkspaceRevision,
     pub provenance: WireProvenance,
     pub coverage: WireCoverage,
-    pub edges: Vec<WireEdge>,
-    /// Present when the symbol may have more edges: pass it as `cursor` to continue. A page
-    /// can hold fewer sites than `limit` and still have a cursor.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub next_cursor: Option<String>,
+    /// What `symbol` matched.
+    pub matched: WireMatched,
+    /// One per definition answered, by qualified name, then path and line; empty when a
+    /// name matched none.
+    pub answers: Vec<WireSymbolEdges>,
 }
 
 impl NeighborsRequest {
@@ -698,7 +829,7 @@ impl NeighborsRequest {
             Some(cursor) => Some(decode_cursor(cursor)?),
         };
         Ok(NeighborQuery {
-            symbol: decode_handle(&self.symbol)?,
+            symbol: self.symbol.to_domain("symbol")?,
             direction: match self.direction {
                 WireDirection::Incoming => Direction::Incoming,
                 WireDirection::Outgoing => Direction::Outgoing,
@@ -709,14 +840,23 @@ impl NeighborsRequest {
     }
 }
 
-impl From<&Answer<Page<Edge>>> for NeighborsResponse {
-    fn from(answer: &Answer<Page<Edge>>) -> Self {
+impl From<&Answer<Neighbors>> for NeighborsResponse {
+    fn from(answer: &Answer<Neighbors>) -> Self {
         Self {
             revision: answer.revision.into(),
             provenance: provenance(answer),
             coverage: coverage(&answer.coverage),
-            edges: answer.value.items.iter().map(WireEdge::from).collect(),
-            next_cursor: answer.value.next.as_ref().map(encode_cursor),
+            matched: answer.value.matched.into(),
+            answers: answer
+                .value
+                .answers
+                .iter()
+                .map(|found| WireSymbolEdges {
+                    symbol: WireSymbol::from(&found.symbol),
+                    edges: found.edges.items.iter().map(WireEdge::from).collect(),
+                    next_cursor: found.edges.next.as_ref().map(encode_cursor),
+                })
+                .collect(),
         }
     }
 }
@@ -725,10 +865,12 @@ impl From<&Answer<Page<Edge>>> for NeighborsResponse {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct TracePathsRequest {
     pub workspace_id: WorkspaceIdStr,
-    /// The `handle` of the symbol the paths start at.
-    pub from: String,
-    /// The `handle` of the symbol the paths end at.
-    pub to: String,
+    /// The symbol the paths start at, in any form `graph.neighbors` takes: `{"path",
+    /// "line"}` from a listed symbol's `at`, `{"name"}` or a `handle`. Of several matches,
+    /// each is traced.
+    pub from: WireSymbolRef,
+    /// The symbol the paths end at, in the same forms.
+    pub to: WireSymbolRef,
     /// Most edges in a path, 1 to 16; 4 when absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_depth: Option<u32>,
@@ -743,16 +885,36 @@ pub struct WirePath {
     pub edges: Vec<WireEdge>,
 }
 
+/// What a trace's two ends matched.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct WireTraceMatched {
+    pub from: WireMatched,
+    pub to: WireMatched,
+}
+
+/// The paths between one pair of the definitions a trace's ends matched.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct WireTracePair {
+    pub from: WireSymbol,
+    pub to: WireSymbol,
+    /// Shortest first.
+    pub paths: Vec<WirePath>,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct TracePathsResponse {
     /// The revision every edge belongs to.
     pub revision: WireWorkspaceRevision,
     pub provenance: WireProvenance,
-    /// Incomplete, with a `limit_reached` gap, when a bound stopped the trace: more paths may
-    /// exist than are listed, even when none are.
+    /// Incomplete, with a `limit_reached` gap, when a bound stopped a trace: more paths may
+    /// exist than are listed, even when none are. Of several pairs, a gap of one pair's trace
+    /// starts with the pair it is of.
     pub coverage: WireCoverage,
-    /// Shortest first.
-    pub paths: Vec<WirePath>,
+    /// What `from` and `to` matched.
+    pub matched: WireTraceMatched,
+    /// One per pair traced, every `from` with every `to` in order, at most 8; a coverage gap
+    /// names the pairs left out.
+    pub answers: Vec<WireTracePair>,
 }
 
 impl TracePathsRequest {
@@ -767,25 +929,38 @@ impl TracePathsRequest {
             return Err(WireError::invalid_params("max_paths must be from 1 to 64"));
         }
         Ok(TraceQuery {
-            from: decode_handle(&self.from)?,
-            to: decode_handle(&self.to)?,
+            from: self.from.to_domain("from")?,
+            to: self.to.to_domain("to")?,
             max_depth,
             max_paths,
         })
     }
 }
 
-impl From<&Answer<Vec<Vec<Edge>>>> for TracePathsResponse {
-    fn from(answer: &Answer<Vec<Vec<Edge>>>) -> Self {
+impl From<&Answer<Traces>> for TracePathsResponse {
+    fn from(answer: &Answer<Traces>) -> Self {
         Self {
             revision: answer.revision.into(),
             provenance: provenance(answer),
             coverage: coverage(&answer.coverage),
-            paths: answer
+            matched: WireTraceMatched {
+                from: answer.value.from.into(),
+                to: answer.value.to.into(),
+            },
+            answers: answer
                 .value
+                .answers
                 .iter()
-                .map(|path| WirePath {
-                    edges: path.iter().map(WireEdge::from).collect(),
+                .map(|pair| WireTracePair {
+                    from: WireSymbol::from(&pair.from),
+                    to: WireSymbol::from(&pair.to),
+                    paths: pair
+                        .paths
+                        .iter()
+                        .map(|path| WirePath {
+                            edges: path.iter().map(WireEdge::from).collect(),
+                        })
+                        .collect(),
                 })
                 .collect(),
         }
@@ -827,20 +1002,16 @@ pub const DEFAULT_MATCH_LIMIT: u32 = 100;
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct SymbolSourceRequest {
     pub workspace_id: WorkspaceIdStr,
-    /// A symbol's `handle`, from graph.search_symbols, an outline, an edge or a match.
-    pub symbol: String,
+    /// The symbol, in any form `graph.neighbors` takes: `{"path", "line"}` from a listed
+    /// symbol's `at`, `{"name"}` or a `handle`. Of several matches, each is read.
+    pub symbol: WireSymbolRef,
 }
 
+/// One answered definition's declaration.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
-pub struct SymbolSourceResponse {
-    /// The revision the symbol and its text belong to.
-    pub revision: WireWorkspaceRevision,
-    pub provenance: WireProvenance,
-    /// Incomplete when the declaration did not parse throughout, or when the file changed
-    /// on disk since the revision so its text is absent.
-    pub coverage: WireCoverage,
-    /// The symbol, found again at this revision; its `body` and `body_lines` are where
-    /// `text` is in the file.
+pub struct WireSymbolText {
+    /// The definition at the answer's revision; its `body` and `body_lines` are where `text`
+    /// is in the file.
     pub symbol: WireSymbol,
     /// The declaration's text, its whole `body` range, any bytes that are not UTF-8
     /// replaced by U+FFFD. Absent only when `coverage` says why.
@@ -848,21 +1019,45 @@ pub struct SymbolSourceResponse {
     pub text: Option<String>,
 }
 
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct SymbolSourceResponse {
+    /// The revision the symbols and their text belong to.
+    pub revision: WireWorkspaceRevision,
+    pub provenance: WireProvenance,
+    /// Incomplete when a declaration did not parse throughout, or when a file changed on
+    /// disk since the revision so its text is absent; for a name, also when files a lookup
+    /// may miss are not indexed.
+    pub coverage: WireCoverage,
+    /// What `symbol` matched.
+    pub matched: WireMatched,
+    /// One per definition answered, by qualified name, then path and line; empty when a
+    /// name matched none.
+    pub answers: Vec<WireSymbolText>,
+}
+
 impl SymbolSourceRequest {
-    /// The handle, after checking it.
-    pub fn query(&self) -> Result<SymbolHandle, WireError> {
-        decode_handle(&self.symbol)
+    /// The symbol, after checking it.
+    pub fn query(&self) -> Result<SymbolRef, WireError> {
+        self.symbol.to_domain("symbol")
     }
 }
 
-impl From<&Answer<SymbolSource>> for SymbolSourceResponse {
-    fn from(answer: &Answer<SymbolSource>) -> Self {
+impl From<&Answer<Sources>> for SymbolSourceResponse {
+    fn from(answer: &Answer<Sources>) -> Self {
         Self {
             revision: answer.revision.into(),
             provenance: provenance(answer),
             coverage: coverage(&answer.coverage),
-            symbol: WireSymbol::from(&answer.value.symbol),
-            text: answer.value.text.clone(),
+            matched: answer.value.matched.into(),
+            answers: answer
+                .value
+                .answers
+                .iter()
+                .map(|source| WireSymbolText {
+                    symbol: WireSymbol::from(&source.symbol),
+                    text: source.text.clone(),
+                })
+                .collect(),
         }
     }
 }

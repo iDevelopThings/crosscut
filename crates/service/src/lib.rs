@@ -14,6 +14,7 @@ pub mod inputs;
 mod lines;
 pub mod maintenance;
 pub(crate) mod reads;
+pub mod refs;
 pub mod registry;
 pub mod semantic;
 mod slots;
