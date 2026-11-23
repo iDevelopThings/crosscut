@@ -60,6 +60,7 @@ try {
     $required.Add('unversioned_diagnostics_are_always_partial_whether_stale_or_silent', 0)
     $required.Add('locations_decode_every_uri_form_and_external_unreadable_and_stale_files_are_reported', 0)
     $required.Add('an_own_checkout_view_sends_watched_file_events_for_the_registered_patterns', 0)
+    $required.Add('a_view_opening_every_file_follows_its_revisions_and_a_search_past_the_limit_is_partial', 0)
     $required.Add('a_server_that_exits_stops_the_worker_with_its_exit_code_and_stderr', 0)
     $required.Add('a_rename_becomes_file_operations_bound_to_the_revisions_content', 0)
     $required.Add('a_file_a_rename_moves_that_the_answer_leaves_out_joins_its_operations', 0)

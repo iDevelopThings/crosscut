@@ -1366,6 +1366,111 @@ async fn an_own_checkout_view_sends_watched_file_events_for_the_registered_patte
     );
 }
 
+/// A server that holds only what it is shown gets every file the plugin names, up to the
+/// limit, kept in step with the revisions; a search past the limit says what it left out.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_view_opening_every_file_follows_its_revisions_and_a_search_past_the_limit_is_partial() {
+    let root = TempDir::new("every");
+    let first_files = [
+        ("a.toy", "a1"),
+        ("b.toy", "b1"),
+        ("c.toy", "c1"),
+        ("notes.md", "n"),
+    ];
+    files(&root, &first_files);
+    let target = root.0.join("b.toy");
+    let fake = Fake::new(move |_, method, _| match method {
+        "textDocument/references" => {
+            Reply::Result(json!([{"uri": file_uri(&target), "range": range(0, 0, 0, 1)}]))
+        }
+        _ => Reply::Error(-32601, "unscripted".into()),
+    });
+    let rig = rig(
+        &fake,
+        Toy {
+            open_every: Some(crosscut_lsp::OpenEvery {
+                extensions: vec![".TOY".into()],
+                limit: 2,
+            }),
+            ..Toy::per_view()
+        },
+    );
+    let view = open_own(
+        &rig,
+        &root,
+        FakeSnapshot::new(1, &root.0, &first_files),
+        None,
+    )
+    .await;
+    let server = fake.session(0);
+    let uri = |path: &str| file_uri(&root.0.join(path));
+    let references = || async {
+        rig.worker
+            .references(&cx(), view, at("b.toy", 0), false, all())
+            .await
+            .unwrap()
+    };
+    let shown = |server: &FakeSession| {
+        server
+            .docs()
+            .into_iter()
+            .map(|(uri, (_, text))| (uri, text))
+            .collect::<Vec<_>>()
+    };
+    let answer = references().await;
+    assert_eq!(
+        shown(&server),
+        [(uri("a.toy"), "a1".into()), (uri("b.toy"), "b1".into())],
+        "the first two named files in path order, matched without case; never notes.md"
+    );
+    match &answer.coverage {
+        Coverage::Partial(gaps) => {
+            assert_eq!(gaps.len(), 1, "{gaps:?}");
+            assert_eq!(gaps[0].reason, GapReason::LimitReached);
+            assert!(gaps[0].detail.contains("first 2 of its 3"), "{gaps:?}");
+        }
+        Coverage::Complete => panic!("a search past the limit is complete"),
+    }
+
+    // a.toy deleted, b.toy edited, d.toy added: c.toy takes a.toy's place.
+    let second_files = [("b.toy", "b2"), ("c.toy", "c1"), ("d.toy", "d1")];
+    let second = FakeSnapshot::new(2, &root.0, &second_files);
+    let delta = RevisionDelta {
+        from: first_revision(),
+        to: second.revision(),
+        changes: vec![
+            FileChange::Remove(wp("a.toy")),
+            FileChange::Upsert(second_entry(&second, "b.toy")),
+            FileChange::Upsert(second_entry(&second, "d.toy")),
+        ],
+    };
+    rig.worker
+        .sync_view(&cx(), view, delta, Arc::new(second))
+        .await
+        .unwrap();
+    let answer = references().await;
+    assert_eq!(
+        shown(&server),
+        [(uri("b.toy"), "b2".into()), (uri("c.toy"), "c1".into())]
+    );
+    assert_eq!(partial_reasons(&answer.coverage), [GapReason::LimitReached]);
+
+    // d.toy deleted again: within the limit, the search is complete.
+    let third = FakeSnapshot::new(3, &root.0, &[("b.toy", "b2"), ("c.toy", "c1")]);
+    let delta = RevisionDelta {
+        from: answer.revision,
+        to: third.revision(),
+        changes: vec![FileChange::Remove(wp("d.toy"))],
+    };
+    rig.worker
+        .sync_view(&cx(), view, delta, Arc::new(third))
+        .await
+        .unwrap();
+    let answer = references().await;
+    assert_eq!(answer.coverage, Coverage::Complete);
+    assert_eq!(answer.value.items.len(), 1);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_server_that_exits_stops_the_worker_with_its_exit_code_and_stderr() {
     let root = TempDir::new("crash");

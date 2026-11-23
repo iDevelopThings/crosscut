@@ -45,7 +45,9 @@ use crate::settings::ServerBlock;
 use crate::text::Text;
 use crate::uri::{GENERATED, GeneratedUri, file_uri};
 use crate::view::{DocAction, Lookup, Shared, Started, View, ViewState, location_items};
-use crate::{ArgPart, DeletedFile, Diagnostics, Listen, LspServer, MovedFile, Program, Sessions};
+use crate::{
+    ArgPart, DeletedFile, Diagnostics, Listen, LspServer, MovedFile, OpenEvery, Program, Sessions,
+};
 
 /// How a worker runs its processes. The daemon supplies these.
 #[derive(Clone, Debug)]
@@ -772,6 +774,9 @@ impl LspWorker {
                 }
             }
         }
+        if let Some(every) = self.server.open_every() {
+            self.open_every(cx, view, &mut next, &mut actions, &every)?;
+        }
         next.anchor = previous
             .anchor
             .clone()
@@ -840,6 +845,81 @@ impl LspWorker {
 
     /// The document opened in a view that has none: the project anchor when the plugin takes
     /// it as one, otherwise the first file it does.
+    /// Shows the server the files `every` names, as of `next`'s revision, and closes those it
+    /// no longer names. The view's differences from a base stay open whatever it names.
+    fn open_every(
+        &self,
+        cx: &RequestContext,
+        view: &View,
+        next: &mut ViewState,
+        actions: &mut Vec<DocAction>,
+        every: &OpenEvery,
+    ) -> Result<(), DomainError> {
+        let named = |path: &WorkspacePath| {
+            let key = path.comparison_key();
+            every
+                .extensions
+                .iter()
+                .any(|extension| key.ends_with(&extension.to_lowercase()))
+        };
+        let mut paths = Vec::new();
+        let mut total = 0;
+        let mut after: Option<WorkspacePath> = None;
+        loop {
+            let page = next
+                .snapshot
+                .entries(cx, None, after.as_ref(), 512)
+                .map_err(snapshot_error)?;
+            for entry in page.iter().filter(|entry| named(&entry.path)) {
+                total += 1;
+                if paths.len() < every.limit {
+                    paths.push(entry.path.clone());
+                }
+            }
+            match page.last() {
+                Some(last) if page.len() == 512 => after = Some(last.path.clone()),
+                _ => break,
+            }
+        }
+        let kept: HashSet<&WorkspacePath> = paths.iter().collect();
+        let differences = &next.differences;
+        next.texts
+            .retain(|path, _| kept.contains(path) || differences.contains_key(path));
+        for path in &paths {
+            if next.texts.contains_key(path) || next.unsent.contains_key(path) {
+                continue;
+            }
+            match view.lookup(cx, next, path)? {
+                Lookup::Text(text) => {
+                    next.texts.insert(path.clone(), text.clone());
+                    actions.push(DocAction::Show(path.clone(), text));
+                }
+                Lookup::Superseded => return Err(superseded(path)),
+                Lookup::Unreadable(why) => {
+                    next.unsent
+                        .insert(path.clone(), gap(GapReason::FileUnreadable, path, &why));
+                }
+                Lookup::Deleted | Lookup::Absent => {}
+            }
+        }
+        next.every = Some((paths.len(), total));
+        Ok(())
+    }
+
+    /// For a search of the whole project: the files past [`OpenEvery::limit`], which the
+    /// server was never shown and so did not search.
+    fn beyond_every(state: &ViewState) -> Option<CoverageGap> {
+        let (shown, total) = state.every?;
+        (total > shown).then(|| CoverageGap {
+            reason: GapReason::LimitReached,
+            path: None,
+            detail: format!(
+                "the server searches only the files it is shown, and the view showed it the first {shown} of its {total} files in path order, so {} were not searched",
+                total - shown
+            ),
+        })
+    }
+
     fn first_document(
         &self,
         cx: &RequestContext,
@@ -1030,6 +1110,7 @@ impl LspWorker {
                 state = next;
                 continue;
             }
+            gaps.extend(Self::beyond_every(&state));
             let items = paged(&view, &state, key, &found.value, start, page.limit);
             return Ok(self.answer(&view, &state, gaps, items));
         }
@@ -1335,6 +1416,7 @@ impl LspWorker {
         page: Option<&PageRequest>,
         compute: impl Fn(Arc<ViewState>) -> Fut,
         shape: impl Fn(&View, &ViewState, &T, usize) -> R,
+        whole_project: bool,
     ) -> SemanticResult<R>
     where
         T: Send + Sync + 'static,
@@ -1362,6 +1444,9 @@ impl LspWorker {
                 state = next;
                 continue;
             }
+            if whole_project {
+                gaps.extend(Self::beyond_every(&state));
+            }
             let value = shape(view, &state, &found.value, start);
             return Ok(self.answer(view, &state, gaps, value));
         }
@@ -1383,6 +1468,7 @@ impl LspWorker {
             None,
             |state| async move { find_hover(cx, view_ref, &state, at_ref).await },
             |_, _, found: &Option<Hover>, _| found.clone(),
+            false,
         )
         .await
     }
@@ -1406,6 +1492,7 @@ impl LspWorker {
             |view, state, found: &Vec<ResolvedLocation>, start| {
                 paged(view, state, key, found, start, page.limit)
             },
+            true,
         )
         .await
     }
@@ -1431,6 +1518,7 @@ impl LspWorker {
                 item: found.0.clone(),
                 calls: paged(view, state, key, &found.1, start, page.limit),
             },
+            direction == CallDirection::Incoming,
         )
         .await
     }
@@ -1463,6 +1551,7 @@ impl LspWorker {
                 state = next;
                 continue;
             }
+            gaps.extend(Self::beyond_every(&state));
             return Ok(self.answer(&view, &state, gaps, found.value));
         }
     }

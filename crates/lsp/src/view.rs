@@ -52,6 +52,9 @@ pub(crate) struct ViewState {
     pub texts: HashMap<WorkspacePath, Arc<Text>>,
     /// The document opened so the server loads, when the view has no overlay document.
     pub anchor: Option<WorkspacePath>,
+    /// For a server shown every file ([`crate::OpenEvery`]): how many of the view's files it
+    /// was shown, and how many the view holds.
+    pub every: Option<(usize, usize)>,
     /// Publications the session had received when this state was installed. A pushed
     /// publication from before then may describe the previous revision.
     pub published_at: u64,
@@ -66,6 +69,7 @@ impl ViewState {
             unsent: BTreeMap::new(),
             texts: HashMap::new(),
             anchor: None,
+            every: None,
             published_at: 0,
         }
     }

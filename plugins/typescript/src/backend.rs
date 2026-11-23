@@ -20,17 +20,25 @@ use crosscut_lsp::{LspServer, LspWorker, WorkerConfig};
 
 use crate::installed::{Installed, SETTING, installed, program_path, setting};
 use crate::native::NativeTypeScriptServer;
-use crate::server::TypeScriptLanguageServer;
+use crate::server::{INFERRED_FILE_BYTES, INFERRED_FILES, TypeScriptLanguageServer};
 
-/// A view served by typescript-language-server: `own:<workspace>:<project>:<tsserver>`, the
-/// tsserver the package the `typescript` setting names, empty when the setting names none.
+/// A view served by typescript-language-server:
+/// `own:<workspace>:<project>:<projects>:<tsserver>`, the tsserver the package the
+/// `typescript` setting names, empty when the setting names none.
 const OWN: &str = "own:";
-/// A view served by `tsc --lsp`: `native:<workspace>:<project>:<version>:<program>`, the
-/// program empty when the install lacks it. The version and program are part of the key, so
-/// an install that changes them starts a new process.
+/// A view served by `tsc --lsp`:
+/// `native:<workspace>:<project>:<projects>:<version>:<program>`, the program empty when the
+/// install lacks it. The version and program are part of the key, so an install that changes
+/// them starts a new process.
 const NATIVE: &str = "native:";
+/// `<projects>` of a checkout with a `tsconfig.json` or `jsconfig.json`, which the server
+/// loads itself.
+const CONFIGURED: &str = "configured";
+/// `<projects>` of a checkout with neither, whose files are each opened
+/// ([`crate::server::INFERRED_FILES`]).
+const INFERRED: &str = "inferred";
 /// A view whose `typescript` setting names no TypeScript package:
-/// `unusable:<workspace>:<project>:<why>`. No process starts.
+/// `unusable:<workspace>:<project>:<projects>:<why>`. No process starts.
 const UNUSABLE: &str = "unusable:";
 
 /// 0.53 to 0.64 GiB on the coordinator after answering, the server and one tsserver (gate C).
@@ -52,14 +60,15 @@ impl Backend {
 /// The server a sharing key names.
 fn server_of(key: &SharingKey) -> Result<Arc<dyn LspServer>, DomainError> {
     if let Some(rest) = key.0.strip_prefix(OWN)
-        && let [_, _, tsserver] = rest.splitn(3, ':').collect::<Vec<_>>()[..]
+        && let [_, _, projects, tsserver] = rest.splitn(4, ':').collect::<Vec<_>>()[..]
     {
         return Ok(Arc::new(TypeScriptLanguageServer {
             tsserver: (!tsserver.is_empty()).then(|| program_path(tsserver)),
+            inferred: projects == INFERRED,
         }));
     }
     if let Some(rest) = key.0.strip_prefix(UNUSABLE)
-        && let [_, _, why] = rest.splitn(3, ':').collect::<Vec<_>>()[..]
+        && let [_, _, _, why] = rest.splitn(4, ':').collect::<Vec<_>>()[..]
     {
         return Err(DomainError::Unavailable {
             operation: Operation::Definition,
@@ -69,7 +78,7 @@ fn server_of(key: &SharingKey) -> Result<Arc<dyn LspServer>, DomainError> {
         });
     }
     if let Some(rest) = key.0.strip_prefix(NATIVE)
-        && let [_, _, version, program] = rest.splitn(4, ':').collect::<Vec<_>>()[..]
+        && let [_, _, projects, version, program] = rest.splitn(5, ':').collect::<Vec<_>>()[..]
     {
         if program.is_empty() {
             return Err(DomainError::Unavailable {
@@ -81,6 +90,7 @@ fn server_of(key: &SharingKey) -> Result<Arc<dyn LspServer>, DomainError> {
         }
         return Ok(Arc::new(NativeTypeScriptServer {
             program: program_path(program),
+            inferred: projects == INFERRED,
         }));
     }
     Err(DomainError::Internal(format!(
@@ -99,8 +109,22 @@ impl SemanticBackend for Backend {
 
     /// A process per view: the key is the view's own, and processes share nothing.
     fn place(&self, view: &ViewSpec) -> Placement {
-        let own = format!("{}:{}", view.workspace.0, view.project_id.0);
         let anchor = view.project.anchor.as_ref().map(|path| path.as_str());
+        // Discovery anchors a checkout at a project file before a package.json.
+        let inferred = !anchor.is_some_and(|anchor| {
+            let name = anchor.rsplit('/').next().unwrap_or(anchor);
+            ["tsconfig.json", "jsconfig.json"]
+                .iter()
+                .any(|file| name.eq_ignore_ascii_case(file))
+        });
+        let projects = if inferred { INFERRED } else { CONFIGURED };
+        let own = format!("{}:{}:{projects}", view.workspace.0, view.project_id.0);
+        // An inferred view's open files, counted in its claim.
+        let opened = if inferred {
+            INFERRED_FILES as u64 * INFERRED_FILE_BYTES
+        } else {
+            0
+        };
         let named = setting(&view.settings);
         let chosen = match &named {
             Some(Err(problem)) => Installed::Unusable(problem.clone()),
@@ -115,11 +139,11 @@ impl SemanticBackend for Backend {
                     Some(Ok(named)) => named.as_str(),
                     _ => "",
                 };
-                (format!("{OWN}{own}:{tsserver}"), VIEW_BYTES)
+                (format!("{OWN}{own}:{tsserver}"), VIEW_BYTES + opened)
             }
             Installed::Native { version, program } => (
                 format!("{NATIVE}{own}:{version}:{}", program.unwrap_or_default()),
-                NATIVE_VIEW_BYTES,
+                NATIVE_VIEW_BYTES + opened,
             ),
             Installed::Unusable(why) => (format!("{UNUSABLE}{own}:{why}"), 0),
         };
@@ -153,30 +177,44 @@ mod tests {
 
     #[test]
     fn each_key_names_its_server_and_a_missing_compiler_is_unavailable() {
-        let tsls = server_of(&SharingKey(format!("{OWN}1:2:"))).unwrap();
+        let tsls = server_of(&SharingKey(format!("{OWN}1:2:{CONFIGURED}:"))).unwrap();
         assert_eq!(tsls.launch(), TypeScriptLanguageServer::default().launch());
+        assert_eq!(tsls.open_every(), None);
         assert!(
             server_of(&SharingKey(format!(
-                "{OWN}1:2:vendor/ts5/node_modules/typescript"
+                "{OWN}1:2:{CONFIGURED}:vendor/ts5/node_modules/typescript"
             )))
             .is_ok()
         );
+        // A checkout with no project file opens its files, and is ready once initialized.
+        let inferred = server_of(&SharingKey(format!("{OWN}1:2:{INFERRED}:"))).unwrap();
+        assert_eq!(inferred.ready_when(), crosscut_lsp::ReadyWhen::Initialized);
+        assert_eq!(
+            inferred.open_every().map(|every| every.limit),
+            Some(INFERRED_FILES)
+        );
         let native = server_of(&SharingKey(format!(
-            "{NATIVE}1:2:7.0.2:node_modules/@typescript/x/lib/tsc"
+            "{NATIVE}1:2:{CONFIGURED}:7.0.2:node_modules/@typescript/x/lib/tsc"
         )))
         .unwrap();
         assert_eq!(
             native.launch().program,
             crosscut_lsp::Program::InServerRoot(program_path("node_modules/@typescript/x/lib/tsc"))
         );
-        match server_of(&SharingKey(format!("{NATIVE}1:2:7.0.2:"))) {
+        assert_eq!(native.open_every(), None);
+        let native = server_of(&SharingKey(format!(
+            "{NATIVE}1:2:{INFERRED}:7.0.2:node_modules/@typescript/x/lib/tsc"
+        )))
+        .unwrap();
+        assert!(native.open_every().is_some());
+        match server_of(&SharingKey(format!("{NATIVE}1:2:{CONFIGURED}:7.0.2:"))) {
             Err(DomainError::Unavailable { reason, .. }) => {
                 assert!(reason.contains("TypeScript 7.0.2"), "{reason}")
             }
             other => panic!("expected Unavailable, got {:?}", other.map(|_| ())),
         }
         match server_of(&SharingKey(format!(
-            "{UNUSABLE}1:2:names node_modules/nothing, which holds no package.json"
+            "{UNUSABLE}1:2:{CONFIGURED}:names node_modules/nothing, which holds no package.json"
         ))) {
             Err(DomainError::Unavailable { reason, .. }) => assert!(
                 reason.starts_with(

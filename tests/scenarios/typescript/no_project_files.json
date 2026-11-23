@@ -1,0 +1,180 @@
+{
+  "about": "ADR 0003 §2, inferred views: a checkout no tsconfig.json or jsconfig.json describes, as in Lathe's report (no package.json or node_modules either), is served. Either server then holds each file in an inferred project of what it imports, so the view opens every TypeScript file: references find the call in a file nothing opened, at once rather than loading forever, and a file added unstaged after the first answer is in the next. A checkout on TypeScript 7 with a package.json and no tsconfig.json is served by tsc --lsp the same way.",
+  "checkouts": {
+    "bare": {
+      "repository": [
+        "typescript-bare"
+      ]
+    },
+    "seven": {
+      "repository": [
+        "typescript-bare",
+        "typescript-native/seven"
+      ]
+    }
+  },
+  "steps": [
+    {
+      "run": {
+        "in": "seven",
+        "command": [
+          "bun",
+          "install",
+          "--frozen-lockfile"
+        ]
+      }
+    },
+    {
+      "open": "bare"
+    },
+    {
+      "open": "seven"
+    },
+    {
+      "call": "semantic.references",
+      "params": {
+        "workspace_id": "$bare",
+        "path": "src/export.ts",
+        "offset": 16,
+        "include_declaration": false
+      },
+      "expect": {
+        "coverage": {
+          "complete": true
+        },
+        "provenance": {
+          "provider": "typescript-language-server"
+        },
+        "references": {
+          "$unordered": [
+            {
+              "kind": "workspace",
+              "path": "src/report.ts",
+              "range": {
+                "start": 9,
+                "end": 21
+              }
+            },
+            {
+              "kind": "workspace",
+              "path": "src/report.ts",
+              "range": {
+                "start": 72,
+                "end": 84
+              }
+            }
+          ]
+        }
+      },
+      "about": "exportReport's name starts at byte 16 of src/export.ts; src/report.ts imports it at bytes 9 to 21 and calls it at 72 to 84."
+    },
+    {
+      "write": {
+        "bare/src/summary.ts": [
+          "import { exportReport } from \"./export\";\n",
+          "\n",
+          "export const summary: string = exportReport([]);\n"
+        ]
+      },
+      "about": "An unstaged new file that calls it."
+    },
+    {
+      "call": "semantic.references",
+      "params": {
+        "workspace_id": "$bare",
+        "path": "src/export.ts",
+        "offset": 16,
+        "include_declaration": false
+      },
+      "expect": {
+        "coverage": {
+          "complete": true
+        },
+        "references": {
+          "$unordered": [
+            {
+              "path": "src/report.ts",
+              "range": {
+                "start": 9,
+                "end": 21
+              }
+            },
+            {
+              "path": "src/report.ts",
+              "range": {
+                "start": 72,
+                "end": 84
+              }
+            },
+            {
+              "path": "src/summary.ts",
+              "range": {
+                "start": 9,
+                "end": 21
+              }
+            },
+            {
+              "path": "src/summary.ts",
+              "range": {
+                "start": 73,
+                "end": 85
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "delete": [
+        "bare/src/summary.ts"
+      ],
+      "call": "semantic.references",
+      "params": {
+        "workspace_id": "$bare",
+        "path": "src/export.ts",
+        "offset": 16,
+        "include_declaration": false
+      },
+      "expect": {
+        "coverage": {
+          "complete": true
+        },
+        "references": {
+          "$select": {
+            "path": "src/summary.ts"
+          },
+          "$are": []
+        }
+      },
+      "about": "Deleted again, it is closed and no longer answers."
+    },
+    {
+      "call": "semantic.references",
+      "params": {
+        "workspace_id": "$seven",
+        "path": "src/export.ts",
+        "offset": 16,
+        "include_declaration": false
+      },
+      "expect": {
+        "coverage": {
+          "complete": true
+        },
+        "provenance": {
+          "provider": "typescript-go",
+          "version": "7.0.2"
+        },
+        "references": [
+          {
+            "path": "src/report.ts",
+            "range": {
+              "start": 72,
+              "end": 84
+            }
+          }
+        ]
+      },
+      "about": "TypeScript 7 installed by its package.json, with no tsconfig.json. tsc --lsp counts the import binding as a declaration, so without declarations it answers the call alone."
+    }
+  ]
+}

@@ -13,8 +13,8 @@ use crosscut_contracts::plugin::LanguageId;
 use crosscut_contracts::semantic::WorkerPolicy;
 use crosscut_contracts::source::{PositionEncoding, WorkspacePath};
 use crosscut_lsp::{
-    Arg, DeletedFile, Diagnostics, Extensions, Launch, LspServer, MovedFile, Notification, Program,
-    ReadyWhen, Request, Sessions, ViewContext,
+    Arg, DeletedFile, Diagnostics, Extensions, Launch, LspServer, MovedFile, Notification,
+    OpenEvery, Program, ReadyWhen, Request, Sessions, ViewContext,
 };
 use serde_json::{Value, json};
 
@@ -24,6 +24,29 @@ use serde_json::{Value, json};
 #[derive(Default)]
 pub struct TypeScriptLanguageServer {
     pub tsserver: Option<PathBuf>,
+    /// The checkout has no `tsconfig.json` or `jsconfig.json` ([`INFERRED_FILES`]).
+    pub inferred: bool,
+}
+
+/// The files a checkout no `tsconfig.json` or `jsconfig.json` describes keeps open. Either
+/// server then holds each file in an inferred project of the files it imports, and loads only
+/// what it is shown, so a search finds nothing in a file no request opened; the view shows it
+/// every TypeScript file, up to this many (ADR 0003 §2). typescript-language-server 4.4.0 with
+/// TypeScript 5.9.3 took 0.4 s and 186 MiB for one open file, 2 s for 250, 5 s and 518 MiB for
+/// 500, 16 s for 1,000 and 60 s for 2,000 (each open file updates the inferred projects), where
+/// a `tsconfig.json` loads the same 500 in 0.7 s and 259 MiB. Past 500 a checkout wants a
+/// `tsconfig.json`, and its searches say how many files they left out.
+pub(crate) const INFERRED_FILES: usize = 500;
+
+/// Each open file of an inferred view: 0.66 MiB measured, as above.
+pub(crate) const INFERRED_FILE_BYTES: u64 = 768 << 10;
+
+/// What an inferred view opens, for either server.
+pub(crate) fn inferred_files() -> OpenEvery {
+    OpenEvery {
+        extensions: crate::EXTENSIONS.iter().map(|&e| e.to_owned()).collect(),
+        limit: INFERRED_FILES,
+    }
 }
 
 /// tsserver's synchronous diagnostics commands, each answering for the last change sent.
@@ -208,8 +231,19 @@ impl LspServer for TypeScriptLanguageServer {
         None
     }
 
+    /// tsserver reports loading only for a configured project. A checkout with none is
+    /// served from inferred projects, which tsserver builds as each document opens, before it
+    /// answers the next request.
     fn ready_when(&self) -> ReadyWhen {
-        ReadyWhen::ProgressEnds("Initializing JS/TS language features".into())
+        if self.inferred {
+            ReadyWhen::Initialized
+        } else {
+            ReadyWhen::ProgressEnds("Initializing JS/TS language features".into())
+        }
+    }
+
+    fn open_every(&self) -> Option<OpenEvery> {
+        self.inferred.then(inferred_files)
     }
 
     fn diagnostics(&self) -> Diagnostics {
@@ -357,7 +391,8 @@ mod tests {
         let expected = root.join(&package).join("lib").join("tsserver.js");
         assert_eq!(
             options(TypeScriptLanguageServer {
-                tsserver: Some(package)
+                tsserver: Some(package),
+                inferred: false,
             })["tsserver"]["path"],
             json!(expected.to_string_lossy())
         );

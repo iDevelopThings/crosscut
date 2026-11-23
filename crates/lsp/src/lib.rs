@@ -26,6 +26,10 @@
 //!   changes one then reads its own checkout.
 //! - Opening a view opens at least one of its documents, the project anchor when the plugin
 //!   recognizes it, because some servers start loading only when a document opens.
+//! - A server that holds only the files it is shown, as one serving a checkout no project file
+//!   describes, is shown every file of the view [`OpenEvery`] names, up to its limit, kept in
+//!   step with each revision. Past the limit, an answer that searches the project says how
+//!   many files were not searched.
 
 mod jsonrpc;
 mod markup;
@@ -216,6 +220,20 @@ pub struct Notification {
     pub params: Value,
 }
 
+/// The files a view opens as documents so the server loads them all: for a server that holds
+/// only what it is shown, such as one serving a checkout that no project file describes, whose
+/// searches otherwise miss every file nothing opened. The view's files whose name ends with
+/// one of `extensions` (compared without case), in path order, up to `limit`, are kept open
+/// at the view's revision: a file added to the view opens and a removed one closes. When the
+/// view holds more, references, implementations, incoming calls and renames carry a
+/// [`GapReason::LimitReached`](crosscut_contracts::evidence::GapReason) gap naming the limit.
+/// A plugin counts the limit's documents in its placement's claim.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct OpenEvery {
+    pub extensions: Vec<String>,
+    pub limit: usize,
+}
+
 /// A request the worker sends for a plugin, such as a command that asks for diagnostics.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Request {
@@ -322,6 +340,12 @@ pub trait LspServer: Send + Sync {
 
     fn deleted_file(&self) -> DeletedFile;
 
+    /// The files every view keeps open, for a server that loads only what it is shown.
+    /// `None`, the default, opens only what requests and the overlay need.
+    fn open_every(&self) -> Option<OpenEvery> {
+        None
+    }
+
     /// The LSP language identifier the server takes this file as a document with, or `None`
     /// for a file it does not take as one, which is then never sent.
     fn language_id(&self, path: &WorkspacePath) -> Option<String>;
@@ -385,6 +409,15 @@ pub fn validate(server: &dyn LspServer) -> Result<(), String> {
     }
     if launch.expected_bytes == 0 {
         return Err("a server process is never free; give its expected commit".into());
+    }
+    if let Some(every) = server.open_every()
+        && (every.limit == 0
+            || every.extensions.is_empty()
+            || every.extensions.iter().any(|e| !e.starts_with('.')))
+    {
+        return Err(
+            "opening every file needs a limit and extensions, each beginning with a dot".into(),
+        );
     }
     if let Diagnostics::PushUnversioned { settle } = server.diagnostics()
         && settle.is_zero()
