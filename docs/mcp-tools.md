@@ -610,8 +610,8 @@ revision: sequence=1763600000000 workspace_id=ws_0000000000000000000000000000222
 callers: 2  (cols: depth edge.candidates edge.confidence edge.from edge.kind edge.name edge.site edge.to of)
   1 1 candidate #1 calls render src/main.toy:4 #2 0
   1 0 candidate #1 calls blit src/main.toy:5 - 1
-files: 1  (cols: at change outside_definitions)
-  src/widget.toy modified true
+files: 1  (cols: at change language outside_definitions)
+  src/widget.toy modified toy true
 symbols: 2  (cols: qualified_name kind at change handle)
   Widget.render method src/widget.toy:17-19 modified ws_00000000000000000000000000002222.1763600000000.160.166.14.src/widget.toyWidget.render
   blit method src/widget.toy:31-32 removed -

@@ -6,12 +6,18 @@
 //!
 //! - An object is a block of `key: value` lines, nested blocks indented two spaces. One whose
 //!   values are all scalars is one line of `key=value` pairs, such as `revision` and
-//!   `provenance`. Coverage is `coverage: complete`, or `coverage: partial` with a table of
-//!   its gaps, each in full. The cursor comes last.
+//!   `provenance`; an empty one is `{}`. Coverage is `coverage: complete`, or
+//!   `coverage: partial` with a table of its gaps, each in full. The cursor comes last.
 //! - An array of objects is a table: `key: N  (cols: a b c)`, then one row per element with
-//!   its cells separated by spaces. A cell with a space, a quote or nothing in it is a JSON
-//!   string; `-` is a field the element does not have. An array inside an element is a
-//!   table under its row, or a comma-separated cell when it holds scalars.
+//!   its cells separated by spaces, `-` where the element lacks a field. An array inside an
+//!   element is a table under its row, or a comma-separated cell when it holds scalars; an
+//!   empty one is `[]`. An array of strings or of arrays is `key: N`, then one element a line.
+//! - A string is bare unless it would read as something else. A cell is a JSON string when it
+//!   is empty or `-`, holds a space, a quote or a control character, or starts with `#`, `{`
+//!   or `[`; a `key: value` line quotes it when it is empty, has a space at either end, holds
+//!   `=` or starts with `"`, `#`, `{` or `[`. A quoted string is JSON, so a backslash in it is
+//!   doubled (`"C:\\Program Files\\x"`). A string that reads as a number or a bool is
+//!   written as one: `"1"` and `1`, `"true"` and `true`, look alike.
 //! - A multi-line string is a YAML block scalar (`|`, `|-` or `|+` keeps its last newline).
 //! - Where a location is in lines, it is one `at` field: the path and its span
 //!   (`path:line:column-line:column`), lines (`path:first-last`) or line, and its byte ranges
@@ -22,8 +28,11 @@
 //!
 //! - byte ranges (`range`, `body`, `name_range`) of a location given in lines;
 //! - `lines` beside a `span` over the same lines, and `line` when it is the first line shown;
-//! - `name` when the `qualified_name` beside it ends with it;
-//! - `language` beside a `path`, which names the file it is of;
+//! - `name` when the `qualified_name` beside it is it, or ends with it after a character that
+//!   cannot be part of a name (`Widget.render` ends with `render`, `Widget.prerender` does
+//!   not);
+//! - `language` of a symbol or a place in a file: beside a `path` and a `handle`, `line`,
+//!   `lines`, `body_lines` or `span`, since the path names the file it is of;
 //! - a field of an element's own `symbol`, merged into the element's row, that the row
 //!   already holds with the same value. Any other symbol in an element (an edge's `from` and
 //!   `to`) is written once in a `refs` table and named `#n` where it occurs.
@@ -128,7 +137,7 @@ pub fn render(shape: &Shape, value: &Value) -> String {
     out
 }
 
-/// A failure as compact text: the typed code and its scalar fields on the first line, so a
+/// A failure as compact text: the typed code and its scalar and list fields on the first line, so a
 /// client that shows only text can branch on it, then the message, then any structured
 /// fields.
 pub fn render_error(data: &Value, message: &str) -> String {
@@ -147,9 +156,10 @@ pub fn render_error(data: &Value, message: &str) -> String {
             let Some(node) = node(value, &mut refs) else {
                 continue;
             };
-            match inline(&node) {
-                Some(text) => write!(out, " {key}={text}").unwrap(),
-                None => rest.push((key.clone(), node)),
+            // An object goes below, where its own fields are `k=v`.
+            match (&node, inline(&node)) {
+                (Node::Record(_), _) | (_, None) => rest.push((key.clone(), node)),
+                (_, Some(text)) => write!(out, " {key}={text}").unwrap(),
             }
         }
     } else {
@@ -250,11 +260,14 @@ fn record_fields(map: &Map<String, Value>, mut fields: Fields, merge_own: bool) 
     let at = location(map, &mut drop);
     if let (Some(Value::String(qualified)), Some(Value::String(name))) =
         (map.get("qualified_name"), map.get("name"))
-        && qualified.ends_with(name.as_str())
+        && names_last(qualified, name)
     {
         drop.push("name");
     }
-    if map.contains_key("path") && map.get("language").is_some_and(Value::is_string) {
+    let placed = ["handle", "line", "lines", "body_lines", "span"]
+        .iter()
+        .any(|key| map.contains_key(*key));
+    if placed && map.contains_key("path") && map.get("language").is_some_and(Value::is_string) {
         drop.push("language");
     }
     fields.retain(|(key, _)| !drop.contains(&key.as_str()));
@@ -286,6 +299,21 @@ fn record_fields(map: &Map<String, Value>, mut fields: Fields, merge_own: bool) 
         }
     }
     fields
+}
+
+/// Whether `qualified` is `name`, or ends with it after a character no name holds.
+fn names_last(qualified: &str, name: &str) -> bool {
+    match qualified.strip_suffix(name) {
+        Some("") => true,
+        Some(rest) => {
+            !name.is_empty()
+                && rest
+                    .chars()
+                    .next_back()
+                    .is_some_and(|c| !c.is_alphanumeric() && c != '_' && c != '$')
+        }
+        None => false,
+    }
 }
 
 fn lines_text(value: &Value) -> Option<(u64, u64)> {
@@ -367,7 +395,7 @@ fn cell(value: &Value) -> String {
         Value::String(text) => {
             let bare = !text.is_empty()
                 && text != "-"
-                && !text.starts_with(['#', '"'])
+                && !text.starts_with(['#', '"', '{', '['])
                 && !text
                     .chars()
                     .any(|c| c.is_whitespace() || c == '"' || c.is_control());
@@ -404,6 +432,7 @@ fn inline(node: &Node) -> Option<String> {
                 .collect::<Option<Vec<_>>>()?
                 .join(",")
         }
+        Node::Record(fields) if fields.is_empty() => "{}".to_owned(),
         Node::Record(fields) => format!("{{{}}}", one_line(fields)?),
         Node::Records(_) => return None,
     })
@@ -411,6 +440,9 @@ fn inline(node: &Node) -> Option<String> {
 
 /// A record on one line, when every field is a scalar or a list of them.
 fn one_line(fields: &[(String, Node)]) -> Option<String> {
+    if fields.is_empty() {
+        return Some("{}".to_owned());
+    }
     if let [(key, node)] = fields
         && key == "at"
     {
@@ -488,6 +520,7 @@ fn block(out: &mut String, indent: usize, fields: &[(String, Node)]) {
                 writeln!(out, "{pad}{key}: {}", items.len()).unwrap();
                 for item in items {
                     let text = match item {
+                        Node::List(inner) if inner.is_empty() => "[]".to_owned(),
                         Node::List(inner) => inner
                             .iter()
                             .map(|i| inline(i).unwrap_or_default())
@@ -506,7 +539,10 @@ fn block(out: &mut String, indent: usize, fields: &[(String, Node)]) {
                 }
             },
             Node::Scalar(Value::String(text)) => {
-                let bare = !text.is_empty() && text.trim() == text && !text.starts_with('"');
+                let bare = !text.is_empty()
+                    && text.trim() == text
+                    && !text.contains('=')
+                    && !text.starts_with(['"', '#', '{', '[']);
                 if bare {
                     writeln!(out, "{pad}{key}: {text}").unwrap();
                 } else {
@@ -546,6 +582,7 @@ fn cells(
         let column = format!("{prefix}{key}");
         match node {
             Node::Records(rows) => under.push((column, rows.clone())),
+            Node::Record(inner) if inner.is_empty() => row.push((column, "{}".to_owned())),
             Node::Record(inner) => {
                 if let [(at, value)] = inner.as_slice()
                     && at == "at"
@@ -623,5 +660,97 @@ fn table(out: &mut String, indent: usize, key: &str, rows: &[Fields]) {
         for (k, rows) in under {
             table(out, indent + 4, &k, &rows);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    const ROWS: Shape = Shape {
+        method: "test.rows",
+        verbatim: &[],
+    };
+
+    fn rendered(value: Value) -> String {
+        render(&ROWS, &value)
+    }
+
+    #[test]
+    fn a_name_goes_only_where_the_qualified_name_ends_with_it_as_a_whole_name() {
+        let text = rendered(json!({"items": [
+            {"qualified_name": "Shop.Widget.render", "name": "render"},
+            {"qualified_name": "Shop::render", "name": "render"},
+            {"qualified_name": "render", "name": "render"},
+            {"qualified_name": "Foo.Barname", "name": "name"},
+            {"qualified_name": "Foo.my_name", "name": "name"},
+            {"qualified_name": "Foo.render", "name": "Render"},
+        ]}));
+        assert_eq!(
+            text,
+            "items: 6  (cols: qualified_name name)\n  Shop.Widget.render -\n  Shop::render -\n  \
+             render -\n  Foo.Barname name\n  Foo.my_name name\n  Foo.render Render\n"
+        );
+    }
+
+    #[test]
+    fn a_language_goes_only_beside_a_place_in_a_file() {
+        let text = rendered(json!({
+            "symbols": [{"qualified_name": "a", "kind": "function", "language": "x",
+                "path": "src/a.x", "body_lines": {"first": 1, "last": 2}, "handle": "h"}],
+            "files": [{"path": "src/a.x", "language": "x", "change": "modified"}],
+            "packages": [{"root": "lib", "language": "x"}],
+        }));
+        assert!(text.contains("  a function src/a.x:1-2 h\n"), "{text}");
+        assert!(
+            text.contains("files: 1  (cols: at change language)\n  src/a.x modified x\n"),
+            "{text}"
+        );
+        assert!(
+            text.contains("packages: 1  (cols: language root)\n  x lib\n"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn a_symbol_is_an_object_with_a_handle_and_a_qualified_name() {
+        assert!(is_symbol(&json!({"handle": "h", "qualified_name": "a"})));
+        assert!(!is_symbol(&json!({"handle": "h"})));
+        assert!(!is_symbol(&json!({"qualified_name": "a"})));
+        assert!(!is_symbol(&json!({"handle": 7, "qualified_name": "a"})));
+        assert!(!is_symbol(&json!("h")));
+    }
+
+    #[test]
+    fn only_a_field_named_symbol_that_is_a_symbol_joins_its_row() {
+        let text = rendered(json!({"rows": [
+            // Not a symbol: no handle, so it stays a field of its own.
+            {"status": "live", "symbol": {"qualified_name": "a", "kind": "type"}},
+            // Not an object at all.
+            {"status": "gone", "symbol": "a"},
+            // A symbol: it joins the row, less what the row repeats.
+            {"status": "live", "kind": "type", "symbol": {"qualified_name": "b", "kind": "type",
+                "handle": "hb"}},
+        ]}));
+        assert_eq!(
+            text,
+            "rows: 3  (cols: qualified_name kind status symbol.kind symbol.qualified_name \
+             symbol handle)\n  - - live type a - -\n  - - gone - - a -\n  b type live - - - hb\n",
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn strings_that_would_read_as_something_else_are_quoted() {
+        let text = rendered(json!({"a": "#1", "b": "x=y", "c": "{}", "d": "", "e": {},
+            "f": [[], [1, 2]], "rows": [{"g": "#2", "h": "[]", "i": {}}]}));
+        assert_eq!(
+            text,
+            "a: \"#1\"\nb: \"x=y\"\nc: \"{}\"\nd: \"\"\ne: {}\nf: 2\n  []\n  1 2\n\
+             rows: 1  (cols: g h i)\n  \"#2\" \"[]\" {}\n",
+            "{text}"
+        );
     }
 }

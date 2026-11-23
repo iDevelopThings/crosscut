@@ -8,6 +8,9 @@
 #[allow(dead_code)] // This includer has no use for the submodule fixture.
 mod git_scratch;
 
+#[path = "../../../tests/support/mcp_json.rs"]
+mod mcp_json;
+
 #[path = "support/daemon.rs"]
 #[allow(dead_code)] // This includer uses the MCP client only.
 mod daemon;

@@ -10,6 +10,9 @@
 #[allow(dead_code)] // This includer has no use for the submodule fixture.
 mod git_scratch;
 
+#[path = "../../../tests/support/mcp_json.rs"]
+mod mcp_json;
+
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
@@ -184,10 +187,8 @@ impl Client {
     /// structured content.
     async fn concurrently(&mut self, calls: &[(&str, Value)]) -> Vec<Value> {
         for (id, (method, arguments)) in calls.iter().enumerate() {
-            let mut arguments = arguments.clone();
-            arguments["format"] = json!("json");
             self.send(&json!({"jsonrpc": "2.0", "id": id, "method": "tools/call",
-                "params": {"name": method.replace('.', "_"), "arguments": arguments}}))
+                "params": mcp_json::json_call(&method.replace('.', "_"), arguments.clone())}))
                 .await;
         }
         let mut answers = vec![Value::Null; calls.len()];

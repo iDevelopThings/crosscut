@@ -84,7 +84,8 @@ const FORMAT: &str = "format";
 
 fn format_schema() -> Value {
     serde_json::json!({
-        "description": "How the result is written. `compact`: terse text, one line per             item, with handles and cursors whole. `json`: the full answer as structured             content.",
+        "description": "How the result is written. `compact`: terse text, one line per item, \
+            with handles and cursors whole. `json`: the full answer as structured content.",
         "type": "string",
         "enum": ["compact", "json"],
         "default": "compact",

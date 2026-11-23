@@ -790,7 +790,46 @@ function prepareRename(workspace_id: string, path: string, line: number, column:
     };
 }
 
-/** `edit_apply` of the plan the model's latest `semantic_prepare_rename` returned, in json. */
+/**
+ * A compact `semantic_prepare_rename` answer read back: the plan, its revision, coverage and
+ * provenance from the header, and each file's edits from the table under its row.
+ */
+function previewOf(result: Result): Preview & {provenance: {provider: string}} {
+    const text = textOf(result.content);
+    const [, sequence, workspace_id] = /^sequence=(\d+) workspace_id=(\S+)$/.exec(lineOf(text, "revision") ?? "") ?? [];
+    const complete = lineOf(text, "coverage") === "complete";
+    const lines = text.split(/\r?\n/);
+    const start = lines.findIndex(line => /^files: \d+  \(cols: at\)$/.test(line));
+    if (start < 0) throw new Error(`no files table in:\n${text}`);
+    const files: Preview["files"] = [];
+    let columns: string[] = [];
+    for (const line of lines.slice(start + 1)) {
+        if (!line.startsWith("  ")) break;
+        const header = /^    edits: \d+  \(cols: ([^)]*)\)$/.exec(line);
+        if (header) {
+            columns = header[1]!.split(" ");
+        } else if (/^  \S/.test(line)) {
+            files.push({path: cellsOf(line.trim())[0]!, edits: []});
+        } else if (/^      \S/.test(line)) {
+            const edit = Object.fromEntries(columns.map((column, n) => [column, cellsOf(line.trim())[n]!]));
+            files.at(-1)!.edits.push({lines: {first: Number(edit.at!.split(":")[0])},
+                old_text: edit.old_text!, new_text: edit.new_text!});
+        } else {
+            throw new Error(`unexpected line ${JSON.stringify(line)} in:\n${text}`);
+        }
+    }
+    expect(files.length).toBe(Number(/^files: (\d+)/m.exec(text)![1]));
+    return {revision: {workspace_id: workspace_id!, sequence: sequence!},
+        coverage: {complete, gaps: complete ? [] : rowsOf(text, "gaps")},
+        plan_id: lineOf(text, "plan_id")!,
+        provenance: {provider: /^provider=(\S+)/.exec(lineOf(text, "provenance") ?? "")?.[1] ?? ""},
+        files};
+}
+
+/**
+ * `edit_apply`, in json, of the plan ID the model read in the compact text of its latest
+ * `semantic_prepare_rename`, as a model copies it.
+ */
 function applyPrepared(workspace_id: string): Step {
     const step: Step = {
         call: {name: "mcp__crosscut__edit_apply", input: {workspace_id, format: "json"}},
@@ -798,7 +837,7 @@ function applyPrepared(workspace_id: string): Step {
     };
     step.before = call => {
         const prepared = results(call).filter(result => result.name === "mcp__crosscut__semantic_prepare_rename").at(-1);
-        const plan_id = prepared && answerOf<{plan_id?: string}>(prepared, "plan_id").plan_id;
+        const plan_id = prepared && lineOf(textOf(prepared.content), "plan_id");
         if (!plan_id) throw new Error("no plan_id in the prepare result");
         step.call!.input = {workspace_id, plan_id, format: "json"};
         step.codex!.input = {workspace_id, plan_id, format: "json"};
@@ -849,10 +888,10 @@ for (const provider of ["claude", "codex"] as const satisfies readonly Provider[
             const goWorkspace = (await connection.open(go)).workspace_id;
             await settle(connection, goWorkspace, scale, go);
             model = startFakeModel({rename: [
-                json(prepareRename(workspace, PICK.path, PICK.line, PICK.column, "Choose")),
+                prepareRename(workspace, PICK.path, PICK.line, PICK.column, "Choose"),
                 applyPrepared(workspace),
                 json(search(workspace, "Choose")),
-                json(prepareRename(goWorkspace, scale.path, scale.line, scale.column, "Multiply")),
+                prepareRename(goWorkspace, scale.path, scale.line, scale.column, "Multiply"),
                 applyPrepared(goWorkspace),
                 json(search(goWorkspace, "Multiply")),
                 {text: "Renamed."},
@@ -869,7 +908,9 @@ for (const provider of ["claude", "codex"] as const satisfies readonly Provider[
             // a plan bound to this workspace. Nothing written yet.
             expect(prepared.name).toBe("mcp__crosscut__semantic_prepare_rename");
             if (provider === "claude") expect(prepared.error).toBe(false);
-            const preview = answerOf<Preview>(prepared, "plan_id");
+            // The previews are compact, as a model receives them by default.
+            expect(objects(textOf(prepared.content))).toEqual([]);
+            const preview = previewOf(prepared);
             expect(preview.plan_id).toMatch(/^plan_[0-9a-f]{32}$/);
             expect(preview.revision.workspace_id).toBe(workspace);
             expect(preview.coverage).toEqual({complete: true, gaps: []});
@@ -904,7 +945,7 @@ for (const provider of ["claude", "codex"] as const satisfies readonly Provider[
             // applied from the Go plan, and searched in that workspace's new revision.
             expect(preparedGo.name).toBe("mcp__crosscut__semantic_prepare_rename");
             if (provider === "claude") expect(preparedGo.error).toBe(false);
-            const previewGo = answerOf<Preview & {provenance: {provider: string}}>(preparedGo, "plan_id");
+            const previewGo = previewOf(preparedGo);
             expect(previewGo.revision.workspace_id).toBe(goWorkspace);
             expect(previewGo.provenance.provider).toBe("gopls");
             expect(previewGo.coverage).toEqual({complete: true, gaps: []});

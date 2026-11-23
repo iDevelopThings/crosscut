@@ -260,6 +260,8 @@ async fn every_tool_takes_a_format_that_defaults_to_compact() {
         let format = &tool["inputSchema"]["properties"]["format"];
         assert_eq!(format["enum"], json!(["compact", "json"]), "{tool}");
         assert_eq!(format["default"], "compact", "{tool}");
+        let description = format["description"].as_str().unwrap();
+        assert!(!description.contains("  "), "{description:?}");
         let required = tool["inputSchema"]["required"].as_array();
         assert!(
             required.is_none_or(|r| !r.contains(&json!("format"))),

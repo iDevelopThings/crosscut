@@ -19,6 +19,7 @@ use crosscut_contracts::semantic::CheckoutChoice;
 use serde_json::{Value, json};
 
 use crate::indexing_tests::git_scratch::{Scratch, add_worktree, for_each_root, git, on_one_root};
+use crate::semantic_tests::mcp_json::json_call;
 use crate::semantic_tests::{Mcp, serve};
 use crate::shipped_tests::{World, overload_fixture};
 
@@ -160,10 +161,9 @@ fn add_integer_overload(root: &Path) {
 
 /// A tool call's outcome in the json form: its structured content, and whether it is an
 /// error result.
-async fn call(client: &mut Mcp, name: &str, mut arguments: Value) -> (bool, Value) {
-    arguments["format"] = json!("json");
+async fn call(client: &mut Mcp, name: &str, arguments: Value) -> (bool, Value) {
     let response = client
-        .request("tools/call", json!({"name": name, "arguments": arguments}))
+        .request("tools/call", json_call(name, arguments))
         .await;
     let result = &response["result"];
     assert!(result.is_object(), "{name}: {response}");
@@ -404,9 +404,9 @@ fn a_lead_disconnected_during_a_call_leaves_its_reviewer_and_the_other_repositor
             assert_eq!(open(&mut reviewer, &engine).await, e);
             let t = open(&mut other, &tracker).await;
             let ask = json!({"workspace_id": e, "path": "Caller.cs",
-                "line": CALLER_PICK.0, "column": CALLER_PICK.1, "format": "json"});
+                "line": CALLER_PICK.0, "column": CALLER_PICK.1});
             lead.send(&json!({"jsonrpc": "2.0", "id": 99, "method": "tools/call",
-                "params": {"name": "semantic_definition", "arguments": ask}}))
+                "params": json_call("semantic_definition", ask)}))
                 .await;
             // The lead's call is starting the worker when its connection closes.
             let deadline = Instant::now() + LOAD;
