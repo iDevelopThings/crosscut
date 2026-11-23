@@ -444,12 +444,110 @@ pub struct SymbolQuery {
     pub page: PageRequest,
 }
 
+/// How a call names the symbol it is about. A handle names one definition; a location or a
+/// name may match several, and the call answers for each of them, up to
+/// [`MATCHES_ANSWERED`], never refusing a name for being ambiguous.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum SymbolRef {
+    /// Found again at the revision being read, as [`SymbolHandle`] says.
+    Handle(SymbolHandle),
+    /// The definitions whose names start on the zero-based `line` of `path`, else those whose
+    /// bodies start on it (the first line a listing shows). With `name`, only those whose name
+    /// or qualified name it is, which tells apart two definitions on one line.
+    At {
+        path: WorkspacePath,
+        line: u32,
+        name: Option<String>,
+    },
+    /// The definitions whose qualified name ([`SymbolHandle::qualified_name`]) it is; when
+    /// none is, those whose qualified name ends with it after a `.`, so `render` finds
+    /// `Widget.render`. Looked up through the same name index symbol search reads.
+    Named(String),
+}
+
+impl SymbolRef {
+    /// The workspace a handle belongs to; a location or a name belongs to the call's.
+    pub fn owner(&self) -> Option<WorkspaceId> {
+        match self {
+            Self::Handle(handle) => Some(handle.revision.workspace_id),
+            Self::At { .. } | Self::Named(_) => None,
+        }
+    }
+}
+
+/// Most definitions one [`SymbolRef`] is answered for, and most pairs one trace follows. The
+/// same bound as the definitions an edge counts as its candidates: overloads and same-named
+/// members rarely pass it, a name with more is too common to be what a caller means by it,
+/// and each answer costs a full neighbors page or trace. The rest are named in a coverage
+/// gap.
+pub const MATCHES_ANSWERED: u32 = 8;
+
+/// How many definitions a [`SymbolRef`] matched and how many of them the answer is for.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Matched {
+    /// Every definition that matched, or at least this many when not `total_exact`.
+    pub total: u32,
+    /// Whether `total` counts every match; a name with very many definitions is counted only
+    /// as far as a bounded scan, which the answer's coverage then says.
+    pub total_exact: bool,
+    /// How many have an answer, at most [`MATCHES_ANSWERED`].
+    pub answered: u32,
+}
+
+impl Matched {
+    /// One definition, named by a handle.
+    pub const ONE: Self = Self {
+        total: 1,
+        total_exact: true,
+        answered: 1,
+    };
+}
+
+/// One answered definition's page of edges.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SymbolEdges {
+    pub symbol: Symbol,
+    pub edges: Page<Edge>,
+}
+
+/// A neighbors answer: what the reference matched, and each answered definition's edges, in
+/// the order of [`SymbolRef`]'s matches (by qualified name, then path and line).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Neighbors {
+    pub matched: Matched,
+    pub answers: Vec<SymbolEdges>,
+}
+
+/// The paths found between one pair of a trace's ends.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct TracePair {
+    pub from: Symbol,
+    pub to: Symbol,
+    pub paths: Vec<Vec<Edge>>,
+}
+
+/// A trace answer: what each end matched, and the paths of each pair traced, every `from`
+/// with every `to`, at most [`MATCHES_ANSWERED`] pairs.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Traces {
+    pub from: Matched,
+    pub to: Matched,
+    pub answers: Vec<TracePair>,
+}
+
+/// A source answer: what the reference matched, and each answered definition's text.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Sources {
+    pub matched: Matched,
+    pub answers: Vec<SymbolSource>,
+}
+
 /// The edges into (`Incoming`) or out of (`Outgoing`) one symbol, optionally only of some
 /// kinds. Outgoing edges start at sites directly inside the symbol, not inside a definition
 /// it contains, plus the definitions it contains directly.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct NeighborQuery {
-    pub symbol: SymbolHandle,
+    pub symbol: SymbolRef,
     pub direction: Direction,
     pub kinds: Vec<EdgeKind>,
     pub page: PageRequest,
@@ -465,8 +563,8 @@ pub struct NeighborQuery {
 /// [`GapReason::LimitReached`]: crate::evidence::GapReason::LimitReached
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct TraceQuery {
-    pub from: SymbolHandle,
-    pub to: SymbolHandle,
+    pub from: SymbolRef,
+    pub to: SymbolRef,
     pub max_depth: u32,
     pub max_paths: u32,
 }
@@ -590,14 +688,14 @@ pub trait GraphProvider: Send + Sync {
         cx: &'a RequestContext,
         snapshot: Arc<dyn Snapshot>,
         query: NeighborQuery,
-    ) -> BoxFuture<'a, GraphResult<Page<Edge>>>;
+    ) -> BoxFuture<'a, GraphResult<Neighbors>>;
 
     fn trace_paths<'a>(
         &'a self,
         cx: &'a RequestContext,
         snapshot: Arc<dyn Snapshot>,
         query: TraceQuery,
-    ) -> BoxFuture<'a, GraphResult<Vec<Vec<Edge>>>>;
+    ) -> BoxFuture<'a, GraphResult<Traces>>;
 
     fn coverage<'a>(
         &'a self,
@@ -607,13 +705,13 @@ pub trait GraphProvider: Send + Sync {
         gaps: PageRequest,
     ) -> BoxFuture<'a, GraphResult<CoverageReport>>;
 
-    /// The declaration text of the symbol `handle` names at the snapshot's revision.
+    /// The declaration text of each definition `symbol` names at the snapshot's revision.
     fn symbol_source<'a>(
         &'a self,
         cx: &'a RequestContext,
         snapshot: Arc<dyn Snapshot>,
-        handle: SymbolHandle,
-    ) -> BoxFuture<'a, GraphResult<SymbolSource>>;
+        symbol: SymbolRef,
+    ) -> BoxFuture<'a, GraphResult<Sources>>;
 
     /// One page of matches in the snapshot's files, in path and then byte order.
     fn search_text<'a>(
@@ -672,34 +770,38 @@ pub trait StructuralQueries: Send + Sync {
         under: Option<WorkspacePath>,
         gaps: PageRequest,
     ) -> GraphResult<CoverageReport>;
-    /// One page of a symbol's edges at the workspace's latest revision, or at the revision
-    /// the cursor names. The handle is found again at that revision as [`SymbolHandle`]
-    /// says, and refused as [`DomainError::InvalidArgument`] when it names nothing there.
-    /// A handle or cursor of another workspace is [`DomainError::WrongScope`].
+    /// One page of edges of each definition the query's [`SymbolRef`] matches, at the
+    /// workspace's latest revision, or at the revision the cursor names. A handle is found
+    /// again at that revision as [`SymbolHandle`] says, and refused as
+    /// [`DomainError::InvalidArgument`] when it names nothing there; a location where no
+    /// definition starts is [`DomainError::NoSymbolAt`]; a name is never refused, and one
+    /// that matches nothing is a complete answer for no definition. A handle or cursor of
+    /// another workspace is [`DomainError::WrongScope`]. With a cursor, only the definition
+    /// whose page it continues is answered.
     fn neighbors(
         &self,
         cx: &RequestContext,
         workspace: WorkspaceId,
         query: NeighborQuery,
-    ) -> GraphResult<Page<Edge>>;
+    ) -> GraphResult<Neighbors>;
 
-    /// The paths [`TraceQuery`] describes, at the workspace's latest revision, both handles
-    /// found again there as [`StructuralQueries::neighbors`] does.
+    /// The paths [`TraceQuery`] describes, at the workspace's latest revision, for each pair
+    /// of the definitions its ends match, as [`StructuralQueries::neighbors`] matches them.
     fn trace_paths(
         &self,
         cx: &RequestContext,
         workspace: WorkspaceId,
         query: TraceQuery,
-    ) -> GraphResult<Vec<Vec<Edge>>>;
+    ) -> GraphResult<Traces>;
 
-    /// The declaration text of the symbol a handle names, at the workspace's latest
-    /// revision, the handle found again there as [`StructuralQueries::neighbors`] does.
+    /// The declaration text of each definition `symbol` matches, at the workspace's latest
+    /// revision, as [`StructuralQueries::neighbors`] matches it.
     fn symbol_source(
         &self,
         cx: &RequestContext,
         workspace: WorkspaceId,
-        handle: SymbolHandle,
-    ) -> GraphResult<SymbolSource>;
+        symbol: SymbolRef,
+    ) -> GraphResult<Sources>;
 
     /// One page of the matches of a text or a regular expression in the files of the
     /// workspace's view: its own files as they stand after every edit made before the call,

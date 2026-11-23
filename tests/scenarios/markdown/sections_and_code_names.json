@@ -61,14 +61,16 @@
      "call": "graph.symbol_source", "params": {"workspace_id": "$a", "symbol": "$causes"},
      "expect": {
        "coverage": {"complete": true, "gaps": []},
-       "symbol": {"qualified_name": "Plan.Correction causes"},
-       "text": "## Correction causes\n\nA wrong `Square.Area()` changes `Scale`; `go test ./...` names nothing.\n\n### Details\n\nOnly prose here.\n\n"
+       "answers": [{
+         "symbol": {"qualified_name": "Plan.Correction causes"},
+         "text": "## Correction causes\n\nA wrong `Square.Area()` changes `Scale`; `go test ./...` names nothing.\n\n### Details\n\nOnly prose here.\n\n"
+       }]
      }},
     {"about": "A section's outgoing edges: its subsection, resolved, and the Go symbols its code names name, candidates; `go test ./...` names nothing.",
      "call": "graph.neighbors", "params": {"workspace_id": "$a", "symbol": "$causes", "direction": "outgoing"},
      "expect": {
        "coverage": {"complete": true, "gaps": []},
-       "edges": {"$unordered": [
+       "answers": [{"edges": {"$unordered": [
          {"kind": "contains", "confidence": "resolved", "to": {"qualified_name": "Plan.Correction causes.Details"}},
          {"kind": "references", "confidence": "candidate", "candidates": 1, "name": "Area",
           "to": {"qualified_name": "Square.Area", "language": "go", "path": "shapes/shapes.go"},
@@ -76,7 +78,7 @@
          {"kind": "references", "confidence": "candidate", "candidates": 1, "name": "Scale",
           "to": {"qualified_name": "Scale", "language": "go"},
           "site": {"path": "docs/PLAN.md", "range": {"start": 108, "end": 113}, "line": 7}}
-       ]}
+       ]}}]
      }},
     {"call": "graph.search_symbols", "params": {"workspace_id": "$a", "name": "Scale"},
      "expect": {"symbols": [{"qualified_name": "Scale", "language": "go"}]},
@@ -84,7 +86,7 @@
     {"about": "A Go symbol's incoming edges include the sections that name it.",
      "call": "graph.neighbors", "params": {"workspace_id": "$a", "symbol": "$scale", "direction": "incoming"},
      "expect": {
-       "edges": {"$unordered": [
+       "answers": [{"edges": {"$unordered": [
          {"kind": "calls", "confidence": "candidate", "from": {"name": "main", "language": "go"},
           "site": {"path": "app/main.go", "line": 14}},
          {"kind": "references", "confidence": "candidate", "candidates": 1,
@@ -93,7 +95,7 @@
          {"kind": "references", "confidence": "candidate", "candidates": 1,
           "from": {"qualified_name": "Plan.Correction causes", "kind": "heading"},
           "site": {"path": "docs/PLAN.md", "range": {"start": 108, "end": 113}, "line": 7}}
-       ]}
+       ]}}]
      }},
     {"about": "Fan-in counts the doc's sites.",
      "call": "graph.fan", "params": {"workspace_id": "$a", "by": "fan_in", "limit": 50},

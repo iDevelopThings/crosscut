@@ -1,0 +1,53 @@
+{
+  "code": -32602,
+  "data": {
+    "code": "no_symbol_at",
+    "line": 15,
+    "nearest": [
+      {
+        "body": {
+          "end": 200,
+          "start": 154
+        },
+        "body_lines": {
+          "first": 17,
+          "last": 19
+        },
+        "handle": "ws_00000000000000000000000000002222.1763600000000.160.166.14.src/widget.toyWidget.render",
+        "kind": "method",
+        "language": "toy",
+        "line": 17,
+        "name": "render",
+        "name_range": {
+          "end": 166,
+          "start": 160
+        },
+        "path": "src/widget.toy",
+        "qualified_name": "Widget.render"
+      },
+      {
+        "body": {
+          "end": 160,
+          "start": 114
+        },
+        "body_lines": {
+          "first": 13,
+          "last": 15
+        },
+        "handle": "ws_00000000000000000000000000002222.1763600000000.120.126.14.src/widget.toyWidget",
+        "kind": "type",
+        "language": "toy",
+        "line": 13,
+        "name": "Widget",
+        "name_range": {
+          "end": 126,
+          "start": 120
+        },
+        "path": "src/widget.toy",
+        "qualified_name": "Widget"
+      }
+    ],
+    "path": "src/widget.toy"
+  },
+  "message": "No definition starts on line 15 of src/widget.toy; the nearest are listed."
+}

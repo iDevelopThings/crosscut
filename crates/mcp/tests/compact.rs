@@ -444,6 +444,10 @@ fn expected_object(map: &Map<String, Value>, merge_own: bool) -> Map<String, Val
         .clone();
     }
     let (at, mut dropped) = rule_at(map);
+    // Rule: a symbol's handle goes; its `at` or qualified name names it to a later call.
+    if is_symbol(&Value::Object(map.clone())) {
+        dropped.push("handle");
+    }
     if rule_name(map) {
         dropped.push("name");
     }

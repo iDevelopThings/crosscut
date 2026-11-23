@@ -4,6 +4,7 @@ use std::fmt;
 
 use crate::capability::Operation;
 use crate::edit::EditPlanId;
+use crate::graph::Symbol;
 use crate::host::ProbeError;
 use crate::project::ProjectCandidate;
 use crate::resource::Interruption;
@@ -58,6 +59,15 @@ pub enum DomainError {
     /// [`ProbeError::Interrupted`]; convert a probe failure with `From`.
     InvalidRoot(ProbeError),
     InvalidArgument(String),
+    /// No definition starts on the zero-based `line` of `path` (with the name asked for, when
+    /// one was). `nearest` are the file's definitions closest to the line, nearest first, so
+    /// the caller can name one of them.
+    NoSymbolAt {
+        path: WorkspacePath,
+        line: u32,
+        name: Option<String>,
+        nearest: Vec<Symbol>,
+    },
     Cancelled,
     DeadlineExceeded,
     /// The work could not start now: a queue is full, or the checkout being opened kept
@@ -128,6 +138,12 @@ impl fmt::Display for DomainError {
             }
             Self::InvalidRoot(error) => write!(f, "the path is not a usable root: {error:?}"),
             Self::InvalidArgument(detail) => write!(f, "invalid argument: {detail}"),
+            Self::NoSymbolAt { path, line, .. } => write!(
+                f,
+                "no definition starts on line {} of {}",
+                line.saturating_add(1),
+                path.as_str()
+            ),
             Self::Cancelled => f.write_str("the request was cancelled"),
             Self::DeadlineExceeded => f.write_str("the request ran out of time"),
             Self::Busy => f.write_str("the service is busy"),

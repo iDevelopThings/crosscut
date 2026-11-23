@@ -50,7 +50,7 @@ Read-only: **no**
 
 | Name | Type | Required | Description |
 |---|---|---|---|
-| `format` | `compact` \| `json` | optional, default `compact` | How the result is written. `compact`: terse text, one line per item, with handles and cursors whole. `json`: the full answer as structured content. |
+| `format` | `compact` \| `json` | optional, default `compact` | How the result is written. `compact`: terse text, one line per item, cursors whole; a symbol is shown by its `at` and qualified name, which name it to later calls, without its handle. `json`: the full answer as structured content, handles included. |
 | `root` | string | required | Absolute path of the checkout, or of a directory inside it. |
 
 #### Output
@@ -98,7 +98,7 @@ Read-only: **yes** (`readOnlyHint`; a client may run it beside other calls)
 
 | Name | Type | Required | Description |
 |---|---|---|---|
-| `format` | `compact` \| `json` | optional, default `compact` | How the result is written. `compact`: terse text, one line per item, with handles and cursors whole. `json`: the full answer as structured content. |
+| `format` | `compact` \| `json` | optional, default `compact` | How the result is written. `compact`: terse text, one line per item, cursors whole; a symbol is shown by its `at` and qualified name, which name it to later calls, without its handle. `json`: the full answer as structured content, handles included. |
 | `workspace_id` | string `^ws_[0-9a-f]{32}$` | required | A workspace's ID, from workspace.open. |
 
 #### Output
@@ -180,7 +180,7 @@ Read-only: **no**
 | Name | Type | Required | Description |
 |---|---|---|---|
 | `attachment_id` | string `^att_[0-9a-f]{32}$` | required | An attachment's ID, from workspace.open; workspace.release ends it. |
-| `format` | `compact` \| `json` | optional, default `compact` | How the result is written. `compact`: terse text, one line per item, with handles and cursors whole. `json`: the full answer as structured content. |
+| `format` | `compact` \| `json` | optional, default `compact` | How the result is written. `compact`: terse text, one line per item, cursors whole; a symbol is shown by its `at` and qualified name, which name it to later calls, without its handle. `json`: the full answer as structured content, handles included. |
 | `workspace_id` | string `^ws_[0-9a-f]{32}$` | required | A workspace's ID, from workspace.open. |
 
 #### Output
@@ -216,7 +216,7 @@ Read-only: **no**
 
 | Name | Type | Required | Description |
 |---|---|---|---|
-| `format` | `compact` \| `json` | optional, default `compact` | How the result is written. `compact`: terse text, one line per item, with handles and cursors whole. `json`: the full answer as structured content. |
+| `format` | `compact` \| `json` | optional, default `compact` | How the result is written. `compact`: terse text, one line per item, cursors whole; a symbol is shown by its `at` and qualified name, which name it to later calls, without its handle. `json`: the full answer as structured content, handles included. |
 | `workspace_id` | string `^ws_[0-9a-f]{32}$` | required | A workspace's ID, from workspace.open. |
 
 #### Output
@@ -271,7 +271,7 @@ Read-only: **yes** (`readOnlyHint`; a client may run it beside other calls)
 | Name | Type | Required | Description |
 |---|---|---|---|
 | `cursor` | string | optional | `next_cursor` of the previous page of the same search. |
-| `format` | `compact` \| `json` | optional, default `compact` | How the result is written. `compact`: terse text, one line per item, with handles and cursors whole. `json`: the full answer as structured content. |
+| `format` | `compact` \| `json` | optional, default `compact` | How the result is written. `compact`: terse text, one line per item, cursors whole; a symbol is shown by its `at` and qualified name, which name it to later calls, without its handle. `json`: the full answer as structured content, handles included. |
 | `kinds` | array of [`WireSymbolKind`](#wiresymbolkind) | optional | Only definitions of these kinds, such as `type`, `function` or `method`, or a kind a language declares. Every kind when empty or absent. |
 | `limit` | integer | optional | Most symbols in the page, 1 to 1024; 100 when absent. |
 | `matching` | [`WireNameMatch`](#wirenamematch) | optional, default `exact` | How `name` is matched; `exact` when absent. |
@@ -316,9 +316,9 @@ coverage: partial
     src/broken.toy parse_error "the parser could not read part of the file"
 provenance: provider=tree-sitter version=0.1.0
 revision: sequence=1763600000000 workspace_id=ws_00000000000000000000000000002222
-symbols: 2  (cols: qualified_name kind at handle)
-  Widget type src/widget.toy:13-15 ws_00000000000000000000000000002222.1763600000000.120.126.14.src/widget.toyWidget
-  Widget.widget_count rule src/widget.toy:31-33 ws_00000000000000000000000000002222.1763600000000.300.312.14.src/widget.toyWidget.widget_count
+symbols: 2  (cols: qualified_name kind at)
+  Widget type src/widget.toy:13-15
+  Widget.widget_count rule src/widget.toy:31-33
 next_cursor: ws_00000000000000000000000000002222.1763600000000.0a0b
 ```
 
@@ -333,7 +333,7 @@ Read-only: **yes** (`readOnlyHint`; a client may run it beside other calls)
 | Name | Type | Required | Description |
 |---|---|---|---|
 | `cursor` | string | optional | `next_cursor` of the previous page of the same outline. |
-| `format` | `compact` \| `json` | optional, default `compact` | How the result is written. `compact`: terse text, one line per item, with handles and cursors whole. `json`: the full answer as structured content. |
+| `format` | `compact` \| `json` | optional, default `compact` | How the result is written. `compact`: terse text, one line per item, cursors whole; a symbol is shown by its `at` and qualified name, which name it to later calls, without its handle. `json`: the full answer as structured content, handles included. |
 | `limit` | integer | optional | Most symbols in the page, 1 to 1024; 100 when absent. |
 | `path` | string | required | The file, a forward-slash path relative to the workspace root. |
 | `workspace_id` | string `^ws_[0-9a-f]{32}$` | required | A workspace's ID, from workspace.open. |
@@ -369,9 +369,9 @@ coverage: partial
     src/widget.toy parse_error "the parser could not read part of the file"
 provenance: provider=tree-sitter version=0.1.0
 revision: sequence=1763600000000 workspace_id=ws_00000000000000000000000000002222
-symbols: 2  (cols: qualified_name kind at handle)
-  Widget type src/widget.toy:13-15 ws_00000000000000000000000000002222.1763600000000.120.126.14.src/widget.toyWidget
-  Widget.widget_count rule src/widget.toy:31-33 ws_00000000000000000000000000002222.1763600000000.300.312.14.src/widget.toyWidget.widget_count
+symbols: 2  (cols: qualified_name kind at)
+  Widget type src/widget.toy:13-15
+  Widget.widget_count rule src/widget.toy:31-33
 next_cursor: ws_00000000000000000000000000002222.1763600000000.outline.0a0b.2
 ```
 
@@ -386,7 +386,7 @@ Read-only: **yes** (`readOnlyHint`; a client may run it beside other calls)
 | Name | Type | Required | Description |
 |---|---|---|---|
 | `cursor` | string | optional | `next_cursor` of the previous page of the same report. |
-| `format` | `compact` \| `json` | optional, default `compact` | How the result is written. `compact`: terse text, one line per item, with handles and cursors whole. `json`: the full answer as structured content. |
+| `format` | `compact` \| `json` | optional, default `compact` | How the result is written. `compact`: terse text, one line per item, cursors whole; a symbol is shown by its `at` and qualified name, which name it to later calls, without its handle. `json`: the full answer as structured content, handles included. |
 | `limit` | integer | optional | Most gaps in the page, 1 to 1024; 100 when absent. A page holds at most 1023. |
 | `under` | string | optional | Only gaps in files beneath this directory, a forward-slash path relative to the workspace root. The totals are always the whole workspace's. |
 | `workspace_id` | string `^ws_[0-9a-f]{32}$` | required | A workspace's ID, from workspace.open. |
@@ -436,7 +436,7 @@ next_cursor: ws_00000000000000000000000000002222.1763600000000.gaps.0a0b
 
 ### graph_neighbors
 
-List the edges into (incoming: callers, references, the containing definition) or out of (outgoing: callees, references, contained definitions) one symbol, named by a handle from graph.search_symbols or an edge, in the workspace's latest revision. Edges are matched by name: a candidate edge's target is one of `candidates` same-named definitions, so more than 1 means ambiguous; containment is resolved, but for a member declared in another file than its type. References include fields and properties read or written through a value. Implementations are implements edges: of a type to its interfaces, and of a method to the interface method it implements. Each edge gives its site's path and byte range. The answer reflects every edit made before the call and says whether it is complete. Page with next_cursor.
+List the edges into (incoming: callers, references, the containing definition) or out of (outgoing: callees, references, contained definitions) a symbol, in the workspace's latest revision. Name it by the path and first line of a listed symbol's `at` (`{"path", "line"}`), by a qualified name (`{"name"}`), or by a handle; a name matching several definitions answers for each, up to 8, each labelled, and says how many matched. Edges are matched by name: a candidate edge's target is one of `candidates` same-named definitions, so more than 1 means ambiguous; containment is resolved, but for a member declared in another file than its type. References include fields and properties read or written through a value. Implementations are implements edges: of a type to its interfaces, and of a method to the interface method it implements. Each edge gives its site's path and byte range. The answer reflects every edit made before the call and says whether it is complete. Page with next_cursor.
 
 Read-only: **yes** (`readOnlyHint`; a client may run it beside other calls)
 
@@ -444,21 +444,21 @@ Read-only: **yes** (`readOnlyHint`; a client may run it beside other calls)
 
 | Name | Type | Required | Description |
 |---|---|---|---|
-| `cursor` | string | optional | `next_cursor` of the previous page of the same call. |
+| `cursor` | string | optional | An answer's `next_cursor` from the previous page of the same call, with the same `symbol`: only the definition it continues is answered. |
 | `direction` | [`WireDirection`](#wiredirection) | required |  |
-| `format` | `compact` \| `json` | optional, default `compact` | How the result is written. `compact`: terse text, one line per item, with handles and cursors whole. `json`: the full answer as structured content. |
+| `format` | `compact` \| `json` | optional, default `compact` | How the result is written. `compact`: terse text, one line per item, cursors whole; a symbol is shown by its `at` and qualified name, which name it to later calls, without its handle. `json`: the full answer as structured content, handles included. |
 | `kinds` | array of [`WireEdgeKind`](#wireedgekind) | optional | Only edges of these kinds. Every kind when empty or absent. |
-| `limit` | integer | optional | Most sites in the page, 1 to 1024; 100 when absent. An ambiguous site gives one edge per candidate. |
-| `symbol` | string | required | A symbol's `handle`, from graph.search_symbols or an edge. |
+| `limit` | integer | optional | Most sites in the page of each definition answered, 1 to 1024; 100 when absent. An ambiguous site gives one edge per candidate. |
+| `symbol` | [`WireSymbolRef`](#wiresymbolref) | required | The symbol: `{"path", "line"}` from a listed symbol's `at` (path and first line), `{"name"}` for a qualified name such as `Widget.render` or `render`, or a symbol's `handle`. A name or a location matching several definitions answers for each. |
 | `workspace_id` | string `^ws_[0-9a-f]{32}$` | required | A workspace's ID, from workspace.open. |
 
 #### Output
 
 | Name | Type | Required | Description |
 |---|---|---|---|
+| `answers` | array of [`WireSymbolEdges`](#wiresymboledges) | required | One per definition answered, by qualified name, then path and line; empty when a name matched none. |
 | `coverage` | [`WireCoverage`](#wirecoverage) | required |  |
-| `edges` | array of [`WireEdge`](#wireedge) | required |  |
-| `next_cursor` | string | optional | Present when the symbol may have more edges: pass it as `cursor` to continue. A page can hold fewer sites than `limit` and still have a cursor. |
+| `matched` | [`WireMatched`](#wirematched) | required | What `symbol` matched. |
 | `provenance` | [`WireProvenance`](#wireprovenance) | required |  |
 | `revision` | [`WireWorkspaceRevision`](#wireworkspacerevision) | required | The revision every edge belongs to. |
 
@@ -475,7 +475,11 @@ Arguments:
     "contains"
   ],
   "limit": 4,
-  "symbol": "ws_00000000000000000000000000002222.1763600000000.160.166.14.src/widget.toyWidget.render",
+  "symbol": {
+    "line": 17,
+    "name": "render",
+    "path": "src/widget.toy"
+  },
   "workspace_id": "ws_00000000000000000000000000002222"
 }
 ```
@@ -486,23 +490,25 @@ Result:
 coverage: complete
 provenance: provider=tree-sitter version=0.1.0
 revision: sequence=1763600000000 workspace_id=ws_00000000000000000000000000002222
-edges: 5  (cols: name kind candidates confidence from site to)
-  render contains 1 resolved #1 src/widget.toy:17 #2
-  draw calls 2 candidate #2 src/widget.toy:19 #3
-  draw calls 2 candidate #2 src/widget.toy:19 #4
-  blit calls 0 candidate #2 src/widget.toy:20 -
-  render references 1 candidate - src/widget.toy:3 #2
-refs: 4  (cols: ref qualified_name kind at handle)
-  #1 Widget type src/widget.toy:13-15 ws_00000000000000000000000000002222.1763600000000.120.126.14.src/widget.toyWidget
-  #2 Widget.render method src/widget.toy:17-19 ws_00000000000000000000000000002222.1763600000000.160.166.14.src/widget.toyWidget.render
-  #3 draw function src/canvas.toy:5-7 ws_00000000000000000000000000002222.1763600000000.40.44.14.src/canvas.toydraw
-  #4 draw function src/paper.toy:8-10 ws_00000000000000000000000000002222.1763600000000.70.74.13.src/paper.toydraw
-next_cursor: ws_00000000000000000000000000002222.1763600000000.o160.4
+matched: answered=1 total=1 total_exact=true
+answers: 1  (cols: qualified_name kind at next_cursor)
+  Widget.render method src/widget.toy:17-19 ws_00000000000000000000000000002222.1763600000000.o160.4
+    edges: 5  (cols: name kind candidates confidence from site to)
+      render contains 1 resolved #1 src/widget.toy:17 #2
+      draw calls 2 candidate #2 src/widget.toy:19 #3
+      draw calls 2 candidate #2 src/widget.toy:19 #4
+      blit calls 0 candidate #2 src/widget.toy:20 -
+      render references 1 candidate - src/widget.toy:3 #2
+refs: 4  (cols: ref qualified_name kind at)
+  #1 Widget type src/widget.toy:13-15
+  #2 Widget.render method src/widget.toy:17-19
+  #3 draw function src/canvas.toy:5-7
+  #4 draw function src/paper.toy:8-10
 ```
 
 ### graph_trace_paths
 
-Find call and reference paths from one symbol to another, both named by handles, shortest first, each at most max_depth edges, in the workspace's latest revision. Edges are name-matched candidates, as graph.neighbors gives them, but for a method's implements edge to an interface method, which a trace does not follow. A trace cut short by max_depth, max_paths or its own budget is incomplete with one limit_reached gap per bound, saying how much it cut, so no paths and complete means none exist within the depth.
+Find call and reference paths from one symbol to another, shortest first, each at most max_depth edges, in the workspace's latest revision. Name each end as graph.neighbors takes a symbol, by a listed symbol's `at` or a name; ends matching several definitions trace each pair, up to 8, each labelled. Edges are name-matched candidates, as graph.neighbors gives them, but for a method's implements edge to an interface method, which a trace does not follow. A trace cut short by max_depth, max_paths or its own budget is incomplete with one limit_reached gap per bound, saying how much it cut, so no paths and complete means none exist within the depth.
 
 Read-only: **yes** (`readOnlyHint`; a client may run it beside other calls)
 
@@ -510,19 +516,20 @@ Read-only: **yes** (`readOnlyHint`; a client may run it beside other calls)
 
 | Name | Type | Required | Description |
 |---|---|---|---|
-| `format` | `compact` \| `json` | optional, default `compact` | How the result is written. `compact`: terse text, one line per item, with handles and cursors whole. `json`: the full answer as structured content. |
-| `from` | string | required | The `handle` of the symbol the paths start at. |
+| `format` | `compact` \| `json` | optional, default `compact` | How the result is written. `compact`: terse text, one line per item, cursors whole; a symbol is shown by its `at` and qualified name, which name it to later calls, without its handle. `json`: the full answer as structured content, handles included. |
+| `from` | [`WireSymbolRef`](#wiresymbolref) | required | The symbol the paths start at, in any form `graph.neighbors` takes: `{"path", "line"}` from a listed symbol's `at`, `{"name"}` or a `handle`. Of several matches, each is traced. |
 | `max_depth` | integer | optional | Most edges in a path, 1 to 16; 4 when absent. |
 | `max_paths` | integer | optional | Most paths returned, 1 to 64; 8 when absent. |
-| `to` | string | required | The `handle` of the symbol the paths end at. |
+| `to` | [`WireSymbolRef`](#wiresymbolref) | required | The symbol the paths end at, in the same forms. |
 | `workspace_id` | string `^ws_[0-9a-f]{32}$` | required | A workspace's ID, from workspace.open. |
 
 #### Output
 
 | Name | Type | Required | Description |
 |---|---|---|---|
-| `coverage` | [`WireCoverage`](#wirecoverage) | required | Incomplete, with a `limit_reached` gap, when a bound stopped the trace: more paths may exist than are listed, even when none are. |
-| `paths` | array of [`WirePath`](#wirepath) | required | Shortest first. |
+| `answers` | array of [`WireTracePair`](#wiretracepair) | required | One per pair traced, every `from` with every `to` in order, at most 8; a coverage gap names the pairs left out. |
+| `coverage` | [`WireCoverage`](#wirecoverage) | required | Incomplete, with a `limit_reached` gap, when a bound stopped a trace: more paths may exist than are listed, even when none are. Of several pairs, a gap of one pair's trace starts with the pair it is of. |
+| `matched` | [`WireTraceMatched`](#wiretracematched) | required | What `from` and `to` matched. |
 | `provenance` | [`WireProvenance`](#wireprovenance) | required |  |
 | `revision` | [`WireWorkspaceRevision`](#wireworkspacerevision) | required | The revision every edge belongs to. |
 
@@ -535,7 +542,9 @@ Arguments:
   "from": "ws_00000000000000000000000000002222.1763600000000.10.14.12.src/main.toymain",
   "max_depth": 2,
   "max_paths": 3,
-  "to": "ws_00000000000000000000000000002222.1763600000000.40.44.14.src/canvas.toydraw",
+  "to": {
+    "name": "draw"
+  },
   "workspace_id": "ws_00000000000000000000000000002222"
 }
 ```
@@ -545,18 +554,25 @@ Result:
 ```text
 coverage: partial
   gaps: 1  (cols: reason detail)
-    limit_reached "the trace stopped at max_depth, 2 edges"
+    limit_reached "main (function, src/main.toy:2) to draw (function, src/canvas.toy:5): the trace stopped at max_depth, 2 edges"
 provenance: provider=tree-sitter version=0.1.0
 revision: sequence=1763600000000 workspace_id=ws_00000000000000000000000000002222
-paths: 1
-  -
-    edges: 2  (cols: name kind candidates confidence from site to)
-      run calls 1 candidate #1 src/main.toy:4 #2
-      draw calls 1 candidate #2 src/main.toy:9 #3
-refs: 3  (cols: ref qualified_name kind at handle)
-  #1 main function src/main.toy:2-4 ws_00000000000000000000000000002222.1763600000000.10.14.12.src/main.toymain
-  #2 run function src/main.toy:7-9 ws_00000000000000000000000000002222.1763600000000.60.63.12.src/main.toyrun
-  #3 draw function src/canvas.toy:5-7 ws_00000000000000000000000000002222.1763600000000.40.44.14.src/canvas.toydraw
+matched:
+  from: answered=1 total=1 total_exact=true
+  to: answered=2 total=2 total_exact=true
+answers: 2  (cols: from to paths)
+  #1 #3 -
+    paths: 1
+      -
+        edges: 2  (cols: name kind candidates confidence from site to)
+          run calls 1 candidate #1 src/main.toy:4 #2
+          draw calls 1 candidate #2 src/main.toy:9 #3
+  #1 #4 []
+refs: 4  (cols: ref qualified_name kind at)
+  #1 main function src/main.toy:2-4
+  #2 run function src/main.toy:7-9
+  #3 draw function src/canvas.toy:5-7
+  #4 draw function src/paper.toy:8-10
 ```
 
 ### graph_change_impact
@@ -572,7 +588,7 @@ Read-only: **yes** (`readOnlyHint`; a client may run it beside other calls)
 | `base` | [`WireChangeBase`](#wirechangebase) | optional, default `unstaged` | `unstaged` when absent. |
 | `commit` | string | optional | With `base: commit`, the commit as Git names one: a branch, a tag, an ID, `HEAD~1`. |
 | `depth` | integer | optional | How many edges of callers to follow from each changed symbol, 1 to 4; 1 when absent. |
-| `format` | `compact` \| `json` | optional, default `compact` | How the result is written. `compact`: terse text, one line per item, with handles and cursors whole. `json`: the full answer as structured content. |
+| `format` | `compact` \| `json` | optional, default `compact` | How the result is written. `compact`: terse text, one line per item, cursors whole; a symbol is shown by its `at` and qualified name, which name it to later calls, without its handle. `json`: the full answer as structured content, handles included. |
 | `max_callers` | integer | optional | Most callers listed, 1 to 1024; 100 when absent. |
 | `workspace_id` | string `^ws_[0-9a-f]{32}$` | required | A workspace's ID, from workspace.open. |
 
@@ -612,12 +628,12 @@ callers: 2  (cols: depth edge.candidates edge.confidence edge.from edge.kind edg
   1 0 candidate #1 calls blit src/main.toy:5 - 1
 files: 1  (cols: at change language outside_definitions)
   src/widget.toy modified toy true
-symbols: 2  (cols: qualified_name kind at change handle)
-  Widget.render method src/widget.toy:17-19 modified ws_00000000000000000000000000002222.1763600000000.160.166.14.src/widget.toyWidget.render
-  blit method src/widget.toy:31-32 removed -
-refs: 2  (cols: ref qualified_name kind at handle)
-  #1 main function src/main.toy:2-4 ws_00000000000000000000000000002222.1763600000000.10.14.12.src/main.toymain
-  #2 Widget.render method src/widget.toy:17-19 ws_00000000000000000000000000002222.1763600000000.160.166.14.src/widget.toyWidget.render
+symbols: 2  (cols: qualified_name kind at change)
+  Widget.render method src/widget.toy:17-19 modified
+  blit method src/widget.toy:31-32 removed
+refs: 2  (cols: ref qualified_name kind at)
+  #1 main function src/main.toy:2-4
+  #2 Widget.render method src/widget.toy:17-19
 ```
 
 ### graph_architecture
@@ -630,7 +646,7 @@ Read-only: **yes** (`readOnlyHint`; a client may run it beside other calls)
 
 | Name | Type | Required | Description |
 |---|---|---|---|
-| `format` | `compact` \| `json` | optional, default `compact` | How the result is written. `compact`: terse text, one line per item, with handles and cursors whole. `json`: the full answer as structured content. |
+| `format` | `compact` \| `json` | optional, default `compact` | How the result is written. `compact`: terse text, one line per item, cursors whole; a symbol is shown by its `at` and qualified name, which name it to later calls, without its handle. `json`: the full answer as structured content, handles included. |
 | `max_entry_points` | integer | optional | Most entry points listed, 1 to 1024; 50 when absent. |
 | `max_packages` | integer | optional | Most packages listed, most files first, 1 to 1024; 50 when absent. |
 | `max_symbols` | integer | optional | Most connected symbols listed, 1 to 1024; 20 when absent. |
@@ -679,10 +695,10 @@ cycles: 1
 dependencies: 2  (cols: example from references to)
   app/main.toy:3 1 3 0
   lib/canvas.toy:3 0 2 1
-entry_points: 1  (cols: qualified_name kind at role handle)
-  main function app/main.toy:2-4 program ws_00000000000000000000000000002222.1763600000000.10.14.12.app/main.toymain
-most_connected: 1  (cols: qualified_name kind at fan_in fan_out sole_fan_in handle)
-  draw function lib/canvas.toy:5-7 3 1 2 ws_00000000000000000000000000002222.1763600000000.40.44.14.lib/canvas.toydraw
+entry_points: 1  (cols: qualified_name kind at role)
+  main function app/main.toy:2-4 program
+most_connected: 1  (cols: qualified_name kind at fan_in fan_out sole_fan_in)
+  draw function lib/canvas.toy:5-7 3 1 2
 packages: 2  (cols: definitions files language manifest root)
   12 4 toy lib/lib.toyproj lib
   3 1 toy - app
@@ -699,7 +715,7 @@ Read-only: **yes** (`readOnlyHint`; a client may run it beside other calls)
 | Name | Type | Required | Description |
 |---|---|---|---|
 | `by` | [`WireFanOrder`](#wirefanorder) | optional, default `total` | What to rank by; `total` when absent. |
-| `format` | `compact` \| `json` | optional, default `compact` | How the result is written. `compact`: terse text, one line per item, with handles and cursors whole. `json`: the full answer as structured content. |
+| `format` | `compact` \| `json` | optional, default `compact` | How the result is written. `compact`: terse text, one line per item, cursors whole; a symbol is shown by its `at` and qualified name, which name it to later calls, without its handle. `json`: the full answer as structured content, handles included. |
 | `kinds` | array of [`WireSymbolKind`](#wiresymbolkind) | optional | Only symbols of these kinds. Every kind when empty or absent. |
 | `limit` | integer | optional | Most symbols listed, 1 to 1024; 20 when absent. |
 | `workspace_id` | string `^ws_[0-9a-f]{32}$` | required | A workspace's ID, from workspace.open. |
@@ -734,9 +750,9 @@ Result:
 coverage: complete
 provenance: provider=tree-sitter version=0.1.0
 revision: sequence=1763600000000 workspace_id=ws_00000000000000000000000000002222
-symbols: 2  (cols: qualified_name kind at fan_in fan_out sole_fan_in handle)
-  draw function lib/canvas.toy:5-7 3 1 2 ws_00000000000000000000000000002222.1763600000000.40.44.14.lib/canvas.toydraw
-  main function app/main.toy:2-4 1 2 0 ws_00000000000000000000000000002222.1763600000000.10.14.12.app/main.toymain
+symbols: 2  (cols: qualified_name kind at fan_in fan_out sole_fan_in)
+  draw function lib/canvas.toy:5-7 3 1 2
+  main function app/main.toy:2-4 1 2 0
 ```
 
 ### graph_unreferenced
@@ -750,7 +766,7 @@ Read-only: **yes** (`readOnlyHint`; a client may run it beside other calls)
 | Name | Type | Required | Description |
 |---|---|---|---|
 | `cursor` | string | optional | `next_cursor` of the previous page of the same call. |
-| `format` | `compact` \| `json` | optional, default `compact` | How the result is written. `compact`: terse text, one line per item, with handles and cursors whole. `json`: the full answer as structured content. |
+| `format` | `compact` \| `json` | optional, default `compact` | How the result is written. `compact`: terse text, one line per item, cursors whole; a symbol is shown by its `at` and qualified name, which name it to later calls, without its handle. `json`: the full answer as structured content, handles included. |
 | `kinds` | array of [`WireSymbolKind`](#wiresymbolkind) | optional | Only symbols of these kinds. Every kind when empty or absent. |
 | `limit` | integer | optional | Most symbols in the page, 1 to 1024; 100 when absent. |
 | `under` | string | optional | Only symbols in files beneath this directory, a forward-slash path relative to the workspace root. |
@@ -788,14 +804,14 @@ Result:
 coverage: complete
 provenance: provider=tree-sitter version=0.1.0
 revision: sequence=1763600000000 workspace_id=ws_00000000000000000000000000002222
-symbols: 1  (cols: qualified_name kind at handle)
-  spare function lib/old.toy:3-5 ws_00000000000000000000000000002222.1763600000000.20.25.11.lib/old.toyspare
+symbols: 1  (cols: qualified_name kind at)
+  spare function lib/old.toy:3-5
 next_cursor: ws_00000000000000000000000000002222.1763600000000.unref.0a0b.0.1
 ```
 
 ### graph_symbol_source
 
-Read one symbol's declaration, named by a handle from graph.search_symbols, an outline, an edge or a match: its whole text as the file holds it in the workspace's latest revision, with its byte range and lines, so reading one symbol needs no read of its file. The handle is found again after edits that moved it, as graph.neighbors finds it. Reflects every edit made before the call and says whether it is complete.
+Read a symbol's declaration, named as graph.neighbors takes a symbol (a listed symbol's `at`, a name or a handle): its whole text as the file holds it in the workspace's latest revision, with its lines, so reading one symbol needs no read of its file. A name matching several definitions reads each, up to 8. A handle is found again after edits that moved it. Reflects every edit made before the call and says whether it is complete.
 
 Read-only: **yes** (`readOnlyHint`; a client may run it beside other calls)
 
@@ -803,19 +819,19 @@ Read-only: **yes** (`readOnlyHint`; a client may run it beside other calls)
 
 | Name | Type | Required | Description |
 |---|---|---|---|
-| `format` | `compact` \| `json` | optional, default `compact` | How the result is written. `compact`: terse text, one line per item, with handles and cursors whole. `json`: the full answer as structured content. |
-| `symbol` | string | required | A symbol's `handle`, from graph.search_symbols, an outline, an edge or a match. |
+| `format` | `compact` \| `json` | optional, default `compact` | How the result is written. `compact`: terse text, one line per item, cursors whole; a symbol is shown by its `at` and qualified name, which name it to later calls, without its handle. `json`: the full answer as structured content, handles included. |
+| `symbol` | [`WireSymbolRef`](#wiresymbolref) | required | The symbol, in any form `graph.neighbors` takes: `{"path", "line"}` from a listed symbol's `at`, `{"name"}` or a `handle`. Of several matches, each is read. |
 | `workspace_id` | string `^ws_[0-9a-f]{32}$` | required | A workspace's ID, from workspace.open. |
 
 #### Output
 
 | Name | Type | Required | Description |
 |---|---|---|---|
-| `coverage` | [`WireCoverage`](#wirecoverage) | required | Incomplete when the declaration did not parse throughout, or when the file changed on disk since the revision so its text is absent. |
+| `answers` | array of [`WireSymbolText`](#wiresymboltext) | required | One per definition answered, by qualified name, then path and line; empty when a name matched none. |
+| `coverage` | [`WireCoverage`](#wirecoverage) | required | Incomplete when a declaration did not parse throughout, or when a file changed on disk since the revision so its text is absent; for a name, also when files a lookup may miss are not indexed. |
+| `matched` | [`WireMatched`](#wirematched) | required | What `symbol` matched. |
 | `provenance` | [`WireProvenance`](#wireprovenance) | required |  |
-| `revision` | [`WireWorkspaceRevision`](#wireworkspacerevision) | required | The revision the symbol and its text belong to. |
-| `symbol` | [`WireSymbol`](#wiresymbol) | required | The symbol, found again at this revision; its `body` and `body_lines` are where `text` is in the file. |
-| `text` | string | optional | The declaration's text, its whole `body` range, any bytes that are not UTF-8 replaced by U+FFFD. Absent only when `coverage` says why. |
+| `revision` | [`WireWorkspaceRevision`](#wireworkspacerevision) | required | The revision the symbols and their text belong to. |
 
 #### Example
 
@@ -823,7 +839,9 @@ Arguments:
 
 ```jsonc
 {
-  "symbol": "ws_00000000000000000000000000002222.1763600000000.120.126.14.src/widget.toyWidget",
+  "symbol": {
+    "name": "Widget"
+  },
   "workspace_id": "ws_00000000000000000000000000002222"
 }
 ```
@@ -834,11 +852,13 @@ Result:
 coverage: complete
 provenance: provider=tree-sitter version=0.1.0
 revision: sequence=1763600000000 workspace_id=ws_00000000000000000000000000002222
-symbol: at=src/widget.toy:13-15 handle=ws_00000000000000000000000000002222.1763600000000.120.126.14.src/widget.toyWidget kind=type qualified_name=Widget
-text: |-
-  type Widget {
-    size: u32
-  }
+matched: answered=1 total=1 total_exact=true
+answers: 1  (cols: qualified_name kind at)
+  Widget type src/widget.toy:13-15
+    text: |-
+      type Widget {
+        size: u32
+      }
 ```
 
 ### graph_search_text
@@ -853,7 +873,7 @@ Read-only: **yes** (`readOnlyHint`; a client may run it beside other calls)
 |---|---|---|---|
 | `case_sensitive` | boolean | optional | Whether case must match; `true` when absent. |
 | `cursor` | string | optional | `next_cursor` of the previous page of the same search. |
-| `format` | `compact` \| `json` | optional, default `compact` | How the result is written. `compact`: terse text, one line per item, with handles and cursors whole. `json`: the full answer as structured content. |
+| `format` | `compact` \| `json` | optional, default `compact` | How the result is written. `compact`: terse text, one line per item, cursors whole; a symbol is shown by its `at` and qualified name, which name it to later calls, without its handle. `json`: the full answer as structured content, handles included. |
 | `limit` | integer | optional | Most matches in the page, 1 to 1024; 100 when absent. |
 | `pattern` | string | required | The text to find, or with `regex` a regular expression in Rust `regex` syntax, where `^` and `$` match at line ends. Not empty. |
 | `regex` | boolean | optional | Whether `pattern` is a regular expression; literal text when absent. |
@@ -894,9 +914,9 @@ coverage: partial
     src/moved.toy checkout_changed "the file changed on disk after the answer's revision was indexed"
 provenance: provider=tree-sitter version=0.1.0
 revision: sequence=1763600000000 workspace_id=ws_00000000000000000000000000002222
-matches: 2  (cols: qualified_name kind at preview_column symbol.at preview handle)
-  - - src/widget.toy:1:3-1:9 1 - "# Widget kinds" -
-  Widget type src/widget.toy:13:3-13:9 1 src/widget.toy:13-15 "  Widget.size" ws_00000000000000000000000000002222.1763600000000.120.126.14.src/widget.toyWidget
+matches: 2  (cols: qualified_name kind at preview_column symbol.at preview)
+  - - src/widget.toy:1:3-1:9 1 - "# Widget kinds"
+  Widget type src/widget.toy:13:3-13:9 1 src/widget.toy:13-15 "  Widget.size"
 next_cursor: ws_00000000000000000000000000002222.1763600000000.text.0123456789abcdef.7372632f7769646765742e746f79.42
 ```
 
@@ -911,7 +931,7 @@ Read-only: **yes** (`readOnlyHint`; a client may run it beside other calls)
 | Name | Type | Required | Description |
 |---|---|---|---|
 | `cursor` | string | optional | `next_cursor` of the previous page of the same search. |
-| `format` | `compact` \| `json` | optional, default `compact` | How the result is written. `compact`: terse text, one line per item, with handles and cursors whole. `json`: the full answer as structured content. |
+| `format` | `compact` \| `json` | optional, default `compact` | How the result is written. `compact`: terse text, one line per item, cursors whole; a symbol is shown by its `at` and qualified name, which name it to later calls, without its handle. `json`: the full answer as structured content, handles included. |
 | `kinds` | array of [`WireSymbolKind`](#wiresymbolkind) | optional | Only definitions of these kinds. Every kind when empty or absent. |
 | `limit` | integer | optional | Most symbols in the page, 1 to 1024; 100 when absent. |
 | `name` | string | required | The name as far as it is known: part of it, the starts of its words, or misspelt. Not empty. |
@@ -952,9 +972,9 @@ Result:
 coverage: complete
 provenance: provider=tree-sitter version=0.1.0
 revision: sequence=1763600000000 workspace_id=ws_00000000000000000000000000002222
-symbols: 2  (cols: qualified_name kind at basis edits handle)
-  Widget type src/widget.toy:13-15 prefix - ws_00000000000000000000000000002222.1763600000000.120.126.14.src/widget.toyWidget
-  Widget.widget_count rule src/widget.toy:31-33 misspelling 2 ws_00000000000000000000000000002222.1763600000000.300.312.14.src/widget.toyWidget.widget_count
+symbols: 2  (cols: qualified_name kind at basis edits)
+  Widget type src/widget.toy:13-15 prefix -
+  Widget.widget_count rule src/widget.toy:31-33 misspelling 2
 next_cursor: ws_00000000000000000000000000002222.1763600000000.rank.0123456789abcdef.576964676574.
 ```
 
@@ -969,7 +989,7 @@ Read-only: **yes** (`readOnlyHint`; a client may run it beside other calls)
 | Name | Type | Required | Description |
 |---|---|---|---|
 | `column` | integer ≥ 1 | optional | The character within `line`, numbered from 1 and counted as a location's `span` counts them; 1 when absent. A column past the end of the line is its end. |
-| `format` | `compact` \| `json` | optional, default `compact` | How the result is written. `compact`: terse text, one line per item, with handles and cursors whole. `json`: the full answer as structured content. |
+| `format` | `compact` \| `json` | optional, default `compact` | How the result is written. `compact`: terse text, one line per item, cursors whole; a symbol is shown by its `at` and qualified name, which name it to later calls, without its handle. `json`: the full answer as structured content, handles included. |
 | `line` | integer ≥ 1 | optional | The line, numbered from 1. |
 | `offset` | integer | optional | A byte offset in the file, such as a symbol's `name_range.start`, instead of `line`. |
 | `path` | string | required | Forward-slash path relative to the workspace root. |
@@ -1025,7 +1045,7 @@ Read-only: **yes** (`readOnlyHint`; a client may run it beside other calls)
 |---|---|---|---|
 | `column` | integer ≥ 1 | optional | The character within `line`, numbered from 1 and counted as a location's `span` counts them; 1 when absent. A column past the end of the line is its end. |
 | `cursor` | string | optional | `next_cursor` of the previous page of the same query, valid while the workspace stays at its revision. |
-| `format` | `compact` \| `json` | optional, default `compact` | How the result is written. `compact`: terse text, one line per item, with handles and cursors whole. `json`: the full answer as structured content. |
+| `format` | `compact` \| `json` | optional, default `compact` | How the result is written. `compact`: terse text, one line per item, cursors whole; a symbol is shown by its `at` and qualified name, which name it to later calls, without its handle. `json`: the full answer as structured content, handles included. |
 | `include_declaration` | boolean | optional | Whether the symbol's own declarations are listed too; true when absent. |
 | `limit` | integer | optional | Most entries in the page, 1 to 1024; 100 when absent. |
 | `line` | integer ≥ 1 | optional | The line, numbered from 1. |
@@ -1086,7 +1106,7 @@ Read-only: **yes** (`readOnlyHint`; a client may run it beside other calls)
 | Name | Type | Required | Description |
 |---|---|---|---|
 | `cursor` | string | optional | `next_cursor` of the previous page of the same query, valid while the workspace stays at its revision. |
-| `format` | `compact` \| `json` | optional, default `compact` | How the result is written. `compact`: terse text, one line per item, with handles and cursors whole. `json`: the full answer as structured content. |
+| `format` | `compact` \| `json` | optional, default `compact` | How the result is written. `compact`: terse text, one line per item, cursors whole; a symbol is shown by its `at` and qualified name, which name it to later calls, without its handle. `json`: the full answer as structured content, handles included. |
 | `limit` | integer | optional | Most entries in the page, 1 to 1024; 100 when absent. |
 | `path` | string | required | Forward-slash path relative to the workspace root. |
 | `scope` | [`WireDiagnosticsScope`](#wirediagnosticsscope) | optional, default `file` | `file` when absent. |
@@ -1139,7 +1159,7 @@ Read-only: **yes** (`readOnlyHint`; a client may run it beside other calls)
 
 | Name | Type | Required | Description |
 |---|---|---|---|
-| `format` | `compact` \| `json` | optional, default `compact` | How the result is written. `compact`: terse text, one line per item, with handles and cursors whole. `json`: the full answer as structured content. |
+| `format` | `compact` \| `json` | optional, default `compact` | How the result is written. `compact`: terse text, one line per item, cursors whole; a symbol is shown by its `at` and qualified name, which name it to later calls, without its handle. `json`: the full answer as structured content, handles included. |
 | `generator` | string | required |  |
 | `hint_name` | string | required |  |
 | `path` | string | required | The file the locating answer was asked about, which selects the project. |
@@ -1195,7 +1215,7 @@ Read-only: **yes** (`readOnlyHint`; a client may run it beside other calls)
 | Name | Type | Required | Description |
 |---|---|---|---|
 | `column` | integer ≥ 1 | optional | The character within `line`, numbered from 1 and counted as a location's `span` counts them; 1 when absent. A column past the end of the line is its end. |
-| `format` | `compact` \| `json` | optional, default `compact` | How the result is written. `compact`: terse text, one line per item, with handles and cursors whole. `json`: the full answer as structured content. |
+| `format` | `compact` \| `json` | optional, default `compact` | How the result is written. `compact`: terse text, one line per item, cursors whole; a symbol is shown by its `at` and qualified name, which name it to later calls, without its handle. `json`: the full answer as structured content, handles included. |
 | `line` | integer ≥ 1 | optional | The line, numbered from 1. |
 | `offset` | integer | optional | A byte offset in the file, such as a symbol's `name_range.start`, instead of `line`. |
 | `path` | string | required | Forward-slash path relative to the workspace root. |
@@ -1249,7 +1269,7 @@ Read-only: **yes** (`readOnlyHint`; a client may run it beside other calls)
 |---|---|---|---|
 | `column` | integer ≥ 1 | optional | The character within `line`, numbered from 1 and counted as a location's `span` counts them; 1 when absent. A column past the end of the line is its end. |
 | `cursor` | string | optional | `next_cursor` of the previous page of the same query, valid while the workspace stays at its revision. |
-| `format` | `compact` \| `json` | optional, default `compact` | How the result is written. `compact`: terse text, one line per item, with handles and cursors whole. `json`: the full answer as structured content. |
+| `format` | `compact` \| `json` | optional, default `compact` | How the result is written. `compact`: terse text, one line per item, cursors whole; a symbol is shown by its `at` and qualified name, which name it to later calls, without its handle. `json`: the full answer as structured content, handles included. |
 | `limit` | integer | optional | Most entries in the page, 1 to 1024; 100 when absent. |
 | `line` | integer ≥ 1 | optional | The line, numbered from 1. |
 | `offset` | integer | optional | A byte offset in the file, such as a symbol's `name_range.start`, instead of `line`. |
@@ -1310,7 +1330,7 @@ Read-only: **yes** (`readOnlyHint`; a client may run it beside other calls)
 | `column` | integer ≥ 1 | optional | The character within `line`, numbered from 1 and counted as a location's `span` counts them; 1 when absent. A column past the end of the line is its end. |
 | `cursor` | string | optional | `next_cursor` of the previous page of the same query, valid while the workspace stays at its revision. |
 | `direction` | [`WireCallDirection`](#wirecalldirection) | required |  |
-| `format` | `compact` \| `json` | optional, default `compact` | How the result is written. `compact`: terse text, one line per item, with handles and cursors whole. `json`: the full answer as structured content. |
+| `format` | `compact` \| `json` | optional, default `compact` | How the result is written. `compact`: terse text, one line per item, cursors whole; a symbol is shown by its `at` and qualified name, which name it to later calls, without its handle. `json`: the full answer as structured content, handles included. |
 | `limit` | integer | optional | Most entries in the page, 1 to 1024; 100 when absent. |
 | `line` | integer ≥ 1 | optional | The line, numbered from 1. |
 | `offset` | integer | optional | A byte offset in the file, such as a symbol's `name_range.start`, instead of `line`. |
@@ -1374,7 +1394,7 @@ Read-only: **yes** (`readOnlyHint`; a client may run it beside other calls)
 | Name | Type | Required | Description |
 |---|---|---|---|
 | `column` | integer ≥ 1 | optional | The character within `line`, numbered from 1 and counted as a location's `span` counts them; 1 when absent. A column past the end of the line is its end. |
-| `format` | `compact` \| `json` | optional, default `compact` | How the result is written. `compact`: terse text, one line per item, with handles and cursors whole. `json`: the full answer as structured content. |
+| `format` | `compact` \| `json` | optional, default `compact` | How the result is written. `compact`: terse text, one line per item, cursors whole; a symbol is shown by its `at` and qualified name, which name it to later calls, without its handle. `json`: the full answer as structured content, handles included. |
 | `line` | integer ≥ 1 | optional | The line, numbered from 1. |
 | `new_name` | string | required | The symbol's new name. |
 | `offset` | integer | optional | A byte offset in the file, such as a symbol's `name_range.start`, instead of `line`. |
@@ -1434,7 +1454,7 @@ Read-only: **no**
 
 | Name | Type | Required | Description |
 |---|---|---|---|
-| `format` | `compact` \| `json` | optional, default `compact` | How the result is written. `compact`: terse text, one line per item, with handles and cursors whole. `json`: the full answer as structured content. |
+| `format` | `compact` \| `json` | optional, default `compact` | How the result is written. `compact`: terse text, one line per item, cursors whole; a symbol is shown by its `at` and qualified name, which name it to later calls, without its handle. `json`: the full answer as structured content, handles included. |
 | `plan_id` | string `^plan_[0-9a-f]{32}$` | required | An edit plan's ID, from semantic.prepare_rename; edit.apply takes it. |
 | `workspace_id` | string `^ws_[0-9a-f]{32}$` | required | A workspace's ID, from workspace.open. |
 
@@ -1477,7 +1497,7 @@ Read-only: **yes** (`readOnlyHint`; a client may run it beside other calls)
 
 | Name | Type | Required | Description |
 |---|---|---|---|
-| `format` | `compact` \| `json` | optional, default `compact` | How the result is written. `compact`: terse text, one line per item, with handles and cursors whole. `json`: the full answer as structured content. |
+| `format` | `compact` \| `json` | optional, default `compact` | How the result is written. `compact`: terse text, one line per item, cursors whole; a symbol is shown by its `at` and qualified name, which name it to later calls, without its handle. `json`: the full answer as structured content, handles included. |
 | `target` | [`WireAnchorTarget`](#wireanchortarget) | required |  |
 | `workspace_id` | string `^ws_[0-9a-f]{32}$` | required | A workspace's ID, from workspace.open. |
 
@@ -1515,7 +1535,7 @@ coverage: complete
 provenance: provider=tree-sitter version=0.1.0
 revision: sequence=1763600000000 workspace_id=ws_00000000000000000000000000002222
 anchor: {"commit":"0123456789abcdef0123456789abcdef01234567","hash":"blake3:5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a","kind":"symbol","language":"toy","name":"render","ordinal":0,"path":"src/widget.toy","qualified_name":"Widget.render","repository_id":"repo_00000000000000000000000000001111"}
-location: at=src/widget.toy:17-19 handle=ws_00000000000000000000000000002222.1763600000000.160.166.14.src/widget.toyWidget.render kind=method qualified_name=Widget.render
+location: at=src/widget.toy:17-19 kind=method qualified_name=Widget.render
 shared_by: 1
 ```
 
@@ -1530,7 +1550,7 @@ Read-only: **yes** (`readOnlyHint`; a client may run it beside other calls)
 | Name | Type | Required | Description |
 |---|---|---|---|
 | `anchors` | array of [`WireAnchor`](#wireanchor) | required | At most 256, each as `anchor.create` gave it. |
-| `format` | `compact` \| `json` | optional, default `compact` | How the result is written. `compact`: terse text, one line per item, with handles and cursors whole. `json`: the full answer as structured content. |
+| `format` | `compact` \| `json` | optional, default `compact` | How the result is written. `compact`: terse text, one line per item, cursors whole; a symbol is shown by its `at` and qualified name, which name it to later calls, without its handle. `json`: the full answer as structured content, handles included. |
 | `workspace_id` | string `^ws_[0-9a-f]{32}$` | required | A workspace's ID, from workspace.open. |
 
 #### Output
@@ -1585,11 +1605,11 @@ coverage: partial
     src/draft.toy other "anchor 2 (`src/draft.toy`): its text was never committed and is nowhere in its file now, so nothing says where it went"
 provenance: provider=tree-sitter version=0.1.0
 revision: sequence=1763600000000 workspace_id=ws_00000000000000000000000000002222
-anchors: 4  (cols: location location.kind location.qualified_name status location.handle)
-  src/widget.toy:17-19 method Widget.render live ws_00000000000000000000000000002222.1763600000000.160.166.14.src/widget.toyWidget.render
-  src/widget.toy:13-17 - - changed -
-  - - - unlocated -
-  - - - gone -
+anchors: 4  (cols: location location.kind location.qualified_name status)
+  src/widget.toy:17-19 method Widget.render live
+  src/widget.toy:13-17 - - changed
+  - - - unlocated
+  - - - gone
 ```
 
 ## Errors
@@ -1734,6 +1754,18 @@ The parameters are malformed, or a value in them is out of range.
 | Name | Type | Required | Description |
 |---|---|---|---|
 | `detail` | string | required | What went wrong, as a human sentence. |
+
+**`code`: `no_symbol_at`**
+
+No definition starts on the line a symbol reference named; `nearest` are the file's
+definitions closest to it, to name one of them instead.
+
+| Name | Type | Required | Description |
+|---|---|---|---|
+| `line` | integer | required | The line asked for, numbered from 1. |
+| `name` | string | optional | The name asked for, when one was. |
+| `nearest` | array of [`WireSymbol`](#wiresymbol) | required | The file's definitions closest to `line`, nearest first, at most 5. |
+| `path` | string | required | Forward-slash path relative to the workspace root. |
 
 **`code`: `cancelled`**
 
@@ -2304,6 +2336,16 @@ project that ran the generator, the generator and the hint name it gave the docu
 | `project` | string | required | The project's file, relative to the workspace root. |
 | `range` | [`WireRange`](#wirerange) | required |  |
 
+### WireMatched
+
+How many definitions a symbol reference matched, and how many the answer is for.
+
+| Name | Type | Required | Description |
+|---|---|---|---|
+| `answered` | integer | required | Answered, at most 8; each `answers` item is one. A coverage gap names the rest. |
+| `total` | integer | required | Definitions that matched; at least this many when not `total_exact`. |
+| `total_exact` | boolean | required | Whether `total` counts every match; a name with thousands of definitions is counted only as far as a bounded scan, which coverage then says. |
+
 ### WireNameMatch
 
 How a search matches `name`.
@@ -2519,7 +2561,7 @@ character.
 |---|---|---|---|
 | `body` | [`WireRange`](#wirerange) | required | The whole definition, in bytes. |
 | `body_lines` | [`WireLines`](#wirelines) | required | The lines the whole definition spans, numbered from 1. |
-| `handle` | string | required | Opaque: names this symbol to graph.neighbors and graph.trace_paths, at this revision and, while the same file still defines it under the same qualified name, at later ones. |
+| `handle` | string | required | Opaque: names this symbol to graph.neighbors, graph.trace_paths and graph.symbol_source, at this revision and, while the same file still defines it under the same qualified name, at later ones. Its `path` and `line`, or its `qualified_name`, name it too, at the latest revision. |
 | `kind` | [`WireSymbolKind`](#wiresymbolkind) | required |  |
 | `language` | string | required | Opaque identifier of the language whose rules found it. |
 | `line` | integer ≥ 1 | required | The line the name is on, numbered from 1. |
@@ -2528,9 +2570,34 @@ character.
 | `path` | string | required | Forward-slash path relative to the workspace root. |
 | `qualified_name` | string | required | The names of the definitions it is inside, outermost first, then its own, joined by `.` whatever the language's own notation: `Widget.Size`. |
 
+### WireSymbolEdges
+
+One answered definition's page of edges.
+
+| Name | Type | Required | Description |
+|---|---|---|---|
+| `edges` | array of [`WireEdge`](#wireedge) | required |  |
+| `next_cursor` | string | optional | Present when the definition may have more edges: pass it as `cursor` with the same `symbol` to continue. A page can hold fewer sites than `limit` and still have a cursor. |
+| `symbol` | [`WireSymbol`](#wiresymbol) | required | The definition, at the answer's revision. |
+
 ### WireSymbolKind
 
 A kind every language shares, or one a language declares.
+
+### WireSymbolRef
+
+A symbol a call is about, in one of three forms. A handle names one definition at its
+revision; a location or a name answers at the workspace's latest revision (or a cursor's)
+and may match several definitions, each answered.
+
+### WireSymbolText
+
+One answered definition's declaration.
+
+| Name | Type | Required | Description |
+|---|---|---|---|
+| `symbol` | [`WireSymbol`](#wiresymbol) | required | The definition at the answer's revision; its `body` and `body_lines` are where `text` is in the file. |
+| `text` | string | optional | The declaration's text, its whole `body` range, any bytes that are not UTF-8 replaced by U+FFFD. Absent only when `coverage` says why. |
 
 ### WireTextMatch
 
@@ -2544,6 +2611,25 @@ One match of a text search.
 | `range` | [`WireRange`](#wirerange) | required | The match, in bytes. |
 | `span` | [`WireSpan`](#wirespan) | required | Where the match starts and ends. |
 | `symbol` | [`WireSymbol`](#wiresymbol) | optional | The innermost definition the match starts inside; absent at file level and in files no structural rules index. |
+
+### WireTraceMatched
+
+What a trace's two ends matched.
+
+| Name | Type | Required | Description |
+|---|---|---|---|
+| `from` | [`WireMatched`](#wirematched) | required |  |
+| `to` | [`WireMatched`](#wirematched) | required |  |
+
+### WireTracePair
+
+The paths between one pair of the definitions a trace's ends matched.
+
+| Name | Type | Required | Description |
+|---|---|---|---|
+| `from` | [`WireSymbol`](#wiresymbol) | required |  |
+| `paths` | array of [`WirePath`](#wirepath) | required | Shortest first. |
+| `to` | [`WireSymbol`](#wiresymbol) | required |  |
 
 ### WireWorkspaceRevision
 

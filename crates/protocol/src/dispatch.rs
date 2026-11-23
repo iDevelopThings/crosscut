@@ -184,8 +184,11 @@ pub fn visit_operations(visitor: &mut impl OperationVisitor) {
     visitor.operation::<NeighborsRequest, NeighborsResponse>(
         METHOD_NEIGHBORS,
         "List the edges into (incoming: callers, references, the containing definition) or \
-         out of (outgoing: callees, references, contained definitions) one symbol, named by a \
-         handle from graph.search_symbols or an edge, in the workspace's latest revision. \
+         out of (outgoing: callees, references, contained definitions) a symbol, in the \
+         workspace's latest revision. Name it by the path and first line of a listed \
+         symbol's `at` (`{\"path\", \"line\"}`), by a qualified name (`{\"name\"}`), or by a \
+         handle; a name matching several definitions answers for each, up to 8, each \
+         labelled, and says how many matched. \
          Edges are matched by name: a candidate edge's target is one of `candidates` \
          same-named definitions, so more than 1 means ambiguous; containment is resolved, but \
          for a member declared in another file than its type. References include fields and \
@@ -196,8 +199,10 @@ pub fn visit_operations(visitor: &mut impl OperationVisitor) {
     );
     visitor.operation::<TracePathsRequest, TracePathsResponse>(
         METHOD_TRACE_PATHS,
-        "Find call and reference paths from one symbol to another, both named by handles, \
-         shortest first, each at most max_depth edges, in the workspace's latest revision. \
+        "Find call and reference paths from one symbol to another, shortest first, each at \
+         most max_depth edges, in the workspace's latest revision. Name each end as \
+         graph.neighbors takes a symbol, by a listed symbol's `at` or a name; ends matching \
+         several definitions trace each pair, up to 8, each labelled. \
          Edges are name-matched candidates, as graph.neighbors gives them, but for a method's \
          implements edge to an interface method, which a trace does not follow. A trace cut \
          short by max_depth, max_paths or its own budget is incomplete with one \
@@ -246,12 +251,12 @@ pub fn visit_operations(visitor: &mut impl OperationVisitor) {
     );
     visitor.operation::<SymbolSourceRequest, SymbolSourceResponse>(
         METHOD_SYMBOL_SOURCE,
-        "Read one symbol's declaration, named by a handle from graph.search_symbols, an \
-         outline, an edge or a match: its whole text as the file holds it in the workspace's \
-         latest revision, with its byte range and lines, so reading one symbol needs no read \
-         of its file. The handle is found again after edits that moved it, as \
-         graph.neighbors finds it. Reflects every edit made before the call and says whether \
-         it is complete.",
+        "Read a symbol's declaration, named as graph.neighbors takes a symbol (a listed \
+         symbol's `at`, a name or a handle): its whole text as the file holds it in the \
+         workspace's latest revision, with its lines, so reading one symbol needs no read of \
+         its file. A name matching several definitions reads each, up to 8. A handle is \
+         found again after edits that moved it. Reflects every edit made before the call and \
+         says whether it is complete.",
     );
     visitor.operation::<SearchTextRequest, SearchTextResponse>(
         METHOD_SEARCH_TEXT,
@@ -676,8 +681,8 @@ pub fn dispatch(
         }
         METHOD_SYMBOL_SOURCE => {
             let request: SymbolSourceRequest = parse(params)?;
-            let handle = request.query()?;
-            let answer = operations.symbol_source(cx, request.workspace_id.0, handle)?;
+            let symbol = request.query()?;
+            let answer = operations.symbol_source(cx, request.workspace_id.0, symbol)?;
             encode(&SymbolSourceResponse::from(&answer))
         }
         METHOD_SEARCH_TEXT => {

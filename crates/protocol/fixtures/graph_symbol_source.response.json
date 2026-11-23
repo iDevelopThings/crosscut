@@ -1,7 +1,38 @@
 {
+  "answers": [
+    {
+      "symbol": {
+        "body": {
+          "end": 160,
+          "start": 114
+        },
+        "body_lines": {
+          "first": 13,
+          "last": 15
+        },
+        "handle": "ws_00000000000000000000000000002222.1763600000000.120.126.14.src/widget.toyWidget",
+        "kind": "type",
+        "language": "toy",
+        "line": 13,
+        "name": "Widget",
+        "name_range": {
+          "end": 126,
+          "start": 120
+        },
+        "path": "src/widget.toy",
+        "qualified_name": "Widget"
+      },
+      "text": "type Widget {\n  size: u32\n}"
+    }
+  ],
   "coverage": {
     "complete": true,
     "gaps": []
+  },
+  "matched": {
+    "answered": 1,
+    "total": 1,
+    "total_exact": true
   },
   "provenance": {
     "provider": "tree-sitter",
@@ -10,27 +41,5 @@
   "revision": {
     "sequence": "1763600000000",
     "workspace_id": "ws_00000000000000000000000000002222"
-  },
-  "symbol": {
-    "body": {
-      "end": 160,
-      "start": 114
-    },
-    "body_lines": {
-      "first": 13,
-      "last": 15
-    },
-    "handle": "ws_00000000000000000000000000002222.1763600000000.120.126.14.src/widget.toyWidget",
-    "kind": "type",
-    "language": "toy",
-    "line": 13,
-    "name": "Widget",
-    "name_range": {
-      "end": 126,
-      "start": 120
-    },
-    "path": "src/widget.toy",
-    "qualified_name": "Widget"
-  },
-  "text": "type Widget {\n  size: u32\n}"
+  }
 }

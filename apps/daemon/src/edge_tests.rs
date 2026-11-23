@@ -10,10 +10,12 @@ use std::path::{Path, PathBuf};
 
 use crosscut_contracts::capability::{Availability, Operation};
 use crosscut_contracts::error::DomainError;
-use crosscut_contracts::evidence::{Confidence, Coverage, Cursor, GapReason, Page, PageRequest};
+use crosscut_contracts::evidence::{
+    Answer, Confidence, Coverage, Cursor, GapReason, Page, PageRequest,
+};
 use crosscut_contracts::graph::{
-    Direction, Edge, EdgeKind, EdgeTarget, GraphResult, NeighborQuery, StructuralQueries, Symbol,
-    SymbolHandle, SymbolQuery, TraceQuery,
+    Direction, Edge, EdgeKind, EdgeTarget, GraphResult, NeighborQuery, Neighbors,
+    StructuralQueries, Symbol, SymbolHandle, SymbolQuery, SymbolRef, TraceQuery, Traces,
 };
 use crosscut_contracts::scope::WorkspaceId;
 use crosscut_contracts::store::NameMatch;
@@ -104,6 +106,40 @@ fn find(harness: &Harness, workspace: WorkspaceId, path: &str, qualified_name: &
     matching.remove(0)
 }
 
+/// The page of the one definition a handle names.
+pub(crate) fn only_edges(answer: Answer<Neighbors>) -> Answer<Page<Edge>> {
+    let Answer {
+        revision,
+        provenance,
+        coverage,
+        mut value,
+    } = answer;
+    assert_eq!(value.answers.len(), 1, "a handle names one definition");
+    Answer {
+        revision,
+        provenance,
+        coverage,
+        value: value.answers.remove(0).edges,
+    }
+}
+
+/// The paths of the one pair two handles name.
+pub(crate) fn only_paths(answer: Answer<Traces>) -> Answer<Vec<Vec<Edge>>> {
+    let Answer {
+        revision,
+        provenance,
+        coverage,
+        mut value,
+    } = answer;
+    assert_eq!(value.answers.len(), 1, "two handles name one pair");
+    Answer {
+        revision,
+        provenance,
+        coverage,
+        value: value.answers.remove(0).paths,
+    }
+}
+
 fn neighbors(
     harness: &Harness,
     workspace: WorkspaceId,
@@ -114,7 +150,7 @@ fn neighbors(
         &cx(),
         workspace,
         NeighborQuery {
-            symbol: symbol.clone(),
+            symbol: SymbolRef::Handle(symbol.clone()),
             direction,
             kinds: Vec::new(),
             page: PageRequest {
@@ -123,6 +159,7 @@ fn neighbors(
             },
         },
     )
+    .map(only_edges)
 }
 
 fn trace(
@@ -137,12 +174,13 @@ fn trace(
         &cx(),
         workspace,
         TraceQuery {
-            from: from.handle.clone(),
-            to: to.handle.clone(),
+            from: SymbolRef::Handle(from.handle.clone()),
+            to: SymbolRef::Handle(to.handle.clone()),
             max_depth,
             max_paths,
         },
     )
+    .map(only_paths)
 }
 
 fn target(edge: &Edge) -> Option<&Symbol> {
@@ -279,12 +317,13 @@ fn neighbors_give_callers_and_callees_with_their_sites_in_each_language() {
                     &cx(),
                     a,
                     NeighborQuery {
-                        symbol: outer.handle.clone(),
+                        symbol: SymbolRef::Handle(outer.handle.clone()),
                         direction: Direction::Outgoing,
                         kinds: Vec::new(),
                         page: PageRequest { limit: 1, after },
                     },
                 )
+                .map(only_edges)
                 .unwrap();
             paged.extend(page.value.items);
             match page.value.next {
@@ -546,12 +585,13 @@ fn another_workspaces_handle_or_cursor_is_refused() {
                 &cx(),
                 workspace,
                 NeighborQuery {
-                    symbol: symbol.handle.clone(),
+                    symbol: SymbolRef::Handle(symbol.handle.clone()),
                     direction,
                     kinds: Vec::new(),
                     page: PageRequest { limit: 1, after },
                 },
             )
+            .map(only_edges)
         };
         let out = Direction::Outgoing;
         let their_cursor = page(b, &theirs, out, None).unwrap().value.next.unwrap();

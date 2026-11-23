@@ -36,9 +36,9 @@ use crosscut_contracts::edit::{
 use crosscut_contracts::error::DomainError;
 use crosscut_contracts::evidence::{Answer, Coverage, CoverageGap, GapReason, Page, PageRequest};
 use crosscut_contracts::graph::{
-    CoverageReport, Edge, GraphProvider, GraphResult, NeighborQuery, RankQuery, RankedSymbol,
-    StructuralQueries, Symbol, SymbolHandle, SymbolKind, SymbolQuery, SymbolSource, TextMatch,
-    TextQuery, TraceQuery,
+    CoverageReport, GraphProvider, GraphResult, NeighborQuery, Neighbors, RankQuery,
+    RankedSymbol, Sources, StructuralQueries, Symbol, SymbolKind, SymbolQuery, SymbolRef,
+    TextMatch, TextQuery, TraceQuery, Traces,
 };
 use crosscut_contracts::host::{CheckoutProbe, ProbeError, ProbedCheckout};
 use crosscut_contracts::manage::{
@@ -1580,17 +1580,22 @@ impl StructuralQueries for Registry {
         cx: &RequestContext,
         workspace: WorkspaceId,
         query: NeighborQuery,
-    ) -> GraphResult<Page<Edge>> {
-        let handle = query.symbol.revision.workspace_id;
+    ) -> GraphResult<Neighbors> {
+        let owners: Vec<WorkspaceId> = query.symbol.owner().into_iter().collect();
         self.structural(
             cx,
             workspace,
             Operation::GraphNeighbors,
             &query.page.clone(),
             Reach::Workspace,
-            || in_scope(workspace, &[handle]),
+            || in_scope(workspace, &owners),
             |cx, graph, snapshot| futures_executor::block_on(graph.neighbors(cx, snapshot, query)),
-            |page| page.next.as_ref().map(|next| next.revision),
+            |found| {
+                found
+                    .answers
+                    .iter()
+                    .find_map(|answer| answer.edges.next.as_ref().map(|next| next.revision))
+            },
         )
     }
 
@@ -1599,11 +1604,11 @@ impl StructuralQueries for Registry {
         cx: &RequestContext,
         workspace: WorkspaceId,
         query: TraceQuery,
-    ) -> GraphResult<Vec<Vec<Edge>>> {
-        let handles = [
-            query.from.revision.workspace_id,
-            query.to.revision.workspace_id,
-        ];
+    ) -> GraphResult<Traces> {
+        let owners: Vec<WorkspaceId> = [query.from.owner(), query.to.owner()]
+            .into_iter()
+            .flatten()
+            .collect();
         let page = PageRequest {
             limit: 1,
             after: None,
@@ -1614,7 +1619,7 @@ impl StructuralQueries for Registry {
             Operation::TracePaths,
             &page,
             Reach::Workspace,
-            || in_scope(workspace, &handles),
+            || in_scope(workspace, &owners),
             |cx, graph, snapshot| {
                 futures_executor::block_on(graph.trace_paths(cx, snapshot, query))
             },
@@ -1626,22 +1631,28 @@ impl StructuralQueries for Registry {
         &self,
         cx: &RequestContext,
         workspace: WorkspaceId,
-        handle: SymbolHandle,
-    ) -> GraphResult<SymbolSource> {
+        symbol: SymbolRef,
+    ) -> GraphResult<Sources> {
         let page = PageRequest {
             limit: 1,
             after: None,
         };
-        let owner = handle.revision.workspace_id;
+        let owners: Vec<WorkspaceId> = symbol.owner().into_iter().collect();
+        // A name may be defined in any file, so its answer carries the workspace's gaps; a
+        // handle or a location names its file.
+        let reach = match symbol {
+            SymbolRef::Named(_) => Reach::Workspace,
+            SymbolRef::Handle(_) | SymbolRef::At { .. } => Reach::Own,
+        };
         self.structural(
             cx,
             workspace,
             Operation::SymbolSource,
             &page,
-            Reach::Own,
-            || in_scope(workspace, &[owner]),
+            reach,
+            || in_scope(workspace, &owners),
             |cx, graph, snapshot| {
-                futures_executor::block_on(graph.symbol_source(cx, snapshot, handle))
+                futures_executor::block_on(graph.symbol_source(cx, snapshot, symbol))
             },
             |_| None,
         )

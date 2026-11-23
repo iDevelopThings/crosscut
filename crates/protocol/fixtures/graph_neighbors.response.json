@@ -1,226 +1,248 @@
 {
-  "coverage": {
-    "complete": true,
-    "gaps": []
-  },
-  "edges": [
+  "answers": [
     {
-      "candidates": 1,
-      "confidence": "resolved",
-      "from": {
-        "body": {
-          "end": 160,
-          "start": 114
+      "edges": [
+        {
+          "candidates": 1,
+          "confidence": "resolved",
+          "from": {
+            "body": {
+              "end": 160,
+              "start": 114
+            },
+            "body_lines": {
+              "first": 13,
+              "last": 15
+            },
+            "handle": "ws_00000000000000000000000000002222.1763600000000.120.126.14.src/widget.toyWidget",
+            "kind": "type",
+            "language": "toy",
+            "line": 13,
+            "name": "Widget",
+            "name_range": {
+              "end": 126,
+              "start": 120
+            },
+            "path": "src/widget.toy",
+            "qualified_name": "Widget"
+          },
+          "kind": "contains",
+          "name": "render",
+          "site": {
+            "line": 17,
+            "path": "src/widget.toy",
+            "range": {
+              "end": 166,
+              "start": 160
+            }
+          },
+          "to": {
+            "body": {
+              "end": 200,
+              "start": 154
+            },
+            "body_lines": {
+              "first": 17,
+              "last": 19
+            },
+            "handle": "ws_00000000000000000000000000002222.1763600000000.160.166.14.src/widget.toyWidget.render",
+            "kind": "method",
+            "language": "toy",
+            "line": 17,
+            "name": "render",
+            "name_range": {
+              "end": 166,
+              "start": 160
+            },
+            "path": "src/widget.toy",
+            "qualified_name": "Widget.render"
+          }
         },
-        "body_lines": {
-          "first": 13,
-          "last": 15
+        {
+          "candidates": 2,
+          "confidence": "candidate",
+          "from": {
+            "body": {
+              "end": 200,
+              "start": 154
+            },
+            "body_lines": {
+              "first": 17,
+              "last": 19
+            },
+            "handle": "ws_00000000000000000000000000002222.1763600000000.160.166.14.src/widget.toyWidget.render",
+            "kind": "method",
+            "language": "toy",
+            "line": 17,
+            "name": "render",
+            "name_range": {
+              "end": 166,
+              "start": 160
+            },
+            "path": "src/widget.toy",
+            "qualified_name": "Widget.render"
+          },
+          "kind": "calls",
+          "name": "draw",
+          "site": {
+            "line": 19,
+            "path": "src/widget.toy",
+            "range": {
+              "end": 184,
+              "start": 180
+            }
+          },
+          "to": {
+            "body": {
+              "end": 80,
+              "start": 34
+            },
+            "body_lines": {
+              "first": 5,
+              "last": 7
+            },
+            "handle": "ws_00000000000000000000000000002222.1763600000000.40.44.14.src/canvas.toydraw",
+            "kind": "function",
+            "language": "toy",
+            "line": 5,
+            "name": "draw",
+            "name_range": {
+              "end": 44,
+              "start": 40
+            },
+            "path": "src/canvas.toy",
+            "qualified_name": "draw"
+          }
         },
-        "handle": "ws_00000000000000000000000000002222.1763600000000.120.126.14.src/widget.toyWidget",
-        "kind": "type",
-        "language": "toy",
-        "line": 13,
-        "name": "Widget",
-        "name_range": {
-          "end": 126,
-          "start": 120
+        {
+          "candidates": 2,
+          "confidence": "candidate",
+          "from": {
+            "body": {
+              "end": 200,
+              "start": 154
+            },
+            "body_lines": {
+              "first": 17,
+              "last": 19
+            },
+            "handle": "ws_00000000000000000000000000002222.1763600000000.160.166.14.src/widget.toyWidget.render",
+            "kind": "method",
+            "language": "toy",
+            "line": 17,
+            "name": "render",
+            "name_range": {
+              "end": 166,
+              "start": 160
+            },
+            "path": "src/widget.toy",
+            "qualified_name": "Widget.render"
+          },
+          "kind": "calls",
+          "name": "draw",
+          "site": {
+            "line": 19,
+            "path": "src/widget.toy",
+            "range": {
+              "end": 184,
+              "start": 180
+            }
+          },
+          "to": {
+            "body": {
+              "end": 110,
+              "start": 64
+            },
+            "body_lines": {
+              "first": 8,
+              "last": 10
+            },
+            "handle": "ws_00000000000000000000000000002222.1763600000000.70.74.13.src/paper.toydraw",
+            "kind": "function",
+            "language": "toy",
+            "line": 8,
+            "name": "draw",
+            "name_range": {
+              "end": 74,
+              "start": 70
+            },
+            "path": "src/paper.toy",
+            "qualified_name": "draw"
+          }
         },
-        "path": "src/widget.toy",
-        "qualified_name": "Widget"
-      },
-      "kind": "contains",
-      "name": "render",
-      "site": {
-        "line": 17,
-        "path": "src/widget.toy",
-        "range": {
-          "end": 166,
-          "start": 160
+        {
+          "candidates": 0,
+          "confidence": "candidate",
+          "from": {
+            "body": {
+              "end": 200,
+              "start": 154
+            },
+            "body_lines": {
+              "first": 17,
+              "last": 19
+            },
+            "handle": "ws_00000000000000000000000000002222.1763600000000.160.166.14.src/widget.toyWidget.render",
+            "kind": "method",
+            "language": "toy",
+            "line": 17,
+            "name": "render",
+            "name_range": {
+              "end": 166,
+              "start": 160
+            },
+            "path": "src/widget.toy",
+            "qualified_name": "Widget.render"
+          },
+          "kind": "calls",
+          "name": "blit",
+          "site": {
+            "line": 20,
+            "path": "src/widget.toy",
+            "range": {
+              "end": 194,
+              "start": 190
+            }
+          }
+        },
+        {
+          "candidates": 1,
+          "confidence": "candidate",
+          "kind": "references",
+          "name": "render",
+          "site": {
+            "line": 3,
+            "path": "src/widget.toy",
+            "range": {
+              "end": 26,
+              "start": 20
+            }
+          },
+          "to": {
+            "body": {
+              "end": 200,
+              "start": 154
+            },
+            "body_lines": {
+              "first": 17,
+              "last": 19
+            },
+            "handle": "ws_00000000000000000000000000002222.1763600000000.160.166.14.src/widget.toyWidget.render",
+            "kind": "method",
+            "language": "toy",
+            "line": 17,
+            "name": "render",
+            "name_range": {
+              "end": 166,
+              "start": 160
+            },
+            "path": "src/widget.toy",
+            "qualified_name": "Widget.render"
+          }
         }
-      },
-      "to": {
-        "body": {
-          "end": 200,
-          "start": 154
-        },
-        "body_lines": {
-          "first": 17,
-          "last": 19
-        },
-        "handle": "ws_00000000000000000000000000002222.1763600000000.160.166.14.src/widget.toyWidget.render",
-        "kind": "method",
-        "language": "toy",
-        "line": 17,
-        "name": "render",
-        "name_range": {
-          "end": 166,
-          "start": 160
-        },
-        "path": "src/widget.toy",
-        "qualified_name": "Widget.render"
-      }
-    },
-    {
-      "candidates": 2,
-      "confidence": "candidate",
-      "from": {
-        "body": {
-          "end": 200,
-          "start": 154
-        },
-        "body_lines": {
-          "first": 17,
-          "last": 19
-        },
-        "handle": "ws_00000000000000000000000000002222.1763600000000.160.166.14.src/widget.toyWidget.render",
-        "kind": "method",
-        "language": "toy",
-        "line": 17,
-        "name": "render",
-        "name_range": {
-          "end": 166,
-          "start": 160
-        },
-        "path": "src/widget.toy",
-        "qualified_name": "Widget.render"
-      },
-      "kind": "calls",
-      "name": "draw",
-      "site": {
-        "line": 19,
-        "path": "src/widget.toy",
-        "range": {
-          "end": 184,
-          "start": 180
-        }
-      },
-      "to": {
-        "body": {
-          "end": 80,
-          "start": 34
-        },
-        "body_lines": {
-          "first": 5,
-          "last": 7
-        },
-        "handle": "ws_00000000000000000000000000002222.1763600000000.40.44.14.src/canvas.toydraw",
-        "kind": "function",
-        "language": "toy",
-        "line": 5,
-        "name": "draw",
-        "name_range": {
-          "end": 44,
-          "start": 40
-        },
-        "path": "src/canvas.toy",
-        "qualified_name": "draw"
-      }
-    },
-    {
-      "candidates": 2,
-      "confidence": "candidate",
-      "from": {
-        "body": {
-          "end": 200,
-          "start": 154
-        },
-        "body_lines": {
-          "first": 17,
-          "last": 19
-        },
-        "handle": "ws_00000000000000000000000000002222.1763600000000.160.166.14.src/widget.toyWidget.render",
-        "kind": "method",
-        "language": "toy",
-        "line": 17,
-        "name": "render",
-        "name_range": {
-          "end": 166,
-          "start": 160
-        },
-        "path": "src/widget.toy",
-        "qualified_name": "Widget.render"
-      },
-      "kind": "calls",
-      "name": "draw",
-      "site": {
-        "line": 19,
-        "path": "src/widget.toy",
-        "range": {
-          "end": 184,
-          "start": 180
-        }
-      },
-      "to": {
-        "body": {
-          "end": 110,
-          "start": 64
-        },
-        "body_lines": {
-          "first": 8,
-          "last": 10
-        },
-        "handle": "ws_00000000000000000000000000002222.1763600000000.70.74.13.src/paper.toydraw",
-        "kind": "function",
-        "language": "toy",
-        "line": 8,
-        "name": "draw",
-        "name_range": {
-          "end": 74,
-          "start": 70
-        },
-        "path": "src/paper.toy",
-        "qualified_name": "draw"
-      }
-    },
-    {
-      "candidates": 0,
-      "confidence": "candidate",
-      "from": {
-        "body": {
-          "end": 200,
-          "start": 154
-        },
-        "body_lines": {
-          "first": 17,
-          "last": 19
-        },
-        "handle": "ws_00000000000000000000000000002222.1763600000000.160.166.14.src/widget.toyWidget.render",
-        "kind": "method",
-        "language": "toy",
-        "line": 17,
-        "name": "render",
-        "name_range": {
-          "end": 166,
-          "start": 160
-        },
-        "path": "src/widget.toy",
-        "qualified_name": "Widget.render"
-      },
-      "kind": "calls",
-      "name": "blit",
-      "site": {
-        "line": 20,
-        "path": "src/widget.toy",
-        "range": {
-          "end": 194,
-          "start": 190
-        }
-      }
-    },
-    {
-      "candidates": 1,
-      "confidence": "candidate",
-      "kind": "references",
-      "name": "render",
-      "site": {
-        "line": 3,
-        "path": "src/widget.toy",
-        "range": {
-          "end": 26,
-          "start": 20
-        }
-      },
-      "to": {
+      ],
+      "next_cursor": "ws_00000000000000000000000000002222.1763600000000.o160.4",
+      "symbol": {
         "body": {
           "end": 200,
           "start": 154
@@ -243,7 +265,15 @@
       }
     }
   ],
-  "next_cursor": "ws_00000000000000000000000000002222.1763600000000.o160.4",
+  "coverage": {
+    "complete": true,
+    "gaps": []
+  },
+  "matched": {
+    "answered": 1,
+    "total": 1,
+    "total_exact": true
+  },
   "provenance": {
     "provider": "tree-sitter",
     "version": "0.1.0"

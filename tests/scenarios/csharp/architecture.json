@@ -34,10 +34,10 @@
      "capture": {"step": "/symbols/0/handle"}},
     {"about": "An edge's site carries its line, numbered from 1, beside its range.",
      "call": "graph.neighbors", "params": {"workspace_id": "$a", "symbol": "$step", "direction": "incoming"},
-     "expect": {"edges": {"$select": {"kind": "calls"}, "$are": [
+     "expect": {"answers": [{"edges": {"$select": {"kind": "calls"}, "$are": [
        {"from": {"qualified_name": "Lib.Helper.Run"}, "name": "Step",
         "site": {"path": "src/Lib/Helper.cs", "range": {"start": 93, "end": 97}, "line": 5}}
-     ]}}},
+     ]}}]}},
     {"call": "graph.unreferenced", "params": {"workspace_id": "$a"},
      "expect": {"symbols": [{"qualified_name": "Script", "path": "tools/Script.cs"}, {"qualified_name": "Script.Go"}],
                 "coverage": {"gaps": {"$select": {"detail": {"$starts": "left out, as run"}}, "$are": [{"detail": {"$contains": "1 entry points"}}]}}}},

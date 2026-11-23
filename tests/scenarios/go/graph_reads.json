@@ -255,18 +255,27 @@
           "complete": true,
           "gaps": []
         },
-        "text": "func (f WidgetFactory) MakeWidget() int {\n\tf.Count++\n\treturn f.Count\n}",
-        "symbol": {
-          "name": "MakeWidget",
-          "body": {
-            "start": 128,
-            "end": 198
-          },
-          "body_lines": {
-            "first": 7,
-            "last": 10
+        "matched": {
+          "total": 1,
+          "answered": 1,
+          "total_exact": true
+        },
+        "answers": [
+          {
+            "text": "func (f WidgetFactory) MakeWidget() int {\n\tf.Count++\n\treturn f.Count\n}",
+            "symbol": {
+              "name": "MakeWidget",
+              "body": {
+                "start": 128,
+                "end": 198
+              },
+              "body_lines": {
+                "first": 7,
+                "last": 10
+              }
+            }
           }
-        }
+        ]
       }
     },
     {
@@ -635,17 +644,21 @@
           "complete": true,
           "gaps": []
         },
-        "text": "func (f WidgetFactory) MakeWidget() int {\n\tf.Count++\n\treturn f.Count\n}",
-        "symbol": {
-          "body": {
-            "start": 151,
-            "end": 221
-          },
-          "body_lines": {
-            "first": 9,
-            "last": 12
+        "answers": [
+          {
+            "text": "func (f WidgetFactory) MakeWidget() int {\n\tf.Count++\n\treturn f.Count\n}",
+            "symbol": {
+              "body": {
+                "start": 151,
+                "end": 221
+              },
+              "body_lines": {
+                "first": 9,
+                "last": 12
+              }
+            }
           }
-        }
+        ]
       }
     },
     {

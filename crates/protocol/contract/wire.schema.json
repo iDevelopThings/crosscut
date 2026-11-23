@@ -1223,6 +1223,47 @@
           "type": "object"
         },
         {
+          "additionalProperties": false,
+          "description": "No definition starts on the line a symbol reference named; `nearest` are the file's\ndefinitions closest to it, to name one of them instead.",
+          "properties": {
+            "code": {
+              "const": "no_symbol_at",
+              "type": "string"
+            },
+            "line": {
+              "description": "The line asked for, numbered from 1.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "name": {
+              "description": "The name asked for, when one was.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "nearest": {
+              "description": "The file's definitions closest to `line`, nearest first, at most 5.",
+              "items": {
+                "$ref": "#/$defs/WireSymbol"
+              },
+              "type": "array"
+            },
+            "path": {
+              "description": "Forward-slash path relative to the workspace root.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "code",
+            "path",
+            "line",
+            "nearest"
+          ],
+          "type": "object"
+        },
+        {
           "description": "The request was stopped before it finished: by the client, or by the daemon, such as\nwhen it shuts down.",
           "properties": {
             "code": {
@@ -2261,7 +2302,7 @@
       "description": "`graph.neighbors`",
       "properties": {
         "cursor": {
-          "description": "`next_cursor` of the previous page of the same call.",
+          "description": "An answer's `next_cursor` from the previous page of the same call, with the same\n`symbol`: only the definition it continues is answered.",
           "type": [
             "string",
             "null"
@@ -2278,7 +2319,7 @@
           "type": "array"
         },
         "limit": {
-          "description": "Most sites in the page, 1 to 1024; 100 when absent. An ambiguous site gives one edge\nper candidate.",
+          "description": "Most sites in the page of each definition answered, 1 to 1024; 100 when absent. An\nambiguous site gives one edge per candidate.",
           "format": "uint32",
           "minimum": 0,
           "type": [
@@ -2287,8 +2328,8 @@
           ]
         },
         "symbol": {
-          "description": "A symbol's `handle`, from graph.search_symbols or an edge.",
-          "type": "string"
+          "$ref": "#/$defs/WireSymbolRef",
+          "description": "The symbol: `{\"path\", \"line\"}` from a listed symbol's `at` (path and first line),\n`{\"name\"}` for a qualified name such as `Widget.render` or `render`, or a symbol's\n`handle`. A name or a location matching several definitions answers for each."
         },
         "workspace_id": {
           "$ref": "#/$defs/WorkspaceIdStr"
@@ -2303,21 +2344,19 @@
     },
     "NeighborsResponse": {
       "properties": {
-        "coverage": {
-          "$ref": "#/$defs/WireCoverage"
-        },
-        "edges": {
+        "answers": {
+          "description": "One per definition answered, by qualified name, then path and line; empty when a\nname matched none.",
           "items": {
-            "$ref": "#/$defs/WireEdge"
+            "$ref": "#/$defs/WireSymbolEdges"
           },
           "type": "array"
         },
-        "next_cursor": {
-          "description": "Present when the symbol may have more edges: pass it as `cursor` to continue. A page\ncan hold fewer sites than `limit` and still have a cursor.",
-          "type": [
-            "string",
-            "null"
-          ]
+        "coverage": {
+          "$ref": "#/$defs/WireCoverage"
+        },
+        "matched": {
+          "$ref": "#/$defs/WireMatched",
+          "description": "What `symbol` matched."
         },
         "provenance": {
           "$ref": "#/$defs/WireProvenance"
@@ -2331,7 +2370,8 @@
         "revision",
         "provenance",
         "coverage",
-        "edges"
+        "matched",
+        "answers"
       ],
       "type": "object"
     },
@@ -3174,8 +3214,8 @@
       "description": "`graph.symbol_source`",
       "properties": {
         "symbol": {
-          "description": "A symbol's `handle`, from graph.search_symbols, an outline, an edge or a match.",
-          "type": "string"
+          "$ref": "#/$defs/WireSymbolRef",
+          "description": "The symbol, in any form `graph.neighbors` takes: `{\"path\", \"line\"}` from a listed\nsymbol's `at`, `{\"name\"}` or a `handle`. Of several matches, each is read."
         },
         "workspace_id": {
           "$ref": "#/$defs/WorkspaceIdStr"
@@ -3189,34 +3229,35 @@
     },
     "SymbolSourceResponse": {
       "properties": {
+        "answers": {
+          "description": "One per definition answered, by qualified name, then path and line; empty when a\nname matched none.",
+          "items": {
+            "$ref": "#/$defs/WireSymbolText"
+          },
+          "type": "array"
+        },
         "coverage": {
           "$ref": "#/$defs/WireCoverage",
-          "description": "Incomplete when the declaration did not parse throughout, or when the file changed\non disk since the revision so its text is absent."
+          "description": "Incomplete when a declaration did not parse throughout, or when a file changed on\ndisk since the revision so its text is absent; for a name, also when files a lookup\nmay miss are not indexed."
+        },
+        "matched": {
+          "$ref": "#/$defs/WireMatched",
+          "description": "What `symbol` matched."
         },
         "provenance": {
           "$ref": "#/$defs/WireProvenance"
         },
         "revision": {
           "$ref": "#/$defs/WireWorkspaceRevision",
-          "description": "The revision the symbol and its text belong to."
-        },
-        "symbol": {
-          "$ref": "#/$defs/WireSymbol",
-          "description": "The symbol, found again at this revision; its `body` and `body_lines` are where\n`text` is in the file."
-        },
-        "text": {
-          "description": "The declaration's text, its whole `body` range, any bytes that are not UTF-8\nreplaced by U+FFFD. Absent only when `coverage` says why.",
-          "type": [
-            "string",
-            "null"
-          ]
+          "description": "The revision the symbols and their text belong to."
         }
       },
       "required": [
         "revision",
         "provenance",
         "coverage",
-        "symbol"
+        "matched",
+        "answers"
       ],
       "type": "object"
     },
@@ -3224,8 +3265,8 @@
       "description": "`graph.trace_paths`",
       "properties": {
         "from": {
-          "description": "The `handle` of the symbol the paths start at.",
-          "type": "string"
+          "$ref": "#/$defs/WireSymbolRef",
+          "description": "The symbol the paths start at, in any form `graph.neighbors` takes: `{\"path\",\n\"line\"}` from a listed symbol's `at`, `{\"name\"}` or a `handle`. Of several matches,\neach is traced."
         },
         "max_depth": {
           "description": "Most edges in a path, 1 to 16; 4 when absent.",
@@ -3246,8 +3287,8 @@
           ]
         },
         "to": {
-          "description": "The `handle` of the symbol the paths end at.",
-          "type": "string"
+          "$ref": "#/$defs/WireSymbolRef",
+          "description": "The symbol the paths end at, in the same forms."
         },
         "workspace_id": {
           "$ref": "#/$defs/WorkspaceIdStr"
@@ -3262,16 +3303,20 @@
     },
     "TracePathsResponse": {
       "properties": {
-        "coverage": {
-          "$ref": "#/$defs/WireCoverage",
-          "description": "Incomplete, with a `limit_reached` gap, when a bound stopped the trace: more paths may\nexist than are listed, even when none are."
-        },
-        "paths": {
-          "description": "Shortest first.",
+        "answers": {
+          "description": "One per pair traced, every `from` with every `to` in order, at most 8; a coverage gap\nnames the pairs left out.",
           "items": {
-            "$ref": "#/$defs/WirePath"
+            "$ref": "#/$defs/WireTracePair"
           },
           "type": "array"
+        },
+        "coverage": {
+          "$ref": "#/$defs/WireCoverage",
+          "description": "Incomplete, with a `limit_reached` gap, when a bound stopped a trace: more paths may\nexist than are listed, even when none are. Of several pairs, a gap of one pair's trace\nstarts with the pair it is of."
+        },
+        "matched": {
+          "$ref": "#/$defs/WireTraceMatched",
+          "description": "What `from` and `to` matched."
         },
         "provenance": {
           "$ref": "#/$defs/WireProvenance"
@@ -3285,7 +3330,8 @@
         "revision",
         "provenance",
         "coverage",
-        "paths"
+        "matched",
+        "answers"
       ],
       "type": "object"
     },
@@ -4957,6 +5003,33 @@
         }
       ]
     },
+    "WireMatched": {
+      "description": "How many definitions a symbol reference matched, and how many the answer is for.",
+      "properties": {
+        "answered": {
+          "description": "Answered, at most 8; each `answers` item is one. A coverage gap names the rest.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "total": {
+          "description": "Definitions that matched; at least this many when not `total_exact`.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "total_exact": {
+          "description": "Whether `total` counts every match; a name with thousands of definitions is counted\nonly as far as a bounded scan, which coverage then says.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "total",
+        "answered",
+        "total_exact"
+      ],
+      "type": "object"
+    },
     "WireNameMatch": {
       "description": "How a search matches `name`.",
       "oneOf": [
@@ -5549,7 +5622,7 @@
           "description": "The lines the whole definition spans, numbered from 1."
         },
         "handle": {
-          "description": "Opaque: names this symbol to graph.neighbors and graph.trace_paths, at this revision\nand, while the same file still defines it under the same qualified name, at later\nones.",
+          "description": "Opaque: names this symbol to graph.neighbors, graph.trace_paths and\ngraph.symbol_source, at this revision and, while the same file still defines it under\nthe same qualified name, at later ones. Its `path` and `line`, or its `qualified_name`,\nname it too, at the latest revision.",
           "type": "string"
         },
         "kind": {
@@ -5595,6 +5668,61 @@
       ],
       "type": "object"
     },
+    "WireSymbolAt": {
+      "additionalProperties": false,
+      "description": "The definition whose name starts on a line, as a listed symbol's `at` gives it.",
+      "properties": {
+        "line": {
+          "description": "The line, numbered from 1: the first line of a listed symbol's `at` (or its `line`,\nwhen one is shown). A definition whose name starts there, else one whose body does.",
+          "format": "uint32",
+          "minimum": 1,
+          "type": "integer"
+        },
+        "name": {
+          "description": "The name or qualified name, only to tell apart two definitions on the line.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "path": {
+          "description": "Forward-slash path relative to the workspace root: the path of a listed symbol's `at`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "path",
+        "line"
+      ],
+      "type": "object"
+    },
+    "WireSymbolEdges": {
+      "description": "One answered definition's page of edges.",
+      "properties": {
+        "edges": {
+          "items": {
+            "$ref": "#/$defs/WireEdge"
+          },
+          "type": "array"
+        },
+        "next_cursor": {
+          "description": "Present when the definition may have more edges: pass it as `cursor` with the same\n`symbol` to continue. A page can hold fewer sites than `limit` and still have a\ncursor.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "symbol": {
+          "$ref": "#/$defs/WireSymbol",
+          "description": "The definition, at the answer's revision."
+        }
+      },
+      "required": [
+        "symbol",
+        "edges"
+      ],
+      "type": "object"
+    },
     "WireSymbolKind": {
       "anyOf": [
         {
@@ -5617,6 +5745,55 @@
         }
       ],
       "description": "A kind every language shares, or one a language declares."
+    },
+    "WireSymbolName": {
+      "additionalProperties": false,
+      "description": "The definitions of a qualified name.",
+      "properties": {
+        "name": {
+          "description": "A qualified name such as `Widget.render`, or its last parts such as `render`: the\ndefinitions whose qualified name it is, else those whose qualified name ends with it\nafter a `.`. Never refused for being ambiguous: every match is answered, up to 8.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "type": "object"
+    },
+    "WireSymbolRef": {
+      "anyOf": [
+        {
+          "description": "A symbol's `handle`, from an earlier answer.",
+          "type": "string"
+        },
+        {
+          "$ref": "#/$defs/WireSymbolAt"
+        },
+        {
+          "$ref": "#/$defs/WireSymbolName"
+        }
+      ],
+      "description": "A symbol a call is about, in one of three forms. A handle names one definition at its\nrevision; a location or a name answers at the workspace's latest revision (or a cursor's)\nand may match several definitions, each answered."
+    },
+    "WireSymbolText": {
+      "description": "One answered definition's declaration.",
+      "properties": {
+        "symbol": {
+          "$ref": "#/$defs/WireSymbol",
+          "description": "The definition at the answer's revision; its `body` and `body_lines` are where `text`\nis in the file."
+        },
+        "text": {
+          "description": "The declaration's text, its whole `body` range, any bytes that are not UTF-8\nreplaced by U+FFFD. Absent only when `coverage` says why.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "symbol"
+      ],
+      "type": "object"
     },
     "WireTextMatch": {
       "description": "One match of a text search.",
@@ -5661,6 +5838,46 @@
         "span",
         "preview",
         "preview_column"
+      ],
+      "type": "object"
+    },
+    "WireTraceMatched": {
+      "description": "What a trace's two ends matched.",
+      "properties": {
+        "from": {
+          "$ref": "#/$defs/WireMatched"
+        },
+        "to": {
+          "$ref": "#/$defs/WireMatched"
+        }
+      },
+      "required": [
+        "from",
+        "to"
+      ],
+      "type": "object"
+    },
+    "WireTracePair": {
+      "description": "The paths between one pair of the definitions a trace's ends matched.",
+      "properties": {
+        "from": {
+          "$ref": "#/$defs/WireSymbol"
+        },
+        "paths": {
+          "description": "Shortest first.",
+          "items": {
+            "$ref": "#/$defs/WirePath"
+          },
+          "type": "array"
+        },
+        "to": {
+          "$ref": "#/$defs/WireSymbol"
+        }
+      },
+      "required": [
+        "from",
+        "to",
+        "paths"
       ],
       "type": "object"
     },
@@ -6260,7 +6477,7 @@
       "response": {
         "$ref": "#/$defs/NeighborsResponse"
       },
-      "summary": "List the edges into (incoming: callers, references, the containing definition) or out of (outgoing: callees, references, contained definitions) one symbol, named by a handle from graph.search_symbols or an edge, in the workspace's latest revision. Edges are matched by name: a candidate edge's target is one of `candidates` same-named definitions, so more than 1 means ambiguous; containment is resolved, but for a member declared in another file than its type. References include fields and properties read or written through a value. Implementations are implements edges: of a type to its interfaces, and of a method to the interface method it implements. Each edge gives its site's path and byte range. The answer reflects every edit made before the call and says whether it is complete. Page with next_cursor."
+      "summary": "List the edges into (incoming: callers, references, the containing definition) or out of (outgoing: callees, references, contained definitions) a symbol, in the workspace's latest revision. Name it by the path and first line of a listed symbol's `at` (`{\"path\", \"line\"}`), by a qualified name (`{\"name\"}`), or by a handle; a name matching several definitions answers for each, up to 8, each labelled, and says how many matched. Edges are matched by name: a candidate edge's target is one of `candidates` same-named definitions, so more than 1 means ambiguous; containment is resolved, but for a member declared in another file than its type. References include fields and properties read or written through a value. Implementations are implements edges: of a type to its interfaces, and of a method to the interface method it implements. Each edge gives its site's path and byte range. The answer reflects every edit made before the call and says whether it is complete. Page with next_cursor."
     },
     {
       "method": "graph.trace_paths",
@@ -6270,7 +6487,7 @@
       "response": {
         "$ref": "#/$defs/TracePathsResponse"
       },
-      "summary": "Find call and reference paths from one symbol to another, both named by handles, shortest first, each at most max_depth edges, in the workspace's latest revision. Edges are name-matched candidates, as graph.neighbors gives them, but for a method's implements edge to an interface method, which a trace does not follow. A trace cut short by max_depth, max_paths or its own budget is incomplete with one limit_reached gap per bound, saying how much it cut, so no paths and complete means none exist within the depth."
+      "summary": "Find call and reference paths from one symbol to another, shortest first, each at most max_depth edges, in the workspace's latest revision. Name each end as graph.neighbors takes a symbol, by a listed symbol's `at` or a name; ends matching several definitions trace each pair, up to 8, each labelled. Edges are name-matched candidates, as graph.neighbors gives them, but for a method's implements edge to an interface method, which a trace does not follow. A trace cut short by max_depth, max_paths or its own budget is incomplete with one limit_reached gap per bound, saying how much it cut, so no paths and complete means none exist within the depth."
     },
     {
       "method": "graph.change_impact",
@@ -6320,7 +6537,7 @@
       "response": {
         "$ref": "#/$defs/SymbolSourceResponse"
       },
-      "summary": "Read one symbol's declaration, named by a handle from graph.search_symbols, an outline, an edge or a match: its whole text as the file holds it in the workspace's latest revision, with its byte range and lines, so reading one symbol needs no read of its file. The handle is found again after edits that moved it, as graph.neighbors finds it. Reflects every edit made before the call and says whether it is complete."
+      "summary": "Read a symbol's declaration, named as graph.neighbors takes a symbol (a listed symbol's `at`, a name or a handle): its whole text as the file holds it in the workspace's latest revision, with its lines, so reading one symbol needs no read of its file. A name matching several definitions reads each, up to 8. A handle is found again after edits that moved it. Reflects every edit made before the call and says whether it is complete."
     },
     {
       "method": "graph.search_text",

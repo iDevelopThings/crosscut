@@ -1,0 +1,261 @@
+{
+  "about": "The graph tools that take a symbol take it three ways (ADR 0002 §4, symbol references): a handle, the path and line of a listed symbol's `at`, or a qualified name. A location copied from a row is exact; two definitions on one line are both answered unless a name tells them apart; a line where nothing starts is a typed `no_symbol_at` naming the nearest definitions. A name is never refused for being ambiguous: `Area`, a method of two types, is answered for each, labelled by its definition, and `Size`, a method of nine, for the first eight by qualified name with a gap naming the ninth. A trace whose end is ambiguous traces each pair.",
+  "checkouts": {
+    "a": {
+      "repository": [],
+      "files": {
+        "go.mod": "module example.com/refs\n\ngo 1.22\n",
+        "shapes/shapes.go": [
+          "package shapes\n",
+          "\n",
+          "type Circle struct{ R float64 }\n",
+          "\n",
+          "func (c Circle) Area() float64 { return 3 * c.R * c.R }\n",
+          "\n",
+          "type Square struct{ S float64 }\n",
+          "\n",
+          "func (s Square) Area() float64 { return s.S * s.S }\n",
+          "\n",
+          "func Total(c Circle, s Square) float64 {\n",
+          "\treturn c.Area() + s.Area()\n",
+          "}\n"
+        ],
+        "other/other.go": "package other\n\nfunc R() float64 { return 0 }\n",
+        "many/many.go": [
+          "package many\n",
+          "\n",
+          "type T1 struct{}\n",
+          "func (T1) Size() int { return 1 }\n",
+          "type T2 struct{}\n",
+          "func (T2) Size() int { return 2 }\n",
+          "type T3 struct{}\n",
+          "func (T3) Size() int { return 3 }\n",
+          "type T4 struct{}\n",
+          "func (T4) Size() int { return 4 }\n",
+          "type T5 struct{}\n",
+          "func (T5) Size() int { return 5 }\n",
+          "type T6 struct{}\n",
+          "func (T6) Size() int { return 6 }\n",
+          "type T7 struct{}\n",
+          "func (T7) Size() int { return 7 }\n",
+          "type T8 struct{}\n",
+          "func (T8) Size() int { return 8 }\n",
+          "type T9 struct{}\n",
+          "func (T9) Size() int { return 9 }\n"
+        ]
+      }
+    }
+  },
+  "steps": [
+    {
+      "open": "a"
+    },
+    {
+      "about": "By location: the path and first line of Total's `at`, as a search row shows it, name Total alone.",
+      "call": "graph.neighbors",
+      "params": {
+        "workspace_id": "$a",
+        "symbol": {"path": "shapes/shapes.go", "line": 11},
+        "direction": "outgoing",
+        "kinds": ["calls"]
+      },
+      "expect": {
+        "coverage": {"complete": true, "gaps": []},
+        "matched": {"total": 1, "answered": 1, "total_exact": true},
+        "answers": [
+          {
+            "symbol": {"qualified_name": "Total", "kind": "function", "path": "shapes/shapes.go", "line": 11},
+            "edges": {"$unordered": [
+              {"name": "Area", "kind": "calls", "candidates": 2, "to": {"qualified_name": "Circle.Area"}, "site": {"line": 12, "range": {"start": 243, "end": 247}}},
+              {"name": "Area", "kind": "calls", "candidates": 2, "to": {"qualified_name": "Square.Area"}, "site": {"line": 12, "range": {"start": 243, "end": 247}}},
+              {"name": "Area", "kind": "calls", "candidates": 2, "to": {"qualified_name": "Circle.Area"}, "site": {"line": 12, "range": {"start": 254, "end": 258}}},
+              {"name": "Area", "kind": "calls", "candidates": 2, "to": {"qualified_name": "Square.Area"}, "site": {"line": 12, "range": {"start": 254, "end": 258}}}
+            ]},
+            "next_cursor": null
+          }
+        ]
+      }
+    },
+    {
+      "about": "Two definitions start on line 3, the type and its field: both are answered, each labelled.",
+      "call": "graph.symbol_source",
+      "params": {"workspace_id": "$a", "symbol": {"path": "shapes/shapes.go", "line": 3}},
+      "expect": {
+        "matched": {"total": 2, "answered": 2, "total_exact": true},
+        "answers": {"$unordered": [
+          {"symbol": {"qualified_name": "Circle", "kind": "type"}, "text": "Circle struct{ R float64 }"},
+          {"symbol": {"qualified_name": "Circle.R"}, "text": "R float64"}
+        ]}
+      }
+    },
+    {
+      "about": "A name beside the line tells the two apart.",
+      "call": "graph.symbol_source",
+      "params": {"workspace_id": "$a", "symbol": {"path": "shapes/shapes.go", "line": 3, "name": "R"}},
+      "expect": {
+        "matched": {"total": 1, "answered": 1, "total_exact": true},
+        "answers": [{"symbol": {"qualified_name": "Circle.R"}, "text": "R float64"}]
+      }
+    },
+    {
+      "about": "A line where no definition starts is a typed error naming the nearest definitions, nearest first.",
+      "call": "graph.neighbors",
+      "params": {"workspace_id": "$a", "symbol": {"path": "shapes/shapes.go", "line": 4}, "direction": "incoming"},
+      "error": {
+        "code": "no_symbol_at",
+        "path": "shapes/shapes.go",
+        "line": 4,
+        "nearest": [
+          {"qualified_name": "Circle", "line": 3},
+          {"qualified_name": "Circle.R", "line": 3},
+          {"qualified_name": "Circle.Area", "line": 5},
+          {"qualified_name": "shapes", "kind": "module", "line": 1},
+          {"qualified_name": "Square", "line": 7}
+        ]
+      }
+    },
+    {
+      "about": "By name, unique: Total's source.",
+      "call": "graph.symbol_source",
+      "params": {"workspace_id": "$a", "symbol": {"name": "Total"}},
+      "expect": {
+        "coverage": {"complete": true, "gaps": []},
+        "matched": {"total": 1, "answered": 1, "total_exact": true},
+        "answers": [
+          {
+            "symbol": {"qualified_name": "Total", "path": "shapes/shapes.go", "line": 11},
+            "text": "func Total(c Circle, s Square) float64 {\n\treturn c.Area() + s.Area()\n}"
+          }
+        ]
+      }
+    },
+    {
+      "about": "By name, ambiguous: `Area` ends both methods' qualified names, so each is answered with its own callers, labelled by its definition, never refused.",
+      "call": "graph.neighbors",
+      "params": {"workspace_id": "$a", "symbol": {"name": "Area"}, "direction": "incoming", "kinds": ["calls"]},
+      "expect": {
+        "coverage": {"complete": true, "gaps": []},
+        "matched": {"total": 2, "answered": 2, "total_exact": true},
+        "answers": [
+          {
+            "symbol": {"qualified_name": "Circle.Area", "kind": "method", "path": "shapes/shapes.go", "line": 5},
+            "edges": {"$unordered": [
+              {"from": {"qualified_name": "Total"}, "name": "Area", "candidates": 2, "site": {"line": 12, "range": {"start": 243, "end": 247}}},
+              {"from": {"qualified_name": "Total"}, "name": "Area", "candidates": 2, "site": {"line": 12, "range": {"start": 254, "end": 258}}}
+            ]}
+          },
+          {
+            "symbol": {"qualified_name": "Square.Area", "kind": "method", "path": "shapes/shapes.go", "line": 9},
+            "edges": {"$unordered": [
+              {"from": {"qualified_name": "Total"}, "name": "Area", "candidates": 2, "site": {"line": 12, "range": {"start": 243, "end": 247}}},
+              {"from": {"qualified_name": "Total"}, "name": "Area", "candidates": 2, "site": {"line": 12, "range": {"start": 254, "end": 258}}}
+            ]}
+          }
+        ]
+      }
+    },
+    {
+      "about": "An exact qualified name goes first: `Square.Area` is Square's alone.",
+      "call": "graph.symbol_source",
+      "params": {"workspace_id": "$a", "symbol": {"name": "Square.Area"}},
+      "expect": {
+        "matched": {"total": 1, "answered": 1, "total_exact": true},
+        "answers": [{"symbol": {"qualified_name": "Square.Area", "line": 9}}]
+      }
+    },
+    {
+      "about": "An exact qualified name wins over the names it ends: `R` is the function `R` alone, not also the field `Circle.R`.",
+      "call": "graph.symbol_source",
+      "params": {"workspace_id": "$a", "symbol": {"name": "R"}},
+      "expect": {
+        "matched": {"total": 1, "answered": 1, "total_exact": true},
+        "answers": [{"symbol": {"qualified_name": "R", "path": "other/other.go", "line": 3}}]
+      }
+    },
+    {
+      "about": "A name that matches nothing is a complete answer for no definition, not a refusal.",
+      "call": "graph.symbol_source",
+      "params": {"workspace_id": "$a", "symbol": {"name": "Perimeter"}},
+      "expect": {
+        "coverage": {"complete": true, "gaps": []},
+        "matched": {"total": 0, "answered": 0, "total_exact": true},
+        "answers": []
+      }
+    },
+    {
+      "about": "Past the bound: nine methods named Size, the first eight answered by qualified name and the ninth named in a gap.",
+      "call": "graph.symbol_source",
+      "params": {"workspace_id": "$a", "symbol": {"name": "Size"}},
+      "expect": {
+        "matched": {"total": 9, "answered": 8, "total_exact": true},
+        "answers": [
+          {"symbol": {"qualified_name": "T1.Size", "line": 4}, "text": "func (T1) Size() int { return 1 }"},
+          {"symbol": {"qualified_name": "T2.Size", "line": 6}},
+          {"symbol": {"qualified_name": "T3.Size", "line": 8}},
+          {"symbol": {"qualified_name": "T4.Size", "line": 10}},
+          {"symbol": {"qualified_name": "T5.Size", "line": 12}},
+          {"symbol": {"qualified_name": "T6.Size", "line": 14}},
+          {"symbol": {"qualified_name": "T7.Size", "line": 16}},
+          {"symbol": {"qualified_name": "T8.Size", "line": 18}, "text": "func (T8) Size() int { return 8 }"}
+        ],
+        "coverage": {
+          "complete": false,
+          "gaps": {"$select": {"reason": "limit_reached"}, "$are": [
+            {"detail": {"$contains": ["`Size` matched 9 definitions", "the first 8 are answered", "T9.Size (method, many/many.go:20)"]}}
+          ]}
+        }
+      }
+    },
+    {
+      "about": "A trace to an ambiguous end traces each pair, each labelled by its two ends.",
+      "call": "graph.trace_paths",
+      "params": {"workspace_id": "$a", "from": {"name": "Total"}, "to": {"name": "Area"}, "max_depth": 2},
+      "expect": {
+        "coverage": {"complete": true, "gaps": []},
+        "matched": {
+          "from": {"total": 1, "answered": 1, "total_exact": true},
+          "to": {"total": 2, "answered": 2, "total_exact": true}
+        },
+        "answers": [
+          {
+            "from": {"qualified_name": "Total"},
+            "to": {"qualified_name": "Circle.Area"},
+            "paths": [{"edges": [{"name": "Area", "to": {"qualified_name": "Circle.Area"}, "site": {"line": 12}}]}]
+          },
+          {
+            "from": {"qualified_name": "Total"},
+            "to": {"qualified_name": "Square.Area"},
+            "paths": [{"edges": [{"name": "Area", "to": {"qualified_name": "Square.Area"}, "site": {"line": 12}}]}]
+          }
+        ]
+      }
+    },
+    {
+      "about": "A handle still names its one definition, and a location form answers at the latest revision: after an edit moves Total down two lines, its old line names nothing and its new one names it.",
+      "call": "graph.search_symbols",
+      "params": {"workspace_id": "$a", "name": "Total"},
+      "capture": {"total": "/symbols/0/handle"}
+    },
+    {
+      "replace": [
+        {"path": "a/shapes/shapes.go", "replace": "func Total(", "with": "// Total adds\n// both.\nfunc Total("}
+      ],
+      "call": "graph.neighbors",
+      "params": {"workspace_id": "$a", "symbol": "$total", "direction": "outgoing", "kinds": ["calls"]},
+      "expect": {
+        "matched": {"total": 1, "answered": 1, "total_exact": true},
+        "answers": [{"symbol": {"qualified_name": "Total", "line": 13}, "edges": {"$select": {"name": "Area"}, "$are": [{"site": {"line": 14}}, {"site": {"line": 14}}, {"site": {"line": 14}}, {"site": {"line": 14}}]}}]
+      }
+    },
+    {
+      "call": "graph.symbol_source",
+      "params": {"workspace_id": "$a", "symbol": {"path": "shapes/shapes.go", "line": 13}},
+      "expect": {"answers": [{"symbol": {"qualified_name": "Total", "line": 13}}]}
+    },
+    {
+      "call": "graph.symbol_source",
+      "params": {"workspace_id": "$a", "symbol": {"path": "shapes/shapes.go", "line": 11}},
+      "error": {"code": "no_symbol_at", "line": 11, "nearest": {"$select": {"qualified_name": "Total"}, "$are": [{"line": 13}]}}
+    }
+  ]
+}

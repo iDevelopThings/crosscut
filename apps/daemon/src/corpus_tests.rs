@@ -11,11 +11,13 @@ use std::path::{Path, PathBuf};
 use crosscut_contracts::error::DomainError;
 use crosscut_contracts::evidence::{Answer, Confidence, Coverage, PageRequest};
 use crosscut_contracts::graph::{
-    Direction, Edge, EdgeTarget, NeighborQuery, StructuralQueries, Symbol, SymbolQuery, TraceQuery,
+    Direction, Edge, EdgeTarget, NeighborQuery, StructuralQueries, Symbol, SymbolQuery, SymbolRef,
+    TraceQuery,
 };
 use crosscut_contracts::scope::WorkspaceId;
 use crosscut_contracts::store::NameMatch;
 
+use crate::edge_tests::{only_edges, only_paths};
 use crate::indexing_tests::git_scratch::{git, on_one_root};
 use crate::indexing_tests::{cx, path};
 use crate::search_tests::Harness;
@@ -300,12 +302,13 @@ impl Run<'_> {
             &cx(),
             self.workspace,
             NeighborQuery {
-                symbol: symbol.handle,
+                symbol: SymbolRef::Handle(symbol.handle),
                 direction,
                 kinds: Vec::new(),
                 page: page(),
             },
-        );
+        )
+        .map(only_edges);
         sorted(lines(answer, |items| {
             assert!(items.next.is_none(), "{key} needs a second page");
             items.items.iter().map(|edge| self.edge(edge)).collect()
@@ -325,12 +328,13 @@ impl Run<'_> {
             &cx(),
             self.workspace,
             TraceQuery {
-                from: from.handle,
-                to: to.handle,
+                from: SymbolRef::Handle(from.handle),
+                to: SymbolRef::Handle(to.handle),
                 max_depth: depth.parse().unwrap(),
                 max_paths: paths.parse().unwrap(),
             },
-        );
+        )
+        .map(only_paths);
         lines(answer, |found| {
             found
                 .iter()
