@@ -40,7 +40,7 @@ use crosscut_contracts::plugin::LanguageId;
 use crosscut_contracts::resource::RequestContext;
 use crosscut_contracts::revision::Snapshot;
 use crosscut_contracts::scope::WorkspaceRevision;
-use crosscut_contracts::source::WorkspacePath;
+use crosscut_contracts::source::{ContentId, WorkspacePath};
 use crosscut_contracts::store::{BATCH_LIMIT, HitCursor, PAGE_LIMIT, ReferenceHit, SymbolIndex};
 
 use crate::graph::{EDGES_TOKEN, StoredGraph, foreign_cursor, symbol_of_hit, token_of};
@@ -84,15 +84,18 @@ pub(crate) fn neighbors(
     let wanted = |kind: EdgeKind| query.kinds.is_empty() || query.kinds.contains(&kind);
     let mut answers = Vec::new();
     for at in located {
-        // A cursor names its operation, direction and symbol, so one of another call is
+        // A cursor names its operation, direction and definition (its file, that file's
+        // content and its name's offset there), so one of another call or definition is
         // refused rather than read as a position among other edges, and of several matches
         // only the one it continues is answered.
         let mark = format!(
-            "{EDGES_TOKEN}{}{}.",
+            "{EDGES_TOKEN}{}{}.{}.{}.",
             match query.direction {
                 Direction::Incoming => 'i',
                 Direction::Outgoing => 'o',
             },
+            hex::encode(at.symbol.handle.path.as_str()),
+            hex::encode(at.file.content.0),
             at.symbol.handle.name_range.start
         );
         let position = match token {
@@ -138,17 +141,11 @@ pub(crate) fn neighbors(
         });
     }
     if token.is_some() {
-        match answers.len() {
-            0 => return Err(foreign_cursor()),
-            1 => matched.answered = 1,
-            _ => {
-                return Err(DomainError::InvalidArgument(
-                    "the cursor continues more than one of the definitions the symbol \
-                     matched; name the one it came with by its path and line"
-                        .into(),
-                ));
-            }
+        // A definition is one file's name at one offset, so a cursor continues one at most.
+        if answers.is_empty() {
+            return Err(foreign_cursor());
         }
+        matched.answered = 1;
     }
     answer(graph, cx, snapshot, gaps, Neighbors { matched, answers })
 }
@@ -480,6 +477,8 @@ impl Gaps {
 /// A file of the view whose facts are stored.
 pub(crate) struct File {
     pub(crate) language: LanguageId,
+    /// The content the facts were extracted from.
+    pub(crate) content: ContentId,
     pub(crate) facts: Arc<FileFacts>,
     /// Each definition's containers ([`FileFacts::containers`]).
     pub(crate) containers: Vec<Vec<String>>,
@@ -596,6 +595,7 @@ impl<'a> View<'a> {
             Some((entry, Some(facts))) => entry.extraction.map(|profile| {
                 Rc::new(File {
                     language: profile.language,
+                    content: entry.content,
                     containers: facts.containers(),
                     facts,
                 })

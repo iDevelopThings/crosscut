@@ -1,0 +1,55 @@
+{
+  "about": "A name matching definitions in two files, each at the same byte offset (ADR 0002 §4, symbol references): they are answered in path order, each answer's cursor continues that definition alone, and a cursor given with the other definition is refused.",
+  "checkouts": {
+    "a": {
+      "repository": [],
+      "files": {
+        "go.mod": "module example.com/offsets\n\ngo 1.22\n",
+        "a/x.go": "package a\n\nfunc Run() {}\n\nfunc Use() {\n\tRun()\n\tRun()\n}\n",
+        "b/x.go": "package b\n\nfunc Run() {}\n\nfunc Use() {\n\tRun()\n\tRun()\n}\n"
+      }
+    }
+  },
+  "steps": [
+    {
+      "open": "a"
+    },
+    {
+      "about": "Both are answered, a/x.go's first, one site each, with a cursor each.",
+      "call": "graph.neighbors",
+      "params": {"workspace_id": "$a", "symbol": {"name": "Run"}, "direction": "incoming", "kinds": ["calls"], "limit": 1},
+      "expect": {
+        "matched": {"total": 2, "answered": 2, "total_exact": true},
+        "answers": [
+          {"symbol": {"qualified_name": "Run", "path": "a/x.go", "line": 3}, "edges": ["$any"], "next_cursor": "$any"},
+          {"symbol": {"qualified_name": "Run", "path": "b/x.go", "line": 3}, "edges": ["$any"], "next_cursor": "$any"}
+        ]
+      },
+      "capture": {"a_next": "/answers/0/next_cursor", "b_next": "/answers/1/next_cursor"}
+    },
+    {
+      "about": "a/x.go's cursor, given with the name again, continues a/x.go's Run alone.",
+      "call": "graph.neighbors",
+      "params": {"workspace_id": "$a", "symbol": {"name": "Run"}, "direction": "incoming", "kinds": ["calls"], "limit": 1, "cursor": "$a_next"},
+      "expect": {
+        "matched": {"total": 2, "answered": 1, "total_exact": true},
+        "answers": [{"symbol": {"path": "a/x.go"}, "edges": ["$any"]}]
+      }
+    },
+    {
+      "about": "So does b/x.go's, for b/x.go's.",
+      "call": "graph.neighbors",
+      "params": {"workspace_id": "$a", "symbol": {"name": "Run"}, "direction": "incoming", "kinds": ["calls"], "limit": 1, "cursor": "$b_next"},
+      "expect": {
+        "matched": {"total": 2, "answered": 1, "total_exact": true},
+        "answers": [{"symbol": {"path": "b/x.go"}, "edges": ["$any"]}]
+      }
+    },
+    {
+      "about": "a/x.go's cursor given with b/x.go's Run by its location is another definition's cursor, refused.",
+      "call": "graph.neighbors",
+      "params": {"workspace_id": "$a", "symbol": {"path": "b/x.go", "line": 3}, "direction": "incoming", "kinds": ["calls"], "limit": 1, "cursor": "$a_next"},
+      "error": {"code": "invalid_argument", "detail": {"$contains": "not issued by this operation"}}
+    }
+  ]
+}

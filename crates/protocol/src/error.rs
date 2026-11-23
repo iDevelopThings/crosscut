@@ -115,7 +115,7 @@ impl ErrorData {
             Self::ParseError(_) => RPC_PARSE_ERROR,
             Self::InvalidRequest(_) => RPC_INVALID_REQUEST,
             Self::UnknownMethod(_) => RPC_METHOD_NOT_FOUND,
-            Self::InvalidArgument(_) | Self::NoSymbolAt(_) => RPC_INVALID_PARAMS,
+            Self::InvalidArgument(_) => RPC_INVALID_PARAMS,
             Self::UnknownWorkspace(_)
             | Self::WorkspaceReplaced(_)
             | Self::WorkspaceGone(_)
@@ -125,6 +125,7 @@ impl ErrorData {
             | Self::PlanStale(_)
             | Self::Unavailable(_)
             | Self::Ambiguous(_)
+            | Self::NoSymbolAt(_)
             | Self::InvalidRoot(_)
             | Self::Cancelled
             | Self::DeadlineExceeded

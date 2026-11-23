@@ -22,6 +22,7 @@
           "\n",
           "Nothing named.\n"
         ],
+        "docs/STEPS.md": "# Steps\n\n## 3.2 Install\n\nRun it.\n",
         "docs/LATER.md": "# Later\n\nAdd `Helper`, and drop `Unit`.\n"
       }
     },
@@ -45,6 +46,13 @@
     {"about": "Only headings, by kind.",
      "call": "graph.search_symbols", "params": {"workspace_id": "$a", "name": "Scale", "kinds": ["heading"]},
      "expect": {"symbols": []}},
+    {"about": "A heading whose name holds a `.` by its name, and by its qualified name.",
+     "call": "graph.symbol_source", "params": {"workspace_id": "$a", "symbol": {"name": "3.2 Install"}},
+     "expect": {"matched": {"total": 1, "answered": 1, "total_exact": true},
+                "answers": [{"symbol": {"qualified_name": "Steps.3.2 Install", "kind": "heading", "path": "docs/STEPS.md", "line": 3}}]}},
+    {"call": "graph.symbol_source", "params": {"workspace_id": "$a", "symbol": {"name": "Steps.3.2 Install"}},
+     "expect": {"matched": {"total": 1, "answered": 1, "total_exact": true},
+                "answers": [{"symbol": {"qualified_name": "Steps.3.2 Install"}}]}},
     {"about": "The doc's outline: each heading inside the one above it.",
      "call": "graph.file_outline", "params": {"workspace_id": "$a", "path": "docs/PLAN.md"},
      "expect": {
@@ -106,7 +114,7 @@
        "symbols": [],
        "coverage": {"complete": false, "gaps": {"$select": {"detail": {"$starts": "left out"}}, "$are": [
          {"reason": "other", "detail": {"$starts": "left out, as run without a caller in the workspace: 1 entry points"}},
-         {"reason": "other", "detail": {"$starts": "left out: 6 definitions of kinds"}}
+         {"reason": "other", "detail": {"$starts": "left out: 8 definitions of kinds"}}
        ]}}
      }},
     {"about": "An unstaged heading edit in b: b answers with its own heading, a with its own.",

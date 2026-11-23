@@ -1970,7 +1970,7 @@ fn expected_rpc_code(code: &str) -> i64 {
         "parse_error" => -32700,
         "invalid_request" => -32600,
         "unknown_method" => -32601,
-        "invalid_argument" | "no_symbol_at" => -32602,
+        "invalid_argument" => -32602,
         _ => -32000,
     }
 }
