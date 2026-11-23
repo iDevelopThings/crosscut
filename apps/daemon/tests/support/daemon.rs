@@ -226,7 +226,9 @@ impl Client {
         self.response(id).await
     }
 
-    pub async fn call_tool(&mut self, id: i64, tool: &str, arguments: Value) {
+    /// A tool call asking for the json form, since these tests read the structured answer.
+    pub async fn call_tool(&mut self, id: i64, tool: &str, mut arguments: Value) {
+        arguments["format"] = json!("json");
         self.send(&json!({"jsonrpc": "2.0", "id": id, "method": "tools/call",
             "params": {"name": tool, "arguments": arguments}}))
             .await;

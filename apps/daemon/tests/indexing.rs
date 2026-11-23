@@ -184,6 +184,8 @@ impl Client {
     /// structured content.
     async fn concurrently(&mut self, calls: &[(&str, Value)]) -> Vec<Value> {
         for (id, (method, arguments)) in calls.iter().enumerate() {
+            let mut arguments = arguments.clone();
+            arguments["format"] = json!("json");
             self.send(&json!({"jsonrpc": "2.0", "id": id, "method": "tools/call",
                 "params": {"name": method.replace('.', "_"), "arguments": arguments}}))
                 .await;

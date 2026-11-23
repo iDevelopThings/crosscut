@@ -158,8 +158,10 @@ fn add_integer_overload(root: &Path) {
     .unwrap();
 }
 
-/// A tool call's outcome: its structured content, and whether it is an error result.
-async fn call(client: &mut Mcp, name: &str, arguments: Value) -> (bool, Value) {
+/// A tool call's outcome in the json form: its structured content, and whether it is an
+/// error result.
+async fn call(client: &mut Mcp, name: &str, mut arguments: Value) -> (bool, Value) {
+    arguments["format"] = json!("json");
     let response = client
         .request("tools/call", json!({"name": name, "arguments": arguments}))
         .await;
@@ -402,7 +404,7 @@ fn a_lead_disconnected_during_a_call_leaves_its_reviewer_and_the_other_repositor
             assert_eq!(open(&mut reviewer, &engine).await, e);
             let t = open(&mut other, &tracker).await;
             let ask = json!({"workspace_id": e, "path": "Caller.cs",
-                "line": CALLER_PICK.0, "column": CALLER_PICK.1});
+                "line": CALLER_PICK.0, "column": CALLER_PICK.1, "format": "json"});
             lead.send(&json!({"jsonrpc": "2.0", "id": 99, "method": "tools/call",
                 "params": {"name": "semantic_definition", "arguments": ask}}))
                 .await;

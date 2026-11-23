@@ -1590,8 +1590,9 @@ impl Mcp {
         }
     }
 
-    /// A tool's structured result, failing the test on an error result.
-    pub(crate) async fn tool(&mut self, name: &str, arguments: Value) -> Value {
+    /// A tool's structured result (the json form), failing the test on an error result.
+    pub(crate) async fn tool(&mut self, name: &str, mut arguments: Value) -> Value {
+        arguments["format"] = json!("json");
         let response = self
             .request("tools/call", json!({"name": name, "arguments": arguments}))
             .await;
@@ -1636,13 +1637,17 @@ fn an_edit_made_while_a_definition_runs_makes_it_partial_and_the_next_one_comple
         let (first, second, workspace) = world.runtime.block_on(async {
             let mut client = Mcp::connect(&name, fake::WAIT).await;
             let opened = client
-                .tool("workspace_open", json!({"root": worktree.display().to_string()}))
+                .tool(
+                    "workspace_open",
+                    json!({"root": worktree.display().to_string()}),
+                )
                 .await;
             let workspace = opened["workspace_id"].as_str().unwrap().to_owned();
             client
                 .tool("workspace_index", json!({"workspace_id": workspace}))
                 .await;
-            let ask = json!({"workspace_id": workspace, "path": "p1/main.toy", "line": 2, "column": 5});
+            let ask =
+                json!({"workspace_id": workspace, "path": "p1/main.toy", "line": 2, "column": 5});
             // The first call opens the view; the second is held in the server while the
             // file changes on disk.
             let warm = client.tool("semantic_definition", ask.clone()).await;
@@ -1651,7 +1656,8 @@ fn an_edit_made_while_a_definition_runs_makes_it_partial_and_the_next_one_comple
             // Another column of the same name: an identical call would share the first
             // call's answer and never reach the server.
             let held = {
-                let ask = json!({"workspace_id": workspace, "path": "p1/main.toy", "line": 2, "column": 7});
+                let ask = json!({"workspace_id": workspace, "path": "p1/main.toy", "line": 2,
+                    "column": 7, "format": "json"});
                 let id = client.next_id;
                 client.next_id += 1;
                 client
@@ -1665,7 +1671,10 @@ fn an_edit_made_while_a_definition_runs_makes_it_partial_and_the_next_one_comple
                 .unwrap();
             std::fs::write(&file, source(2)).unwrap();
             let revision = warm["revision"].clone();
-            let id: WorkspaceId = workspace.parse::<crosscut_protocol::WorkspaceIdStr>().unwrap().0;
+            let id: WorkspaceId = workspace
+                .parse::<crosscut_protocol::WorkspaceIdStr>()
+                .unwrap()
+                .0;
             let activity = world.indexer.activity(id).unwrap();
             let sequence: u64 = revision["sequence"].as_str().unwrap().parse().unwrap();
             let deadline = Instant::now() + fake::WAIT;
@@ -1683,8 +1692,13 @@ fn an_edit_made_while_a_definition_runs_makes_it_partial_and_the_next_one_comple
                     break message["result"]["structuredContent"].clone();
                 }
             };
-            let second = client.tool("semantic_definition", json!({"workspace_id": workspace,
-                "path": "p1/main.toy", "line": 4, "column": 5})).await;
+            let second = client
+                .tool(
+                    "semantic_definition",
+                    json!({"workspace_id": workspace,
+                "path": "p1/main.toy", "line": 4, "column": 5}),
+                )
+                .await;
             (first, second, id)
         });
         assert_eq!(first["coverage"]["complete"], json!(false), "{first}");

@@ -556,8 +556,9 @@ async fn until(what: &str, done: impl Fn() -> bool) {
     }
 }
 
-/// A `tools/call` of `semantic_definition` with the client's next ID, unsent.
-fn definition_call(client: &mut Mcp, arguments: Value) -> (i64, Value) {
+/// A `tools/call` of `semantic_definition` in the json form with the client's next ID, unsent.
+fn definition_call(client: &mut Mcp, mut arguments: Value) -> (i64, Value) {
+    arguments["format"] = json!("json");
     let id = client.next_id;
     client.next_id += 1;
     let message = json!({"jsonrpc": "2.0", "id": id, "method": "tools/call",

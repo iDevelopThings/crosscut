@@ -3,9 +3,18 @@
 //! `rmcp` owns the MCP envelope, both handshakes and request concurrency. This crate lists
 //! one tool per protocol operation, with the input schema derived from the protocol's request
 //! type, and runs each call through the connection's [`Calls`], the same path direct mode
-//! takes. A successful call's response is the structured content of the tool result. A
-//! failure is an error tool result whose structured content is the typed `data` object of
-//! the wire error (ADR 0002, section 2), with the human message as the first text block.
+//! takes.
+//!
+//! Every tool also takes `format`, which this crate removes before dispatch, so the protocol's
+//! requests never see it. `compact`, the default, answers with one text block holding the
+//! [`compact`] rendering of the response and no structured content, since Claude Code shows
+//! its model the text and Codex shows the structured content alone (ADR 0002, section 2).
+//! `json` answers with the response as structured content and again as JSON text. A failure
+//! is an error tool result either way: in compact its text starts with the typed code and its
+//! fields; in json its structured content is the typed `data` object of the wire error, with
+//! the human message as the first text block.
+
+pub mod compact;
 
 use std::borrow::Cow;
 use std::collections::HashMap;
@@ -30,7 +39,7 @@ pub fn tool_name(method: &str) -> String {
 
 struct Catalog {
     tools: Vec<Tool>,
-    methods: HashMap<String, &'static str>,
+    methods: HashMap<String, (&'static str, &'static compact::Shape)>,
 }
 
 impl OperationVisitor for Catalog {
@@ -40,16 +49,24 @@ impl OperationVisitor for Catalog {
         Response: schemars::JsonSchema + 'static,
     {
         let name = tool_name(method);
+        // Every tool's answer is described before it can be listed.
+        let shape = compact::shape(method)
+            .unwrap_or_else(|| panic!("{method} has no compact shape; add it to compact::SHAPES"));
         // No output schema: a client may hold an error result's structured content to it,
         // and an error's content is the error data, not the response.
         let mut tool = Tool::new(name.clone(), summary, Arc::new(Default::default()))
             .with_input_schema::<Request>();
+        let mut schema = (*tool.input_schema).clone();
+        if let Some(Value::Object(properties)) = schema.get_mut("properties") {
+            properties.insert(FORMAT.to_owned(), format_schema());
+        }
+        tool.input_schema = Arc::new(schema);
         // A read-only tool is one a client may run beside others on this connection.
         if reads_only(method) {
             tool = tool.with_annotations(ToolAnnotations::new().read_only(true));
         }
         self.tools.push(tool);
-        self.methods.insert(name, method);
+        self.methods.insert(name, (method, shape));
     }
 }
 
@@ -60,6 +77,55 @@ fn catalog() -> Arc<Catalog> {
     };
     visit_operations(&mut catalog);
     Arc::new(catalog)
+}
+
+/// The parameter every tool takes beside its request's.
+const FORMAT: &str = "format";
+
+fn format_schema() -> Value {
+    serde_json::json!({
+        "description": "How the result is written. `compact`: terse text, one line per             item, with handles and cursors whole. `json`: the full answer as structured             content.",
+        "type": "string",
+        "enum": ["compact", "json"],
+        "default": "compact",
+    })
+}
+
+/// How a tool result is written.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum Format {
+    #[default]
+    Compact,
+    Json,
+}
+
+impl Format {
+    /// Takes `format` out of a call's arguments.
+    fn take(arguments: &mut serde_json::Map<String, Value>) -> Result<Self, WireError> {
+        match arguments.remove(FORMAT) {
+            None => Ok(Self::Compact),
+            Some(Value::String(text)) if text == "compact" => Ok(Self::Compact),
+            Some(Value::String(text)) if text == "json" => Ok(Self::Json),
+            Some(other) => Err(WireError::invalid_params(format!(
+                "`format` is `compact` or `json`, not {other}"
+            ))),
+        }
+    }
+}
+
+/// The tool result of an outcome of the operation `shape` describes, written as `format` says.
+pub fn tool_result(
+    shape: &compact::Shape,
+    outcome: Result<Value, WireError>,
+    format: Format,
+) -> CallToolResult {
+    match (outcome, format) {
+        (Ok(value), Format::Json) => CallToolResult::structured(value),
+        (Ok(value), Format::Compact) => {
+            CallToolResult::success(vec![ContentBlock::text(compact::render(shape, &value))])
+        }
+        (Err(error), format) => error_result(&error, format),
+    }
 }
 
 /// The MCP server of one connection.
@@ -83,15 +149,25 @@ impl McpServer {
     }
 }
 
-/// The error tool result for a wire error: the typed data as structured content, the
-/// message first among the text blocks so a model reads the sentence before the JSON.
-pub fn error_result(error: &WireError) -> CallToolResult {
+/// The error tool result for a wire error. In json, the typed data as structured content,
+/// the message first among the text blocks so a model reads the sentence before the JSON. In
+/// compact, one text block with the code and its fields first, and no structured content:
+/// Codex would show its model that alone, without the message.
+pub fn error_result(error: &WireError, format: Format) -> CallToolResult {
     let data = serde_json::to_value(&error.data).unwrap_or(Value::Null);
-    let mut result = CallToolResult::structured_error(data);
-    result
-        .content
-        .insert(0, ContentBlock::text(error.message.clone()));
-    result
+    match format {
+        Format::Json => {
+            let mut result = CallToolResult::structured_error(data);
+            result
+                .content
+                .insert(0, ContentBlock::text(error.message.clone()));
+            result
+        }
+        Format::Compact => CallToolResult::error(vec![ContentBlock::text(compact::render_error(
+            &data,
+            &error.message,
+        ))]),
+    }
 }
 
 impl ServerHandler for McpServer {
@@ -128,10 +204,15 @@ impl ServerHandler for McpServer {
         request: CallToolRequestParams,
         context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, McpError> {
-        let Some(method) = self.catalog.methods.get(request.name.as_ref()) else {
-            return Ok(error_result(&WireError::unknown_method(&request.name)).into());
+        let mut arguments = request.arguments.unwrap_or_default();
+        let format = match Format::take(&mut arguments) {
+            Ok(format) => format,
+            Err(error) => return Ok(error_result(&error, Format::Compact).into()),
         };
-        let params = Value::Object(request.arguments.unwrap_or_default());
+        let Some((method, shape)) = self.catalog.methods.get(request.name.as_ref()) else {
+            return Ok(error_result(&WireError::unknown_method(&request.name), format).into());
+        };
+        let params = Value::Object(arguments);
         // Dropping the call cancels it.
         let outcome = tokio::select! {
             outcome = self.calls.call(method, params) => outcome,
@@ -143,11 +224,7 @@ impl ServerHandler for McpServer {
                 ));
             }
         };
-        Ok(match outcome {
-            Ok(value) => CallToolResult::structured(value),
-            Err(error) => error_result(&error),
-        }
-        .into())
+        Ok(tool_result(shape, outcome, format).into())
     }
 }
 
