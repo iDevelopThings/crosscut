@@ -49,6 +49,14 @@ Claude Code runs this checklist through the `reviewer` agent in `.claude/agents/
 - A handle, cursor or plan consumed without checking its workspace and revision.
 - A workspace identified by path, branch, name or connection.
 
+**Stored state.** Lathe keeps state under Crosscut, so a new build opens what an older one wrote ([AGENTS.md](../AGENTS.md#change-the-shared-owner)). Each of these is blocking:
+
+- **An edited migration step.** A diff touches SQL a shipped migration step runs: the `CREATE` and `ALTER` text that step 1 (`VERSION_1` in `crates/sqlite/src/lib.rs`) is built from, or an earlier step. A database already at that version never runs the step again, so it never gets the change and fails on it at runtime. Check where every changed SQL constant flows. A change belongs in a new step.
+- **A missing migration.** A schema change with no new step, or a new step with no test that writes rows at the previous version, migrates and reads them back.
+- **Lost durable state.** A step that drops or rewrites durable state (registry records, repository and workspace IDs, the edit journal) without carrying its values over.
+- **An unreadable shipped format.** A format change that makes anchors, handles or fact bodies of a shipped version unreadable, rather than adding a version through the format's marker.
+- **Tests bent to pass.** Tests or fixtures changed so that one of the above passes.
+
 **Language neutrality.** Code outside `plugins/` names or branches on a language.
 
 **Tests.**
