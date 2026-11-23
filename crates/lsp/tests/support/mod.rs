@@ -39,7 +39,7 @@ use crosscut_contracts::source::{ContentId, PositionEncoding, WorkspacePath};
 use crosscut_contracts::store::BaseMapKey;
 use crosscut_lsp::{
     Arg, ArgPart, DeletedFile, Diagnostics, Extensions, Launch, Listen, LspServer, MovedFile,
-    Notification, Program, ReadyWhen, Request, Sessions, ViewContext, file_uri, frame,
+    Notification, OpenEvery, Program, ReadyWhen, Request, Sessions, ViewContext, file_uri, frame,
     read_message,
 };
 use serde_json::{Value, json};
@@ -520,6 +520,7 @@ pub struct Toy {
     pub checks_names: bool,
     /// Names a log directory for each process, as `--logs=<dir>`.
     pub logs: bool,
+    pub open_every: Option<OpenEvery>,
 }
 
 impl Toy {
@@ -537,6 +538,7 @@ impl Toy {
             asks_moves: false,
             checks_names: false,
             logs: false,
+            open_every: None,
         }
     }
 
@@ -659,6 +661,9 @@ impl LspServer for Toy {
     }
     fn deleted_file(&self) -> DeletedFile {
         self.deleted.clone()
+    }
+    fn open_every(&self) -> Option<OpenEvery> {
+        self.open_every.clone()
     }
     fn language_id(&self, path: &WorkspacePath) -> Option<String> {
         path.as_str().ends_with(".toy").then(|| "toy".into())
@@ -913,6 +918,7 @@ pub fn spec(root: &Path, anchor: Option<&str>, base: bool) -> ViewSpec {
         root: root.to_path_buf(),
         project_id: ProjectContextId(1),
         project: ProjectCandidate {
+            source_files: None,
             key: "toy-project".into(),
             kind_label: "toy project".into(),
             display_name: "Toy".into(),

@@ -140,6 +140,7 @@ mod tests {
             root: PathBuf::from(r"F:\checkouts\a"),
             project_id: ProjectContextId(1),
             project: ProjectCandidate {
+                source_files: None,
                 key: ".lsp/Kiln.All.slnx".into(),
                 kind_label: "solution".into(),
                 display_name: "Kiln.All".into(),

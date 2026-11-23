@@ -18,6 +18,10 @@ pub struct ProjectCandidate {
     pub display_name: String,
     /// The file that defines the project, when there is one.
     pub anchor: Option<WorkspacePath>,
+    /// How many files of the plugin's language the revision holds for the project, when
+    /// discovery counted them: for a backend that sizes its memory claim by them. It changes
+    /// with the revision and is not part of the project's identity.
+    pub source_files: Option<u64>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]

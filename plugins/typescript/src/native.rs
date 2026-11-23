@@ -15,12 +15,14 @@ use crosscut_contracts::plugin::LanguageId;
 use crosscut_contracts::semantic::WorkerPolicy;
 use crosscut_contracts::source::{PositionEncoding, WorkspacePath};
 use crosscut_lsp::{
-    Arg, DeletedFile, Diagnostics, Extensions, Launch, LspServer, MovedFile, Notification, Program,
-    ReadyWhen, Sessions, ViewContext,
+    Arg, DeletedFile, Diagnostics, Extensions, Launch, LspServer, MovedFile, Notification,
+    OpenEvery, Program, ReadyWhen, Sessions, ViewContext,
 };
 use serde_json::{Value, json};
 
-use crate::server::{language_id, missing_packages, new_name_problem};
+use crate::server::{
+    inferred_files, language_id, missing_packages, new_name_problem, opened_bytes,
+};
 
 /// TypeScript 7.0.2 on the coordinator, after answering: 88 MiB of private commit for the
 /// fixture's 67 files (the standard library included), 125 MiB for 172 with `@types/node`.
@@ -30,6 +32,9 @@ const EXPECTED_BYTES: u64 = 256 << 20;
 pub struct NativeTypeScriptServer {
     /// The native compiler, beneath the view's root.
     pub program: PathBuf,
+    /// The checkout has no `tsconfig.json` or `jsconfig.json`, so its files are opened
+    /// ([`crate::server::INFERRED_FILES`]): how many, as discovery last counted them.
+    pub inferred: Option<u64>,
 }
 
 impl LspServer for NativeTypeScriptServer {
@@ -42,7 +47,7 @@ impl LspServer for NativeTypeScriptServer {
             program: Program::InServerRoot(self.program.clone()),
             args: vec![Arg::text("--lsp"), Arg::text("--stdio")],
             environment: Vec::new(),
-            expected_bytes: EXPECTED_BYTES,
+            expected_bytes: EXPECTED_BYTES + opened_bytes(self.inferred),
             threads: None,
         }
     }
@@ -85,6 +90,10 @@ impl LspServer for NativeTypeScriptServer {
         Diagnostics::Pull
     }
 
+    fn open_every(&self) -> Option<OpenEvery> {
+        self.inferred.map(|_| inferred_files())
+    }
+
     /// The server renames to any text, so this checks it as for typescript-language-server.
     /// At an import path its answer names the module file's move itself.
     fn check_new_name(&self, name: &str, moves: Option<&MovedFile>) -> Result<(), String> {
@@ -122,6 +131,7 @@ mod tests {
     fn the_native_typescript_description_is_consistent() {
         let server = NativeTypeScriptServer {
             program: PathBuf::from("node_modules/@typescript/typescript-win32-x64/lib/tsc.exe"),
+            inferred: Some(3),
         };
         assert_eq!(crosscut_lsp::validate(&server), Ok(()));
         assert!(!server.accepts_base_checkout());
@@ -131,6 +141,7 @@ mod tests {
         );
         let absolute = NativeTypeScriptServer {
             program: std::env::current_dir().unwrap().join("tsc"),
+            inferred: None,
         };
         assert!(crosscut_lsp::validate(&absolute).is_err());
     }

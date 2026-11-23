@@ -150,6 +150,7 @@ impl ToyLanguage {
             for entry in &page {
                 if entry.path.as_str().ends_with(".toyproj") {
                     found.push(ProjectCandidate {
+                        source_files: None,
                         key: entry.path.as_str().to_owned(),
                         kind_label: "toy project".into(),
                         display_name: entry.path.as_str().to_owned(),

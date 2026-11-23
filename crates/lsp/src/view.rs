@@ -7,7 +7,7 @@
 //! computes again from the new one, so no answer mixes two revisions.
 
 use std::any::Any;
-use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::net::TcpStream;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
@@ -52,6 +52,8 @@ pub(crate) struct ViewState {
     pub texts: HashMap<WorkspacePath, Arc<Text>>,
     /// The document opened so the server loads, when the view has no overlay document.
     pub anchor: Option<WorkspacePath>,
+    /// For a server shown every file ([`crate::OpenEvery`]): the files it was shown.
+    pub every: Option<Every>,
     /// Publications the session had received when this state was installed. A pushed
     /// publication from before then may describe the previous revision.
     pub published_at: u64,
@@ -66,9 +68,20 @@ impl ViewState {
             unsent: BTreeMap::new(),
             texts: HashMap::new(),
             anchor: None,
+            every: None,
             published_at: 0,
         }
     }
+}
+
+/// The files [`crate::OpenEvery`] names that a view shows its server: the first `limit` of
+/// them in path order, the order of [`Snapshot::entries`], so no file past the last kept one
+/// is kept.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Every {
+    pub kept: BTreeSet<WorkspacePath>,
+    /// How many files the view holds that the rule names, kept or not.
+    pub total: usize,
 }
 
 /// A change to what the server has open, decided before any is sent.

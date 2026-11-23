@@ -223,6 +223,7 @@ fn spec(root: &Path, workspace: u128) -> ViewSpec {
         root: root.to_path_buf(),
         project_id: ProjectContextId(workspace),
         project: ProjectCandidate {
+            source_files: None,
             key: "toy".into(),
             kind_label: "module".into(),
             display_name: "toy".into(),

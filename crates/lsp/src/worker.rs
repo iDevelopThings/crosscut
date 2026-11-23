@@ -44,8 +44,10 @@ use crate::session::{Published, Session, SessionState};
 use crate::settings::ServerBlock;
 use crate::text::Text;
 use crate::uri::{GENERATED, GeneratedUri, file_uri};
-use crate::view::{DocAction, Lookup, Shared, Started, View, ViewState, location_items};
-use crate::{ArgPart, DeletedFile, Diagnostics, Listen, LspServer, MovedFile, Program, Sessions};
+use crate::view::{DocAction, Every, Lookup, Shared, Started, View, ViewState, location_items};
+use crate::{
+    ArgPart, DeletedFile, Diagnostics, Listen, LspServer, MovedFile, OpenEvery, Program, Sessions,
+};
 
 /// How a worker runs its processes. The daemon supplies these.
 #[derive(Clone, Debug)]
@@ -75,6 +77,8 @@ const DAEMON_ATTEMPTS: u32 = 3;
 
 /// How many entries the worker looks through for a document to open in a view with none.
 const DOCUMENT_SEARCH: u32 = 8 * 512;
+/// Files listed per read when a view opens every file.
+const EVERY_PAGE: u32 = 512;
 
 /// Numbers every server process's log directory across the daemon: two workers of one
 /// server, or a worker started again after a stop, must not share one, since a server that
@@ -772,6 +776,9 @@ impl LspWorker {
                 }
             }
         }
+        if let Some(every) = self.server.open_every() {
+            self.open_every(cx, view, previous, delta, &mut next, &mut actions, &every)?;
+        }
         next.anchor = previous
             .anchor
             .clone()
@@ -836,6 +843,150 @@ impl LspWorker {
                 }
             },
         }
+    }
+
+    /// Shows the server the files `every` names, as of `next`'s revision, and closes those it
+    /// no longer names. The view's differences from a base stay open whatever it names. A
+    /// sync with a delta follows its changes, listing only past the last kept file when a
+    /// removal frees a place; a view's first state lists every file.
+    #[allow(clippy::too_many_arguments)]
+    fn open_every(
+        &self,
+        cx: &RequestContext,
+        view: &View,
+        previous: &ViewState,
+        delta: Option<&RevisionDelta>,
+        next: &mut ViewState,
+        actions: &mut Vec<DocAction>,
+        every: &OpenEvery,
+    ) -> Result<(), DomainError> {
+        let extensions: Vec<String> = every.extensions.iter().map(|e| e.to_lowercase()).collect();
+        let named = |path: &WorkspacePath| {
+            let key = path.comparison_key();
+            extensions
+                .iter()
+                .any(|extension| key.ends_with(extension.as_str()))
+        };
+        let set = match (&previous.every, delta) {
+            (Some(before), Some(delta)) => {
+                let mut set = before.clone();
+                for change in &delta.changes {
+                    let path = changed_path(change);
+                    if !named(path) {
+                        continue;
+                    }
+                    let held = previous
+                        .snapshot
+                        .entry(cx, path)
+                        .map_err(snapshot_error)?
+                        .is_some();
+                    match change {
+                        FileChange::Remove(_) if held => {
+                            set.total -= 1;
+                            set.kept.remove(path);
+                        }
+                        FileChange::Upsert(_) if !held => {
+                            // Kept only before the last kept file, or when every file is
+                            // kept, so the kept files stay the first in path order.
+                            if set.kept.len() == set.total
+                                || set.kept.last().is_some_and(|last| path < last)
+                            {
+                                set.kept.insert(path.clone());
+                            }
+                            set.total += 1;
+                        }
+                        _ => {}
+                    }
+                }
+                while set.kept.len() > every.limit {
+                    set.kept.pop_last();
+                }
+                // A removed file's place goes to the first file after the last kept one.
+                if set.kept.len() < every.limit.min(set.total) {
+                    let after = set.kept.last().cloned();
+                    fill_every(
+                        cx,
+                        next.snapshot.as_ref(),
+                        &named,
+                        after,
+                        &mut set,
+                        every.limit,
+                        false,
+                    )?;
+                }
+                set
+            }
+            _ => {
+                let mut set = Every::default();
+                fill_every(
+                    cx,
+                    next.snapshot.as_ref(),
+                    &named,
+                    None,
+                    &mut set,
+                    every.limit,
+                    true,
+                )?;
+                set
+            }
+        };
+        let differences = &next.differences;
+        next.texts
+            .retain(|path, _| set.kept.contains(path) || differences.contains_key(path));
+        for path in &set.kept {
+            if next.texts.contains_key(path) || next.unsent.contains_key(path) {
+                continue;
+            }
+            match view.lookup(cx, next, path)? {
+                Lookup::Text(text) => {
+                    next.texts.insert(path.clone(), text.clone());
+                    actions.push(DocAction::Show(path.clone(), text));
+                }
+                Lookup::Superseded => return Err(superseded(path)),
+                Lookup::Unreadable(why) => {
+                    next.unsent
+                        .insert(path.clone(), gap(GapReason::FileUnreadable, path, &why));
+                }
+                Lookup::Deleted | Lookup::Absent => {}
+            }
+        }
+        next.every = Some(set);
+        Ok(())
+    }
+
+    /// A rename on a view holding files past [`OpenEvery::limit`] would change only those the
+    /// server was shown, leaving the rest on the old name, so it is refused.
+    fn refuse_rename_past_every(&self, state: &ViewState) -> Result<(), DomainError> {
+        let (Some(set), Some(every)) = (&state.every, self.server.open_every()) else {
+            return Ok(());
+        };
+        let (shown, total) = (set.kept.len(), set.total);
+        if total <= shown {
+            return Ok(());
+        }
+        Err(DomainError::Unavailable {
+            operation: Operation::PrepareRename,
+            reason: format!(
+                "the server renames only in the files it is shown, at most {shown}, and the view holds {total} files, so a rename would miss {}; {}",
+                total - shown,
+                every.advice
+            ),
+        })
+    }
+
+    /// For a search of the whole project: the files past [`OpenEvery::limit`], which the
+    /// server was never shown and so did not search.
+    fn beyond_every(state: &ViewState) -> Option<CoverageGap> {
+        let every = state.every.as_ref()?;
+        let (shown, total) = (every.kept.len(), every.total);
+        (total > shown).then(|| CoverageGap {
+            reason: GapReason::LimitReached,
+            path: None,
+            detail: format!(
+                "the server searches only the files it is shown, and the view showed it the first {shown} of its {total} files in path order, so {} were not searched",
+                total - shown
+            ),
+        })
     }
 
     /// The document opened in a view that has none: the project anchor when the plugin takes
@@ -1030,6 +1181,7 @@ impl LspWorker {
                 state = next;
                 continue;
             }
+            gaps.extend(Self::beyond_every(&state));
             let items = paged(&view, &state, key, &found.value, start, page.limit);
             return Ok(self.answer(&view, &state, gaps, items));
         }
@@ -1335,6 +1487,7 @@ impl LspWorker {
         page: Option<&PageRequest>,
         compute: impl Fn(Arc<ViewState>) -> Fut,
         shape: impl Fn(&View, &ViewState, &T, usize) -> R,
+        whole_project: bool,
     ) -> SemanticResult<R>
     where
         T: Send + Sync + 'static,
@@ -1362,6 +1515,9 @@ impl LspWorker {
                 state = next;
                 continue;
             }
+            if whole_project {
+                gaps.extend(Self::beyond_every(&state));
+            }
             let value = shape(view, &state, &found.value, start);
             return Ok(self.answer(view, &state, gaps, value));
         }
@@ -1383,6 +1539,7 @@ impl LspWorker {
             None,
             |state| async move { find_hover(cx, view_ref, &state, at_ref).await },
             |_, _, found: &Option<Hover>, _| found.clone(),
+            false,
         )
         .await
     }
@@ -1406,6 +1563,7 @@ impl LspWorker {
             |view, state, found: &Vec<ResolvedLocation>, start| {
                 paged(view, state, key, found, start, page.limit)
             },
+            true,
         )
         .await
     }
@@ -1431,6 +1589,7 @@ impl LspWorker {
                 item: found.0.clone(),
                 calls: paged(view, state, key, &found.1, start, page.limit),
             },
+            direction == CallDirection::Incoming,
         )
         .await
     }
@@ -1447,6 +1606,7 @@ impl LspWorker {
         let mut state = view.current();
         let mut attempt = 0;
         loop {
+            self.refuse_rename_past_every(&state)?;
             let found =
                 match find_rename(cx, self.server.as_ref(), &view, &state, &at, &new_name).await {
                     Ok(found) => found,
@@ -2515,5 +2675,37 @@ impl SemanticWorker for LspWorker {
                 daemon.proc.process.kill();
             }
         })
+    }
+}
+
+/// Adds the files `named` accepts after `after`, in path order, to `set` until it keeps
+/// `limit`. With `count`, lists to the end, counting each into `set.total`.
+fn fill_every(
+    cx: &RequestContext,
+    snapshot: &dyn Snapshot,
+    named: &dyn Fn(&WorkspacePath) -> bool,
+    mut after: Option<WorkspacePath>,
+    set: &mut Every,
+    limit: usize,
+    count: bool,
+) -> Result<(), DomainError> {
+    loop {
+        let page = snapshot
+            .entries(cx, None, after.as_ref(), EVERY_PAGE)
+            .map_err(snapshot_error)?;
+        for entry in page.iter().filter(|entry| named(&entry.path)) {
+            if count {
+                set.total += 1;
+            }
+            if set.kept.len() < limit {
+                set.kept.insert(entry.path.clone());
+            } else if !count {
+                return Ok(());
+            }
+        }
+        match page.last() {
+            Some(last) if page.len() == EVERY_PAGE as usize => after = Some(last.path.clone()),
+            _ => return Ok(()),
+        }
     }
 }

@@ -1366,6 +1366,197 @@ async fn an_own_checkout_view_sends_watched_file_events_for_the_registered_patte
     );
 }
 
+/// A server that holds only what it is shown gets every file the plugin names, up to the
+/// limit, kept in step with the revisions; a search past the limit says what it left out.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_view_opening_every_file_follows_its_revisions_and_past_the_limit_searches_are_partial_and_renames_refused()
+ {
+    let root = TempDir::new("every");
+    let first_files = [
+        ("a.toy", "a1"),
+        ("b.toy", "b1"),
+        ("c.toy", "c1"),
+        ("notes.md", "n"),
+    ];
+    files(&root, &first_files);
+    let target = root.0.join("b.toy");
+    let fake = Fake::new(move |_, method, _| {
+        let at = json!({"uri": file_uri(&target), "range": range(0, 0, 0, 1)});
+        let item = json!({"name": "b", "kind": 12, "uri": file_uri(&target),
+            "range": range(0, 0, 0, 1), "selectionRange": range(0, 0, 0, 1)});
+        match method {
+            "textDocument/references" | "textDocument/implementation" => Reply::Result(json!([at])),
+            "textDocument/prepareCallHierarchy" => Reply::Result(json!([item])),
+            "callHierarchy/incomingCalls" | "callHierarchy/outgoingCalls" => {
+                Reply::Result(json!([]))
+            }
+            "textDocument/rename" => Reply::Result(json!({"changes": {
+                file_uri(&target): [{"range": range(0, 0, 0, 1), "newText": "fresh"}],
+            }})),
+            _ => Reply::Error(-32601, "unscripted".into()),
+        }
+    });
+    *fake.initialize.lock().unwrap() = json!({"capabilities": {
+        "implementationProvider": true, "callHierarchyProvider": true}});
+    let rig = rig(
+        &fake,
+        Toy {
+            open_every: Some(crosscut_lsp::OpenEvery {
+                extensions: vec![".TOY".into()],
+                limit: 2,
+                advice: "toy advice".into(),
+            }),
+            ..Toy::per_view()
+        },
+    );
+    let view = open_own(
+        &rig,
+        &root,
+        FakeSnapshot::new(1, &root.0, &first_files),
+        None,
+    )
+    .await;
+    let server = fake.session(0);
+    let uri = |path: &str| file_uri(&root.0.join(path));
+    let references = || async {
+        rig.worker
+            .references(&cx(), view, at("b.toy", 0), false, all())
+            .await
+            .unwrap()
+    };
+    let shown = |server: &FakeSession| {
+        server
+            .docs()
+            .into_iter()
+            .map(|(uri, (_, text))| (uri, text))
+            .collect::<Vec<_>>()
+    };
+    let answer = references().await;
+    assert_eq!(
+        shown(&server),
+        [(uri("a.toy"), "a1".into()), (uri("b.toy"), "b1".into())],
+        "the first two named files in path order, matched without case; never notes.md"
+    );
+    match &answer.coverage {
+        Coverage::Partial(gaps) => {
+            assert_eq!(gaps.len(), 1, "{gaps:?}");
+            assert_eq!(gaps[0].reason, GapReason::LimitReached);
+            assert!(gaps[0].detail.contains("first 2 of its 3"), "{gaps:?}");
+        }
+        Coverage::Complete => panic!("a search past the limit is complete"),
+    }
+    let implementations = rig
+        .worker
+        .implementations(&cx(), view, at("b.toy", 0), all())
+        .await
+        .unwrap();
+    assert_eq!(
+        partial_reasons(&implementations.coverage),
+        [GapReason::LimitReached]
+    );
+    let worker = &rig.worker;
+    let calls = |direction| async move {
+        worker
+            .call_hierarchy(&cx(), view, at("b.toy", 0), direction, all())
+            .await
+            .unwrap()
+            .coverage
+    };
+    assert_eq!(
+        partial_reasons(&calls(CallDirection::Incoming).await),
+        [GapReason::LimitReached]
+    );
+    assert_eq!(
+        calls(CallDirection::Outgoing).await,
+        Coverage::Complete,
+        "a function's own calls are in its file"
+    );
+    // A rename would change the files shown and leave the rest on the old name.
+    match rig
+        .worker
+        .prepare_rename(&cx(), view, at("b.toy", 0), "fresh".into())
+        .await
+    {
+        Err(DomainError::Unavailable { operation, reason }) => {
+            assert_eq!(operation, Operation::PrepareRename);
+            assert!(
+                reason.contains("3 files") && reason.contains("toy advice"),
+                "{reason}"
+            );
+        }
+        other => panic!(
+            "a rename past the limit was planned: {:?}",
+            other.map(|_| ())
+        ),
+    }
+
+    // a.toy deleted, b.toy edited, d.toy added: c.toy takes a.toy's place.
+    let second_files = [("b.toy", "b2"), ("c.toy", "c1"), ("d.toy", "d1")];
+    let second = FakeSnapshot::new(2, &root.0, &second_files);
+    let delta = RevisionDelta {
+        from: first_revision(),
+        to: second.revision(),
+        changes: vec![
+            FileChange::Remove(wp("a.toy")),
+            FileChange::Upsert(second_entry(&second, "b.toy")),
+            FileChange::Upsert(second_entry(&second, "d.toy")),
+        ],
+    };
+    rig.worker
+        .sync_view(&cx(), view, delta, Arc::new(second))
+        .await
+        .unwrap();
+    let answer = references().await;
+    assert_eq!(
+        shown(&server),
+        [(uri("b.toy"), "b2".into()), (uri("c.toy"), "c1".into())]
+    );
+    assert_eq!(partial_reasons(&answer.coverage), [GapReason::LimitReached]);
+
+    // a.toy added back before the last kept file takes c.toy's place; d.toy deleted.
+    let third_files = [("a.toy", "a3"), ("b.toy", "b2"), ("c.toy", "c1")];
+    let third = FakeSnapshot::new(3, &root.0, &third_files);
+    let delta = RevisionDelta {
+        from: answer.revision,
+        to: third.revision(),
+        changes: vec![
+            FileChange::Upsert(second_entry(&third, "a.toy")),
+            FileChange::Remove(wp("d.toy")),
+        ],
+    };
+    rig.worker
+        .sync_view(&cx(), view, delta, Arc::new(third))
+        .await
+        .unwrap();
+    let answer = references().await;
+    assert_eq!(
+        shown(&server),
+        [(uri("a.toy"), "a3".into()), (uri("b.toy"), "b2".into())]
+    );
+    assert_eq!(partial_reasons(&answer.coverage), [GapReason::LimitReached]);
+
+    // c.toy deleted: within the limit, the search is complete and a rename is planned.
+    let fourth = FakeSnapshot::new(4, &root.0, &[("a.toy", "a3"), ("b.toy", "b2")]);
+    let delta = RevisionDelta {
+        from: answer.revision,
+        to: fourth.revision(),
+        changes: vec![FileChange::Remove(wp("c.toy"))],
+    };
+    rig.worker
+        .sync_view(&cx(), view, delta, Arc::new(fourth))
+        .await
+        .unwrap();
+    let answer = references().await;
+    assert_eq!(answer.coverage, Coverage::Complete);
+    assert_eq!(answer.value.items.len(), 1);
+    let renamed = rig
+        .worker
+        .prepare_rename(&cx(), view, at("b.toy", 0), "fresh".into())
+        .await
+        .expect("within the limit a rename is planned");
+    assert_eq!(renamed.coverage, Coverage::Complete);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_server_that_exits_stops_the_worker_with_its_exit_code_and_stderr() {
     let root = TempDir::new("crash");

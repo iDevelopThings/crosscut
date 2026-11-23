@@ -219,6 +219,7 @@ fn candidate(anchor: &WorkspacePath) -> ProjectCandidate {
         None => (name, "project"),
     };
     ProjectCandidate {
+        source_files: None,
         key: anchor.as_str().to_owned(),
         kind_label: kind.to_owned(),
         display_name: stem.to_owned(),
