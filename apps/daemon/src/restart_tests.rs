@@ -27,7 +27,7 @@ use crate::indexing_tests::git_scratch::{Scratch, add_worktree, git, on_one_root
 use crate::indexing_tests::{cx, path};
 use crate::semantic_tests::{Mcp, serve};
 use crate::shipped_tests::{World, copy_tree, pick, settled, write};
-use crate::spawned::{Started, alive, kill_tree};
+use crate::spawned::Started;
 
 /// A first load on a cold machine; a warm one answers in seconds.
 const LOAD: Duration = Duration::from_secs(120);
@@ -171,7 +171,7 @@ fn live(world: &World, name: &str) -> Vec<Started> {
         .spawned
         .named(name)
         .into_iter()
-        .filter(|s| alive(s.pid))
+        .filter(Started::alive)
         .collect()
 }
 
@@ -219,7 +219,7 @@ fn a_killed_gopls_daemon_restarts_and_answers_each_view_at_its_current_revision(
         let before = world.definition_at(b, "app/main.go", unit);
         let daemons = live(&world, "gopls");
         assert_eq!(daemons.len(), 1, "one daemon for every view");
-        kill_tree(daemons[0].pid);
+        daemons[0].kill_tree();
         replace_in(&changed, "app/main.go", broken, call);
         replace_in(&changed, "shapes/unit.go", "// Unit", "\n// Unit");
 
@@ -239,7 +239,13 @@ fn a_killed_gopls_daemon_restarts_and_answers_each_view_at_its_current_revision(
             assert_clean(&world, workspace, "app/main.go");
         }
         let restarted = live(&world, "gopls");
-        assert_eq!(restarted.len(), 1, "one daemon again");
+        let started: Vec<(u32, bool)> = world
+            .spawned
+            .named("gopls")
+            .iter()
+            .map(|s| (s.pid, s.alive()))
+            .collect();
+        assert_eq!(restarted.len(), 1, "one daemon again: {started:?}");
         assert_ne!(restarted[0].pid, daemons[0].pid);
         assert_eq!(world.spawned.named("gopls").len(), 2, "started once more");
     });
@@ -292,15 +298,16 @@ fn a_killed_typescript_server_restarts_its_view_alone_at_the_current_revision() 
             assert_eq!(lines(&answer.value), [expected], "{answer:?}");
         }
         let processes = world.spawned.named("");
-        let process_of = |root: &Path| -> u32 {
+        let process_of = |root: &Path| -> Started {
             let found: Vec<&Started> = processes
                 .iter()
                 .filter(|s| s.working_directory.as_deref() == Some(root))
                 .collect();
             assert_eq!(found.len(), 1, "{root:?}: {:?}", processes.len());
-            found[0].pid
+            found[0].clone()
         };
-        let (pid_a, pid_b, pid_c) = (process_of(&main), process_of(&changed), process_of(&other));
+        let (process_a, process_b, process_c) =
+            (process_of(&main), process_of(&changed), process_of(&other));
 
         let call = "add(data.count, 1)";
         let broken = "add(data.count)";
@@ -312,7 +319,7 @@ fn a_killed_typescript_server_restarts_its_view_alone_at_the_current_revision() 
         replace_in(&changed, "src/main.ts", call, broken);
         assert_typescript_error(&world, b);
         let before = world.definition_at(b, "src/main.ts", add);
-        kill_tree(pid_b);
+        process_b.kill_tree();
         replace_in(&changed, "src/main.ts", broken, call);
         replace_in(
             &changed,
@@ -334,16 +341,21 @@ fn a_killed_typescript_server_restarts_its_view_alone_at_the_current_revision() 
             assert_eq!(answer.coverage, Coverage::Complete, "{answer:?}");
             assert_eq!(lines(&answer.value), ["src/math.ts:0"], "{answer:?}");
         }
-        assert!(alive(pid_a) && alive(pid_c), "the other views' processes");
+        assert!(
+            process_a.alive() && process_c.alive(),
+            "the other views' processes"
+        );
 
         // A call made the moment its server dies, before anything has noticed, is answered by
-        // the restarted server, not failed with the dead connection.
-        kill_tree(pid_c);
+        // the restarted server, not failed with the dead connection. Another column of the
+        // same name: the worker keeps an answer for later identical calls on its state, so the
+        // same call would be answered without reaching the dead server.
+        process_c.kill_tree();
         let at_once = world
-            .definition(c, "src/main.ts", add.0, add.1)
+            .definition(c, "src/main.ts", add.0, add.1 + 1)
             .unwrap_or_else(|e| panic!("the call after the kill: {e}"));
         assert_eq!(lines(&at_once.value), ["src/math.ts:0"], "{at_once:?}");
-        assert!(alive(pid_a), "the primary checkout's process");
+        assert!(process_a.alive(), "the primary checkout's process");
         assert_eq!(
             world.plugin.starts.load(Ordering::SeqCst),
             5,
@@ -440,7 +452,7 @@ fn a_killed_csharp_worker_restarts_and_answers_its_views_at_the_current_revision
         }
         let workers = live(&world, "crosscut-csharp-worker");
         assert_eq!(workers.len(), 2, "one per repository");
-        let (shared, apart) = (workers[0].pid, workers[1].pid);
+        let (shared, apart) = (workers[0].clone(), workers[1].clone());
 
         let call = "Overloads.Pick(42)";
         let broken = "Overloads.Pick(42, 1)";
@@ -452,7 +464,7 @@ fn a_killed_csharp_worker_restarts_and_answers_its_views_at_the_current_revision
         replace_in(&changed, "Caller.cs", call, broken);
         assert_csharp_error(&world, b);
         let before = pick(&world, b);
-        kill_tree(shared);
+        shared.kill_tree();
         replace_in(&changed, "Caller.cs", broken, call);
         std::fs::remove_file(changed.join("IntegerOverload.cs")).unwrap();
 
@@ -469,7 +481,7 @@ fn a_killed_csharp_worker_restarts_and_answers_its_views_at_the_current_revision
             assert_eq!(answer.coverage, Coverage::Complete, "{answer:?}");
             assert_eq!(pick_file(&answer), long, "{answer:?}");
         }
-        assert!(alive(apart), "the second repository's worker");
+        assert!(apart.alive(), "the second repository's worker");
         let now = live(&world, "crosscut-csharp-worker");
         assert_eq!(
             now.len(),
@@ -477,7 +489,7 @@ fn a_killed_csharp_worker_restarts_and_answers_its_views_at_the_current_revision
             "{:?}",
             now.iter().map(|s| s.pid).collect::<Vec<_>>()
         );
-        assert!(now.iter().any(|s| s.pid == apart));
+        assert!(now.iter().any(|s| s.pid == apart.pid));
         let started: Vec<(u32, Vec<String>)> = world
             .spawned
             .named("crosscut-csharp-worker")
@@ -487,7 +499,9 @@ fn a_killed_csharp_worker_restarts_and_answers_its_views_at_the_current_revision
         assert_eq!(
             started.len(),
             3,
-            "{started:?} before {shared} apart {apart}"
+            "{started:?} before {} apart {}",
+            shared.pid,
+            apart.pid
         );
     });
 }
@@ -578,7 +592,7 @@ fn a_cancelled_call_cancels_its_server_request_and_frees_its_slot_while_its_shar
         let greet = position_of(&main, "src/main.ts", "greet(\"fixture\")", 0);
         let count = position_of(&main, "src/main.ts", "count, 1", 0);
         world.runtime.block_on(async {
-            let mut client = Mcp::connect(&name).await;
+            let mut client = Mcp::connect(&name, LOAD).await;
             let opened = client
                 .tool(
                     "workspace_open",

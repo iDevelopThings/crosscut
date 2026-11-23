@@ -22,7 +22,9 @@ use crate::indexing_tests::git_scratch::{Scratch, add_worktree, for_each_root, g
 use crate::semantic_tests::{Mcp, serve};
 use crate::shipped_tests::{World, overload_fixture};
 
-/// How long a definition is retried while the worker loads its solution.
+/// How long a definition is retried while the worker loads its solution, and how long any one
+/// call may take: a view's first call prepares its base checkout (`dotnet restore`) and starts
+/// the worker before it answers.
 const LOAD: Duration = Duration::from_secs(120);
 
 /// `Pick` in `Caller.cs` (`System.Console.WriteLine(Overloads.Pick(42));`), numbered from 1.
@@ -320,10 +322,10 @@ fn two_repositories_sharing_a_symbol_and_its_files_answer_each_session_from_its_
         let engine = csharp_repository(&scratch.join("engine"));
         let tracker = go_repository(&scratch.join("tracker"));
         daemon.block_on(async {
-            let mut engine_lead = Mcp::connect(&daemon.name).await;
-            let mut engine_subagent = Mcp::connect(&daemon.name).await;
-            let mut tracker_lead = Mcp::connect(&daemon.name).await;
-            let mut tracker_subagent = Mcp::connect(&daemon.name).await;
+            let mut engine_lead = Mcp::connect(&daemon.name, LOAD).await;
+            let mut engine_subagent = Mcp::connect(&daemon.name, LOAD).await;
+            let mut tracker_lead = Mcp::connect(&daemon.name, LOAD).await;
+            let mut tracker_subagent = Mcp::connect(&daemon.name, LOAD).await;
             let e = open(&mut engine_lead, &engine).await;
             assert_eq!(open(&mut engine_subagent, &engine).await, e);
             let t = open(&mut tracker_lead, &tracker).await;
@@ -357,10 +359,10 @@ fn two_csharp_repositories_on_one_tree_each_get_their_own_worker_and_answers() {
         );
         add_integer_overload(&second);
         let (a, b) = daemon.block_on(async {
-            let mut first_lead = Mcp::connect(&daemon.name).await;
-            let mut first_subagent = Mcp::connect(&daemon.name).await;
-            let mut second_lead = Mcp::connect(&daemon.name).await;
-            let mut second_subagent = Mcp::connect(&daemon.name).await;
+            let mut first_lead = Mcp::connect(&daemon.name, LOAD).await;
+            let mut first_subagent = Mcp::connect(&daemon.name, LOAD).await;
+            let mut second_lead = Mcp::connect(&daemon.name, LOAD).await;
+            let mut second_subagent = Mcp::connect(&daemon.name, LOAD).await;
             let a = open(&mut first_lead, &first).await;
             assert_eq!(open(&mut first_subagent, &first).await, a);
             let b = open(&mut second_lead, &second).await;
@@ -393,9 +395,9 @@ fn a_lead_disconnected_during_a_call_leaves_its_reviewer_and_the_other_repositor
         let engine = csharp_repository(&scratch.join("engine"));
         let tracker = go_repository(&scratch.join("tracker"));
         daemon.block_on(async {
-            let mut lead = Mcp::connect(&daemon.name).await;
-            let mut reviewer = Mcp::connect(&daemon.name).await;
-            let mut other = Mcp::connect(&daemon.name).await;
+            let mut lead = Mcp::connect(&daemon.name, LOAD).await;
+            let mut reviewer = Mcp::connect(&daemon.name, LOAD).await;
+            let mut other = Mcp::connect(&daemon.name, LOAD).await;
             let e = open(&mut lead, &engine).await;
             assert_eq!(open(&mut reviewer, &engine).await, e);
             let t = open(&mut other, &tracker).await;
@@ -441,7 +443,7 @@ fn a_worktree_recreated_at_its_path_refuses_the_old_workspaces_handle_cursors_an
         add_worktree(&main, &tree, "wt");
         add_integer_overload(&tree);
         daemon.block_on(async {
-            let mut client = Mcp::connect(&daemon.name).await;
+            let mut client = Mcp::connect(&daemon.name, LOAD).await;
             let old = open(&mut client, &tree).await;
             let answer = definition(&mut client, &old).await;
             assert_eq!(

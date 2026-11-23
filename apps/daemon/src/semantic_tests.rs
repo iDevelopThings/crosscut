@@ -1512,10 +1512,15 @@ pub(crate) struct Mcp {
     >,
     write: tokio::io::WriteHalf<tokio::net::windows::named_pipe::NamedPipeClient>,
     pub(crate) next_id: i64,
+    /// How long a message may take: the fake answers at once, while a real server's first
+    /// call waits for its base checkout to be prepared and its process to start.
+    wait: Duration,
 }
 
 impl Mcp {
-    pub(crate) async fn connect(name: &str) -> Self {
+    /// `wait` bounds each message the daemon sends, so a call that never ends fails the
+    /// test: [`fake::WAIT`] for the fake server, the test's load budget for a real one.
+    pub(crate) async fn connect(name: &str, wait: Duration) -> Self {
         use tokio::io::AsyncBufReadExt;
         let pipe = loop {
             match tokio::net::windows::named_pipe::ClientOptions::new().open(name) {
@@ -1528,6 +1533,7 @@ impl Mcp {
             lines: tokio::io::BufReader::new(read).lines(),
             write,
             next_id: 1,
+            wait,
         };
         client
             .send(&json!({"crosscut": 1, "mode": "mcp", "client": "semantic-test"}))
@@ -1556,9 +1562,14 @@ impl Mcp {
     }
 
     pub(crate) async fn next(&mut self) -> Value {
-        let line = tokio::time::timeout(fake::WAIT, self.lines.next_line())
+        self.within("a message").await
+    }
+
+    /// The next message, failing the test naming `awaited` if none comes within the wait.
+    async fn within(&mut self, awaited: &str) -> Value {
+        let line = tokio::time::timeout(self.wait, self.lines.next_line())
             .await
-            .expect("a line within the wait")
+            .unwrap_or_else(|_| panic!("no message within {:?} awaiting {awaited}", self.wait))
             .unwrap()
             .expect("the daemon closed the connection");
         serde_json::from_str(&line).unwrap()
@@ -1567,10 +1578,11 @@ impl Mcp {
     pub(crate) async fn request(&mut self, method: &str, params: Value) -> Value {
         let id = self.next_id;
         self.next_id += 1;
+        let awaited = format!("the answer to {method} {params}");
         self.send(&json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}))
             .await;
         loop {
-            let message = self.next().await;
+            let message = self.within(&awaited).await;
             if message["id"] == json!(id) {
                 return message;
             }
@@ -1621,7 +1633,7 @@ fn an_edit_made_while_a_definition_runs_makes_it_partial_and_the_next_one_comple
         let (release, release_rx) = mpsc::channel();
         let file = worktree.join("p1").join("main.toy");
         let (first, second, workspace) = world.runtime.block_on(async {
-            let mut client = Mcp::connect(&name).await;
+            let mut client = Mcp::connect(&name, fake::WAIT).await;
             let opened = client
                 .tool("workspace_open", json!({"root": worktree.display().to_string()}))
                 .await;
