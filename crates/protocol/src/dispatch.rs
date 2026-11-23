@@ -75,6 +75,8 @@ pub const METHOD_IMPLEMENTATIONS: &str = "semantic.implementations";
 pub const METHOD_CALL_HIERARCHY: &str = "semantic.call_hierarchy";
 pub const METHOD_PREPARE_RENAME: &str = "semantic.prepare_rename";
 pub const METHOD_APPLY_EDIT: &str = "edit.apply";
+pub const METHOD_CREATE_ANCHOR: &str = "anchor.create";
+pub const METHOD_RESOLVE_ANCHORS: &str = "anchor.resolve";
 
 // The management methods, on `visit_management`: the direct client's, never MCP tools.
 pub const METHOD_WORKSPACE_LIST: &str = "workspace.list";
@@ -83,8 +85,6 @@ pub const METHOD_MAINTENANCE_RUN: &str = "maintenance.run";
 pub const METHOD_WORKERS: &str = "semantic.workers";
 pub const METHOD_RESTART_WORKER: &str = "semantic.restart_worker";
 pub const METHOD_WARM: &str = "semantic.warm";
-pub const METHOD_CREATE_ANCHOR: &str = "anchor.create";
-pub const METHOD_RESOLVE_ANCHORS: &str = "anchor.resolve";
 
 /// Whether `method` only reads: it changes no registration, attachment or index, so a client
 /// may run several such calls at once on one connection. An MCP client learns this as the
@@ -114,11 +114,11 @@ pub fn reads_only(method: &str) -> bool {
             | METHOD_IMPLEMENTATIONS
             | METHOD_CALL_HIERARCHY
             | METHOD_PREPARE_RENAME
+            | METHOD_CREATE_ANCHOR
+            | METHOD_RESOLVE_ANCHORS
             | METHOD_WORKSPACE_LIST
             | METHOD_MAINTENANCE_STATUS
             | METHOD_WORKERS
-            | METHOD_CREATE_ANCHOR
-            | METHOD_RESOLVE_ANCHORS
     )
 }
 
@@ -131,9 +131,11 @@ pub trait OperationVisitor {
         Response: JsonSchema + 'static;
 }
 
-/// Visits every operation [`dispatch`] serves, in a stable order. This list is authoritative:
-/// `dispatch` refuses a method that is not on it, so no transport serves a method another
-/// does not list.
+/// Visits every operation [`dispatch`] serves, in a stable order: the MCP catalog's tools and
+/// the direct client's methods alike. With [`visit_management`] this list is authoritative:
+/// `dispatch` refuses a method that is on neither, so no transport serves a method another
+/// does not list. The anchor methods are here, so an agent anchors directly; the caller keeps
+/// the records, and the tools store nothing.
 pub fn visit_operations(visitor: &mut impl OperationVisitor) {
     visitor.operation::<OpenRequest, OpenResponse>(
         METHOD_OPEN,
@@ -353,13 +355,30 @@ pub fn visit_operations(visitor: &mut impl OperationVisitor) {
          written, any an editor changed meanwhile (left as found), and the revision indexed \
          from the written files, so the next search already sees the new name.",
     );
+    visitor.operation::<CreateAnchorRequest, CreateAnchorResponse>(
+        METHOD_CREATE_ANCHOR,
+        "Anchor an item to a file, a byte range of one, or a symbol (qualified name and \
+         language) in the workspace's latest revision, uncommitted edits included. Returns the \
+         anchor to keep: the commit HEAD names, the hash of its text as Crosscut computes it \
+         (BLAKE3 with CR LF read as LF; a client never hashes), and for a symbol which of the \
+         definitions sharing its name it is. A range of text the commit also holds is kept in \
+         the commit's coordinates.",
+    );
+    visitor.operation::<ResolveAnchorsRequest, ResolveAnchorsResponse>(
+        METHOD_RESOLVE_ANCHORS,
+        "Say where each of up to 256 anchors, as anchor.create returned them, is at the \
+         workspace's latest revision, uncommitted edits included: live, moved (its text \
+         elsewhere: a renamed file, another place in its file, another file for a symbol), \
+         changed (its text differs from its hash), gone, or ambiguous (several places). A \
+         range is mapped from its commit through the line changes since and confirmed by its \
+         hash; a symbol is found again by name.",
+    );
 }
 
 /// Visits every management method [`dispatch`] serves, in a stable order: what an
 /// application managing Crosscut calls through the direct client. Not model tools, so the MCP
 /// catalog leaves them out: releasing, restarting or warming what other sessions use is the
-/// user's decision, and a model's tool list is better without them. The anchor methods are
-/// here too: they serve an application keeping items about the code, not a model.
+/// user's decision, and a model's tool list is better without them.
 pub fn visit_management(visitor: &mut impl OperationVisitor) {
     visitor.operation::<WorkspaceListRequest, WorkspaceListResponse>(
         METHOD_WORKSPACE_LIST,
@@ -392,23 +411,6 @@ pub fn visit_management(visitor: &mut impl OperationVisitor) {
         METHOD_WARM,
         "Open a workspace's semantic views ahead of its first query, one per project its \
          languages discover, at its current revision, and wait for them to open.",
-    );
-    visitor.operation::<CreateAnchorRequest, CreateAnchorResponse>(
-        METHOD_CREATE_ANCHOR,
-        "Anchor an item to a file, a byte range of one, or a symbol (qualified name and \
-         language) in the workspace's latest revision, uncommitted edits included. Returns the \
-         anchor to keep: the commit HEAD names, the hash of its text as Crosscut computes it \
-         (BLAKE3 with CR LF read as LF; a client never hashes), and for a symbol which of the \
-         definitions sharing its name it is. A range of text the commit also holds is kept in \
-         the commit's coordinates.",
-    );
-    visitor.operation::<ResolveAnchorsRequest, ResolveAnchorsResponse>(
-        METHOD_RESOLVE_ANCHORS,
-        "Say where each of up to 256 anchors is at the workspace's latest revision, \
-         uncommitted edits included: live, moved (its text elsewhere: a renamed file, another \
-         place in its file, another file for a symbol), changed (its text differs from its \
-         hash), gone, or ambiguous (several places). A range is mapped from its commit through \
-         the line changes since and confirmed by its hash; a symbol is found again by name.",
     );
 }
 

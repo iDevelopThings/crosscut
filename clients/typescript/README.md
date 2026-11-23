@@ -72,7 +72,7 @@ A `CrosscutClient` names one daemon by its state directory (`stateDir`, and the 
 - `ambiguous`: several `places` hold it;
 - `unlocated`: nothing places it: it was made in another repository, its commit is unknown here and its text is not where it was, or a bound stopped the search. A gap in `coverage` names it, `anchor N` by its place in the request, with the reason.
 
-A file anchor is live while its path exists. A symbol's `location.symbol` has a handle for the graph's other calls. These are direct-mode methods, never MCP tools (`MANAGEMENT_METHODS` lists them).
+A file anchor is live while its path exists. A symbol's `location.symbol` has a handle for the graph's other calls. Both are operations (`METHODS` lists them), so an agent calls the same two as the MCP tools `anchor_create` and `anchor_resolve`.
 - Checkout discovery, index state and language servers stay in the daemon.
 
 ## Types

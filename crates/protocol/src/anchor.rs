@@ -1,5 +1,5 @@
-//! The anchor methods of direct mode, with their domain conversions: `anchor.create` and
-//! `anchor.resolve`. They are on [`crate::visit_management`], never on the MCP catalog.
+//! The anchor methods, with their domain conversions: `anchor.create` and `anchor.resolve`.
+//! They are on [`crate::visit_operations`], so MCP and the direct client both serve them.
 //!
 //! An anchor is plain data the client keeps and hands back. Its `hash` is Crosscut's:
 //! `blake3:` and the 64 hex digits of BLAKE3 over the anchored bytes with each CR LF read as

@@ -16,7 +16,6 @@ import {
   isAttachmentIdStr,
   isRepositoryIdStr,
   isWorkspaceIdStr,
-  MANAGEMENT_METHODS,
   type AttachmentIdStr,
   type ClientOptions,
   type DaemonUsage,
@@ -698,9 +697,6 @@ describe("the real daemon", () => {
       expect(live.location.range).toEqual({ start: after.indexOf("func Side"), end: after.length });
       expect(live.location.lines).toEqual({ first: 7, last: 7 });
       expect(resolved.coverage.complete).toBe(true);
-      // Direct-mode methods: the MCP catalog never lists them.
-      expect(MANAGEMENT_METHODS).toContain("anchor.create");
-      expect(MANAGEMENT_METHODS).toContain("anchor.resolve");
     },
     SLOW,
   );
