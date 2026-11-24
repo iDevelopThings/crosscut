@@ -882,6 +882,23 @@ impl<'r> Classifier<'r> {
         if name == ".gitignore" || name == ".gitattributes" || name == SETTINGS_FILE {
             return Class::Rules(path);
         }
+        let forced = stale
+            || self.generated.iter().any(|g| beneath(&lower, g))
+            || self.inputs.matches(text, false);
+        // A path the walk would take neither as a file nor as a directory is ignored before
+        // anything is opened: a stat holds a handle, and Windows refuses to rename a
+        // directory while a handle beneath it is open, so a watch must not touch what a
+        // build or test writes and moves under an ignored directory.
+        let (as_file, as_directory) = if forced {
+            (false, false)
+        } else {
+            let as_file = self.lists_as_file(&path);
+            let as_directory = self.enters_as_directory(&path);
+            if !as_file && !as_directory {
+                return Class::Ignored;
+            }
+            (as_file, as_directory)
+        };
         // What is there now decides which rules apply; a path that is gone may have been
         // either.
         let kind = self.kind(text);
@@ -890,16 +907,13 @@ impl<'r> Classifier<'r> {
         if action == FILE_ACTION_MODIFIED && kind == Some(true) {
             return Class::Ignored;
         }
-        if stale {
-            return Class::Counted(path);
-        }
-        if self.generated.iter().any(|g| beneath(&lower, g)) || self.inputs.matches(text, false) {
+        if forced {
             return Class::Counted(path);
         }
         let counted = match kind {
-            Some(true) => self.enters_as_directory(&path),
-            Some(false) => self.lists_as_file(&path),
-            None => self.lists_as_file(&path) || self.enters_as_directory(&path),
+            Some(true) => as_directory,
+            Some(false) => as_file,
+            None => true,
         };
         if counted {
             Class::Counted(path)
