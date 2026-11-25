@@ -291,13 +291,13 @@ impl BaseCheckouts for BaseCheckoutStore {
         Box::pin(self.inner.clone().acquire(cx, request))
     }
 
-    /// Keeps idle checkouts at least `grace`, as the service calls with each worker's
-    /// [`idle_stop`](crosscut_contracts::semantic::WorkerPolicy::idle_stop), so a worker
-    /// restarted after an idle stop finds its checkout prepared.
     fn copies(&self, source: &Path, patterns: &[String]) -> Result<Vec<CopiedFile>, DomainError> {
         read_copies(source, patterns)
     }
 
+    /// Keeps idle checkouts at least `grace`, as the service calls with each worker's
+    /// [`idle_stop`](crosscut_contracts::semantic::WorkerPolicy::idle_stop), so a worker
+    /// restarted after an idle stop finds its checkout prepared.
     fn grace_at_least(&self, grace: Duration) {
         let mut state = lock(&self.inner.state);
         state.grace = state.grace.max(grace);
@@ -616,7 +616,7 @@ impl Inner {
             let skipped: std::collections::HashSet<String> = copied
                 .iter()
                 .map(|file| file.path.as_str().to_lowercase())
-                .filter(|path| files.iter().any(|f| f.eq_ignore_ascii_case(path)))
+                .filter(|path| files.iter().any(|f| f.to_lowercase() == *path))
                 .collect();
             tokio::task::spawn_blocking(move || write_copies(&target, &copied, &skipped))
                 .await

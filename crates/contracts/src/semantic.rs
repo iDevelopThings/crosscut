@@ -138,7 +138,9 @@ pub enum CheckoutChoice {
 }
 
 /// Views of one backend with equal keys may live in one worker. The key means nothing
-/// outside the backend that returned it.
+/// outside the backend that returned it, except that the service appends `:copy=<digest>` to
+/// a shared base's key whose `copied` files are not empty (ADR 0005 §4), so a backend that
+/// reads its keys back reads them by prefix.
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub struct SharingKey(pub String);
 

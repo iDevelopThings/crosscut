@@ -569,6 +569,7 @@ This section is for work that is not a deliverable in [section 5](#5-delivery-or
 
 Speculative robustness: each item waits for the case named, and is not scheduled ([AGENTS.md](AGENTS.md#own-the-whole-acceptance-case)).
 
+- [ ] C# plugin **A `copy` pattern's matches are read on every semantic call that plans a view** ([ADR 0005 §4](docs/decisions/0005-csharp-worker.md#4-the-base-checkout-and-its-build)). When: a `copy` entry names large files, such as build output; then cache by length and mtime, or cap the size.
 - [ ] TypeScript plugin **`Backend::opened`, the per-key file count of inferred views, is never pruned.** When: a long-lived daemon's retired inferred views make it measurable.
 - [ ] TypeScript plugin **An inferred view's claim is fixed when its process starts, so files added later are unclaimed.** When: an inferred checkout grows enough after start to matter to the budget.
 - [ ] TypeScript plugin **An inferred view opens no `.js` or `.jsx` file.** When: a JavaScript-only checkout is served.
