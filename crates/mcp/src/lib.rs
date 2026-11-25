@@ -89,18 +89,16 @@ fn catalog() -> Arc<Catalog> {
 const ALWAYS_LOAD_KEY: &str = "anthropic/alwaysLoad";
 
 /// The core tools a model reaches for on most tasks, loaded up front; the rest stay behind
-/// tool search, so every prompt does not carry every schema.
+/// tool search, so every prompt does not carry every schema. Chosen by what agents called over
+/// a week of Lathe's runs: workspace.open, change_impact, definition and hover were called
+/// almost never (an agent's workspace is opened for it), so they wait behind tool search.
 const ALWAYS_LOAD: &[&str] = &[
-    "workspace.open",
     "graph.search_symbols",
     "graph.search_text",
     "graph.symbol_source",
     "graph.file_outline",
     "graph.neighbors",
-    "graph.change_impact",
-    "semantic.definition",
     "semantic.references",
-    "semantic.hover",
     "semantic.diagnostics",
 ];
 
@@ -109,10 +107,8 @@ const FORMAT: &str = "format";
 
 fn format_schema() -> Value {
     serde_json::json!({
-        "description": "How the result is written. `compact`: terse text, one line per item, \
-            cursors whole; a symbol is shown by its `at` and qualified name, which name it to \
-            later calls, without its handle. `json`: the full answer as structured content, \
-            handles included.",
+        "description": "`compact`: terse lines, a symbol by its `at` and qualified name (which \
+            name it to later calls). `json`: the full structured answer, handles included.",
         "type": "string",
         "enum": ["compact", "json"],
         "default": "compact",

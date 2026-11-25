@@ -256,17 +256,13 @@ async fn tools_are_the_protocol_operations_with_their_request_schemas() {
     assert_eq!(
         up_front,
         [
-            "workspace_open",
             "graph_search_symbols",
             "graph_file_outline",
             "graph_neighbors",
-            "graph_change_impact",
             "graph_symbol_source",
             "graph_search_text",
-            "semantic_definition",
             "semantic_references",
-            "semantic_diagnostics",
-            "semantic_hover"
+            "semantic_diagnostics"
         ]
     );
 }

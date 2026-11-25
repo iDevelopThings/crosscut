@@ -10,7 +10,7 @@ Each example is the protocol's wire fixture for that tool, as the compact text a
 
 | Tool | Read-only | Loaded up front |
 |---|---|---|
-| [`workspace_open`](#workspace_open) | no | yes |
+| [`workspace_open`](#workspace_open) | no | no |
 | [`workspace_status`](#workspace_status) | yes | no |
 | [`workspace_release`](#workspace_release) | no | no |
 | [`workspace_index`](#workspace_index) | no | no |
@@ -19,18 +19,18 @@ Each example is the protocol's wire fixture for that tool, as the compact text a
 | [`graph_index_coverage`](#graph_index_coverage) | yes | no |
 | [`graph_neighbors`](#graph_neighbors) | yes | yes |
 | [`graph_trace_paths`](#graph_trace_paths) | yes | no |
-| [`graph_change_impact`](#graph_change_impact) | yes | yes |
+| [`graph_change_impact`](#graph_change_impact) | yes | no |
 | [`graph_architecture`](#graph_architecture) | yes | no |
 | [`graph_fan`](#graph_fan) | yes | no |
 | [`graph_unreferenced`](#graph_unreferenced) | yes | no |
 | [`graph_symbol_source`](#graph_symbol_source) | yes | yes |
 | [`graph_search_text`](#graph_search_text) | yes | yes |
 | [`graph_rank_symbols`](#graph_rank_symbols) | yes | no |
-| [`semantic_definition`](#semantic_definition) | yes | yes |
+| [`semantic_definition`](#semantic_definition) | yes | no |
 | [`semantic_references`](#semantic_references) | yes | yes |
 | [`semantic_diagnostics`](#semantic_diagnostics) | yes | yes |
 | [`semantic_generated_text`](#semantic_generated_text) | yes | no |
-| [`semantic_hover`](#semantic_hover) | yes | yes |
+| [`semantic_hover`](#semantic_hover) | yes | no |
 | [`semantic_implementations`](#semantic_implementations) | yes | no |
 | [`semantic_call_hierarchy`](#semantic_call_hierarchy) | yes | no |
 | [`semantic_prepare_rename`](#semantic_prepare_rename) | yes | no |
@@ -46,13 +46,13 @@ Register the Git checkout containing an absolute path and attach to it. Returns 
 
 Read-only: **no**
 
-Loaded up front: **yes** (`_meta` `anthropic/alwaysLoad`: Claude Code puts its schema in the prompt)
+Loaded up front: **no** (Claude Code finds it through tool search)
 
 #### Parameters
 
 | Name | Type | Required | Description |
 |---|---|---|---|
-| `format` | `compact` \| `json` | optional, default `compact` | How the result is written. `compact`: terse text, one line per item, cursors whole; a symbol is shown by its `at` and qualified name, which name it to later calls, without its handle. `json`: the full answer as structured content, handles included. |
+| `format` | `compact` \| `json` | optional, default `compact` | `compact`: terse lines, a symbol by its `at` and qualified name (which name it to later calls). `json`: the full structured answer, handles included. |
 | `root` | string | required | Absolute path of the checkout, or of a directory inside it. |
 
 #### Output
@@ -102,7 +102,7 @@ Loaded up front: **no** (Claude Code finds it through tool search)
 
 | Name | Type | Required | Description |
 |---|---|---|---|
-| `format` | `compact` \| `json` | optional, default `compact` | How the result is written. `compact`: terse text, one line per item, cursors whole; a symbol is shown by its `at` and qualified name, which name it to later calls, without its handle. `json`: the full answer as structured content, handles included. |
+| `format` | `compact` \| `json` | optional, default `compact` | `compact`: terse lines, a symbol by its `at` and qualified name (which name it to later calls). `json`: the full structured answer, handles included. |
 | `workspace_id` | string `^ws_[0-9a-f]{32}$` | required | A workspace's ID, from workspace.open. |
 
 #### Output
@@ -186,7 +186,7 @@ Loaded up front: **no** (Claude Code finds it through tool search)
 | Name | Type | Required | Description |
 |---|---|---|---|
 | `attachment_id` | string `^att_[0-9a-f]{32}$` | required | An attachment's ID, from workspace.open; workspace.release ends it. |
-| `format` | `compact` \| `json` | optional, default `compact` | How the result is written. `compact`: terse text, one line per item, cursors whole; a symbol is shown by its `at` and qualified name, which name it to later calls, without its handle. `json`: the full answer as structured content, handles included. |
+| `format` | `compact` \| `json` | optional, default `compact` | `compact`: terse lines, a symbol by its `at` and qualified name (which name it to later calls). `json`: the full structured answer, handles included. |
 | `workspace_id` | string `^ws_[0-9a-f]{32}$` | required | A workspace's ID, from workspace.open. |
 
 #### Output
@@ -224,7 +224,7 @@ Loaded up front: **no** (Claude Code finds it through tool search)
 
 | Name | Type | Required | Description |
 |---|---|---|---|
-| `format` | `compact` \| `json` | optional, default `compact` | How the result is written. `compact`: terse text, one line per item, cursors whole; a symbol is shown by its `at` and qualified name, which name it to later calls, without its handle. `json`: the full answer as structured content, handles included. |
+| `format` | `compact` \| `json` | optional, default `compact` | `compact`: terse lines, a symbol by its `at` and qualified name (which name it to later calls). `json`: the full structured answer, handles included. |
 | `workspace_id` | string `^ws_[0-9a-f]{32}$` | required | A workspace's ID, from workspace.open. |
 
 #### Output
@@ -281,7 +281,7 @@ Loaded up front: **yes** (`_meta` `anthropic/alwaysLoad`: Claude Code puts its s
 | Name | Type | Required | Description |
 |---|---|---|---|
 | `cursor` | string | optional | `next_cursor` of the previous page of the same search. |
-| `format` | `compact` \| `json` | optional, default `compact` | How the result is written. `compact`: terse text, one line per item, cursors whole; a symbol is shown by its `at` and qualified name, which name it to later calls, without its handle. `json`: the full answer as structured content, handles included. |
+| `format` | `compact` \| `json` | optional, default `compact` | `compact`: terse lines, a symbol by its `at` and qualified name (which name it to later calls). `json`: the full structured answer, handles included. |
 | `kinds` | array of [`WireSymbolKind`](#wiresymbolkind) | optional | Only definitions of these kinds, such as `type`, `function` or `method`, or a kind a language declares. Every kind when empty or absent. |
 | `limit` | integer | optional | Most symbols in the page, 1 to 1024; 100 when absent. |
 | `matching` | [`WireNameMatch`](#wirenamematch) | optional, default `exact` | How `name` is matched; `exact` when absent. |
@@ -345,7 +345,7 @@ Loaded up front: **yes** (`_meta` `anthropic/alwaysLoad`: Claude Code puts its s
 | Name | Type | Required | Description |
 |---|---|---|---|
 | `cursor` | string | optional | `next_cursor` of the previous page of the same outline. |
-| `format` | `compact` \| `json` | optional, default `compact` | How the result is written. `compact`: terse text, one line per item, cursors whole; a symbol is shown by its `at` and qualified name, which name it to later calls, without its handle. `json`: the full answer as structured content, handles included. |
+| `format` | `compact` \| `json` | optional, default `compact` | `compact`: terse lines, a symbol by its `at` and qualified name (which name it to later calls). `json`: the full structured answer, handles included. |
 | `limit` | integer | optional | Most symbols in the page, 1 to 1024; 100 when absent. |
 | `path` | string | required | The file, a forward-slash path relative to the workspace root. |
 | `workspace_id` | string `^ws_[0-9a-f]{32}$` | required | A workspace's ID, from workspace.open. |
@@ -400,7 +400,7 @@ Loaded up front: **no** (Claude Code finds it through tool search)
 | Name | Type | Required | Description |
 |---|---|---|---|
 | `cursor` | string | optional | `next_cursor` of the previous page of the same report. |
-| `format` | `compact` \| `json` | optional, default `compact` | How the result is written. `compact`: terse text, one line per item, cursors whole; a symbol is shown by its `at` and qualified name, which name it to later calls, without its handle. `json`: the full answer as structured content, handles included. |
+| `format` | `compact` \| `json` | optional, default `compact` | `compact`: terse lines, a symbol by its `at` and qualified name (which name it to later calls). `json`: the full structured answer, handles included. |
 | `limit` | integer | optional | Most gaps in the page, 1 to 1024; 100 when absent. A page holds at most 1023. |
 | `under` | string | optional | Only gaps in files beneath this directory, a forward-slash path relative to the workspace root. The totals are always the whole workspace's. |
 | `workspace_id` | string `^ws_[0-9a-f]{32}$` | required | A workspace's ID, from workspace.open. |
@@ -462,7 +462,7 @@ Loaded up front: **yes** (`_meta` `anthropic/alwaysLoad`: Claude Code puts its s
 |---|---|---|---|
 | `cursor` | string | optional | An answer's `next_cursor` from the previous page of the same call, with the same `symbol`: only the definition it continues is answered. |
 | `direction` | [`WireDirection`](#wiredirection) | required |  |
-| `format` | `compact` \| `json` | optional, default `compact` | How the result is written. `compact`: terse text, one line per item, cursors whole; a symbol is shown by its `at` and qualified name, which name it to later calls, without its handle. `json`: the full answer as structured content, handles included. |
+| `format` | `compact` \| `json` | optional, default `compact` | `compact`: terse lines, a symbol by its `at` and qualified name (which name it to later calls). `json`: the full structured answer, handles included. |
 | `kinds` | array of [`WireEdgeKind`](#wireedgekind) | optional | Only edges of these kinds. Every kind when empty or absent. |
 | `limit` | integer | optional | Most sites in the page of each definition answered, 1 to 1024; 100 when absent. An ambiguous site gives one edge per candidate. |
 | `symbol` | [`WireSymbolRef`](#wiresymbolref) | required | The symbol: `{"path", "line"}` from a listed symbol's `at` (path and first line), `{"name"}` for a qualified name such as `Widget.render` or `render`, or a symbol's `handle`. A name or a location matching several definitions answers for each. |
@@ -536,7 +536,7 @@ Loaded up front: **no** (Claude Code finds it through tool search)
 
 | Name | Type | Required | Description |
 |---|---|---|---|
-| `format` | `compact` \| `json` | optional, default `compact` | How the result is written. `compact`: terse text, one line per item, cursors whole; a symbol is shown by its `at` and qualified name, which name it to later calls, without its handle. `json`: the full answer as structured content, handles included. |
+| `format` | `compact` \| `json` | optional, default `compact` | `compact`: terse lines, a symbol by its `at` and qualified name (which name it to later calls). `json`: the full structured answer, handles included. |
 | `from` | [`WireSymbolRef`](#wiresymbolref) | required | The symbol the paths start at, in any form `graph.neighbors` takes: `{"path", "line"}` from a listed symbol's `at`, `{"name"}` or a `handle`. Of several matches, each is traced. |
 | `max_depth` | integer | optional | Most edges in a path, 1 to 16; 4 when absent. |
 | `max_paths` | integer | optional | Most paths returned, 1 to 64; 8 when absent. |
@@ -603,7 +603,7 @@ What a workspace's changes touch: against Git's index (base unstaged, the defaul
 
 Read-only: **yes** (`readOnlyHint`; a client may run it beside other calls)
 
-Loaded up front: **yes** (`_meta` `anthropic/alwaysLoad`: Claude Code puts its schema in the prompt)
+Loaded up front: **no** (Claude Code finds it through tool search)
 
 #### Parameters
 
@@ -612,7 +612,7 @@ Loaded up front: **yes** (`_meta` `anthropic/alwaysLoad`: Claude Code puts its s
 | `base` | [`WireChangeBase`](#wirechangebase) | optional, default `unstaged` | `unstaged` when absent. |
 | `commit` | string | optional | With `base: commit`, the commit as Git names one: a branch, a tag, an ID, `HEAD~1`. |
 | `depth` | integer | optional | How many edges of callers to follow from each changed symbol, 1 to 4; 1 when absent. |
-| `format` | `compact` \| `json` | optional, default `compact` | How the result is written. `compact`: terse text, one line per item, cursors whole; a symbol is shown by its `at` and qualified name, which name it to later calls, without its handle. `json`: the full answer as structured content, handles included. |
+| `format` | `compact` \| `json` | optional, default `compact` | `compact`: terse lines, a symbol by its `at` and qualified name (which name it to later calls). `json`: the full structured answer, handles included. |
 | `max_callers` | integer | optional | Most callers listed, 1 to 1024; 100 when absent. |
 | `workspace_id` | string `^ws_[0-9a-f]{32}$` | required | A workspace's ID, from workspace.open. |
 
@@ -674,7 +674,7 @@ Loaded up front: **no** (Claude Code finds it through tool search)
 
 | Name | Type | Required | Description |
 |---|---|---|---|
-| `format` | `compact` \| `json` | optional, default `compact` | How the result is written. `compact`: terse text, one line per item, cursors whole; a symbol is shown by its `at` and qualified name, which name it to later calls, without its handle. `json`: the full answer as structured content, handles included. |
+| `format` | `compact` \| `json` | optional, default `compact` | `compact`: terse lines, a symbol by its `at` and qualified name (which name it to later calls). `json`: the full structured answer, handles included. |
 | `max_dependencies` | integer | optional | Most dependencies between listed packages listed, most references first, 1 to 1024; 30 when absent. Cycles are found among all of them. |
 | `max_entry_points` | integer | optional | Most entry points listed, 1 to 1024; 50 when absent. |
 | `max_packages` | integer | optional | Most packages listed, most files first, 1 to 1024; 50 when absent. |
@@ -749,7 +749,7 @@ Loaded up front: **no** (Claude Code finds it through tool search)
 | Name | Type | Required | Description |
 |---|---|---|---|
 | `by` | [`WireFanOrder`](#wirefanorder) | optional, default `total` | What to rank by; `total` when absent. |
-| `format` | `compact` \| `json` | optional, default `compact` | How the result is written. `compact`: terse text, one line per item, cursors whole; a symbol is shown by its `at` and qualified name, which name it to later calls, without its handle. `json`: the full answer as structured content, handles included. |
+| `format` | `compact` \| `json` | optional, default `compact` | `compact`: terse lines, a symbol by its `at` and qualified name (which name it to later calls). `json`: the full structured answer, handles included. |
 | `kinds` | array of [`WireSymbolKind`](#wiresymbolkind) | optional | Only symbols of these kinds. Every kind when empty or absent. |
 | `limit` | integer | optional | Most symbols listed, 1 to 1024; 20 when absent. |
 | `workspace_id` | string `^ws_[0-9a-f]{32}$` | required | A workspace's ID, from workspace.open. |
@@ -804,7 +804,7 @@ Loaded up front: **no** (Claude Code finds it through tool search)
 | Name | Type | Required | Description |
 |---|---|---|---|
 | `cursor` | string | optional | `next_cursor` of the previous page of the same call. |
-| `format` | `compact` \| `json` | optional, default `compact` | How the result is written. `compact`: terse text, one line per item, cursors whole; a symbol is shown by its `at` and qualified name, which name it to later calls, without its handle. `json`: the full answer as structured content, handles included. |
+| `format` | `compact` \| `json` | optional, default `compact` | `compact`: terse lines, a symbol by its `at` and qualified name (which name it to later calls). `json`: the full structured answer, handles included. |
 | `kinds` | array of [`WireSymbolKind`](#wiresymbolkind) | optional | Only symbols of these kinds. Every kind when empty or absent. |
 | `limit` | integer | optional | Most symbols in the page, 1 to 1024; 100 when absent. |
 | `under` | string | optional | Only symbols in files beneath this directory, a forward-slash path relative to the workspace root. |
@@ -861,7 +861,7 @@ Loaded up front: **yes** (`_meta` `anthropic/alwaysLoad`: Claude Code puts its s
 
 | Name | Type | Required | Description |
 |---|---|---|---|
-| `format` | `compact` \| `json` | optional, default `compact` | How the result is written. `compact`: terse text, one line per item, cursors whole; a symbol is shown by its `at` and qualified name, which name it to later calls, without its handle. `json`: the full answer as structured content, handles included. |
+| `format` | `compact` \| `json` | optional, default `compact` | `compact`: terse lines, a symbol by its `at` and qualified name (which name it to later calls). `json`: the full structured answer, handles included. |
 | `symbol` | [`WireSymbolRef`](#wiresymbolref) | required | The symbol, in any form `graph.neighbors` takes: `{"path", "line"}` from a listed symbol's `at`, `{"name"}` or a `handle`. Of several matches, each is read. |
 | `workspace_id` | string `^ws_[0-9a-f]{32}$` | required | A workspace's ID, from workspace.open. |
 
@@ -917,7 +917,7 @@ Loaded up front: **yes** (`_meta` `anthropic/alwaysLoad`: Claude Code puts its s
 |---|---|---|---|
 | `case_sensitive` | boolean | optional | Whether case must match; `true` when absent. |
 | `cursor` | string | optional | `next_cursor` of the previous page of the same search. |
-| `format` | `compact` \| `json` | optional, default `compact` | How the result is written. `compact`: terse text, one line per item, cursors whole; a symbol is shown by its `at` and qualified name, which name it to later calls, without its handle. `json`: the full answer as structured content, handles included. |
+| `format` | `compact` \| `json` | optional, default `compact` | `compact`: terse lines, a symbol by its `at` and qualified name (which name it to later calls). `json`: the full structured answer, handles included. |
 | `limit` | integer | optional | Most matches in the page, 1 to 1024; 100 when absent. |
 | `pattern` | string | required | The text to find, or with `regex` a regular expression in Rust `regex` syntax, where `^` and `$` match at line ends. Not empty. |
 | `regex` | boolean | optional | Whether `pattern` is a regular expression; literal text when absent. |
@@ -977,7 +977,7 @@ Loaded up front: **no** (Claude Code finds it through tool search)
 | Name | Type | Required | Description |
 |---|---|---|---|
 | `cursor` | string | optional | `next_cursor` of the previous page of the same search. |
-| `format` | `compact` \| `json` | optional, default `compact` | How the result is written. `compact`: terse text, one line per item, cursors whole; a symbol is shown by its `at` and qualified name, which name it to later calls, without its handle. `json`: the full answer as structured content, handles included. |
+| `format` | `compact` \| `json` | optional, default `compact` | `compact`: terse lines, a symbol by its `at` and qualified name (which name it to later calls). `json`: the full structured answer, handles included. |
 | `kinds` | array of [`WireSymbolKind`](#wiresymbolkind) | optional | Only definitions of these kinds. Every kind when empty or absent. |
 | `limit` | integer | optional | Most symbols in the page, 1 to 1024; 100 when absent. |
 | `name` | string | required | The name as far as it is known: part of it, the starts of its words, or misspelt. Not empty. |
@@ -1030,14 +1030,14 @@ Go to the definition of the symbol at a position, resolved by the language's com
 
 Read-only: **yes** (`readOnlyHint`; a client may run it beside other calls)
 
-Loaded up front: **yes** (`_meta` `anthropic/alwaysLoad`: Claude Code puts its schema in the prompt)
+Loaded up front: **no** (Claude Code finds it through tool search)
 
 #### Parameters
 
 | Name | Type | Required | Description |
 |---|---|---|---|
 | `column` | integer ≥ 1 | optional | The character within `line`, numbered from 1 and counted as a location's `span` counts them; 1 when absent. A column past the end of the line is its end. |
-| `format` | `compact` \| `json` | optional, default `compact` | How the result is written. `compact`: terse text, one line per item, cursors whole; a symbol is shown by its `at` and qualified name, which name it to later calls, without its handle. `json`: the full answer as structured content, handles included. |
+| `format` | `compact` \| `json` | optional, default `compact` | `compact`: terse lines, a symbol by its `at` and qualified name (which name it to later calls). `json`: the full structured answer, handles included. |
 | `line` | integer ≥ 1 | optional | The line, numbered from 1. |
 | `offset` | integer | optional | A byte offset in the file, such as a symbol's `name_range.start`, instead of `line`. |
 | `path` | string | required | Forward-slash path relative to the workspace root. |
@@ -1095,7 +1095,7 @@ Loaded up front: **yes** (`_meta` `anthropic/alwaysLoad`: Claude Code puts its s
 |---|---|---|---|
 | `column` | integer ≥ 1 | optional | The character within `line`, numbered from 1 and counted as a location's `span` counts them; 1 when absent. A column past the end of the line is its end. |
 | `cursor` | string | optional | `next_cursor` of the previous page of the same query, valid while the workspace stays at its revision. |
-| `format` | `compact` \| `json` | optional, default `compact` | How the result is written. `compact`: terse text, one line per item, cursors whole; a symbol is shown by its `at` and qualified name, which name it to later calls, without its handle. `json`: the full answer as structured content, handles included. |
+| `format` | `compact` \| `json` | optional, default `compact` | `compact`: terse lines, a symbol by its `at` and qualified name (which name it to later calls). `json`: the full structured answer, handles included. |
 | `include_declaration` | boolean | optional | Whether the symbol's own declarations are listed too; true when absent. |
 | `limit` | integer | optional | Most entries in the page, 1 to 1024; 100 when absent. |
 | `line` | integer ≥ 1 | optional | The line, numbered from 1. |
@@ -1158,7 +1158,7 @@ Loaded up front: **yes** (`_meta` `anthropic/alwaysLoad`: Claude Code puts its s
 | Name | Type | Required | Description |
 |---|---|---|---|
 | `cursor` | string | optional | `next_cursor` of the previous page of the same query, valid while the workspace stays at its revision. |
-| `format` | `compact` \| `json` | optional, default `compact` | How the result is written. `compact`: terse text, one line per item, cursors whole; a symbol is shown by its `at` and qualified name, which name it to later calls, without its handle. `json`: the full answer as structured content, handles included. |
+| `format` | `compact` \| `json` | optional, default `compact` | `compact`: terse lines, a symbol by its `at` and qualified name (which name it to later calls). `json`: the full structured answer, handles included. |
 | `limit` | integer | optional | Most entries in the page, 1 to 1024; 100 when absent. |
 | `path` | string | required | Forward-slash path relative to the workspace root. |
 | `scope` | [`WireDiagnosticsScope`](#wirediagnosticsscope) | optional, default `file` | `file` when absent. |
@@ -1213,7 +1213,7 @@ Loaded up front: **no** (Claude Code finds it through tool search)
 
 | Name | Type | Required | Description |
 |---|---|---|---|
-| `format` | `compact` \| `json` | optional, default `compact` | How the result is written. `compact`: terse text, one line per item, cursors whole; a symbol is shown by its `at` and qualified name, which name it to later calls, without its handle. `json`: the full answer as structured content, handles included. |
+| `format` | `compact` \| `json` | optional, default `compact` | `compact`: terse lines, a symbol by its `at` and qualified name (which name it to later calls). `json`: the full structured answer, handles included. |
 | `generator` | string | required |  |
 | `hint_name` | string | required |  |
 | `path` | string | required | The file the locating answer was asked about, which selects the project. |
@@ -1264,14 +1264,14 @@ What the language's compiler-backed provider says about the symbol at a position
 
 Read-only: **yes** (`readOnlyHint`; a client may run it beside other calls)
 
-Loaded up front: **yes** (`_meta` `anthropic/alwaysLoad`: Claude Code puts its schema in the prompt)
+Loaded up front: **no** (Claude Code finds it through tool search)
 
 #### Parameters
 
 | Name | Type | Required | Description |
 |---|---|---|---|
 | `column` | integer ≥ 1 | optional | The character within `line`, numbered from 1 and counted as a location's `span` counts them; 1 when absent. A column past the end of the line is its end. |
-| `format` | `compact` \| `json` | optional, default `compact` | How the result is written. `compact`: terse text, one line per item, cursors whole; a symbol is shown by its `at` and qualified name, which name it to later calls, without its handle. `json`: the full answer as structured content, handles included. |
+| `format` | `compact` \| `json` | optional, default `compact` | `compact`: terse lines, a symbol by its `at` and qualified name (which name it to later calls). `json`: the full structured answer, handles included. |
 | `line` | integer ≥ 1 | optional | The line, numbered from 1. |
 | `offset` | integer | optional | A byte offset in the file, such as a symbol's `name_range.start`, instead of `line`. |
 | `path` | string | required | Forward-slash path relative to the workspace root. |
@@ -1327,7 +1327,7 @@ Loaded up front: **no** (Claude Code finds it through tool search)
 |---|---|---|---|
 | `column` | integer ≥ 1 | optional | The character within `line`, numbered from 1 and counted as a location's `span` counts them; 1 when absent. A column past the end of the line is its end. |
 | `cursor` | string | optional | `next_cursor` of the previous page of the same query, valid while the workspace stays at its revision. |
-| `format` | `compact` \| `json` | optional, default `compact` | How the result is written. `compact`: terse text, one line per item, cursors whole; a symbol is shown by its `at` and qualified name, which name it to later calls, without its handle. `json`: the full answer as structured content, handles included. |
+| `format` | `compact` \| `json` | optional, default `compact` | `compact`: terse lines, a symbol by its `at` and qualified name (which name it to later calls). `json`: the full structured answer, handles included. |
 | `limit` | integer | optional | Most entries in the page, 1 to 1024; 100 when absent. |
 | `line` | integer ≥ 1 | optional | The line, numbered from 1. |
 | `offset` | integer | optional | A byte offset in the file, such as a symbol's `name_range.start`, instead of `line`. |
@@ -1390,7 +1390,7 @@ Loaded up front: **no** (Claude Code finds it through tool search)
 | `column` | integer ≥ 1 | optional | The character within `line`, numbered from 1 and counted as a location's `span` counts them; 1 when absent. A column past the end of the line is its end. |
 | `cursor` | string | optional | `next_cursor` of the previous page of the same query, valid while the workspace stays at its revision. |
 | `direction` | [`WireCallDirection`](#wirecalldirection) | required |  |
-| `format` | `compact` \| `json` | optional, default `compact` | How the result is written. `compact`: terse text, one line per item, cursors whole; a symbol is shown by its `at` and qualified name, which name it to later calls, without its handle. `json`: the full answer as structured content, handles included. |
+| `format` | `compact` \| `json` | optional, default `compact` | `compact`: terse lines, a symbol by its `at` and qualified name (which name it to later calls). `json`: the full structured answer, handles included. |
 | `limit` | integer | optional | Most entries in the page, 1 to 1024; 100 when absent. |
 | `line` | integer ≥ 1 | optional | The line, numbered from 1. |
 | `offset` | integer | optional | A byte offset in the file, such as a symbol's `name_range.start`, instead of `line`. |
@@ -1456,7 +1456,7 @@ Loaded up front: **no** (Claude Code finds it through tool search)
 | Name | Type | Required | Description |
 |---|---|---|---|
 | `column` | integer ≥ 1 | optional | The character within `line`, numbered from 1 and counted as a location's `span` counts them; 1 when absent. A column past the end of the line is its end. |
-| `format` | `compact` \| `json` | optional, default `compact` | How the result is written. `compact`: terse text, one line per item, cursors whole; a symbol is shown by its `at` and qualified name, which name it to later calls, without its handle. `json`: the full answer as structured content, handles included. |
+| `format` | `compact` \| `json` | optional, default `compact` | `compact`: terse lines, a symbol by its `at` and qualified name (which name it to later calls). `json`: the full structured answer, handles included. |
 | `line` | integer ≥ 1 | optional | The line, numbered from 1. |
 | `new_name` | string | required | The symbol's new name. |
 | `offset` | integer | optional | A byte offset in the file, such as a symbol's `name_range.start`, instead of `line`. |
@@ -1518,7 +1518,7 @@ Loaded up front: **no** (Claude Code finds it through tool search)
 
 | Name | Type | Required | Description |
 |---|---|---|---|
-| `format` | `compact` \| `json` | optional, default `compact` | How the result is written. `compact`: terse text, one line per item, cursors whole; a symbol is shown by its `at` and qualified name, which name it to later calls, without its handle. `json`: the full answer as structured content, handles included. |
+| `format` | `compact` \| `json` | optional, default `compact` | `compact`: terse lines, a symbol by its `at` and qualified name (which name it to later calls). `json`: the full structured answer, handles included. |
 | `plan_id` | string `^plan_[0-9a-f]{32}$` | required | An edit plan's ID, from semantic.prepare_rename; edit.apply takes it. |
 | `workspace_id` | string `^ws_[0-9a-f]{32}$` | required | A workspace's ID, from workspace.open. |
 
@@ -1563,7 +1563,7 @@ Loaded up front: **no** (Claude Code finds it through tool search)
 
 | Name | Type | Required | Description |
 |---|---|---|---|
-| `format` | `compact` \| `json` | optional, default `compact` | How the result is written. `compact`: terse text, one line per item, cursors whole; a symbol is shown by its `at` and qualified name, which name it to later calls, without its handle. `json`: the full answer as structured content, handles included. |
+| `format` | `compact` \| `json` | optional, default `compact` | `compact`: terse lines, a symbol by its `at` and qualified name (which name it to later calls). `json`: the full structured answer, handles included. |
 | `target` | [`WireAnchorTarget`](#wireanchortarget) | required |  |
 | `workspace_id` | string `^ws_[0-9a-f]{32}$` | required | A workspace's ID, from workspace.open. |
 
@@ -1618,7 +1618,7 @@ Loaded up front: **no** (Claude Code finds it through tool search)
 | Name | Type | Required | Description |
 |---|---|---|---|
 | `anchors` | array of [`WireAnchor`](#wireanchor) | required | At most 256, each as `anchor.create` gave it. |
-| `format` | `compact` \| `json` | optional, default `compact` | How the result is written. `compact`: terse text, one line per item, cursors whole; a symbol is shown by its `at` and qualified name, which name it to later calls, without its handle. `json`: the full answer as structured content, handles included. |
+| `format` | `compact` \| `json` | optional, default `compact` | `compact`: terse lines, a symbol by its `at` and qualified name (which name it to later calls). `json`: the full structured answer, handles included. |
 | `workspace_id` | string `^ws_[0-9a-f]{32}$` | required | A workspace's ID, from workspace.open. |
 
 #### Output
