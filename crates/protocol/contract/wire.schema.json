@@ -233,7 +233,7 @@
       "description": "`semantic.call_hierarchy`: the position as `semantic.definition` names it.",
       "properties": {
         "column": {
-          "description": "The character within `line`, numbered from 1 and counted as a location's `span`\ncounts them; 1 when absent. A column past the end of the line is its end.",
+          "description": "The column within `line`, from 1; 1 by default.",
           "format": "uint32",
           "minimum": 1,
           "type": [
@@ -242,7 +242,7 @@
           ]
         },
         "cursor": {
-          "description": "`next_cursor` of the previous page of the same query, valid while the workspace\nstays at its revision.",
+          "description": "The previous page's `next_cursor`.",
           "type": [
             "string",
             "null"
@@ -252,7 +252,7 @@
           "$ref": "#/$defs/WireCallDirection"
         },
         "limit": {
-          "description": "Most entries in the page, 1 to 1024; 100 when absent.",
+          "description": "Page size, 1 to 1024; 100 by default.",
           "format": "uint32",
           "minimum": 0,
           "type": [
@@ -261,7 +261,7 @@
           ]
         },
         "line": {
-          "description": "The line, numbered from 1.",
+          "description": "The line, from 1.",
           "format": "uint32",
           "minimum": 1,
           "type": [
@@ -270,7 +270,7 @@
           ]
         },
         "offset": {
-          "description": "A byte offset in the file, such as a symbol's `name_range.start`, instead of `line`.",
+          "description": "A byte offset instead of `line`, such as a symbol's `name_range.start`.",
           "format": "uint32",
           "minimum": 0,
           "type": [
@@ -736,7 +736,7 @@
       "description": "`semantic.definition`: name the position by `offset`, or by `line` and optionally\n`column`, not both.",
       "properties": {
         "column": {
-          "description": "The character within `line`, numbered from 1 and counted as a location's `span`\ncounts them; 1 when absent. A column past the end of the line is its end.",
+          "description": "The column within `line`, from 1; 1 by default.",
           "format": "uint32",
           "minimum": 1,
           "type": [
@@ -745,7 +745,7 @@
           ]
         },
         "line": {
-          "description": "The line, numbered from 1.",
+          "description": "The line, from 1.",
           "format": "uint32",
           "minimum": 1,
           "type": [
@@ -754,7 +754,7 @@
           ]
         },
         "offset": {
-          "description": "A byte offset in the file, such as a symbol's `name_range.start`, instead of `line`.",
+          "description": "A byte offset instead of `line`, such as a symbol's `name_range.start`.",
           "format": "uint32",
           "minimum": 0,
           "type": [
@@ -819,14 +819,14 @@
       "description": "`semantic.diagnostics`",
       "properties": {
         "cursor": {
-          "description": "`next_cursor` of the previous page of the same query, valid while the workspace\nstays at its revision.",
+          "description": "The previous page's `next_cursor`.",
           "type": [
             "string",
             "null"
           ]
         },
         "limit": {
-          "description": "Most entries in the page, 1 to 1024; 100 when absent.",
+          "description": "Page size, 1 to 1024; 100 by default.",
           "format": "uint32",
           "minimum": 0,
           "type": [
@@ -1666,14 +1666,14 @@
       "description": "`graph.file_outline`",
       "properties": {
         "cursor": {
-          "description": "`next_cursor` of the previous page of the same outline.",
+          "description": "The previous page's `next_cursor`.",
           "type": [
             "string",
             "null"
           ]
         },
         "limit": {
-          "description": "Most symbols in the page, 1 to 1024; 100 when absent.",
+          "description": "Page size, 1 to 1024; 100 by default.",
           "format": "uint32",
           "minimum": 0,
           "type": [
@@ -1682,7 +1682,7 @@
           ]
         },
         "path": {
-          "description": "The file, a forward-slash path relative to the workspace root.",
+          "description": "The file, relative to the workspace root.",
           "type": "string"
         },
         "workspace_id": {
@@ -1794,7 +1794,7 @@
       "description": "`semantic.hover`: the position as `semantic.definition` names it.",
       "properties": {
         "column": {
-          "description": "The character within `line`, numbered from 1 and counted as a location's `span`\ncounts them; 1 when absent. A column past the end of the line is its end.",
+          "description": "The column within `line`, from 1; 1 by default.",
           "format": "uint32",
           "minimum": 1,
           "type": [
@@ -1803,7 +1803,7 @@
           ]
         },
         "line": {
-          "description": "The line, numbered from 1.",
+          "description": "The line, from 1.",
           "format": "uint32",
           "minimum": 1,
           "type": [
@@ -1812,7 +1812,7 @@
           ]
         },
         "offset": {
-          "description": "A byte offset in the file, such as a symbol's `name_range.start`, instead of `line`.",
+          "description": "A byte offset instead of `line`, such as a symbol's `name_range.start`.",
           "format": "uint32",
           "minimum": 0,
           "type": [
@@ -1880,7 +1880,7 @@
       "description": "`semantic.implementations`: the position as `semantic.definition` names it.",
       "properties": {
         "column": {
-          "description": "The character within `line`, numbered from 1 and counted as a location's `span`\ncounts them; 1 when absent. A column past the end of the line is its end.",
+          "description": "The column within `line`, from 1; 1 by default.",
           "format": "uint32",
           "minimum": 1,
           "type": [
@@ -1889,14 +1889,14 @@
           ]
         },
         "cursor": {
-          "description": "`next_cursor` of the previous page of the same query, valid while the workspace\nstays at its revision.",
+          "description": "The previous page's `next_cursor`.",
           "type": [
             "string",
             "null"
           ]
         },
         "limit": {
-          "description": "Most entries in the page, 1 to 1024; 100 when absent.",
+          "description": "Page size, 1 to 1024; 100 by default.",
           "format": "uint32",
           "minimum": 0,
           "type": [
@@ -1905,7 +1905,7 @@
           ]
         },
         "line": {
-          "description": "The line, numbered from 1.",
+          "description": "The line, from 1.",
           "format": "uint32",
           "minimum": 1,
           "type": [
@@ -1914,7 +1914,7 @@
           ]
         },
         "offset": {
-          "description": "A byte offset in the file, such as a symbol's `name_range.start`, instead of `line`.",
+          "description": "A byte offset instead of `line`, such as a symbol's `name_range.start`.",
           "format": "uint32",
           "minimum": 0,
           "type": [
@@ -2332,7 +2332,7 @@
       "description": "`graph.neighbors`",
       "properties": {
         "cursor": {
-          "description": "An answer's `next_cursor` from the previous page of the same call, with the same\n`symbol`: only the definition it continues is answered.",
+          "description": "The previous page's `next_cursor`, with the same `symbol`.",
           "type": [
             "string",
             "null"
@@ -2342,14 +2342,14 @@
           "$ref": "#/$defs/WireDirection"
         },
         "kinds": {
-          "description": "Only edges of these kinds. Every kind when empty or absent.",
+          "description": "Only these edge kinds.",
           "items": {
             "$ref": "#/$defs/WireEdgeKind"
           },
           "type": "array"
         },
         "limit": {
-          "description": "Most sites in the page of each definition answered, 1 to 1024; 100 when absent. An\nambiguous site gives one edge per candidate.",
+          "description": "Page size per definition, 1 to 1024; 100 by default.",
           "format": "uint32",
           "minimum": 0,
           "type": [
@@ -2359,7 +2359,7 @@
         },
         "symbol": {
           "$ref": "#/$defs/WireSymbolRef",
-          "description": "The symbol: `{\"path\", \"line\"}` from a listed symbol's `at` (path and first line),\n`{\"name\"}` for a qualified name such as `Widget.render` or `render`, or a symbol's\n`handle`. A name or a location matching several definitions answers for each."
+          "description": "`{\"path\", \"line\"}` from a listed symbol's `at`, `{\"name\"}`, or a `handle`."
         },
         "workspace_id": {
           "$ref": "#/$defs/WorkspaceIdStr"
@@ -2533,7 +2533,7 @@
       "description": "`semantic.prepare_rename`: the position as `semantic.definition` names it, and the new\nname.",
       "properties": {
         "column": {
-          "description": "The character within `line`, numbered from 1 and counted as a location's `span`\ncounts them; 1 when absent. A column past the end of the line is its end.",
+          "description": "The column within `line`, from 1; 1 by default.",
           "format": "uint32",
           "minimum": 1,
           "type": [
@@ -2542,7 +2542,7 @@
           ]
         },
         "line": {
-          "description": "The line, numbered from 1.",
+          "description": "The line, from 1.",
           "format": "uint32",
           "minimum": 1,
           "type": [
@@ -2555,7 +2555,7 @@
           "type": "string"
         },
         "offset": {
-          "description": "A byte offset in the file, such as a symbol's `name_range.start`, instead of `line`.",
+          "description": "A byte offset instead of `line`, such as a symbol's `name_range.start`.",
           "format": "uint32",
           "minimum": 0,
           "type": [
@@ -2697,7 +2697,7 @@
       "description": "`graph.rank_symbols`",
       "properties": {
         "cursor": {
-          "description": "`next_cursor` of the previous page of the same search.",
+          "description": "The previous page's `next_cursor`.",
           "type": [
             "string",
             "null"
@@ -2711,7 +2711,7 @@
           "type": "array"
         },
         "limit": {
-          "description": "Most symbols in the page, 1 to 1024; 100 when absent.",
+          "description": "Page size, 1 to 1024; 100 by default.",
           "format": "uint32",
           "minimum": 0,
           "type": [
@@ -2724,7 +2724,7 @@
           "type": "string"
         },
         "under": {
-          "description": "Only definitions in files beneath this directory, a forward-slash path relative to\nthe workspace root.",
+          "description": "Only beneath this directory, relative to the workspace root.",
           "type": [
             "string",
             "null"
@@ -2779,7 +2779,7 @@
       "description": "`semantic.references`: the position as `semantic.definition` names it.",
       "properties": {
         "column": {
-          "description": "The character within `line`, numbered from 1 and counted as a location's `span`\ncounts them; 1 when absent. A column past the end of the line is its end.",
+          "description": "The column within `line`, from 1; 1 by default.",
           "format": "uint32",
           "minimum": 1,
           "type": [
@@ -2788,21 +2788,21 @@
           ]
         },
         "cursor": {
-          "description": "`next_cursor` of the previous page of the same query, valid while the workspace\nstays at its revision.",
+          "description": "The previous page's `next_cursor`.",
           "type": [
             "string",
             "null"
           ]
         },
         "include_declaration": {
-          "description": "Whether the symbol's own declarations are listed too; true when absent.",
+          "description": "Whether its declarations are listed too; true by default.",
           "type": [
             "boolean",
             "null"
           ]
         },
         "limit": {
-          "description": "Most entries in the page, 1 to 1024; 100 when absent.",
+          "description": "Page size, 1 to 1024; 100 by default.",
           "format": "uint32",
           "minimum": 0,
           "type": [
@@ -2811,7 +2811,7 @@
           ]
         },
         "line": {
-          "description": "The line, numbered from 1.",
+          "description": "The line, from 1.",
           "format": "uint32",
           "minimum": 1,
           "type": [
@@ -2820,7 +2820,7 @@
           ]
         },
         "offset": {
-          "description": "A byte offset in the file, such as a symbol's `name_range.start`, instead of `line`.",
+          "description": "A byte offset instead of `line`, such as a symbol's `name_range.start`.",
           "format": "uint32",
           "minimum": 0,
           "type": [
@@ -3001,21 +3001,21 @@
       "description": "`graph.search_symbols`",
       "properties": {
         "cursor": {
-          "description": "`next_cursor` of the previous page of the same search.",
+          "description": "The previous page's `next_cursor`.",
           "type": [
             "string",
             "null"
           ]
         },
         "kinds": {
-          "description": "Only definitions of these kinds, such as `type`, `function` or `method`, or a kind a\nlanguage declares. Every kind when empty or absent.",
+          "description": "Only these kinds, such as `type`, `function` or `method`.",
           "items": {
             "$ref": "#/$defs/WireSymbolKind"
           },
           "type": "array"
         },
         "limit": {
-          "description": "Most symbols in the page, 1 to 1024; 100 when absent.",
+          "description": "Page size, 1 to 1024; 100 by default.",
           "format": "uint32",
           "minimum": 0,
           "type": [
@@ -3033,7 +3033,7 @@
           "type": "string"
         },
         "under": {
-          "description": "Only definitions in files beneath this directory, a forward-slash path relative to\nthe workspace root.",
+          "description": "Only beneath this directory, relative to the workspace root.",
           "type": [
             "string",
             "null"
@@ -3087,18 +3087,18 @@
       "description": "`graph.search_text`",
       "properties": {
         "case_sensitive": {
-          "description": "Whether case must match; `true` when absent.",
+          "description": "Whether case must match; true by default.",
           "type": "boolean"
         },
         "cursor": {
-          "description": "`next_cursor` of the previous page of the same search.",
+          "description": "The previous page's `next_cursor`.",
           "type": [
             "string",
             "null"
           ]
         },
         "limit": {
-          "description": "Most matches in the page, 1 to 1024; 100 when absent.",
+          "description": "Page size, 1 to 1024; 100 by default.",
           "format": "uint32",
           "minimum": 0,
           "type": [
@@ -3107,15 +3107,15 @@
           ]
         },
         "pattern": {
-          "description": "The text to find, or with `regex` a regular expression in Rust `regex` syntax, where\n`^` and `$` match at line ends. Not empty.",
+          "description": "The text, or with `regex` a Rust regular expression whose `^` and `$` match at line\nends.",
           "type": "string"
         },
         "regex": {
-          "description": "Whether `pattern` is a regular expression; literal text when absent.",
+          "description": "Whether `pattern` is a regular expression; false by default.",
           "type": "boolean"
         },
         "under": {
-          "description": "Only files beneath this directory, a forward-slash path relative to the workspace\nroot.",
+          "description": "Only beneath this directory, relative to the workspace root.",
           "type": [
             "string",
             "null"
@@ -3252,7 +3252,7 @@
       "properties": {
         "symbol": {
           "$ref": "#/$defs/WireSymbolRef",
-          "description": "The symbol, in any form `graph.neighbors` takes: `{\"path\", \"line\"}` from a listed\nsymbol's `at`, `{\"name\"}` or a `handle`. Of several matches, each is read."
+          "description": "`{\"path\", \"line\"}` from a listed symbol's `at`, `{\"name\"}`, or a `handle`."
         },
         "workspace_id": {
           "$ref": "#/$defs/WorkspaceIdStr"
@@ -5744,20 +5744,20 @@
       "description": "The definition whose name starts on a line, as a listed symbol's `at` gives it.",
       "properties": {
         "line": {
-          "description": "The line, numbered from 1: the first line of a listed symbol's `at` (or its `line`,\nwhen one is shown). A definition whose name starts there, else one whose body does.",
+          "description": "The first line of a listed symbol's `at`, from 1.",
           "format": "uint32",
           "minimum": 1,
           "type": "integer"
         },
         "name": {
-          "description": "The name or qualified name, only to tell apart two definitions on the line.",
+          "description": "Only to tell apart two definitions on the line.",
           "type": [
             "string",
             "null"
           ]
         },
         "path": {
-          "description": "Forward-slash path relative to the workspace root: the path of a listed symbol's `at`.",
+          "description": "The path of a listed symbol's `at`.",
           "type": "string"
         }
       },
@@ -5822,7 +5822,7 @@
       "description": "The definitions of a qualified name.",
       "properties": {
         "name": {
-          "description": "A qualified name such as `Widget.render`, or its last parts such as `render`: the\ndefinitions whose qualified name it is, else those whose qualified name ends with it\nafter a `.`. Never refused for being ambiguous: every match is answered, up to 8.",
+          "description": "A qualified name such as `Widget.render`, or its last parts such as `render`. Every\nmatch is answered, up to 8.",
           "type": "string"
         }
       },
@@ -5844,7 +5844,7 @@
           "$ref": "#/$defs/WireSymbolName"
         }
       ],
-      "description": "A symbol a call is about, in one of three forms. A handle names one definition at its\nrevision; a location or a name answers at the workspace's latest revision (or a cursor's)\nand may match several definitions, each answered."
+      "description": "A symbol: a handle, a location or a name. A location or a name may match several\ndefinitions, each answered."
     },
     "WireSymbolText": {
       "description": "One answered definition's declaration.",
@@ -6518,7 +6518,7 @@
       "response": {
         "$ref": "#/$defs/SearchSymbolsResponse"
       },
-      "summary": "Find definitions by name in a workspace's latest indexed revision: the exact name, or a case-insensitive prefix, optionally only some kinds or beneath one directory. Every answer names its revision, the provider and whether it is complete; an incomplete one lists the files it may have missed. Waits for the first index pass of a workspace that has none. Page with next_cursor."
+      "summary": "Find definitions by exact name or case-insensitive prefix, optionally of some kinds or beneath a directory. The way to locate a symbol before reading or tracing it."
     },
     {
       "method": "graph.file_outline",
@@ -6528,7 +6528,7 @@
       "response": {
         "$ref": "#/$defs/FileOutlineResponse"
       },
-      "summary": "List the declarations of one file in a workspace's latest indexed revision, with their kinds, qualified names, lines and byte ranges, reflecting every edit made before the call. A file that did not parse throughout, or has no facts, answers incomplete with the reason, so an empty outline is never mistaken for a file without declarations. Page with next_cursor."
+      "summary": "List a file's declarations with their kinds, qualified names and lines: a file's shape without reading it."
     },
     {
       "method": "graph.index_coverage",
@@ -6548,7 +6548,7 @@
       "response": {
         "$ref": "#/$defs/NeighborsResponse"
       },
-      "summary": "List the edges into (incoming: callers, references, the containing definition) or out of (outgoing: callees, references, contained definitions) a symbol, in the workspace's latest revision. Name it by the path and first line of a listed symbol's `at` (`{\"path\", \"line\"}`), by a qualified name (`{\"name\"}`), or by a handle; a name matching several definitions answers for each, up to 8, each labelled, and says how many matched. Edges are matched by name: a candidate edge's target is one of `candidates` same-named definitions, so more than 1 means ambiguous; containment is resolved, but for a member declared in another file than its type. References include fields and properties read or written through a value. Implementations are implements edges: of a type to its interfaces, and of a method to the interface method it implements. Each edge gives its site's path and byte range. The answer reflects every edit made before the call and says whether it is complete. Page with next_cursor."
+      "summary": "A symbol's edges: incoming (callers, references, its container) or outgoing (callees, references, its members), implements edges included. Edges are matched by name, so `candidates` above 1 means the target is ambiguous; for compiler-resolved callers use semantic_references."
     },
     {
       "method": "graph.trace_paths",
@@ -6608,7 +6608,7 @@
       "response": {
         "$ref": "#/$defs/SymbolSourceResponse"
       },
-      "summary": "Read a symbol's declaration, named as graph.neighbors takes a symbol (a listed symbol's `at`, a name or a handle): its whole text as the file holds it in the workspace's latest revision, with its lines, so reading one symbol needs no read of its file. A name matching several definitions reads each, up to 8. A handle is found again after edits that moved it. Reflects every edit made before the call and says whether it is complete."
+      "summary": "Read one symbol's full source with its lines, instead of reading its file. A name matching several definitions reads each, up to 8."
     },
     {
       "method": "graph.search_text",
@@ -6618,7 +6618,7 @@
       "response": {
         "$ref": "#/$defs/SearchTextResponse"
       },
-      "summary": "Search the text of a workspace's own files for a literal string or a regular expression, optionally ignoring case or only beneath one directory: the files as they stand after every edit made before the call, unstaged and untracked ones included and ignored ones left out, whether or not a language indexes them, but not files holding NUL bytes. Each match gives its path, byte range, line and column span, a preview of its line and the innermost symbol it falls in, with a handle. In path order; a page reads at most 4096 files or 64 MiB, so page with next_cursor until it is absent before concluding there are no more matches."
+      "summary": "Search the workspace's files (untracked included, ignored left out) for a literal or a regular expression. Each match gives its line, a preview and the symbol it is in. A page reads at most 4096 files, so follow next_cursor before concluding there are no more matches."
     },
     {
       "method": "graph.rank_symbols",
@@ -6648,7 +6648,7 @@
       "response": {
         "$ref": "#/$defs/ReferencesResponse"
       },
-      "summary": "Find the references to the symbol at a position, resolved by the language's compiler-backed provider for this workspace, its declarations included unless include_declaration is false: the position as semantic.definition names it. The answer reflects every edit made before the call and says whether the search was complete; a project it did not search, such as one using the symbol's project as a built file, is a not_searched gap. Page with next_cursor while the revision holds."
+      "summary": "Compiler-resolved references to the symbol at a position (a path and line, or a byte offset), its declarations included unless include_declaration is false."
     },
     {
       "method": "semantic.diagnostics",
@@ -6658,7 +6658,7 @@
       "response": {
         "$ref": "#/$defs/DiagnosticsResponse"
       },
-      "summary": "The compiler's and analyzers' diagnostics for a file, or for the project it is interpreted in, as this workspace's files stand after every edit made before the call. Names what was analyzed, its revision and whether it is complete. Page with next_cursor while the revision holds."
+      "summary": "Compiler and analyzer diagnostics for a file, or with scope `project` for its project, as the files stand now."
     },
     {
       "method": "semantic.generated_text",

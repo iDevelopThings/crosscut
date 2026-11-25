@@ -47,18 +47,16 @@ pub struct SearchSymbolsRequest {
     /// How `name` is matched; `exact` when absent.
     #[serde(default)]
     pub matching: WireNameMatch,
-    /// Only definitions of these kinds, such as `type`, `function` or `method`, or a kind a
-    /// language declares. Every kind when empty or absent.
+    /// Only these kinds, such as `type`, `function` or `method`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub kinds: Vec<WireSymbolKind>,
-    /// Only definitions in files beneath this directory, a forward-slash path relative to
-    /// the workspace root.
+    /// Only beneath this directory, relative to the workspace root.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub under: Option<String>,
-    /// Most symbols in the page, 1 to 1024; 100 when absent.
+    /// Page size, 1 to 1024; 100 by default.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limit: Option<u32>,
-    /// `next_cursor` of the previous page of the same search.
+    /// The previous page's `next_cursor`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cursor: Option<String>,
 }
@@ -236,12 +234,12 @@ pub struct SearchSymbolsResponse {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct FileOutlineRequest {
     pub workspace_id: WorkspaceIdStr,
-    /// The file, a forward-slash path relative to the workspace root.
+    /// The file, relative to the workspace root.
     pub path: String,
-    /// Most symbols in the page, 1 to 1024; 100 when absent.
+    /// Page size, 1 to 1024; 100 by default.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limit: Option<u32>,
-    /// `next_cursor` of the previous page of the same outline.
+    /// The previous page's `next_cursor`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cursor: Option<String>,
 }
@@ -524,9 +522,8 @@ pub(crate) fn decode_handle(text: &str) -> Result<SymbolHandle, WireError> {
     })
 }
 
-/// A symbol a call is about, in one of three forms. A handle names one definition at its
-/// revision; a location or a name answers at the workspace's latest revision (or a cursor's)
-/// and may match several definitions, each answered.
+/// A symbol: a handle, a location or a name. A location or a name may match several
+/// definitions, each answered.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, JsonSchema)]
 #[serde(untagged)]
 pub enum WireSymbolRef {
@@ -540,13 +537,12 @@ pub enum WireSymbolRef {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct WireSymbolAt {
-    /// Forward-slash path relative to the workspace root: the path of a listed symbol's `at`.
+    /// The path of a listed symbol's `at`.
     pub path: String,
-    /// The line, numbered from 1: the first line of a listed symbol's `at` (or its `line`,
-    /// when one is shown). A definition whose name starts there, else one whose body does.
+    /// The first line of a listed symbol's `at`, from 1.
     #[schemars(range(min = 1))]
     pub line: u32,
-    /// The name or qualified name, only to tell apart two definitions on the line.
+    /// Only to tell apart two definitions on the line.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
 }
@@ -555,9 +551,8 @@ pub struct WireSymbolAt {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct WireSymbolName {
-    /// A qualified name such as `Widget.render`, or its last parts such as `render`: the
-    /// definitions whose qualified name it is, else those whose qualified name ends with it
-    /// after a `.`. Never refused for being ambiguous: every match is answered, up to 8.
+    /// A qualified name such as `Widget.render`, or its last parts such as `render`. Every
+    /// match is answered, up to 8.
     pub name: String,
 }
 
@@ -775,20 +770,16 @@ impl From<&Edge> for WireEdge {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct NeighborsRequest {
     pub workspace_id: WorkspaceIdStr,
-    /// The symbol: `{"path", "line"}` from a listed symbol's `at` (path and first line),
-    /// `{"name"}` for a qualified name such as `Widget.render` or `render`, or a symbol's
-    /// `handle`. A name or a location matching several definitions answers for each.
+    /// `{"path", "line"}` from a listed symbol's `at`, `{"name"}`, or a `handle`.
     pub symbol: WireSymbolRef,
     pub direction: WireDirection,
-    /// Only edges of these kinds. Every kind when empty or absent.
+    /// Only these edge kinds.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub kinds: Vec<WireEdgeKind>,
-    /// Most sites in the page of each definition answered, 1 to 1024; 100 when absent. An
-    /// ambiguous site gives one edge per candidate.
+    /// Page size per definition, 1 to 1024; 100 by default.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limit: Option<u32>,
-    /// An answer's `next_cursor` from the previous page of the same call, with the same
-    /// `symbol`: only the definition it continues is answered.
+    /// The previous page's `next_cursor`, with the same `symbol`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cursor: Option<String>,
 }
@@ -1016,8 +1007,7 @@ pub const DEFAULT_MATCH_LIMIT: u32 = 100;
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct SymbolSourceRequest {
     pub workspace_id: WorkspaceIdStr,
-    /// The symbol, in any form `graph.neighbors` takes: `{"path", "line"}` from a listed
-    /// symbol's `at`, `{"name"}` or a `handle`. Of several matches, each is read.
+    /// `{"path", "line"}` from a listed symbol's `at`, `{"name"}`, or a `handle`.
     pub symbol: WireSymbolRef,
 }
 
@@ -1088,23 +1078,22 @@ fn is_true(value: &bool) -> bool {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct SearchTextRequest {
     pub workspace_id: WorkspaceIdStr,
-    /// The text to find, or with `regex` a regular expression in Rust `regex` syntax, where
-    /// `^` and `$` match at line ends. Not empty.
+    /// The text, or with `regex` a Rust regular expression whose `^` and `$` match at line
+    /// ends.
     pub pattern: String,
-    /// Whether `pattern` is a regular expression; literal text when absent.
+    /// Whether `pattern` is a regular expression; false by default.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub regex: bool,
-    /// Whether case must match; `true` when absent.
+    /// Whether case must match; true by default.
     #[serde(default = "case_sensitive_default", skip_serializing_if = "is_true")]
     pub case_sensitive: bool,
-    /// Only files beneath this directory, a forward-slash path relative to the workspace
-    /// root.
+    /// Only beneath this directory, relative to the workspace root.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub under: Option<String>,
-    /// Most matches in the page, 1 to 1024; 100 when absent.
+    /// Page size, 1 to 1024; 100 by default.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limit: Option<u32>,
-    /// `next_cursor` of the previous page of the same search.
+    /// The previous page's `next_cursor`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cursor: Option<String>,
 }
@@ -1202,14 +1191,13 @@ pub struct RankSymbolsRequest {
     /// Only definitions of these kinds. Every kind when empty or absent.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub kinds: Vec<WireSymbolKind>,
-    /// Only definitions in files beneath this directory, a forward-slash path relative to
-    /// the workspace root.
+    /// Only beneath this directory, relative to the workspace root.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub under: Option<String>,
-    /// Most symbols in the page, 1 to 1024; 100 when absent.
+    /// Page size, 1 to 1024; 100 by default.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limit: Option<u32>,
-    /// `next_cursor` of the previous page of the same search.
+    /// The previous page's `next_cursor`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cursor: Option<String>,
 }

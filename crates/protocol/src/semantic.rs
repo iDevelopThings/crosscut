@@ -27,16 +27,15 @@ pub const DEFAULT_SEMANTIC_LIMIT: u32 = 100;
 pub struct WireFilePosition {
     /// Forward-slash path relative to the workspace root.
     pub path: String,
-    /// The line, numbered from 1.
+    /// The line, from 1.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(range(min = 1))]
     pub line: Option<u32>,
-    /// The character within `line`, numbered from 1 and counted as a location's `span`
-    /// counts them; 1 when absent. A column past the end of the line is its end.
+    /// The column within `line`, from 1; 1 by default.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(range(min = 1))]
     pub column: Option<u32>,
-    /// A byte offset in the file, such as a symbol's `name_range.start`, instead of `line`.
+    /// A byte offset instead of `line`, such as a symbol's `name_range.start`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub offset: Option<u32>,
 }
@@ -44,11 +43,10 @@ pub struct WireFilePosition {
 /// One page of a query's answer.
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct WirePageRequest {
-    /// Most entries in the page, 1 to 1024; 100 when absent.
+    /// Page size, 1 to 1024; 100 by default.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limit: Option<u32>,
-    /// `next_cursor` of the previous page of the same query, valid while the workspace
-    /// stays at its revision.
+    /// The previous page's `next_cursor`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cursor: Option<String>,
 }
@@ -117,7 +115,7 @@ pub struct ReferencesRequest {
     pub workspace_id: WorkspaceIdStr,
     #[serde(flatten)]
     pub at: WireFilePosition,
-    /// Whether the symbol's own declarations are listed too; true when absent.
+    /// Whether its declarations are listed too; true by default.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub include_declaration: Option<bool>,
     #[serde(flatten)]

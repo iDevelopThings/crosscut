@@ -270,7 +270,7 @@ unextracted: 1
 
 ### graph_search_symbols
 
-Find definitions by name in a workspace's latest indexed revision: the exact name, or a case-insensitive prefix, optionally only some kinds or beneath one directory. Every answer names its revision, the provider and whether it is complete; an incomplete one lists the files it may have missed. Waits for the first index pass of a workspace that has none. Page with next_cursor.
+Find definitions by exact name or case-insensitive prefix, optionally of some kinds or beneath a directory. The way to locate a symbol before reading or tracing it.
 
 Read-only: **yes** (`readOnlyHint`; a client may run it beside other calls)
 
@@ -280,13 +280,13 @@ Loaded up front: **yes** (`_meta` `anthropic/alwaysLoad`: Claude Code puts its s
 
 | Name | Type | Required | Description |
 |---|---|---|---|
-| `cursor` | string | optional | `next_cursor` of the previous page of the same search. |
+| `cursor` | string | optional | The previous page's `next_cursor`. |
 | `format` | `compact` \| `json` | optional, default `compact` | `compact`: terse lines, a symbol by its `at` and qualified name (which name it to later calls). `json`: the full structured answer, handles included. |
-| `kinds` | array of [`WireSymbolKind`](#wiresymbolkind) | optional | Only definitions of these kinds, such as `type`, `function` or `method`, or a kind a language declares. Every kind when empty or absent. |
-| `limit` | integer | optional | Most symbols in the page, 1 to 1024; 100 when absent. |
+| `kinds` | array of [`WireSymbolKind`](#wiresymbolkind) | optional | Only these kinds, such as `type`, `function` or `method`. |
+| `limit` | integer | optional | Page size, 1 to 1024; 100 by default. |
 | `matching` | [`WireNameMatch`](#wirenamematch) | optional, default `exact` | How `name` is matched; `exact` when absent. |
 | `name` | string | required | The name to find. Not empty. |
-| `under` | string | optional | Only definitions in files beneath this directory, a forward-slash path relative to the workspace root. |
+| `under` | string | optional | Only beneath this directory, relative to the workspace root. |
 | `workspace_id` | string `^ws_[0-9a-f]{32}$` | required | A workspace's ID, from workspace.open. |
 
 #### Output
@@ -334,7 +334,7 @@ next_cursor: ws_00000000000000000000000000002222.1763600000000.0a0b
 
 ### graph_file_outline
 
-List the declarations of one file in a workspace's latest indexed revision, with their kinds, qualified names, lines and byte ranges, reflecting every edit made before the call. A file that did not parse throughout, or has no facts, answers incomplete with the reason, so an empty outline is never mistaken for a file without declarations. Page with next_cursor.
+List a file's declarations with their kinds, qualified names and lines: a file's shape without reading it.
 
 Read-only: **yes** (`readOnlyHint`; a client may run it beside other calls)
 
@@ -344,10 +344,10 @@ Loaded up front: **yes** (`_meta` `anthropic/alwaysLoad`: Claude Code puts its s
 
 | Name | Type | Required | Description |
 |---|---|---|---|
-| `cursor` | string | optional | `next_cursor` of the previous page of the same outline. |
+| `cursor` | string | optional | The previous page's `next_cursor`. |
 | `format` | `compact` \| `json` | optional, default `compact` | `compact`: terse lines, a symbol by its `at` and qualified name (which name it to later calls). `json`: the full structured answer, handles included. |
-| `limit` | integer | optional | Most symbols in the page, 1 to 1024; 100 when absent. |
-| `path` | string | required | The file, a forward-slash path relative to the workspace root. |
+| `limit` | integer | optional | Page size, 1 to 1024; 100 by default. |
+| `path` | string | required | The file, relative to the workspace root. |
 | `workspace_id` | string `^ws_[0-9a-f]{32}$` | required | A workspace's ID, from workspace.open. |
 
 #### Output
@@ -450,7 +450,7 @@ next_cursor: ws_00000000000000000000000000002222.1763600000000.gaps.0a0b
 
 ### graph_neighbors
 
-List the edges into (incoming: callers, references, the containing definition) or out of (outgoing: callees, references, contained definitions) a symbol, in the workspace's latest revision. Name it by the path and first line of a listed symbol's `at` (`{"path", "line"}`), by a qualified name (`{"name"}`), or by a handle; a name matching several definitions answers for each, up to 8, each labelled, and says how many matched. Edges are matched by name: a candidate edge's target is one of `candidates` same-named definitions, so more than 1 means ambiguous; containment is resolved, but for a member declared in another file than its type. References include fields and properties read or written through a value. Implementations are implements edges: of a type to its interfaces, and of a method to the interface method it implements. Each edge gives its site's path and byte range. The answer reflects every edit made before the call and says whether it is complete. Page with next_cursor.
+A symbol's edges: incoming (callers, references, its container) or outgoing (callees, references, its members), implements edges included. Edges are matched by name, so `candidates` above 1 means the target is ambiguous; for compiler-resolved callers use semantic_references.
 
 Read-only: **yes** (`readOnlyHint`; a client may run it beside other calls)
 
@@ -460,12 +460,12 @@ Loaded up front: **yes** (`_meta` `anthropic/alwaysLoad`: Claude Code puts its s
 
 | Name | Type | Required | Description |
 |---|---|---|---|
-| `cursor` | string | optional | An answer's `next_cursor` from the previous page of the same call, with the same `symbol`: only the definition it continues is answered. |
+| `cursor` | string | optional | The previous page's `next_cursor`, with the same `symbol`. |
 | `direction` | [`WireDirection`](#wiredirection) | required |  |
 | `format` | `compact` \| `json` | optional, default `compact` | `compact`: terse lines, a symbol by its `at` and qualified name (which name it to later calls). `json`: the full structured answer, handles included. |
-| `kinds` | array of [`WireEdgeKind`](#wireedgekind) | optional | Only edges of these kinds. Every kind when empty or absent. |
-| `limit` | integer | optional | Most sites in the page of each definition answered, 1 to 1024; 100 when absent. An ambiguous site gives one edge per candidate. |
-| `symbol` | [`WireSymbolRef`](#wiresymbolref) | required | The symbol: `{"path", "line"}` from a listed symbol's `at` (path and first line), `{"name"}` for a qualified name such as `Widget.render` or `render`, or a symbol's `handle`. A name or a location matching several definitions answers for each. |
+| `kinds` | array of [`WireEdgeKind`](#wireedgekind) | optional | Only these edge kinds. |
+| `limit` | integer | optional | Page size per definition, 1 to 1024; 100 by default. |
+| `symbol` | [`WireSymbolRef`](#wiresymbolref) | required | `{"path", "line"}` from a listed symbol's `at`, `{"name"}`, or a `handle`. |
 | `workspace_id` | string `^ws_[0-9a-f]{32}$` | required | A workspace's ID, from workspace.open. |
 
 #### Output
@@ -851,7 +851,7 @@ hint: candidates and counts are name matches; for compiler-resolved results call
 
 ### graph_symbol_source
 
-Read a symbol's declaration, named as graph.neighbors takes a symbol (a listed symbol's `at`, a name or a handle): its whole text as the file holds it in the workspace's latest revision, with its lines, so reading one symbol needs no read of its file. A name matching several definitions reads each, up to 8. A handle is found again after edits that moved it. Reflects every edit made before the call and says whether it is complete.
+Read one symbol's full source with its lines, instead of reading its file. A name matching several definitions reads each, up to 8.
 
 Read-only: **yes** (`readOnlyHint`; a client may run it beside other calls)
 
@@ -862,7 +862,7 @@ Loaded up front: **yes** (`_meta` `anthropic/alwaysLoad`: Claude Code puts its s
 | Name | Type | Required | Description |
 |---|---|---|---|
 | `format` | `compact` \| `json` | optional, default `compact` | `compact`: terse lines, a symbol by its `at` and qualified name (which name it to later calls). `json`: the full structured answer, handles included. |
-| `symbol` | [`WireSymbolRef`](#wiresymbolref) | required | The symbol, in any form `graph.neighbors` takes: `{"path", "line"}` from a listed symbol's `at`, `{"name"}` or a `handle`. Of several matches, each is read. |
+| `symbol` | [`WireSymbolRef`](#wiresymbolref) | required | `{"path", "line"}` from a listed symbol's `at`, `{"name"}`, or a `handle`. |
 | `workspace_id` | string `^ws_[0-9a-f]{32}$` | required | A workspace's ID, from workspace.open. |
 
 #### Output
@@ -905,7 +905,7 @@ answers: 1  (cols: qualified_name kind at)
 
 ### graph_search_text
 
-Search the text of a workspace's own files for a literal string or a regular expression, optionally ignoring case or only beneath one directory: the files as they stand after every edit made before the call, unstaged and untracked ones included and ignored ones left out, whether or not a language indexes them, but not files holding NUL bytes. Each match gives its path, byte range, line and column span, a preview of its line and the innermost symbol it falls in, with a handle. In path order; a page reads at most 4096 files or 64 MiB, so page with next_cursor until it is absent before concluding there are no more matches.
+Search the workspace's files (untracked included, ignored left out) for a literal or a regular expression. Each match gives its line, a preview and the symbol it is in. A page reads at most 4096 files, so follow next_cursor before concluding there are no more matches.
 
 Read-only: **yes** (`readOnlyHint`; a client may run it beside other calls)
 
@@ -915,13 +915,13 @@ Loaded up front: **yes** (`_meta` `anthropic/alwaysLoad`: Claude Code puts its s
 
 | Name | Type | Required | Description |
 |---|---|---|---|
-| `case_sensitive` | boolean | optional | Whether case must match; `true` when absent. |
-| `cursor` | string | optional | `next_cursor` of the previous page of the same search. |
+| `case_sensitive` | boolean | optional | Whether case must match; true by default. |
+| `cursor` | string | optional | The previous page's `next_cursor`. |
 | `format` | `compact` \| `json` | optional, default `compact` | `compact`: terse lines, a symbol by its `at` and qualified name (which name it to later calls). `json`: the full structured answer, handles included. |
-| `limit` | integer | optional | Most matches in the page, 1 to 1024; 100 when absent. |
-| `pattern` | string | required | The text to find, or with `regex` a regular expression in Rust `regex` syntax, where `^` and `$` match at line ends. Not empty. |
-| `regex` | boolean | optional | Whether `pattern` is a regular expression; literal text when absent. |
-| `under` | string | optional | Only files beneath this directory, a forward-slash path relative to the workspace root. |
+| `limit` | integer | optional | Page size, 1 to 1024; 100 by default. |
+| `pattern` | string | required | The text, or with `regex` a Rust regular expression whose `^` and `$` match at line ends. |
+| `regex` | boolean | optional | Whether `pattern` is a regular expression; false by default. |
+| `under` | string | optional | Only beneath this directory, relative to the workspace root. |
 | `workspace_id` | string `^ws_[0-9a-f]{32}$` | required | A workspace's ID, from workspace.open. |
 
 #### Output
@@ -976,12 +976,12 @@ Loaded up front: **no** (Claude Code finds it through tool search)
 
 | Name | Type | Required | Description |
 |---|---|---|---|
-| `cursor` | string | optional | `next_cursor` of the previous page of the same search. |
+| `cursor` | string | optional | The previous page's `next_cursor`. |
 | `format` | `compact` \| `json` | optional, default `compact` | `compact`: terse lines, a symbol by its `at` and qualified name (which name it to later calls). `json`: the full structured answer, handles included. |
 | `kinds` | array of [`WireSymbolKind`](#wiresymbolkind) | optional | Only definitions of these kinds. Every kind when empty or absent. |
-| `limit` | integer | optional | Most symbols in the page, 1 to 1024; 100 when absent. |
+| `limit` | integer | optional | Page size, 1 to 1024; 100 by default. |
 | `name` | string | required | The name as far as it is known: part of it, the starts of its words, or misspelt. Not empty. |
-| `under` | string | optional | Only definitions in files beneath this directory, a forward-slash path relative to the workspace root. |
+| `under` | string | optional | Only beneath this directory, relative to the workspace root. |
 | `workspace_id` | string `^ws_[0-9a-f]{32}$` | required | A workspace's ID, from workspace.open. |
 
 #### Output
@@ -1036,10 +1036,10 @@ Loaded up front: **no** (Claude Code finds it through tool search)
 
 | Name | Type | Required | Description |
 |---|---|---|---|
-| `column` | integer ≥ 1 | optional | The character within `line`, numbered from 1 and counted as a location's `span` counts them; 1 when absent. A column past the end of the line is its end. |
+| `column` | integer ≥ 1 | optional | The column within `line`, from 1; 1 by default. |
 | `format` | `compact` \| `json` | optional, default `compact` | `compact`: terse lines, a symbol by its `at` and qualified name (which name it to later calls). `json`: the full structured answer, handles included. |
-| `line` | integer ≥ 1 | optional | The line, numbered from 1. |
-| `offset` | integer | optional | A byte offset in the file, such as a symbol's `name_range.start`, instead of `line`. |
+| `line` | integer ≥ 1 | optional | The line, from 1. |
+| `offset` | integer | optional | A byte offset instead of `line`, such as a symbol's `name_range.start`. |
 | `path` | string | required | Forward-slash path relative to the workspace root. |
 | `workspace_id` | string `^ws_[0-9a-f]{32}$` | required | A workspace's ID, from workspace.open. |
 
@@ -1083,7 +1083,7 @@ definitions: 3  (cols: kind at range generator hint_name project)
 
 ### semantic_references
 
-Find the references to the symbol at a position, resolved by the language's compiler-backed provider for this workspace, its declarations included unless include_declaration is false: the position as semantic.definition names it. The answer reflects every edit made before the call and says whether the search was complete; a project it did not search, such as one using the symbol's project as a built file, is a not_searched gap. Page with next_cursor while the revision holds.
+Compiler-resolved references to the symbol at a position (a path and line, or a byte offset), its declarations included unless include_declaration is false.
 
 Read-only: **yes** (`readOnlyHint`; a client may run it beside other calls)
 
@@ -1093,13 +1093,13 @@ Loaded up front: **yes** (`_meta` `anthropic/alwaysLoad`: Claude Code puts its s
 
 | Name | Type | Required | Description |
 |---|---|---|---|
-| `column` | integer ≥ 1 | optional | The character within `line`, numbered from 1 and counted as a location's `span` counts them; 1 when absent. A column past the end of the line is its end. |
-| `cursor` | string | optional | `next_cursor` of the previous page of the same query, valid while the workspace stays at its revision. |
+| `column` | integer ≥ 1 | optional | The column within `line`, from 1; 1 by default. |
+| `cursor` | string | optional | The previous page's `next_cursor`. |
 | `format` | `compact` \| `json` | optional, default `compact` | `compact`: terse lines, a symbol by its `at` and qualified name (which name it to later calls). `json`: the full structured answer, handles included. |
-| `include_declaration` | boolean | optional | Whether the symbol's own declarations are listed too; true when absent. |
-| `limit` | integer | optional | Most entries in the page, 1 to 1024; 100 when absent. |
-| `line` | integer ≥ 1 | optional | The line, numbered from 1. |
-| `offset` | integer | optional | A byte offset in the file, such as a symbol's `name_range.start`, instead of `line`. |
+| `include_declaration` | boolean | optional | Whether its declarations are listed too; true by default. |
+| `limit` | integer | optional | Page size, 1 to 1024; 100 by default. |
+| `line` | integer ≥ 1 | optional | The line, from 1. |
+| `offset` | integer | optional | A byte offset instead of `line`, such as a symbol's `name_range.start`. |
 | `path` | string | required | Forward-slash path relative to the workspace root. |
 | `workspace_id` | string `^ws_[0-9a-f]{32}$` | required | A workspace's ID, from workspace.open. |
 
@@ -1147,7 +1147,7 @@ next_cursor: ws_00000000000000000000000000002222.1763600000000.0a0b
 
 ### semantic_diagnostics
 
-The compiler's and analyzers' diagnostics for a file, or for the project it is interpreted in, as this workspace's files stand after every edit made before the call. Names what was analyzed, its revision and whether it is complete. Page with next_cursor while the revision holds.
+Compiler and analyzer diagnostics for a file, or with scope `project` for its project, as the files stand now.
 
 Read-only: **yes** (`readOnlyHint`; a client may run it beside other calls)
 
@@ -1157,9 +1157,9 @@ Loaded up front: **yes** (`_meta` `anthropic/alwaysLoad`: Claude Code puts its s
 
 | Name | Type | Required | Description |
 |---|---|---|---|
-| `cursor` | string | optional | `next_cursor` of the previous page of the same query, valid while the workspace stays at its revision. |
+| `cursor` | string | optional | The previous page's `next_cursor`. |
 | `format` | `compact` \| `json` | optional, default `compact` | `compact`: terse lines, a symbol by its `at` and qualified name (which name it to later calls). `json`: the full structured answer, handles included. |
-| `limit` | integer | optional | Most entries in the page, 1 to 1024; 100 when absent. |
+| `limit` | integer | optional | Page size, 1 to 1024; 100 by default. |
 | `path` | string | required | Forward-slash path relative to the workspace root. |
 | `scope` | [`WireDiagnosticsScope`](#wirediagnosticsscope) | optional, default `file` | `file` when absent. |
 | `workspace_id` | string `^ws_[0-9a-f]{32}$` | required | A workspace's ID, from workspace.open. |
@@ -1270,10 +1270,10 @@ Loaded up front: **no** (Claude Code finds it through tool search)
 
 | Name | Type | Required | Description |
 |---|---|---|---|
-| `column` | integer ≥ 1 | optional | The character within `line`, numbered from 1 and counted as a location's `span` counts them; 1 when absent. A column past the end of the line is its end. |
+| `column` | integer ≥ 1 | optional | The column within `line`, from 1; 1 by default. |
 | `format` | `compact` \| `json` | optional, default `compact` | `compact`: terse lines, a symbol by its `at` and qualified name (which name it to later calls). `json`: the full structured answer, handles included. |
-| `line` | integer ≥ 1 | optional | The line, numbered from 1. |
-| `offset` | integer | optional | A byte offset in the file, such as a symbol's `name_range.start`, instead of `line`. |
+| `line` | integer ≥ 1 | optional | The line, from 1. |
+| `offset` | integer | optional | A byte offset instead of `line`, such as a symbol's `name_range.start`. |
 | `path` | string | required | Forward-slash path relative to the workspace root. |
 | `workspace_id` | string `^ws_[0-9a-f]{32}$` | required | A workspace's ID, from workspace.open. |
 
@@ -1325,12 +1325,12 @@ Loaded up front: **no** (Claude Code finds it through tool search)
 
 | Name | Type | Required | Description |
 |---|---|---|---|
-| `column` | integer ≥ 1 | optional | The character within `line`, numbered from 1 and counted as a location's `span` counts them; 1 when absent. A column past the end of the line is its end. |
-| `cursor` | string | optional | `next_cursor` of the previous page of the same query, valid while the workspace stays at its revision. |
+| `column` | integer ≥ 1 | optional | The column within `line`, from 1; 1 by default. |
+| `cursor` | string | optional | The previous page's `next_cursor`. |
 | `format` | `compact` \| `json` | optional, default `compact` | `compact`: terse lines, a symbol by its `at` and qualified name (which name it to later calls). `json`: the full structured answer, handles included. |
-| `limit` | integer | optional | Most entries in the page, 1 to 1024; 100 when absent. |
-| `line` | integer ≥ 1 | optional | The line, numbered from 1. |
-| `offset` | integer | optional | A byte offset in the file, such as a symbol's `name_range.start`, instead of `line`. |
+| `limit` | integer | optional | Page size, 1 to 1024; 100 by default. |
+| `line` | integer ≥ 1 | optional | The line, from 1. |
+| `offset` | integer | optional | A byte offset instead of `line`, such as a symbol's `name_range.start`. |
 | `path` | string | required | Forward-slash path relative to the workspace root. |
 | `workspace_id` | string `^ws_[0-9a-f]{32}$` | required | A workspace's ID, from workspace.open. |
 
@@ -1387,13 +1387,13 @@ Loaded up front: **no** (Claude Code finds it through tool search)
 
 | Name | Type | Required | Description |
 |---|---|---|---|
-| `column` | integer ≥ 1 | optional | The character within `line`, numbered from 1 and counted as a location's `span` counts them; 1 when absent. A column past the end of the line is its end. |
-| `cursor` | string | optional | `next_cursor` of the previous page of the same query, valid while the workspace stays at its revision. |
+| `column` | integer ≥ 1 | optional | The column within `line`, from 1; 1 by default. |
+| `cursor` | string | optional | The previous page's `next_cursor`. |
 | `direction` | [`WireCallDirection`](#wirecalldirection) | required |  |
 | `format` | `compact` \| `json` | optional, default `compact` | `compact`: terse lines, a symbol by its `at` and qualified name (which name it to later calls). `json`: the full structured answer, handles included. |
-| `limit` | integer | optional | Most entries in the page, 1 to 1024; 100 when absent. |
-| `line` | integer ≥ 1 | optional | The line, numbered from 1. |
-| `offset` | integer | optional | A byte offset in the file, such as a symbol's `name_range.start`, instead of `line`. |
+| `limit` | integer | optional | Page size, 1 to 1024; 100 by default. |
+| `line` | integer ≥ 1 | optional | The line, from 1. |
+| `offset` | integer | optional | A byte offset instead of `line`, such as a symbol's `name_range.start`. |
 | `path` | string | required | Forward-slash path relative to the workspace root. |
 | `workspace_id` | string `^ws_[0-9a-f]{32}$` | required | A workspace's ID, from workspace.open. |
 
@@ -1455,11 +1455,11 @@ Loaded up front: **no** (Claude Code finds it through tool search)
 
 | Name | Type | Required | Description |
 |---|---|---|---|
-| `column` | integer ≥ 1 | optional | The character within `line`, numbered from 1 and counted as a location's `span` counts them; 1 when absent. A column past the end of the line is its end. |
+| `column` | integer ≥ 1 | optional | The column within `line`, from 1; 1 by default. |
 | `format` | `compact` \| `json` | optional, default `compact` | `compact`: terse lines, a symbol by its `at` and qualified name (which name it to later calls). `json`: the full structured answer, handles included. |
-| `line` | integer ≥ 1 | optional | The line, numbered from 1. |
+| `line` | integer ≥ 1 | optional | The line, from 1. |
 | `new_name` | string | required | The symbol's new name. |
-| `offset` | integer | optional | A byte offset in the file, such as a symbol's `name_range.start`, instead of `line`. |
+| `offset` | integer | optional | A byte offset instead of `line`, such as a symbol's `name_range.start`. |
 | `path` | string | required | Forward-slash path relative to the workspace root. |
 | `workspace_id` | string `^ws_[0-9a-f]{32}$` | required | A workspace's ID, from workspace.open. |
 
@@ -2666,9 +2666,8 @@ A kind every language shares, or one a language declares.
 
 ### WireSymbolRef
 
-A symbol a call is about, in one of three forms. A handle names one definition at its
-revision; a location or a name answers at the workspace's latest revision (or a cursor's)
-and may match several definitions, each answered.
+A symbol: a handle, a location or a name. A location or a name may match several
+definitions, each answered.
 
 ### WireSymbolText
 

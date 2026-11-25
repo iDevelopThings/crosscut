@@ -16,7 +16,7 @@ use std::path::Path;
 use std::pin::Pin;
 use std::sync::Arc;
 
-use crosscut_mcp::{Format, McpServer, compact, error_result, tool_name, tool_result};
+use crosscut_mcp::{Format, McpServer, compact, error_result, lean_schema, tool_name, tool_result};
 use crosscut_protocol::{Calls, WireError, wire_schema};
 use rmcp::model::CallToolResult;
 use serde_json::{Map, Value};
@@ -563,7 +563,10 @@ fn render() -> String {
     let error = &wire["messages"]["error_data"];
 
     let mut defs = Defs::default();
-    defs.add(wire["$defs"].as_object().unwrap());
+    // As a tool lists them: the doc shows what a model is sent.
+    let mut wire_defs = wire["$defs"].as_object().unwrap().clone();
+    lean_schema(&mut wire_defs);
+    defs.add(&wire_defs);
     for tool in &tools {
         if let Some(Value::Object(tool_defs)) = tool.input_schema.get("$defs") {
             defs.add(tool_defs);

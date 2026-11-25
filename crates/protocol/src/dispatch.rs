@@ -161,19 +161,13 @@ pub fn visit_operations(visitor: &mut impl OperationVisitor) {
     );
     visitor.operation::<SearchSymbolsRequest, SearchSymbolsResponse>(
         METHOD_SEARCH_SYMBOLS,
-        "Find definitions by name in a workspace's latest indexed revision: the exact name, or \
-         a case-insensitive prefix, optionally only some kinds or beneath one directory. Every \
-         answer names its revision, the provider and whether it is complete; an incomplete \
-         one lists the files it may have missed. Waits for the first index pass of a \
-         workspace that has none. Page with next_cursor.",
+        "Find definitions by exact name or case-insensitive prefix, optionally of some kinds \
+         or beneath a directory. The way to locate a symbol before reading or tracing it.",
     );
     visitor.operation::<FileOutlineRequest, FileOutlineResponse>(
         METHOD_FILE_OUTLINE,
-        "List the declarations of one file in a workspace's latest indexed revision, with \
-         their kinds, qualified names, lines and byte ranges, reflecting every edit made \
-         before the call. A file that did not parse throughout, or has no facts, answers \
-         incomplete with the reason, so an empty outline is never mistaken for a file \
-         without declarations. Page with next_cursor.",
+        "List a file's declarations with their kinds, qualified names and lines: a file's \
+         shape without reading it.",
     );
     visitor.operation::<IndexCoverageRequest, IndexCoverageResponse>(
         METHOD_INDEX_COVERAGE,
@@ -184,19 +178,10 @@ pub fn visit_operations(visitor: &mut impl OperationVisitor) {
     );
     visitor.operation::<NeighborsRequest, NeighborsResponse>(
         METHOD_NEIGHBORS,
-        "List the edges into (incoming: callers, references, the containing definition) or \
-         out of (outgoing: callees, references, contained definitions) a symbol, in the \
-         workspace's latest revision. Name it by the path and first line of a listed \
-         symbol's `at` (`{\"path\", \"line\"}`), by a qualified name (`{\"name\"}`), or by a \
-         handle; a name matching several definitions answers for each, up to 8, each \
-         labelled, and says how many matched. \
-         Edges are matched by name: a candidate edge's target is one of `candidates` \
-         same-named definitions, so more than 1 means ambiguous; containment is resolved, but \
-         for a member declared in another file than its type. References include fields and \
-         properties read or written through a value. Implementations are implements edges: \
-         of a type to its interfaces, and of a method to the interface method it implements. \
-         Each edge gives its site's path and byte range. The answer reflects every edit made \
-         before the call and says whether it is complete. Page with next_cursor.",
+        "A symbol's edges: incoming (callers, references, its container) or outgoing \
+         (callees, references, its members), implements edges included. Edges are matched \
+         by name, so `candidates` above 1 means the target is ambiguous; for \
+         compiler-resolved callers use semantic_references.",
     );
     visitor.operation::<TracePathsRequest, TracePathsResponse>(
         METHOD_TRACE_PATHS,
@@ -252,23 +237,15 @@ pub fn visit_operations(visitor: &mut impl OperationVisitor) {
     );
     visitor.operation::<SymbolSourceRequest, SymbolSourceResponse>(
         METHOD_SYMBOL_SOURCE,
-        "Read a symbol's declaration, named as graph.neighbors takes a symbol (a listed \
-         symbol's `at`, a name or a handle): its whole text as the file holds it in the \
-         workspace's latest revision, with its lines, so reading one symbol needs no read of \
-         its file. A name matching several definitions reads each, up to 8. A handle is \
-         found again after edits that moved it. Reflects every edit made before the call and \
-         says whether it is complete.",
+        "Read one symbol's full source with its lines, instead of reading its file. A name \
+         matching several definitions reads each, up to 8.",
     );
     visitor.operation::<SearchTextRequest, SearchTextResponse>(
         METHOD_SEARCH_TEXT,
-        "Search the text of a workspace's own files for a literal string or a regular \
-         expression, optionally ignoring case or only beneath one directory: the files as \
-         they stand after every edit made before the call, unstaged and untracked ones \
-         included and ignored ones left out, whether or not a language indexes them, but not \
-         files holding NUL bytes. Each match gives its path, byte range, line and column \
-         span, a preview of its line and the innermost symbol it falls in, with a handle. In \
-         path order; a page reads at most 4096 files or 64 MiB, so page with next_cursor \
-         until it is absent before concluding there are no more matches.",
+        "Search the workspace's files (untracked included, ignored left out) for a literal \
+         or a regular expression. Each match gives its line, a preview and the symbol it is \
+         in. A page reads at most 4096 files, so follow next_cursor before concluding there \
+         are no more matches.",
     );
     visitor.operation::<RankSymbolsRequest, RankSymbolsResponse>(
         METHOD_RANK_SYMBOLS,
@@ -293,19 +270,13 @@ pub fn visit_operations(visitor: &mut impl OperationVisitor) {
     );
     visitor.operation::<ReferencesRequest, ReferencesResponse>(
         METHOD_REFERENCES,
-        "Find the references to the symbol at a position, resolved by the language's \
-         compiler-backed provider for this workspace, its declarations included unless \
-         include_declaration is false: the position as semantic.definition names it. The \
-         answer reflects every edit made before the call and says whether the search was \
-         complete; a project it did not search, such as one using the symbol's project as a \
-         built file, is a not_searched gap. Page with next_cursor while the revision holds.",
+        "Compiler-resolved references to the symbol at a position (a path and line, or a \
+         byte offset), its declarations included unless include_declaration is false.",
     );
     visitor.operation::<DiagnosticsRequest, DiagnosticsResponse>(
         METHOD_DIAGNOSTICS,
-        "The compiler's and analyzers' diagnostics for a file, or for the project it is \
-         interpreted in, as this workspace's files stand after every edit made before the \
-         call. Names what was analyzed, its revision and whether it is complete. Page with \
-         next_cursor while the revision holds.",
+        "Compiler and analyzer diagnostics for a file, or with scope `project` for its \
+         project, as the files stand now.",
     );
     visitor.operation::<GeneratedTextRequest, GeneratedTextResponse>(
         METHOD_GENERATED_TEXT,

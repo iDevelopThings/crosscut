@@ -60,6 +60,8 @@ impl OperationVisitor for Catalog {
         if let Some(Value::Object(properties)) = schema.get_mut("properties") {
             properties.insert(FORMAT.to_owned(), format_schema());
         }
+        schema.remove("$schema");
+        lean_schema(&mut schema);
         tool.input_schema = Arc::new(schema);
         // A read-only tool is one a client may run beside others on this connection.
         if reads_only(method) {
@@ -101,6 +103,42 @@ const ALWAYS_LOAD: &[&str] = &[
     "semantic.references",
     "semantic.diagnostics",
 ];
+
+/// Drops what a model has no use for from a tool's input schema, every tool's schema sent
+/// with every model call: integer `format`s, a `minimum` of 0, and `null` beside an optional
+/// field's type, which the request leaves out instead. What the server accepts is unchanged.
+pub fn lean_schema(schema: &mut serde_json::Map<String, Value>) {
+    if schema
+        .get("format")
+        .and_then(Value::as_str)
+        .is_some_and(|format| format.starts_with("uint") || format.starts_with("int"))
+    {
+        schema.remove("format");
+    }
+    if schema.get("minimum").and_then(Value::as_u64) == Some(0) {
+        schema.remove("minimum");
+    }
+    if let Some(Value::Array(types)) = schema.get("type")
+        && types.len() == 2
+        && types.iter().any(|t| t == "null")
+        && let Some(other) = types.iter().find(|t| *t != "null").cloned()
+    {
+        schema.insert("type".to_owned(), other);
+    }
+    for value in schema.values_mut() {
+        match value {
+            Value::Object(inner) => lean_schema(inner),
+            Value::Array(items) => {
+                for item in items {
+                    if let Value::Object(inner) = item {
+                        lean_schema(inner);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}
 
 /// The parameter every tool takes beside its request's.
 const FORMAT: &str = "format";
