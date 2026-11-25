@@ -68,6 +68,7 @@ impl SemanticBackend for Backend {
                 // user's module cache, as in the worktree.
                 CheckoutChoice::SharedBase(BaseCheckoutSpec {
                     copy: Vec::new(),
+                    copied: Vec::new(),
                     include: vec!["/*".into()],
                     prepare: Vec::new(),
                 })

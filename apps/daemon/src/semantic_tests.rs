@@ -281,6 +281,7 @@ impl SemanticBackend for ToyLanguage {
         let checkout = if view.base.as_ref().is_some_and(|base| !base.inputs_changed) {
             CheckoutChoice::SharedBase(BaseCheckoutSpec {
                 copy: Vec::new(),
+                copied: Vec::new(),
                 include: vec!["*".into()],
                 prepare: Vec::new(),
             })

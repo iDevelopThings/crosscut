@@ -9,7 +9,7 @@ use crate::plugin::LanguagePlugin;
 use crate::resource::{Interruption, RequestContext};
 use crate::revision::TreeId;
 use crate::scope::{CheckoutKind, NestedCheckout, RepositoryId, RepositoryKind, RootIdentity};
-use crate::semantic::BaseCheckoutSpec;
+use crate::semantic::{BaseCheckoutSpec, CopiedFile};
 use crate::settings::WalkSettings;
 use crate::source::WorkspacePath;
 
@@ -224,6 +224,11 @@ pub trait BaseCheckouts: Send + Sync {
         cx: &'a RequestContext,
         request: BaseCheckoutRequest,
     ) -> BoxFuture<'a, Result<Arc<dyn BaseCheckout>, DomainError>>;
+
+    /// The files beneath `source` that `patterns` match (see
+    /// [`BaseCheckoutSpec::copy`](crate::semantic::BaseCheckoutSpec::copy)), in path order,
+    /// with their bytes. A pattern lists only the directories its segments name.
+    fn copies(&self, source: &Path, patterns: &[String]) -> Result<Vec<CopiedFile>, DomainError>;
 
     /// Raises the grace period to at least `grace`; never lowers it. The service calls it
     /// with each worker's [`idle_stop`](crate::semantic::WorkerPolicy::idle_stop) as the

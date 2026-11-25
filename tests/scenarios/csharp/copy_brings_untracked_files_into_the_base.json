@@ -1,5 +1,5 @@
 {
-  "about": "ADR 0005 §4's copy: a project imports an untracked, gitignored targets file that a slow build would generate (as a Kiln sample imports its Kiln.Plugins.targets). With `copy` naming it, the base gets the requesting checkout's copy before the restore, the project loads with what it defines, and a definition inside it resolves on the shared base. Without `copy`, the base lacks the file and the definition does not resolve.",
+  "about": "ADR 0005 §4's copy: a project imports an untracked, gitignored targets file that a slow build would generate (as a Kiln sample imports its Kiln.Plugins.targets). With `copy` naming it, the base gets the requesting checkout's copy before the restore, the project loads with what it defines, and a definition inside it resolves on the shared base. A worktree that lacks the file when its base is made gets a base without it, and once the file appears it moves to the base and worker of a checkout with the same copy.",
   "checkouts": {
     "a": {
       "repository": [],
@@ -39,20 +39,8 @@
         ]
       }
     },
-    "plain": {
-      "worktree_of": "a",
-      "files": {
-        "gen/Feature.targets": [
-          "<Project>\n",
-          "  <PropertyGroup>\n",
-          "    <DefineConstants>$(DefineConstants);FEATURE</DefineConstants>\n",
-          "  </PropertyGroup>\n",
-          "</Project>\n"
-        ],
-        "crosscut.toml": [
-          "[languages.csharp]\n"
-        ]
-      }
+    "late": {
+      "worktree_of": "a"
     }
   },
   "steps": [
@@ -84,13 +72,13 @@
       }
     },
     {
-      "open": "plain"
+      "open": "late"
     },
     {
-      "about": "Without copy, the base lacks the targets: FEATURE is undefined, and the use resolves to nothing.",
+      "about": "The worktree has no gen/Feature.targets yet: its base has nothing to copy, FEATURE is undefined, and the use resolves to nothing.",
       "call": "semantic.definition",
       "params": {
-        "workspace_id": "$plain",
+        "workspace_id": "$late",
         "path": "Caller.cs",
         "line": 1,
         "column": 31
@@ -100,11 +88,37 @@
       }
     },
     {
-      "about": "The view is on the shared base, which holds the copy.",
-      "placement": {
-        "of": "a",
-        "shared": true
+      "about": "Once the file appears, the view moves to a base holding it, and the use resolves.",
+      "write": {
+        "late/gen/Feature.targets": [
+          "<Project>\n",
+          "  <PropertyGroup>\n",
+          "    <DefineConstants>$(DefineConstants);FEATURE</DefineConstants>\n",
+          "  </PropertyGroup>\n",
+          "</Project>\n"
+        ]
       },
+      "call": "semantic.definition",
+      "params": {
+        "workspace_id": "$late",
+        "path": "Caller.cs",
+        "line": 1,
+        "column": 31
+      },
+      "expect": {
+        "revision": {
+          "workspace_id": "$late"
+        },
+        "definitions": [
+          {
+            "kind": "workspace",
+            "path": "Feature.cs"
+          }
+        ]
+      }
+    },
+    {
+      "about": "One base holds the copy: late, once it had the same file as a, was placed on a's.",
       "bases": {
         "name": "Feature.targets",
         "contains": [

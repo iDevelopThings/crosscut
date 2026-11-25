@@ -1153,7 +1153,8 @@ impl Semantic {
             settings,
             base,
         };
-        let placement = backend.place(&spec);
+        let mut placement = backend.place(&spec);
+        copy_into_base(&mut placement, self.parts.bases.as_ref(), &record.root)?;
         if let CheckoutChoice::SharedBase(_) = &placement.checkout
             && !spec.base.as_ref().is_some_and(|base| !base.inputs_changed)
         {
@@ -2206,4 +2207,38 @@ fn wait<'m, T>(condvar: &Condvar, guard: MutexGuard<'m, T>) -> MutexGuard<'m, T>
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Reads the untracked files a shared base's `copy` names from the requesting checkout
+/// (ADR 0005 §4). They go into the base as read, and their digest into the sharing key: a
+/// checkout whose copies differ, or that gains one, gets its own base and worker rather than
+/// the one a checkout without them prepared.
+fn copy_into_base(
+    placement: &mut Placement,
+    bases: &dyn crosscut_contracts::host::BaseCheckouts,
+    root: &std::path::Path,
+) -> Result<(), DomainError> {
+    let CheckoutChoice::SharedBase(spec) = &mut placement.checkout else {
+        return Ok(());
+    };
+    if spec.copy.is_empty() {
+        return Ok(());
+    }
+    spec.copied = bases.copies(root, &spec.copy)?;
+    if spec.copied.is_empty() {
+        return Ok(());
+    }
+    let mut hasher = blake3::Hasher::new();
+    for file in &spec.copied {
+        for part in [file.path.as_str().as_bytes(), &file.bytes] {
+            hasher.update(&(part.len() as u64).to_le_bytes());
+            hasher.update(part);
+        }
+    }
+    let digest = hasher.finalize().to_hex();
+    placement.sharing_key = crosscut_contracts::semantic::SharingKey(format!(
+        "{}:copy={digest}",
+        placement.sharing_key.0
+    ));
+    Ok(())
 }

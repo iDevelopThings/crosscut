@@ -38,8 +38,9 @@ use crosscut_contracts::resource::{
 };
 use crosscut_contracts::revision::TreeId;
 use crosscut_contracts::scope::RepositoryId;
-use crosscut_contracts::semantic::{BaseCheckoutSpec, PrepareStep};
+use crosscut_contracts::semantic::{BaseCheckoutSpec, CopiedFile, PrepareStep};
 use crosscut_contracts::settings::SettingsReader;
+use crosscut_contracts::source::WorkspacePath;
 use crosscut_contracts::walk::{Selection, TreeWalker};
 use gix::bstr::ByteSlice;
 use gix::index::entry::{Flags, Mode};
@@ -293,6 +294,10 @@ impl BaseCheckouts for BaseCheckoutStore {
     /// Keeps idle checkouts at least `grace`, as the service calls with each worker's
     /// [`idle_stop`](crosscut_contracts::semantic::WorkerPolicy::idle_stop), so a worker
     /// restarted after an idle stop finds its checkout prepared.
+    fn copies(&self, source: &Path, patterns: &[String]) -> Result<Vec<CopiedFile>, DomainError> {
+        read_copies(source, patterns)
+    }
+
     fn grace_at_least(&self, grace: Duration) {
         let mut state = lock(&self.inner.state);
         state.grace = state.grace.max(grace);
@@ -604,18 +609,20 @@ impl Inner {
         let files = writer.await.map_err(|e| {
             DomainError::Internal(format!("the base checkout writer failed: {e}"))
         })??;
-        if !request.spec.copy.is_empty() {
-            let source = request.source.clone();
-            let patterns = request.spec.copy.clone();
+        if !request.spec.copied.is_empty() {
+            let copied = request.spec.copied.clone();
             let target = directory.to_path_buf();
-            let written = files.clone();
-            tokio::task::spawn_blocking(move || {
-                copy_untracked(&source, &target, &patterns, &written)
-            })
-            .await
-            .map_err(|e| {
-                DomainError::Internal(format!("the base checkout writer failed: {e}"))
-            })??;
+            // The copied paths the tree wrote: few files are copied, so only they are looked up.
+            let skipped: std::collections::HashSet<String> = copied
+                .iter()
+                .map(|file| file.path.as_str().to_lowercase())
+                .filter(|path| files.iter().any(|f| f.eq_ignore_ascii_case(path)))
+                .collect();
+            tokio::task::spawn_blocking(move || write_copies(&target, &copied, &skipped))
+                .await
+                .map_err(|e| {
+                    DomainError::Internal(format!("the copy into the base failed: {e}"))
+                })??;
         }
         for step in &request.spec.prepare {
             for run in expand(step, &files) {
@@ -939,6 +946,7 @@ fn key_of(request: &BaseCheckoutRequest) -> Key {
     let BaseCheckoutSpec {
         include,
         copy,
+        copied,
         prepare,
     } = &request.spec;
     part(&(include.len() as u64).to_le_bytes());
@@ -975,11 +983,16 @@ fn key_of(request: &BaseCheckoutRequest) -> Key {
     }
     // After the steps, and only when there are some, so a spec without one keeps the key
     // its checkout was prepared under.
-    if !copy.is_empty() {
+    if !copy.is_empty() || !copied.is_empty() {
         part(b"copy");
         part(&(copy.len() as u64).to_le_bytes());
         for pattern in copy {
             part(pattern.as_bytes());
+        }
+        part(&(copied.len() as u64).to_le_bytes());
+        for file in copied {
+            part(file.path.as_str().as_bytes());
+            part(&file.bytes);
         }
     }
     *hasher.finalize().as_bytes()
@@ -1337,35 +1350,56 @@ fn link_repository(
     write("HEAD", format!("{}\n", head.id))
 }
 
-/// Copies into `target` each file of `source` that a `copy` pattern names and the tree did
-/// not write (ADR 0005 §4). A pattern is expanded one segment at a time, so only the
-/// directories its segments name are listed, never the whole checkout.
-fn copy_untracked(
-    source: &Path,
+/// Writes each copied file into `target` unless the tree wrote its path (`skipped`, lower
+/// case): a copy never replaces what the tree checked out (ADR 0005 §4).
+fn write_copies(
     target: &Path,
-    patterns: &[String],
-    written: &[String],
+    copied: &[CopiedFile],
+    skipped: &std::collections::HashSet<String>,
 ) -> Result<(), DomainError> {
-    let written: std::collections::HashSet<String> =
-        written.iter().map(|file| file.to_lowercase()).collect();
-    for pattern in patterns {
-        for relative in matching_files(source, pattern) {
-            if written.contains(&relative.to_lowercase()) {
-                continue;
-            }
-            let to = relative
-                .split('/')
-                .fold(target.to_path_buf(), |at, segment| at.join(segment));
+    for file in copied {
+        if skipped.contains(&file.path.as_str().to_lowercase()) {
+            continue;
+        }
+        let to = file
+            .path
+            .as_str()
+            .split('/')
+            .fold(target.to_path_buf(), |at, segment| at.join(segment));
+        if let Some(parent) = to.parent() {
+            fs::create_dir_all(parent).map_err(|e| io_error(parent, &e))?;
+        }
+        fs::write(&to, &file.bytes).map_err(|e| io_error(&to, &e))?;
+    }
+    Ok(())
+}
+
+/// The files beneath `source` that `patterns` match, each once, in path order, with their
+/// bytes.
+pub(crate) fn read_copies(
+    source: &Path,
+    patterns: &[String],
+) -> Result<Vec<CopiedFile>, DomainError> {
+    let mut paths: Vec<String> = patterns
+        .iter()
+        .flat_map(|pattern| matching_files(source, pattern))
+        .collect();
+    paths.sort();
+    paths.dedup();
+    paths
+        .into_iter()
+        .filter_map(|relative| {
+            let path = WorkspacePath::new(&relative).ok()?;
             let from = relative
                 .split('/')
                 .fold(source.to_path_buf(), |at, segment| at.join(segment));
-            if let Some(parent) = to.parent() {
-                fs::create_dir_all(parent).map_err(|e| io_error(parent, &e))?;
-            }
-            fs::copy(&from, &to).map_err(|e| io_error(&from, &e))?;
-        }
-    }
-    Ok(())
+            Some(
+                fs::read(&from)
+                    .map(|bytes| CopiedFile { path, bytes })
+                    .map_err(|e| io_error(&from, &e)),
+            )
+        })
+        .collect()
 }
 
 /// The files beneath `root` that `pattern` names, relative with `/`, in path order: each

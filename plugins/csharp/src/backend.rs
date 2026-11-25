@@ -127,6 +127,7 @@ pub(crate) fn base_spec(view: &ViewSpec, anchor: &WorkspacePath) -> BaseCheckout
     BaseCheckoutSpec {
         include: vec!["/*".into()],
         copy: table.copy,
+        copied: Vec::new(),
         prepare,
     }
 }

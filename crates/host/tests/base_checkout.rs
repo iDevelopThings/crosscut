@@ -31,8 +31,9 @@ use crosscut_contracts::resource::{
 };
 use crosscut_contracts::revision::TreeId;
 use crosscut_contracts::scope::RepositoryId;
-use crosscut_contracts::semantic::{BaseCheckoutSpec, PrepareStep, StepFiles};
+use crosscut_contracts::semantic::{BaseCheckoutSpec, CopiedFile, PrepareStep, StepFiles};
 use crosscut_contracts::settings::WalkSettings;
+use crosscut_contracts::source::WorkspacePath;
 use crosscut_contracts::walk::{Selection, SourceReader, TreeEvent, TreeWalker};
 use crosscut_host::{
     BaseCheckoutOptions, BaseCheckoutStore, CheckoutWalker, GitSourceReader, JobProcessHost,
@@ -181,6 +182,7 @@ fn cmd(label: &str, script: &str) -> PrepareStep {
 fn whole(prepare: Vec<PrepareStep>) -> BaseCheckoutSpec {
     BaseCheckoutSpec {
         copy: Vec::new(),
+        copied: Vec::new(),
         include: vec!["/*".into()],
         prepare,
     }
@@ -217,6 +219,7 @@ fn request_with(
 fn sources_only() -> BaseCheckoutSpec {
     BaseCheckoutSpec {
         copy: Vec::new(),
+        copied: Vec::new(),
         include: vec!["/src/".into()],
         prepare: Vec::new(),
     }
@@ -659,6 +662,7 @@ fn a_written_files_bytes_equal_the_base_maps_under_two_autocrlf_settings() {
                 // Non-cone sparse patterns, with a negation.
                 let sparse = BaseCheckoutSpec {
                     copy: Vec::new(),
+                    copied: Vec::new(),
                     include: vec!["/src/".into(), "!/src/skip.txt".into(), "*.lf".into()],
                     prepare: Vec::new(),
                 };
@@ -1097,6 +1101,98 @@ fn the_last_waiter_leaving_ends_a_running_step_and_removes_its_checkout() {
             .await;
             let usage = store.usage();
             assert_eq!((usage.preparing, usage.bytes), (0, 0));
+        });
+    });
+}
+
+/// ADR 0005 §4's `copy`: a pattern lists only the directories its segments name, a wildcard
+/// segment matches without regard to case, earlier segments are directories and the last a
+/// file; the copied files reach the base after the tree, never over a file the tree wrote; and
+/// the bytes are in the key, so other bytes get another checkout and the same ones share it.
+#[test]
+fn copies_reach_the_base_by_their_bytes_and_never_replace_the_trees_files() {
+    for_each_root("base-copy", |scratch| {
+        let source = repository(&scratch.join("origin"));
+        let write = |relative: &str, text: &str| {
+            let path = source.join(relative);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, text).unwrap();
+        };
+        write("samples/A/.kiln/Kiln.Plugins.targets", "a");
+        write("samples/b/.kiln/Kiln.Plugins.targets", "b");
+        fs::create_dir_all(source.join("samples/C/.kiln")).unwrap();
+        fs::create_dir_all(source.join("samples/D/.kiln/Kiln.Plugins.targets")).unwrap();
+        write("other/x/.kiln/Kiln.Plugins.targets", "elsewhere");
+        runtime().block_on(async {
+            let store = store(scratch, Counting::new(true), options());
+            let paths = |patterns: &[&str]| -> Vec<String> {
+                let patterns: Vec<String> = patterns.iter().map(|p| (*p).to_owned()).collect();
+                store
+                    .copies(&source, &patterns)
+                    .unwrap()
+                    .into_iter()
+                    .map(|file| file.path.as_str().to_owned())
+                    .collect()
+            };
+            let both = [
+                "samples/A/.kiln/Kiln.Plugins.targets",
+                "samples/b/.kiln/Kiln.Plugins.targets",
+            ];
+            assert_eq!(paths(&["samples/*/.kiln/Kiln.Plugins.targets"]), both);
+            assert_eq!(paths(&["samples/*/.kiln/*.TARGETS"]), both);
+            assert_eq!(
+                paths(&["samples/?/.kiln/*.targets", "samples/A/.kiln/*"]),
+                both,
+                "each file once"
+            );
+            assert!(paths(&["samples/*/missing.targets"]).is_empty());
+
+            let cx = RequestContext::interactive();
+            let copied = |text: &str| {
+                let mut spec = whole(Vec::new());
+                spec.copy = vec!["any".into()];
+                spec.copied = vec![
+                    CopiedFile {
+                        path: WorkspacePath::new("src/main.txt").unwrap(),
+                        bytes: b"not the tree's".to_vec(),
+                    },
+                    CopiedFile {
+                        path: WorkspacePath::new("samples/A/.kiln/Kiln.Plugins.targets").unwrap(),
+                        bytes: text.as_bytes().to_vec(),
+                    },
+                ];
+                spec
+            };
+            let one = store
+                .acquire(&cx, request(&source, copied("a")))
+                .await
+                .unwrap();
+            assert_ne!(
+                fs::read(one.root().join("src/main.txt")).unwrap(),
+                b"not the tree's",
+                "the tree's file stays"
+            );
+            assert_eq!(
+                fs::read_to_string(one.root().join("samples/A/.kiln/Kiln.Plugins.targets"))
+                    .unwrap(),
+                "a"
+            );
+            let same = store
+                .acquire(&cx, request(&source, copied("a")))
+                .await
+                .unwrap();
+            assert_eq!(same.root(), one.root());
+            let other = store
+                .acquire(&cx, request(&source, copied("changed")))
+                .await
+                .unwrap();
+            assert_ne!(other.root(), one.root());
+            let plain = store
+                .acquire(&cx, request(&source, whole(Vec::new())))
+                .await
+                .unwrap();
+            assert_ne!(plain.root(), one.root());
+            assert!(!plain.root().join("samples").exists());
         });
     });
 }

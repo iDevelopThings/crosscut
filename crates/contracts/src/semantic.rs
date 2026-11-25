@@ -106,16 +106,26 @@ pub struct BaseCheckoutSpec {
     /// every semantic input. A file left out is invisible to the backend, so answers about
     /// it are wrong, not partial.
     pub include: Vec<String>,
-    /// Untracked files copied from the requesting checkout after the tree is written and
-    /// before the steps run: what a slow build would generate and the load reads, such as a
-    /// sample's generated targets (ADR 0005 §4). Each is a path relative to the root whose
-    /// segments may hold `*` and `?`, each matching within one segment without regard to
-    /// case. A file the tree wrote is never replaced, and a pattern the checkout matches
-    /// nothing of copies nothing. The files are taken as the tree determines them: a base
-    /// keeps what it copied until a new tree makes a new base.
+    /// Untracked files to bring from the requesting checkout: what a slow build would
+    /// generate and the load reads, such as a sample's generated targets (ADR 0005 §4). Each
+    /// is a path relative to the root whose segments may hold `*` and `?`, a wildcard
+    /// segment matching within itself without regard to case. The backend names them; the
+    /// service reads what they match into [`copied`](Self::copied).
     pub copy: Vec<String>,
+    /// What `copy` matched in the requesting checkout when the view was planned, written
+    /// after the tree and before the steps. Part of the base's key and of the worker's, so a
+    /// checkout whose copies differ, or that gains one, gets its own base and worker. A path
+    /// the tree wrote is not replaced: the tree is what `include` checks out.
+    pub copied: Vec<CopiedFile>,
     /// Run once, in order, after the files are written. A failed step fails the checkout.
     pub prepare: Vec<PrepareStep>,
+}
+
+/// An untracked file brought into a base checkout, with the bytes it had when read.
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+pub struct CopiedFile {
+    pub path: WorkspacePath,
+    pub bytes: Vec<u8>,
 }
 
 /// Where a backend wants a view's worker to read its files.
