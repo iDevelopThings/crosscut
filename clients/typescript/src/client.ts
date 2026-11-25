@@ -272,6 +272,9 @@ async function runStart(crosscut: string, dir: string): Promise<void> {
       stdin: "ignore",
       stdout: "ignore",
       stderr: "pipe",
+      // crosscut.exe is a console program: started from a process with no console (a GUI app's background
+      // service), Windows would open a terminal window for it.
+      windowsHide: true,
     });
   } catch (error) {
     throw new DaemonUnavailableError(`Cannot run ${crosscut} to start the daemon: ${error}`);
