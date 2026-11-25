@@ -126,6 +126,7 @@ enum Shape {
 
 fn base_spec() -> BaseCheckoutSpec {
     BaseCheckoutSpec {
+        copy: Vec::new(),
         include: vec!["*.toy".into(), "toy.project".into()],
         prepare: vec![PrepareStep {
             label: "toy restore".into(),

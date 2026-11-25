@@ -180,6 +180,7 @@ fn cmd(label: &str, script: &str) -> PrepareStep {
 
 fn whole(prepare: Vec<PrepareStep>) -> BaseCheckoutSpec {
     BaseCheckoutSpec {
+        copy: Vec::new(),
         include: vec!["/*".into()],
         prepare,
     }
@@ -215,6 +216,7 @@ fn request_with(
 /// Only `src/`: a second key for the same tree and conversion.
 fn sources_only() -> BaseCheckoutSpec {
     BaseCheckoutSpec {
+        copy: Vec::new(),
         include: vec!["/src/".into()],
         prepare: Vec::new(),
     }
@@ -656,6 +658,7 @@ fn a_written_files_bytes_equal_the_base_maps_under_two_autocrlf_settings() {
 
                 // Non-cone sparse patterns, with a negation.
                 let sparse = BaseCheckoutSpec {
+                    copy: Vec::new(),
                     include: vec!["/src/".into(), "!/src/skip.txt".into(), "*.lf".into()],
                     prepare: Vec::new(),
                 };

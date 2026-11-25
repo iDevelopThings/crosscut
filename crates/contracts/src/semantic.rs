@@ -106,6 +106,14 @@ pub struct BaseCheckoutSpec {
     /// every semantic input. A file left out is invisible to the backend, so answers about
     /// it are wrong, not partial.
     pub include: Vec<String>,
+    /// Untracked files copied from the requesting checkout after the tree is written and
+    /// before the steps run: what a slow build would generate and the load reads, such as a
+    /// sample's generated targets (ADR 0005 §4). Each is a path relative to the root whose
+    /// segments may hold `*` and `?`, each matching within one segment without regard to
+    /// case. A file the tree wrote is never replaced, and a pattern the checkout matches
+    /// nothing of copies nothing. The files are taken as the tree determines them: a base
+    /// keeps what it copied until a new tree makes a new base.
+    pub copy: Vec<String>,
     /// Run once, in order, after the files are written. A failed step fails the checkout.
     pub prepare: Vec<PrepareStep>,
 }

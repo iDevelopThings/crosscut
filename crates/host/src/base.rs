@@ -604,6 +604,19 @@ impl Inner {
         let files = writer.await.map_err(|e| {
             DomainError::Internal(format!("the base checkout writer failed: {e}"))
         })??;
+        if !request.spec.copy.is_empty() {
+            let source = request.source.clone();
+            let patterns = request.spec.copy.clone();
+            let target = directory.to_path_buf();
+            let written = files.clone();
+            tokio::task::spawn_blocking(move || {
+                copy_untracked(&source, &target, &patterns, &written)
+            })
+            .await
+            .map_err(|e| {
+                DomainError::Internal(format!("the base checkout writer failed: {e}"))
+            })??;
+        }
         for step in &request.spec.prepare {
             for run in expand(step, &files) {
                 self.step(cx, directory, &run).await?;
@@ -923,7 +936,11 @@ fn key_of(request: &BaseCheckoutRequest) -> Key {
     part(&request.repository.0.to_le_bytes());
     part(request.tree.0.as_bytes());
     part(&request.conversion);
-    let BaseCheckoutSpec { include, prepare } = &request.spec;
+    let BaseCheckoutSpec {
+        include,
+        copy,
+        prepare,
+    } = &request.spec;
     part(&(include.len() as u64).to_le_bytes());
     for pattern in include {
         part(pattern.as_bytes());
@@ -954,6 +971,15 @@ fn key_of(request: &BaseCheckoutRequest) -> Key {
                 part(&(each.at as u64).to_le_bytes());
             }
             None => part(b"once"),
+        }
+    }
+    // After the steps, and only when there are some, so a spec without one keeps the key
+    // its checkout was prepared under.
+    if !copy.is_empty() {
+        part(b"copy");
+        part(&(copy.len() as u64).to_le_bytes());
+        for pattern in copy {
+            part(pattern.as_bytes());
         }
     }
     *hasher.finalize().as_bytes()
@@ -1309,6 +1335,89 @@ fn link_repository(
     fs::create_dir_all(&admin).map_err(|e| ProbeError::Io(format!("{}: {e}", admin.display())))?;
     write("commondir", format!("{common}\n"))?;
     write("HEAD", format!("{}\n", head.id))
+}
+
+/// Copies into `target` each file of `source` that a `copy` pattern names and the tree did
+/// not write (ADR 0005 §4). A pattern is expanded one segment at a time, so only the
+/// directories its segments name are listed, never the whole checkout.
+fn copy_untracked(
+    source: &Path,
+    target: &Path,
+    patterns: &[String],
+    written: &[String],
+) -> Result<(), DomainError> {
+    let written: std::collections::HashSet<String> =
+        written.iter().map(|file| file.to_lowercase()).collect();
+    for pattern in patterns {
+        for relative in matching_files(source, pattern) {
+            if written.contains(&relative.to_lowercase()) {
+                continue;
+            }
+            let to = relative
+                .split('/')
+                .fold(target.to_path_buf(), |at, segment| at.join(segment));
+            let from = relative
+                .split('/')
+                .fold(source.to_path_buf(), |at, segment| at.join(segment));
+            if let Some(parent) = to.parent() {
+                fs::create_dir_all(parent).map_err(|e| io_error(parent, &e))?;
+            }
+            fs::copy(&from, &to).map_err(|e| io_error(&from, &e))?;
+        }
+    }
+    Ok(())
+}
+
+/// The files beneath `root` that `pattern` names, relative with `/`, in path order: each
+/// segment a name, or a wildcard matched without regard to case against the entries of the
+/// directories the segments before it reached.
+fn matching_files(root: &Path, pattern: &str) -> Vec<String> {
+    let mode = gix_glob::wildmatch::Mode::IGNORE_CASE;
+    let segments: Vec<&str> = pattern.split('/').filter(|s| !s.is_empty()).collect();
+    let mut reached: Vec<String> = vec![String::new()];
+    for (at, segment) in segments.iter().enumerate() {
+        let last = at + 1 == segments.len();
+        let mut next = Vec::new();
+        for prefix in &reached {
+            let dir = prefix
+                .split('/')
+                .filter(|s| !s.is_empty())
+                .fold(root.to_path_buf(), |at, s| at.join(s));
+            let join = |name: &str| {
+                if prefix.is_empty() {
+                    name.to_owned()
+                } else {
+                    format!("{prefix}/{name}")
+                }
+            };
+            if !segment.contains(['*', '?']) {
+                let kind = fs::metadata(dir.join(segment)).ok();
+                if kind.is_some_and(|m| if last { m.is_file() } else { m.is_dir() }) {
+                    next.push(join(segment));
+                }
+                continue;
+            }
+            let Ok(entries) = fs::read_dir(&dir) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                let Ok(name) = entry.file_name().into_string() else {
+                    continue;
+                };
+                let fits = entry
+                    .file_type()
+                    .is_ok_and(|t| if last { t.is_file() } else { t.is_dir() });
+                if fits
+                    && gix_glob::wildmatch(segment.as_bytes().into(), name.as_bytes().into(), mode)
+                {
+                    next.push(join(&name));
+                }
+            }
+        }
+        reached = next;
+    }
+    reached.sort();
+    reached
 }
 
 /// The runs of `step`: once, or once per written file its `each` pattern matches, in path

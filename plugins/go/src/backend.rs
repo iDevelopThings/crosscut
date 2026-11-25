@@ -67,6 +67,7 @@ impl SemanticBackend for Backend {
                 // pattern names what gopls reads. Nothing is prepared; modules come from the
                 // user's module cache, as in the worktree.
                 CheckoutChoice::SharedBase(BaseCheckoutSpec {
+                    copy: Vec::new(),
                     include: vec!["/*".into()],
                     prepare: Vec::new(),
                 })

@@ -92,7 +92,8 @@ fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// How a base checkout is made: the whole tree, then the solution the view loads restored,
+/// How a base checkout is made: the whole tree and the untracked files `copy` names from the
+/// requesting checkout, then the solution the view loads restored,
 /// each `build` entry built and each `restore` entry restored, in that order (ADR 0005 §4).
 /// The solution's restore comes first so that it restores only what no entry covers: an
 /// entry restores its projects in its own solution's graph, and a solution holding them too
@@ -125,6 +126,7 @@ pub(crate) fn base_spec(view: &ViewSpec, anchor: &WorkspacePath) -> BaseCheckout
     }
     BaseCheckoutSpec {
         include: vec!["/*".into()],
+        copy: table.copy,
         prepare,
     }
 }

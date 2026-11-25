@@ -56,6 +56,7 @@ The base is a `BaseCheckoutSpec` ([ADR 0003 §4](0003-semantic-workers.md#4-cont
 
 - `include` is the whole tree, which amends ADR 0003 §1's sparse checkout for C#. A C# build reads props, targets, `global.json`, `NuGet.config`, `.editorconfig` and repository files that no fixed list names. Each base costs a checkout of its tree plus its build output on disk; GameEngine's is measured when the first one is prepared. Sparse patterns are an optimisation for later.
 - `prepare` runs `dotnet restore <solution>`, then `dotnet build <entry> -c Debug -m:<threads>` for each `build` entry, then `dotnet restore <entry>` for each `restore` entry, each list in the order written and each glob expanded in path order. A glob runs its step once for each file of the written tree it matches (`PrepareStep::each`), so the same tree and spec always run the same steps. Order matters. The solution is restored first because a restore rewrites the assets of every project in its graph: restored last, the solution re-restores in its own graph a project an entry already restored in its entry's graph, and GameEngine's `Coop.Game` then names engine projects beneath the plugin projects it references as built files, which the load reports as project references without metadata references. Restored first, it restores only what no entry covers, and each entry leaves its projects restored as its build saw them. GameEngine's samples bind to the engine's build output, and a sample's build runs the editor that build produced to generate the sample's plugin file. GameEngine's base builds the engine and then each sample: a sample only restored references plugin assemblies that were never built, and the load removes them as unresolved metadata references. The environment sets `MSBUILDDISABLENODEREUSE=1` and `UseSharedCompilation=false`, so no build node or compiler server outlives the step in the job.
+- `copy` names untracked files that a slow build would generate and the load reads, such as a GameEngine sample's `.kiln/Kiln.Plugins.targets`, which a sample's build writes by running the editor. After the tree is written and before the first step, each file of the requesting checkout a `copy` entry names is copied into the base, unless the tree wrote that path. An entry is a relative path whose segments may hold `*` and `?`, each matching within one segment without regard to case; `**` and `[` are refused, so a copy lists only the directories its segments name. The patterns are in the base's key and, through the table, in the sharing key; the copied bytes are not. They are taken as the tree determines them, as a build's output is: a base keeps what it copied until a new tree makes a new base, and every view on it reads that copy. A checkout that lacks a file copies nothing for it. Keying the bytes would split one tree's views across workers whenever two worktrees' copies differ, and the copied file is generated from tracked sources, so the tree already fixes it.
 - The checkout is a linked worktree of its repository when the repository's `HEAD` commit has the checkout's tree: its `.git` holds that commit as a detached `HEAD` and a `commondir` naming the repository's common directory, and is not registered with the repository. A step that asks Git about its repository then gets the answer any worktree on that commit gets: GameEngine's build finds its ISPC compiler in the tool cache beneath `git rev-parse --git-common-dir`. Nothing Git does in the checkout changes the repository's worktree list, `HEAD` or index. When `HEAD` has moved to another tree the checkout has no `.git`, and such a step sees no repository rather than the wrong commit.
 
 ```toml
@@ -63,6 +64,16 @@ The base is a `BaseCheckoutSpec` ([ADR 0003 §4](0003-semantic-workers.md#4-cont
 solution = ".lsp/Kiln.All.slnx"
 build = ["GameEngine.slnx", "samples/*/*.slnx"]
 inputs = ["**/project.kiln.json"]
+```
+
+Or, without building the samples, copying the file their build would write from the worktree that asks:
+
+```toml
+[languages.csharp]
+solution = ".lsp/Kiln.All.slnx"
+build = ["src/Kiln.Editor/Kiln.Editor.csproj"]
+inputs = ["**/project.kiln.json"]
+copy = ["samples/*/.kiln/Kiln.Plugins.targets"]
 ```
 
 The program stays fixed, consistent with the file never naming a program. The plugin checks that each `build` and `restore` entry is a relative path inside the workspace ending in a solution or project extension, or a glob that could match one.
@@ -159,6 +170,7 @@ Eight GameEngine worktrees on one tree claim 0.25 + 1.75 + 7 × 0.25 = 3.75 GiB 
 - Two worktrees of one repository on trees more than a batch of files apart get two processes, and a second repository's view waits for or evicts the first's idle views within the budget.
 - The worker's process tree, BuildHost included, appears in `daemon.usage` under its repository.
 - A base whose load fails reports `Failed` with the reason, and the worker restarts under backoff.
+- A project importing an untracked file that `copy` names loads with it on the shared base, and without `copy` the base lacks it (`tests/scenarios/csharp/copy_brings_untracked_files_into_the_base.json`).
 
 ## Risks
 

@@ -261,6 +261,10 @@ mod tests {
                 "inputs",
                 strings(&["**/project.kiln.json", "!skip.json", r"\#hash"]),
             ),
+            (
+                "copy",
+                strings(&["samples/*/.kiln/Kiln.Plugins.targets", "gen/?.props"]),
+            ),
         ]);
         assert_eq!(problems(&valid), Vec::<String>::new());
         assert_eq!(
@@ -271,10 +275,17 @@ mod tests {
                     SettingValue::Array(vec![SettingValue::Integer(2)])
                 ),
                 ("inputs", strings(&["# comment", "trailing ", ""])),
+                (
+                    "copy",
+                    strings(&["../up.targets", "**/x.targets", "gen/[ab].props"])
+                ),
             ])),
             [
                 "build[0]: is not a relative path inside the workspace",
                 "build[1]: names neither a solution nor a project: .sln, .slnx, .slnf, .csproj",
+                "copy[0]: is not a relative path inside the workspace",
+                "copy[1]: holds `**`; name each directory, with `*` for any one",
+                "copy[2]: holds `[`; only `*` and `?` match, each within one segment",
                 r"inputs[0]: is a comment in gitignore syntax; write \# for a leading #",
                 "inputs[1]: ends with white space, which gitignore syntax drops",
                 "inputs[2]: is an empty pattern",

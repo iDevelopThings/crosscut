@@ -1,5 +1,5 @@
 //! The plugin's table of `crosscut.toml` (ADR 0004 §2, ADR 0005 §2–4): `solution`, `build`,
-//! `restore` and `inputs`, beside the shared `server` block.
+//! `restore`, `inputs` and `copy`, beside the shared `server` block.
 
 use crosscut_contracts::settings::{SettingValue, SettingsProblem, unusable_pattern};
 use crosscut_contracts::source::WorkspacePath;
@@ -8,7 +8,7 @@ use crosscut_contracts::source::WorkspacePath;
 /// project.
 pub(crate) const SOLUTION_EXTENSIONS: &[&str] = &[".sln", ".slnx", ".slnf", ".csproj"];
 
-const KEYS: &[&str] = &["solution", "build", "restore", "inputs"];
+const KEYS: &[&str] = &["solution", "build", "restore", "inputs", "copy"];
 
 /// A table as the plugin reads it. The table was checked when the file was read, so a value
 /// of the wrong kind is skipped here, not reported again.
@@ -23,6 +23,9 @@ pub(crate) struct Table {
     /// Further files the repository's MSBuild code or generators read from disk, in
     /// gitignore syntax.
     pub inputs: Vec<String>,
+    /// Untracked files copied into a base checkout from the checkout that asks for it,
+    /// before the restore and builds: each a path whose segments may hold `*` and `?`.
+    pub copy: Vec<String>,
 }
 
 impl Table {
@@ -47,6 +50,7 @@ impl Table {
             build: strings("build"),
             restore: strings("restore"),
             inputs: strings("inputs"),
+            copy: strings("copy"),
         }
     }
 }
@@ -69,6 +73,7 @@ pub(crate) fn check(table: &SettingValue) -> Vec<SettingsProblem> {
                 let message = match item.as_str() {
                     None => Some(format!("is {}, not a string", item.kind())),
                     Some(text) if key == "inputs" => unusable_pattern(text).map(str::to_owned),
+                    Some(text) if key == "copy" => copy_problem(text),
                     Some(text) => solution_problem(text),
                 };
                 if let Some(message) = message {
@@ -98,6 +103,19 @@ fn solution_problem(text: &str) -> Option<String> {
             SOLUTION_EXTENSIONS.join(", ")
         )
     })
+}
+
+/// Why `text` cannot name untracked files to copy into a base: a relative path inside the
+/// workspace whose segments may hold `*` and `?`, each within its segment.
+fn copy_problem(text: &str) -> Option<String> {
+    if WorkspacePath::new(text).is_err() {
+        return Some("is not a relative path inside the workspace".into());
+    }
+    if text.split('/').any(|segment| segment.contains("**")) {
+        return Some("holds `**`; name each directory, with `*` for any one".into());
+    }
+    text.contains('[')
+        .then(|| "holds `[`; only `*` and `?` match, each within one segment".into())
 }
 
 /// Whether an entry of `build` or `restore` is a pattern rather than one path.

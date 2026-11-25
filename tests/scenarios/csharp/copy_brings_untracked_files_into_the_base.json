@@ -1,0 +1,116 @@
+{
+  "about": "ADR 0005 §4's copy: a project imports an untracked, gitignored targets file that a slow build would generate (as a Kiln sample imports its Kiln.Plugins.targets). With `copy` naming it, the base gets the requesting checkout's copy before the restore, the project loads with what it defines, and a definition inside it resolves on the shared base. Without `copy`, the base lacks the file and the definition does not resolve.",
+  "checkouts": {
+    "a": {
+      "repository": [],
+      "files": {
+        ".gitignore": [
+          "gen/\n",
+          "bin/\n",
+          "obj/\n"
+        ],
+        "Probe.csproj": [
+          "<Project Sdk=\"Microsoft.NET.Sdk\">\n",
+          "  <PropertyGroup>\n",
+          "    <OutputType>Exe</OutputType>\n",
+          "    <TargetFramework>net8.0</TargetFramework>\n",
+          "  </PropertyGroup>\n",
+          "  <Import Project=\"gen/Feature.targets\" />\n",
+          "</Project>\n"
+        ],
+        "Feature.cs": [
+          "#if FEATURE\n",
+          "public class Feature { public string Name => \"on\"; }\n",
+          "#endif\n"
+        ],
+        "Caller.cs": [
+          "System.Console.WriteLine(new Feature().Name);\n"
+        ],
+        "gen/Feature.targets": [
+          "<Project>\n",
+          "  <PropertyGroup>\n",
+          "    <DefineConstants>$(DefineConstants);FEATURE</DefineConstants>\n",
+          "  </PropertyGroup>\n",
+          "</Project>\n"
+        ],
+        "crosscut.toml": [
+          "[languages.csharp]\n",
+          "copy = [\"gen/*.targets\"]\n"
+        ]
+      }
+    },
+    "plain": {
+      "worktree_of": "a",
+      "files": {
+        "gen/Feature.targets": [
+          "<Project>\n",
+          "  <PropertyGroup>\n",
+          "    <DefineConstants>$(DefineConstants);FEATURE</DefineConstants>\n",
+          "  </PropertyGroup>\n",
+          "</Project>\n"
+        ],
+        "crosscut.toml": [
+          "[languages.csharp]\n"
+        ]
+      }
+    }
+  },
+  "steps": [
+    {
+      "open": "a"
+    },
+    {
+      "about": "The copied targets define FEATURE, so Feature exists and the use resolves to it.",
+      "call": "semantic.definition",
+      "params": {
+        "workspace_id": "$a",
+        "path": "Caller.cs",
+        "line": 1,
+        "column": 31
+      },
+      "expect": {
+        "revision": {
+          "workspace_id": "$a"
+        },
+        "coverage": {
+          "complete": true
+        },
+        "definitions": [
+          {
+            "kind": "workspace",
+            "path": "Feature.cs"
+          }
+        ]
+      }
+    },
+    {
+      "open": "plain"
+    },
+    {
+      "about": "Without copy, the base lacks the targets: FEATURE is undefined, and the use resolves to nothing.",
+      "call": "semantic.definition",
+      "params": {
+        "workspace_id": "$plain",
+        "path": "Caller.cs",
+        "line": 1,
+        "column": 31
+      },
+      "expect": {
+        "definitions": []
+      }
+    },
+    {
+      "about": "The view is on the shared base, which holds the copy.",
+      "placement": {
+        "of": "a",
+        "shared": true
+      },
+      "bases": {
+        "name": "Feature.targets",
+        "contains": [
+          "FEATURE"
+        ]
+      }
+    }
+  ]
+}
