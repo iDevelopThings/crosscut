@@ -129,9 +129,68 @@ sealed partial class Base
             })
             .ToImmutableArray();
         var host = HostAnalyzers.Load(Path.GetDirectoryName(path)!);
-        Log.Write($"loaded {solution.ProjectIds.Count} projects in {clock.Elapsed.TotalSeconds:F1} s; {failed.Length} failed");
+        (solution, var linked) = LinkBuiltSiblings(solution, path);
+        Log.Write($"loaded {solution.ProjectIds.Count} projects in {clock.Elapsed.TotalSeconds:F1} s; {failed.Length} failed; {linked} built-file references linked to their projects");
         return new Base(workspace, solution, failed, host);
     }
+
+    /// Replaces each reference to a sibling project's built file with a reference to that
+    /// project (ADR 0005 §8): a project that compiles against another's output in the same
+    /// checkout, as a GameEngine sample does against the editor's, then binds to its source,
+    /// so references, definitions and renames reach it. A file counts as a sibling's when it
+    /// lies beneath the checkout (the directory holding the solution and every project) and is
+    /// named for exactly one loaded project's assembly; a link that would close a cycle is not
+    /// made. A package's file, outside the checkout, stays a built file.
+    static (Solution Solution, int Linked) LinkBuiltSiblings(Solution solution, string solutionPath)
+    {
+        var directories = solution.Projects.Where(p => p.FilePath is not null)
+            .Select(p => Path.GetDirectoryName(Uris.Normal(p.FilePath!))!)
+            .Append(Path.GetDirectoryName(Uris.Normal(solutionPath))!)
+            .ToList();
+        var root = directories.Skip(1).Aggregate((string?)directories[0], CommonAncestor);
+        if (root is null)
+            return (solution, 0);
+        var byAssembly = solution.Projects
+            .GroupBy(p => p.AssemblyName, StringComparer.OrdinalIgnoreCase)
+            .Where(g => g.Count() == 1)
+            .ToDictionary(g => g.Key, g => g.Single().Id, StringComparer.OrdinalIgnoreCase);
+        var linked = 0;
+        foreach (var id in solution.ProjectIds.ToList())
+        {
+            var project = solution.GetProject(id)!;
+            foreach (var reference in project.MetadataReferences.OfType<PortableExecutableReference>().ToList())
+            {
+                if (reference.FilePath is not { } file || !IsBeneath(Uris.Normal(file), root))
+                    continue;
+                if (!byAssembly.TryGetValue(Path.GetFileNameWithoutExtension(file), out var target) || target == id)
+                    continue;
+                // Linking id to target closes a cycle when target already depends on id.
+                if (solution.GetProjectDependencyGraph().GetProjectsThatTransitivelyDependOnThisProject(id).Contains(target))
+                    continue;
+                solution = solution.RemoveMetadataReference(id, reference)
+                    .AddProjectReference(id, new ProjectReference(target, reference.Properties.Aliases));
+                linked++;
+            }
+        }
+        return (solution, linked);
+    }
+
+    static string? CommonAncestor(string? a, string b)
+    {
+        if (a is null)
+            return null;
+        while (!IsBeneath(b, a))
+        {
+            a = Path.GetDirectoryName(a);
+            if (a is null)
+                return null;
+        }
+        return a;
+    }
+
+    static bool IsBeneath(string path, string directory) =>
+        path.Equals(directory, Uris.PathComparison)
+        || path.StartsWith(directory.TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar, Uris.PathComparison);
 
     [GeneratedRegex(@"'([^']+\.[a-z]{1,3}proj)'", RegexOptions.IgnoreCase)]
     private static partial Regex ProjectPath();

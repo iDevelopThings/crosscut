@@ -521,12 +521,14 @@ public sealed class WorkerLifetimeTests
     }
 
     [Fact]
-    public async Task References_name_a_project_using_the_searched_one_as_a_built_file_as_not_searched()
+    public async Task References_name_a_project_using_the_searched_one_as_a_built_file_outside_the_checkout_as_not_searched()
     {
-        // probe/ is the fixture, built; consumer/ references a copy of its Probe.dll, as a
-        // project does that takes another project's output through a third one's build. A
-        // reference to the project's own output would load as a project reference.
+        // probe/ is the fixture, built; consumer/ references a copy of its Probe.dll kept
+        // outside the checkout, as a package or another repository's output is. A copy beneath
+        // the checkout is linked to the project (ADR 0005 §8), as the scenario
+        // built_file_references_reach_the_project shows.
         var root = Scratch.Directory;
+        var outside = Scratch.Directory;
         var probe = Path.Combine(root, "probe");
         Directory.CreateDirectory(probe);
         foreach (var file in Directory.GetFiles(Path.Combine(Repository.Root, "tests", "fixtures", "overload", "baseline")))
@@ -539,10 +541,10 @@ public sealed class WorkerLifetimeTests
                 <TargetFramework>net8.0</TargetFramework>
               </PropertyGroup>
               <ItemGroup>
-                <Reference Include="Probe" HintPath="../lib/Probe.dll" />
+                <Reference Include="Probe" HintPath="OUTSIDE" />
               </ItemGroup>
             </Project>
-            """);
+            """.Replace("OUTSIDE", Path.Combine(outside, "Probe.dll")));
         File.WriteAllText(Path.Combine(consumer, "Consumer.cs"), "public static class Consumer { }\n");
         var solution = Path.Combine(root, "All.slnx");
         File.WriteAllText(solution, """
@@ -554,8 +556,7 @@ public sealed class WorkerLifetimeTests
         await Task.Run(() =>
         {
             Processes.Run("dotnet", ["build", Path.Combine(probe, "Probe.csproj"), "-c", "Debug"], root);
-            Directory.CreateDirectory(Path.Combine(root, "lib"));
-            File.Copy(Path.Combine(probe, "bin", "Debug", "net8.0", "Probe.dll"), Path.Combine(root, "lib", "Probe.dll"));
+            File.Copy(Path.Combine(probe, "bin", "Debug", "net8.0", "Probe.dll"), Path.Combine(outside, "Probe.dll"));
             Processes.Run("dotnet", ["restore", solution], root);
         }, TestContext.Current.CancellationToken);
 

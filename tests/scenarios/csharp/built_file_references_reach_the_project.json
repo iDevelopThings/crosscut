@@ -1,0 +1,112 @@
+{
+  "about": "ADR 0005 §8: a project that compiles against a copy of a sibling project's built file in another project's output (as a GameEngine sample does against the engine assemblies in the editor's output, by HintPath) binds to the sibling's source once the base is loaded, so references to a symbol of the sibling reach it, completely, with no not_searched gap, and its use resolves to the source definition. MSBuildWorkspace links only a reference to the sibling's own output file.",
+  "checkouts": {
+    "a": {
+      "repository": [],
+      "files": {
+        ".gitignore": [
+          "bin/\n",
+          "obj/\n"
+        ],
+        "All.slnx": [
+          "<Solution>\n",
+          "  <Project Path=\"Lib/Lib.csproj\" />\n",
+          "  <Project Path=\"Host/Host.csproj\" />\n",
+          "  <Project Path=\"App/App.csproj\" />\n",
+          "</Solution>\n"
+        ],
+        "Lib/Lib.csproj": [
+          "<Project Sdk=\"Microsoft.NET.Sdk\">\n",
+          "  <PropertyGroup>\n",
+          "    <TargetFramework>net8.0</TargetFramework>\n",
+          "  </PropertyGroup>\n",
+          "</Project>\n"
+        ],
+        "Lib/Widget.cs": [
+          "public class Widget\n",
+          "{\n",
+          "    public void Run() { }\n",
+          "}\n"
+        ],
+        "App/App.csproj": [
+          "<Project Sdk=\"Microsoft.NET.Sdk\">\n",
+          "  <PropertyGroup>\n",
+          "    <OutputType>Exe</OutputType>\n",
+          "    <TargetFramework>net8.0</TargetFramework>\n",
+          "  </PropertyGroup>\n",
+          "  <ItemGroup>\n",
+          "    <Reference Include=\"Lib\" HintPath=\"..\\Host\\bin\\Debug\\net8.0\\Lib.dll\" />\n",
+          "  </ItemGroup>\n",
+          "</Project>\n"
+        ],
+        "App/Program.cs": [
+          "new Widget().Run();\n"
+        ],
+        "crosscut.toml": [
+          "[languages.csharp]\n",
+          "solution = \"All.slnx\"\n",
+          "build = [\"Host/Host.csproj\"]\n"
+        ],
+        "Host/Host.csproj": [
+          "<Project Sdk=\"Microsoft.NET.Sdk\">\n",
+          "  <PropertyGroup>\n",
+          "    <TargetFramework>net8.0</TargetFramework>\n",
+          "  </PropertyGroup>\n",
+          "  <ItemGroup>\n",
+          "    <ProjectReference Include=\"..\\Lib\\Lib.csproj\" />\n",
+          "  </ItemGroup>\n",
+          "</Project>\n"
+        ],
+        "Host/Host.cs": [
+          "public static class Host { }\n"
+        ]
+      }
+    }
+  },
+  "steps": [
+    {
+      "open": "a"
+    },
+    {
+      "about": "References of Widget.Run reach App, which names Lib only as a built file, and the search is complete.",
+      "call": "semantic.references",
+      "params": {
+        "workspace_id": "$a",
+        "path": "Lib/Widget.cs",
+        "line": 3,
+        "column": 17,
+        "include_declaration": false
+      },
+      "expect": {
+        "coverage": {
+          "complete": true,
+          "gaps": []
+        },
+        "references": [
+          {
+            "kind": "workspace",
+            "path": "App/Program.cs"
+          }
+        ]
+      }
+    },
+    {
+      "about": "App's use resolves to the source, not to metadata of the built file.",
+      "call": "semantic.definition",
+      "params": {
+        "workspace_id": "$a",
+        "path": "App/Program.cs",
+        "line": 1,
+        "column": 15
+      },
+      "expect": {
+        "definitions": [
+          {
+            "kind": "workspace",
+            "path": "Lib/Widget.cs"
+          }
+        ]
+      }
+    }
+  ]
+}

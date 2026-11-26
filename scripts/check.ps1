@@ -670,7 +670,7 @@ try {
                 'An_edit_during_a_slow_references_request_neither_waits_for_it_nor_cancels_it',
                 'A_generated_location_names_its_generator_and_hint_and_its_text_is_readable',
                 'References_include_declarations_as_asked_and_follow_the_sessions_fork',
-                'References_name_a_project_using_the_searched_one_as_a_built_file_as_not_searched',
+                'References_name_a_project_using_the_searched_one_as_a_built_file_outside_the_checkout_as_not_searched',
                 'A_project_or_analyzer_that_fails_to_load_is_a_gap_and_fails_nothing',
                 'A_failed_load_sends_crosscut_failed_and_the_worker_exits',
                 'Messages_before_the_load_apply_in_order_and_requests_wait_for_it',

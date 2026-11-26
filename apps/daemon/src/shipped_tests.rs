@@ -855,7 +855,7 @@ fn workers(sample: &UsageSample) -> Vec<&ProcessUsage> {
 /// the repository's `crosscut.toml`. One run, since each base is minutes of build:
 ///
 /// - a definition on a method added to a worktree just before the call resolves to it;
-/// - references of an engine symbol a sample uses name the sample's project `NotSearched`;
+/// - references of an engine symbol a sample uses reach the sample, whose built-file reference is linked;
 /// - a generated location's text is readable at the answer's revision;
 /// - the worker's tree, with the BuildHost its load runs, is in the daemon's measured tree;
 /// - a `.csproj` edit is served by the dedicated server on its own checkout;
@@ -970,8 +970,9 @@ fn gameengine_acceptance_through_the_daemon() {
     );
     std::fs::write(w2.join(OPERATION), text.replace(PROBE, BROKEN)).unwrap();
 
-    // ADR 0005 §8: a sample uses `StableId` through Kiln.Foundation's built file.
-    let (_, coverage) = world.all_references(a, "src/Kiln.Foundation/StableId.cs", stable);
+    // ADR 0005 §8: a sample uses `StableId` through a copy of Kiln.Foundation's built file in
+    // the editor's output, linked to the project, so its references reach the sample.
+    let (found, coverage) = world.all_references(a, "src/Kiln.Foundation/StableId.cs", stable);
     let not_searched: Vec<&str> = match &coverage {
         Coverage::Partial(gaps) => gaps
             .iter()
@@ -981,8 +982,14 @@ fn gameengine_acceptance_through_the_daemon() {
         Coverage::Complete => Vec::new(),
     };
     assert!(
-        not_searched.contains(&"samples/HueCry/Source/HueCry.Game/HueCry.Game.csproj"),
+        !not_searched
+            .iter()
+            .any(|p| p.starts_with("samples/HueCry/")),
         "{coverage:?}"
+    );
+    assert!(
+        found.iter().any(|f| f.starts_with("samples/HueCry/")),
+        "{found:?}"
     );
 
     // A generated location: `FixedList4<T>.Count` is written by Kiln.Generators.
