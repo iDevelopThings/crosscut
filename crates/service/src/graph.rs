@@ -473,8 +473,9 @@ impl GraphProvider for StoredGraph {
         cx: &'a RequestContext,
         snapshot: Arc<dyn Snapshot>,
         symbol: SymbolRef,
+        full: bool,
     ) -> BoxFuture<'a, GraphResult<Sources>> {
-        Box::pin(async move { crate::reads::symbol_source(self, cx, &*snapshot, &symbol) })
+        Box::pin(async move { crate::reads::symbol_source(self, cx, &*snapshot, &symbol, full) })
     }
 
     fn search_text<'a>(

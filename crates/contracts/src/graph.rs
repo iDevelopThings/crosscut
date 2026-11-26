@@ -574,16 +574,43 @@ pub struct TraceQuery {
 }
 
 /// A symbol's declaration as its file holds it at the answer's revision: the bytes of its
-/// body range, which are the whole definition the rules captured.
+/// body range, which are the whole definition the rules captured, or for a definition longer
+/// than [`LONG_DEFINITION_LINES`] with members, unless the whole was asked for, its head and
+/// one line per member.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SymbolSource {
     /// The symbol, found again at the answer's revision as [`SymbolHandle`] says.
     pub symbol: Symbol,
-    /// The text of `symbol.body`, with any bytes that are not UTF-8 replaced by U+FFFD.
-    /// `None` when the file's bytes on disk are no longer the revision's, which the
-    /// answer's coverage then names.
+    /// The text of `symbol.body`, with any bytes that are not UTF-8 replaced by U+FFFD; with
+    /// `members`, only its head, up to the line its first member starts on. `None` when the
+    /// file's bytes on disk are no longer the revision's, which the answer's coverage then
+    /// names.
     pub text: Option<String>,
+    /// The definitions directly inside a long one, in file order, when its text is only its
+    /// head.
+    pub members: Option<Vec<SourceMember>>,
 }
+
+/// Lines a definition spans beyond which its source answer is its head and its members,
+/// unless the whole text is asked for.
+pub const LONG_DEFINITION_LINES: u32 = 150;
+
+/// A member of a long definition, named by its place: the line of its declaration where its
+/// name is, trimmed.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SourceMember {
+    pub name: String,
+    pub kind: SymbolKind,
+    /// The zero-based line its name is on.
+    pub name_line: u32,
+    /// Its zero-based lines.
+    pub body_lines: crate::source::LineSpan,
+    /// The line its name is on, trimmed, and cut at [`SIGNATURE_CHARS`] characters.
+    pub signature: String,
+}
+
+/// Characters of a member's signature line kept.
+pub const SIGNATURE_CHARS: usize = 160;
 
 /// Text or a regular expression to find in the files of a workspace's view.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -710,12 +737,14 @@ pub trait GraphProvider: Send + Sync {
         gaps: PageRequest,
     ) -> BoxFuture<'a, GraphResult<CoverageReport>>;
 
-    /// The declaration text of each definition `symbol` names at the snapshot's revision.
+    /// The declaration text of each definition `symbol` names at the snapshot's revision:
+    /// whole when `full`, else a long definition's head and members ([`SymbolSource`]).
     fn symbol_source<'a>(
         &'a self,
         cx: &'a RequestContext,
         snapshot: Arc<dyn Snapshot>,
         symbol: SymbolRef,
+        full: bool,
     ) -> BoxFuture<'a, GraphResult<Sources>>;
 
     /// One page of matches in the snapshot's files, in path and then byte order.
@@ -800,12 +829,14 @@ pub trait StructuralQueries: Send + Sync {
     ) -> GraphResult<Traces>;
 
     /// The declaration text of each definition `symbol` matches, at the workspace's latest
-    /// revision, as [`StructuralQueries::neighbors`] matches it.
+    /// revision, as [`StructuralQueries::neighbors`] matches it: the whole text when `full`,
+    /// else a long definition's head and members ([`SymbolSource`]).
     fn symbol_source(
         &self,
         cx: &RequestContext,
         workspace: WorkspaceId,
         symbol: SymbolRef,
+        full: bool,
     ) -> GraphResult<Sources>;
 
     /// One page of the matches of a text or a regular expression in the files of the

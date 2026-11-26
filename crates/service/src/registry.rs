@@ -1632,6 +1632,7 @@ impl StructuralQueries for Registry {
         cx: &RequestContext,
         workspace: WorkspaceId,
         symbol: SymbolRef,
+        full: bool,
     ) -> GraphResult<Sources> {
         let page = PageRequest {
             limit: 1,
@@ -1652,7 +1653,7 @@ impl StructuralQueries for Registry {
             reach,
             || in_scope(workspace, &owners),
             |cx, graph, snapshot| {
-                futures_executor::block_on(graph.symbol_source(cx, snapshot, symbol))
+                futures_executor::block_on(graph.symbol_source(cx, snapshot, symbol, full))
             },
             |_| None,
         )

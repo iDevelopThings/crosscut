@@ -100,14 +100,21 @@ function cellsOf(line: string): string[] {
 function rowsOf(text: string, key: string): Record<string, string>[] {
     const lines = text.split(/\r?\n/);
     const header = lines.findIndex(line =>
-        new RegExp(`^\\s*${key}: \\d+  \\(cols: [^)]*\\)(  by file(, names nested)?)?$`).test(line));
+        new RegExp(`^\\s*${key}: \\d+  \\(cols: [^)]*\\)(  by file(, by symbol \\([^)]*\\)|, names nested)?)?(  all: .*)?$`).test(line));
     if (header < 0) throw new Error(`no ${key} table in:\n${text}`);
     const indent = lines[header]!.length - lines[header]!.trimStart().length;
     const count = Number(/: (\d+)  /.exec(lines[header]!)![1]);
     const columns = /\(cols: ([^)]*)\)/.exec(lines[header]!)![1]!.split(" ");
     const byFile = lines[header]!.includes(")  by file");
-    const nested = lines[header]!.endsWith("names nested");
-    const base = indent + (byFile ? 4 : 2);
+    const [shape, all = ""] = lines[header]!.split("  all: ");
+    const nested = shape!.endsWith("names nested");
+    // The cells every row has, said once in the header.
+    const shared = Object.fromEntries([...all.matchAll(/(\S+?)=("(?:[^"\\]|\\.)*"|\S+)/g)]
+        .map(([, column, value]) => [column, value!.startsWith("\"") ? JSON.parse(value!) : value]));
+    // With `by symbol (…)`, a line of those columns heads the rows inside that symbol.
+    const own = /, by symbol \(([^)]*)\)/.exec(shape!)?.[1]?.split(" ");
+    let symbol: Record<string, string> = {};
+    const base = indent + (byFile ? 4 : 2) + (own ? 2 : 0);
     const rows: Record<string, string>[] = [];
     let file: string | undefined;
     const open: string[] = [];
@@ -119,17 +126,25 @@ function rowsOf(text: string, key: string): Record<string, string>[] {
             open.length = 0;
             continue;
         }
+        const place = (cell: string) => file !== undefined && cell.startsWith(":") ? `${file}${cell}` : cell;
+        if (own && pad === indent + 4) {
+            const cells = cellsOf(line.trim()).map(place);
+            symbol = Object.fromEntries(own.map((column, n) => [column, cells[n]!]).filter(([, cell]) => cell !== "-"));
+            continue;
+        }
         const depth = (pad - base) / 2;
         // A deeper line that is not a nested row is a table under a row.
         if (pad < base || !Number.isInteger(depth) || (depth > 0 && !nested)) continue;
-        const cells = cellsOf(line.trim()).map(cell => file !== undefined && cell.startsWith(":") ? `${file}${cell}` : cell);
-        const row = Object.fromEntries(columns.map((column, n) => [column, cells[n]!]));
+        const cells = cellsOf(line.trim()).map(place);
+        // `×n` after a row's cells is n identical rows.
+        const times = cells.length === columns.length + 1 && /^×\d+$/.test(cells.at(-1)!) ? Number(cells.pop()!.slice(1)) : 1;
+        const row = {...shared, ...symbol, ...Object.fromEntries(columns.map((column, n) => [column, cells[n]!]))};
         if (nested && row.qualified_name !== undefined) {
             open.length = depth;
             if (depth > 0) row.qualified_name = `${open[depth - 1]}.${row.qualified_name}`;
             open.push(row.qualified_name);
         }
-        rows.push(row);
+        for (let n = 0; n < times; n++) rows.push({...row});
     }
     if (rows.length !== count) throw new Error(`${key} says ${count} rows but has ${rows.length}:\n${text}`);
     return rows;
@@ -916,12 +931,13 @@ for (const provider of ["claude", "codex"] as const satisfies readonly Provider[
                 + "semantic_definition at a site (path, line, column)";
             expect(hinted.name).toBe("mcp__crosscut__graph_neighbors");
             const hintedText = textOf(hinted.content);
-            expect(hintedText).toContain(" candidate ");
+            expect(rowsOf(hintedText, "edges").some(edge => edge.confidence === "candidate")).toBe(true);
             expect(hintedText.trimEnd().split("\n").at(-1)).toBe(hint);
             expect(unhinted.name).toBe("mcp__crosscut__graph_neighbors");
             const unhintedText = textOf(unhinted.content);
-            expect(unhintedText).toContain(" resolved ");
-            expect(unhintedText).not.toContain(" candidate ");
+            const unhintedEdges = rowsOf(unhintedText, "edges");
+            expect(unhintedEdges.length).toBeGreaterThan(0);
+            expect(unhintedEdges.every(edge => edge.confidence === "resolved")).toBe(true);
             expect(unhintedText).not.toContain("hint:");
             expect(final).toBe("Edges received.");
         } finally {

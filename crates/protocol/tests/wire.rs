@@ -27,9 +27,9 @@ use crosscut_contracts::evidence::{
 };
 use crosscut_contracts::graph::{
     CoverageReport, Direction, Edge, EdgeKind, EdgeTarget, GraphResult, Matched, NeighborQuery,
-    Neighbors, RankBasis, RankQuery, RankedSymbol, SiteLocation, Sources, StructuralQueries,
-    Symbol, SymbolEdges, SymbolHandle, SymbolKind, SymbolQuery, SymbolRef, SymbolSource, TextMatch,
-    TextQuery, TracePair, TraceQuery, Traces,
+    Neighbors, RankBasis, RankQuery, RankedSymbol, SiteLocation, SourceMember, Sources,
+    StructuralQueries, Symbol, SymbolEdges, SymbolHandle, SymbolKind, SymbolQuery, SymbolRef,
+    SymbolSource, TextMatch, TextQuery, TracePair, TraceQuery, Traces,
 };
 use crosscut_contracts::host::ProbeError;
 use crosscut_contracts::manage::*;
@@ -738,9 +738,21 @@ fn source_answer() -> Answer<Sources> {
         coverage: source.coverage,
         value: Sources {
             matched: Matched::ONE,
+            // A long definition's head and its member, as a source answer gives them unless
+            // the whole text is asked for.
             answers: vec![SymbolSource {
                 symbol: source.value.items.remove(0),
-                text: Some("type Widget {\n  size: u32\n}".into()),
+                text: Some("type Widget {".into()),
+                members: Some(vec![SourceMember {
+                    name: "size".into(),
+                    kind: SymbolKind::Field,
+                    name_line: 13,
+                    body_lines: LineSpan {
+                        first: 13,
+                        last: 13,
+                    },
+                    signature: "size: u32".into(),
+                }]),
             }],
         },
     }
@@ -1353,6 +1365,7 @@ fn lifecycle_request_fixtures() {
             symbol: WireSymbolRef::Name(WireSymbolName {
                 name: "Widget".into(),
             }),
+            full: true,
         },
     );
     check(
@@ -3300,6 +3313,8 @@ struct Fake {
     /// Workspace, directory and page of each `coverage`.
     coverages: Mutex<Vec<(WorkspaceId, Option<WorkspacePath>, PageRequest)>>,
     sources: Mutex<Vec<(WorkspaceId, SymbolRef)>>,
+    /// Each source call's `full`.
+    source_full: Mutex<Vec<bool>>,
     texts: Mutex<Vec<(WorkspaceId, TextQuery)>>,
     ranks: Mutex<Vec<(WorkspaceId, RankQuery)>>,
     /// Workspace and query of each `definition`.
@@ -3476,8 +3491,10 @@ impl StructuralQueries for Fake {
         _: &RequestContext,
         workspace: WorkspaceId,
         symbol: SymbolRef,
+        full: bool,
     ) -> GraphResult<Sources> {
         self.sources.lock().unwrap().push((workspace, symbol));
+        self.source_full.lock().unwrap().push(full);
         self.describe(workspace).map(|_| source_answer())
     }
 
@@ -4090,9 +4107,14 @@ fn dispatch_runs_a_symbol_source_a_text_search_and_a_ranked_search_with_every_pa
     .unwrap();
     call(
         METHOD_SYMBOL_SOURCE,
-        json!({"workspace_id": workspace, "symbol": {"name": "Widget.render"}}),
+        json!({"workspace_id": workspace, "symbol": {"name": "Widget.render"}, "full": true}),
     )
     .unwrap();
+    // `full` reaches the operation, false when absent.
+    assert_eq!(
+        *operations.source_full.lock().unwrap(),
+        vec![false, false, false, true]
+    );
     let path = WorkspacePath::new("src/widget.toy").unwrap();
     assert_eq!(
         *operations.sources.lock().unwrap(),

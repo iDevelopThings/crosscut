@@ -949,7 +949,8 @@ describe("stand-in daemons", () => {
       const source = (await fixture("graph_symbol_source.request")) as SymbolSourceRequest;
       const sourced = await client.symbolSource(source);
       expect(sourced).toEqual(responses.get("graph.symbol_source") as never);
-      expect(sourced.answers.map((answer) => answer.text)).toEqual(["type Widget {\n  size: u32\n}"]);
+      expect(sourced.answers.map((answer) => answer.text)).toEqual(["type Widget {"]);
+      expect(sourced.answers[0]?.members?.map((member) => member.signature)).toEqual(["size: u32"]);
       const text = (await fixture("graph_search_text.request")) as SearchTextRequest;
       const found = await client.searchText(text);
       expect(found).toEqual(responses.get("graph.search_text") as never);

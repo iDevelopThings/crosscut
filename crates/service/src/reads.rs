@@ -18,8 +18,8 @@ use std::sync::Arc;
 use crosscut_contracts::error::DomainError;
 use crosscut_contracts::evidence::{Coverage, CoverageGap, Cursor, GapReason, Page};
 use crosscut_contracts::graph::{
-    FileFacts, GraphResult, RankBasis, RankQuery, RankedSymbol, Sources, SymbolRef, SymbolSource,
-    TextMatch, TextQuery,
+    FileFacts, GraphResult, LONG_DEFINITION_LINES, RankBasis, RankQuery, RankedSymbol,
+    SIGNATURE_CHARS, SourceMember, Sources, SymbolRef, SymbolSource, TextMatch, TextQuery,
 };
 use crosscut_contracts::plugin::LanguageId;
 use crosscut_contracts::resource::RequestContext;
@@ -141,6 +141,7 @@ pub(crate) fn symbol_source(
     cx: &RequestContext,
     snapshot: &dyn Snapshot,
     reference: &SymbolRef,
+    full: bool,
 ) -> GraphResult<Sources> {
     let revision = snapshot.revision();
     let view = crate::edges::View::new(graph, cx, revision);
@@ -173,19 +174,49 @@ pub(crate) fn symbol_source(
                 ),
             });
         }
-        let text = match snapshot.read(cx, &path) {
-            Ok(bytes) => bytes
-                .get(body.start as usize..body.end as usize)
-                .map(|text| String::from_utf8_lossy(text).into_owned()),
+        let long = symbol
+            .body_lines
+            .last
+            .saturating_sub(symbol.body_lines.first)
+            >= LONG_DEFINITION_LINES;
+        let (text, members) = match snapshot.read(cx, &path) {
+            Ok(bytes) => {
+                // With members, the text ends at the line its first member starts on; a
+                // definition whose first member starts on its own first line has no head
+                // apart from it, so it answers its whole text.
+                let head = (!full && long)
+                    .then(|| head_end(&at.file.facts, at.index, &bytes))
+                    .flatten()
+                    .filter(|end| *end > body.start);
+                let members = head
+                    .map(|_| members_of(&at.file.facts, at.index, &bytes))
+                    .filter(|members| !members.is_empty());
+                let end = match &members {
+                    Some(_) => head.unwrap_or(body.end),
+                    None => body.end,
+                };
+                let text = bytes.get(body.start as usize..end as usize).map(|text| {
+                    let text = String::from_utf8_lossy(text);
+                    match &members {
+                        Some(_) => text.trim_end().to_owned(),
+                        None => text.into_owned(),
+                    }
+                });
+                (text, members)
+            }
             Err(error) => {
                 let gap = unread(&path, error)?;
                 if !gaps.contains(&gap) {
                     gaps.push(gap);
                 }
-                None
+                (None, None)
             }
         };
-        answers.push(SymbolSource { symbol, text });
+        answers.push(SymbolSource {
+            symbol,
+            text,
+            members,
+        });
     }
     coverage = with_gaps(coverage, gaps);
     let sources = Sources {
@@ -193,6 +224,62 @@ pub(crate) fn symbol_source(
         answers,
     };
     Ok(graph.answer(revision, coverage, sources))
+}
+
+/// The definitions directly inside definition `index`, each by the line its name is on.
+fn members_of(facts: &FileFacts, index: u32, bytes: &[u8]) -> Vec<SourceMember> {
+    facts
+        .definitions
+        .iter()
+        .filter(|d| d.container == Some(index))
+        .map(|d| SourceMember {
+            name: d.name.clone(),
+            kind: d.kind.clone(),
+            name_line: d.name_line,
+            body_lines: d.body_lines,
+            signature: signature(bytes, d.name_range.start as usize),
+        })
+        .collect()
+}
+
+/// Where the head of definition `index` ends: the start of the line its first member starts
+/// on.
+fn head_end(facts: &FileFacts, index: u32, bytes: &[u8]) -> Option<u32> {
+    let first = facts
+        .definitions
+        .iter()
+        .filter(|d| d.container == Some(index))
+        .map(|d| d.body_range.start)
+        .min()?;
+    let before = bytes.get(..first as usize)?;
+    Some(
+        before
+            .iter()
+            .rposition(|b| *b == b'\n')
+            .map_or(0, |n| n as u32 + 1),
+    )
+}
+
+/// The line holding byte `at`, trimmed and cut at [`SIGNATURE_CHARS`] characters.
+fn signature(bytes: &[u8], at: usize) -> String {
+    let at = at.min(bytes.len());
+    let start = bytes[..at]
+        .iter()
+        .rposition(|b| *b == b'\n')
+        .map_or(0, |n| n + 1);
+    let end = bytes[at..]
+        .iter()
+        .position(|b| *b == b'\n')
+        .map_or(bytes.len(), |n| at + n);
+    let line = String::from_utf8_lossy(&bytes[start..end]);
+    let line = line.trim();
+    if line.chars().count() > SIGNATURE_CHARS {
+        let mut cut: String = line.chars().take(SIGNATURE_CHARS).collect();
+        cut.push('…');
+        cut
+    } else {
+        line.to_owned()
+    }
 }
 
 // ---------------------------------------------------------------------------------------

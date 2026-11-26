@@ -587,11 +587,11 @@ answers: 2  (cols: from to paths)
           run calls 1 candidate #1 src/main.toy:4 #2
           draw calls 1 candidate #2 src/main.toy:9 #3
   #1 #4 []
-refs: 4  (cols: ref qualified_name kind at)
-  #1 main function src/main.toy:2-4
-  #2 run function src/main.toy:7-9
-  #3 draw function src/canvas.toy:5-7
-  #4 draw function src/paper.toy:8-10
+refs: 4  (cols: ref qualified_name at)  all: kind=function
+  #1 main src/main.toy:2-4
+  #2 run src/main.toy:7-9
+  #3 draw src/canvas.toy:5-7
+  #4 draw src/paper.toy:8-10
 hint: candidates and counts are name matches; for compiler-resolved results call semantic_definition at a site (path, line, column)
 ```
 
@@ -847,7 +847,7 @@ hint: candidates and counts are name matches; for compiler-resolved results call
 
 ### graph_symbol_source
 
-Read one symbol's full source with its lines, instead of reading its file. A name matching several definitions reads each, up to 8.
+Read one symbol's full source with its lines, instead of reading its file. A name matching several definitions reads each, up to 8. A definition over 150 lines answers its head and its members; read a member by its line, or pass full.
 
 Read-only: **yes** (`readOnlyHint`; a client may run it beside other calls)
 
@@ -858,6 +858,7 @@ Loaded up front: **yes** (`_meta` `anthropic/alwaysLoad`: Claude Code puts its s
 | Name | Type | Required | Description |
 |---|---|---|---|
 | `format` | `compact` \| `json` | optional, default `compact` | `compact`: terse lines, a symbol by its `at` and qualified name (which name it to later calls). `json`: the full structured answer, handles included. |
+| `full` | boolean | optional | The whole text of a definition over 150 lines, instead of its head and members; false by default. |
 | `symbol` | [`WireSymbolRef`](#wiresymbolref) | required | `{"path", "line"}` from a listed symbol's `at`, `{"name"}`, or a `handle`. |
 | `workspace_id` | string `^ws_[0-9a-f]{32}$` | required | A workspace's ID, from workspace.open. |
 
@@ -877,6 +878,7 @@ Arguments:
 
 ```jsonc
 {
+  "full": true,
   "symbol": {
     "name": "Widget"
   },
@@ -890,12 +892,10 @@ Result:
 coverage: complete
 revision: 1763600000000
 matched: answered=1 total=1 total_exact=true
-answers: 1  (cols: qualified_name kind at)
-  Widget type src/widget.toy:13-15
-    text: |-
-      type Widget {
-        size: u32
-      }
+answers: 1  (cols: qualified_name kind at text)
+  Widget type src/widget.toy:13-15 "type Widget {"
+    members: 1  (cols: name kind at signature)
+      size field 14 "size: u32"
 ```
 
 ### graph_search_text
@@ -1425,10 +1425,8 @@ item:
   detail: Widget
 calls: 1  (cols: item.kind item.location item.location.kind item.location.range item.name item.detail)
   function C:\sdk\toy\core.toy external 4..9 Clamp Widget
-    sites: 2  (cols: kind at)  by file
-      src/widget.toy
-        workspace :13:8-13:14
-        workspace :13:8-13:14
+    sites: 2  (cols: kind at)
+      workspace src/widget.toy:13:8-13:14 ×2
 next_cursor: ws_00000000000000000000000000002222.1763600000000.0a0b
 ```
 
@@ -2611,6 +2609,18 @@ Where an edge was found.
 | `path` | string | required | Forward-slash path relative to the workspace root. |
 | `range` | [`WireRange`](#wirerange) | required |  |
 
+### WireSourceMember
+
+A member of a long definition.
+
+| Name | Type | Required | Description |
+|---|---|---|---|
+| `kind` | [`WireSymbolKind`](#wiresymbolkind) | required |  |
+| `line` | integer ≥ 1 | required | The line its name is on, numbered from 1. |
+| `lines` | [`WireLines`](#wirelines) | required | The lines it spans, numbered from 1. |
+| `name` | string | required |  |
+| `signature` | string | required | The line its name is on, trimmed; a long one is cut, ending in `…`. |
+
 ### WireSpan
 
 Where a range starts and where it ends, the end being the position just after its last
@@ -2661,8 +2671,9 @@ One answered definition's declaration.
 
 | Name | Type | Required | Description |
 |---|---|---|---|
+| `members` | array of [`WireSourceMember`](#wiresourcemember) | optional | For a definition over 150 lines with members, unless `full` was asked: the definitions directly inside it, in file order, and `text` is only its head. Read one by its `line`, or the whole with `full`. |
 | `symbol` | [`WireSymbol`](#wiresymbol) | required | The definition at the answer's revision; its `body` and `body_lines` are where `text` is in the file. |
-| `text` | string | optional | The declaration's text, its whole `body` range, any bytes that are not UTF-8 replaced by U+FFFD. Absent only when `coverage` says why. |
+| `text` | string | optional | The declaration's text, its whole `body` range, any bytes that are not UTF-8 replaced by U+FFFD; beside `members`, only its head. Absent only when `coverage` says why. |
 
 ### WireTextMatch
 

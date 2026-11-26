@@ -1,6 +1,18 @@
 {
   "answers": [
     {
+      "members": [
+        {
+          "kind": "field",
+          "line": 14,
+          "lines": {
+            "first": 14,
+            "last": 14
+          },
+          "name": "size",
+          "signature": "size: u32"
+        }
+      ],
       "symbol": {
         "body": {
           "end": 160,
@@ -22,7 +34,7 @@
         "path": "src/widget.toy",
         "qualified_name": "Widget"
       },
-      "text": "type Widget {\n  size: u32\n}"
+      "text": "type Widget {"
     }
   ],
   "coverage": {

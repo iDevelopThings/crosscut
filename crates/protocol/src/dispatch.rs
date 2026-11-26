@@ -238,7 +238,8 @@ pub fn visit_operations(visitor: &mut impl OperationVisitor) {
     visitor.operation::<SymbolSourceRequest, SymbolSourceResponse>(
         METHOD_SYMBOL_SOURCE,
         "Read one symbol's full source with its lines, instead of reading its file. A name \
-         matching several definitions reads each, up to 8.",
+         matching several definitions reads each, up to 8. A definition over 150 lines \
+         answers its head and its members; read a member by its line, or pass full.",
     );
     visitor.operation::<SearchTextRequest, SearchTextResponse>(
         METHOD_SEARCH_TEXT,
@@ -678,7 +679,8 @@ pub fn dispatch(
         METHOD_SYMBOL_SOURCE => {
             let request: SymbolSourceRequest = parse(params)?;
             let symbol = request.query()?;
-            let answer = operations.symbol_source(cx, request.workspace_id.0, symbol)?;
+            let answer =
+                operations.symbol_source(cx, request.workspace_id.0, symbol, request.full)?;
             encode(&SymbolSourceResponse::from(&answer))
         }
         METHOD_SEARCH_TEXT => {

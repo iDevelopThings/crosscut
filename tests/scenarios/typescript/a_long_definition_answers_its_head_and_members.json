@@ -1,0 +1,490 @@
+{
+  "about": "graph.symbol_source of a definition over 150 lines with members answers its head, the text up to the line its first member starts on, and each member directly inside it with its name, kind, lines and the line its name is on; `full` answers the whole text, a member read by its line answers its own text, and a short definition answers its whole text.",
+  "servers": false,
+  "checkouts": {
+    "a": {
+      "repository": [
+        "typescript-project/baseline"
+      ],
+      "files": {
+        "src/long.ts": [
+          "export class Long {\n",
+          "  private count = 0;\n",
+          "\n",
+          "  first(n: number): number {\n",
+          "    n += 1;\n",
+          "    n += 1;\n",
+          "    n += 1;\n",
+          "    n += 1;\n",
+          "    n += 1;\n",
+          "    n += 1;\n",
+          "    n += 1;\n",
+          "    n += 1;\n",
+          "    n += 1;\n",
+          "    n += 1;\n",
+          "    n += 1;\n",
+          "    n += 1;\n",
+          "    n += 1;\n",
+          "    n += 1;\n",
+          "    n += 1;\n",
+          "    n += 1;\n",
+          "    n += 1;\n",
+          "    n += 1;\n",
+          "    n += 1;\n",
+          "    n += 1;\n",
+          "    n += 1;\n",
+          "    n += 1;\n",
+          "    n += 1;\n",
+          "    n += 1;\n",
+          "    n += 1;\n",
+          "    n += 1;\n",
+          "    n += 1;\n",
+          "    n += 1;\n",
+          "    n += 1;\n",
+          "    n += 1;\n",
+          "    n += 1;\n",
+          "    n += 1;\n",
+          "    n += 1;\n",
+          "    n += 1;\n",
+          "    n += 1;\n",
+          "    n += 1;\n",
+          "    n += 1;\n",
+          "    n += 1;\n",
+          "    n += 1;\n",
+          "    n += 1;\n",
+          "    n += 1;\n",
+          "    n += 1;\n",
+          "    n += 1;\n",
+          "    n += 1;\n",
+          "    n += 1;\n",
+          "    n += 1;\n",
+          "    n += 1;\n",
+          "    n += 1;\n",
+          "    n += 1;\n",
+          "    n += 1;\n",
+          "    n += 1;\n",
+          "    n += 1;\n",
+          "    n += 1;\n",
+          "    n += 1;\n",
+          "    n += 1;\n",
+          "    n += 1;\n",
+          "    n += 1;\n",
+          "    n += 1;\n",
+          "    n += 1;\n",
+          "    n += 1;\n",
+          "    n += 1;\n",
+          "    n += 1;\n",
+          "    n += 1;\n",
+          "    n += 1;\n",
+          "    n += 1;\n",
+          "    n += 1;\n",
+          "    n += 1;\n",
+          "    n += 1;\n",
+          "    n += 1;\n",
+          "    n += 1;\n",
+          "    n += 1;\n",
+          "    n += 1;\n",
+          "    n += 1;\n",
+          "    n += 1;\n",
+          "    n += 1;\n",
+          "    n += 1;\n",
+          "    n += 1;\n",
+          "    n += 1;\n",
+          "    n += 1;\n",
+          "    n += 1;\n",
+          "    return n;\n",
+          "  }\n",
+          "\n",
+          "  second(): void {\n",
+          "    this.count++;\n",
+          "    this.count++;\n",
+          "    this.count++;\n",
+          "    this.count++;\n",
+          "    this.count++;\n",
+          "    this.count++;\n",
+          "    this.count++;\n",
+          "    this.count++;\n",
+          "    this.count++;\n",
+          "    this.count++;\n",
+          "    this.count++;\n",
+          "    this.count++;\n",
+          "    this.count++;\n",
+          "    this.count++;\n",
+          "    this.count++;\n",
+          "    this.count++;\n",
+          "    this.count++;\n",
+          "    this.count++;\n",
+          "    this.count++;\n",
+          "    this.count++;\n",
+          "    this.count++;\n",
+          "    this.count++;\n",
+          "    this.count++;\n",
+          "    this.count++;\n",
+          "    this.count++;\n",
+          "    this.count++;\n",
+          "    this.count++;\n",
+          "    this.count++;\n",
+          "    this.count++;\n",
+          "    this.count++;\n",
+          "    this.count++;\n",
+          "    this.count++;\n",
+          "    this.count++;\n",
+          "    this.count++;\n",
+          "    this.count++;\n",
+          "    this.count++;\n",
+          "    this.count++;\n",
+          "    this.count++;\n",
+          "    this.count++;\n",
+          "    this.count++;\n",
+          "    this.count++;\n",
+          "    this.count++;\n",
+          "    this.count++;\n",
+          "    this.count++;\n",
+          "    this.count++;\n",
+          "    this.count++;\n",
+          "    this.count++;\n",
+          "    this.count++;\n",
+          "    this.count++;\n",
+          "    this.count++;\n",
+          "    this.count++;\n",
+          "    this.count++;\n",
+          "    this.count++;\n",
+          "    this.count++;\n",
+          "    this.count++;\n",
+          "    this.count++;\n",
+          "    this.count++;\n",
+          "    this.count++;\n",
+          "    this.count++;\n",
+          "    this.count++;\n",
+          "    this.count++;\n",
+          "    this.count++;\n",
+          "    this.count++;\n",
+          "    this.count++;\n",
+          "    this.count++;\n",
+          "    this.count++;\n",
+          "    this.count++;\n",
+          "    this.count++;\n",
+          "    this.count++;\n",
+          "    this.count++;\n",
+          "    this.count++;\n",
+          "    this.count++;\n",
+          "    this.count++;\n",
+          "    this.count++;\n",
+          "    this.count++;\n",
+          "    this.count++;\n",
+          "    this.count++;\n",
+          "    this.count++;\n",
+          "    this.count++;\n",
+          "    this.count++;\n",
+          "  }\n",
+          "}\n",
+          "\n",
+          "export class Short {\n",
+          "  size = 1;\n",
+          "}\n"
+        ],
+        "src/inline.ts": [
+          "  export class Inline { a = 1;\n",
+          "  m(): void {\n",
+          "    this.a++;\n",
+          "    this.a++;\n",
+          "    this.a++;\n",
+          "    this.a++;\n",
+          "    this.a++;\n",
+          "    this.a++;\n",
+          "    this.a++;\n",
+          "    this.a++;\n",
+          "    this.a++;\n",
+          "    this.a++;\n",
+          "    this.a++;\n",
+          "    this.a++;\n",
+          "    this.a++;\n",
+          "    this.a++;\n",
+          "    this.a++;\n",
+          "    this.a++;\n",
+          "    this.a++;\n",
+          "    this.a++;\n",
+          "    this.a++;\n",
+          "    this.a++;\n",
+          "    this.a++;\n",
+          "    this.a++;\n",
+          "    this.a++;\n",
+          "    this.a++;\n",
+          "    this.a++;\n",
+          "    this.a++;\n",
+          "    this.a++;\n",
+          "    this.a++;\n",
+          "    this.a++;\n",
+          "    this.a++;\n",
+          "    this.a++;\n",
+          "    this.a++;\n",
+          "    this.a++;\n",
+          "    this.a++;\n",
+          "    this.a++;\n",
+          "    this.a++;\n",
+          "    this.a++;\n",
+          "    this.a++;\n",
+          "    this.a++;\n",
+          "    this.a++;\n",
+          "    this.a++;\n",
+          "    this.a++;\n",
+          "    this.a++;\n",
+          "    this.a++;\n",
+          "    this.a++;\n",
+          "    this.a++;\n",
+          "    this.a++;\n",
+          "    this.a++;\n",
+          "    this.a++;\n",
+          "    this.a++;\n",
+          "    this.a++;\n",
+          "    this.a++;\n",
+          "    this.a++;\n",
+          "    this.a++;\n",
+          "    this.a++;\n",
+          "    this.a++;\n",
+          "    this.a++;\n",
+          "    this.a++;\n",
+          "    this.a++;\n",
+          "    this.a++;\n",
+          "    this.a++;\n",
+          "    this.a++;\n",
+          "    this.a++;\n",
+          "    this.a++;\n",
+          "    this.a++;\n",
+          "    this.a++;\n",
+          "    this.a++;\n",
+          "    this.a++;\n",
+          "    this.a++;\n",
+          "    this.a++;\n",
+          "    this.a++;\n",
+          "    this.a++;\n",
+          "    this.a++;\n",
+          "    this.a++;\n",
+          "    this.a++;\n",
+          "    this.a++;\n",
+          "    this.a++;\n",
+          "    this.a++;\n",
+          "    this.a++;\n",
+          "    this.a++;\n",
+          "    this.a++;\n",
+          "    this.a++;\n",
+          "    this.a++;\n",
+          "    this.a++;\n",
+          "    this.a++;\n",
+          "    this.a++;\n",
+          "    this.a++;\n",
+          "    this.a++;\n",
+          "    this.a++;\n",
+          "    this.a++;\n",
+          "    this.a++;\n",
+          "    this.a++;\n",
+          "    this.a++;\n",
+          "    this.a++;\n",
+          "    this.a++;\n",
+          "    this.a++;\n",
+          "    this.a++;\n",
+          "    this.a++;\n",
+          "    this.a++;\n",
+          "    this.a++;\n",
+          "    this.a++;\n",
+          "    this.a++;\n",
+          "    this.a++;\n",
+          "    this.a++;\n",
+          "    this.a++;\n",
+          "    this.a++;\n",
+          "    this.a++;\n",
+          "    this.a++;\n",
+          "    this.a++;\n",
+          "    this.a++;\n",
+          "    this.a++;\n",
+          "    this.a++;\n",
+          "    this.a++;\n",
+          "    this.a++;\n",
+          "    this.a++;\n",
+          "    this.a++;\n",
+          "    this.a++;\n",
+          "    this.a++;\n",
+          "    this.a++;\n",
+          "    this.a++;\n",
+          "    this.a++;\n",
+          "    this.a++;\n",
+          "    this.a++;\n",
+          "    this.a++;\n",
+          "    this.a++;\n",
+          "    this.a++;\n",
+          "    this.a++;\n",
+          "    this.a++;\n",
+          "    this.a++;\n",
+          "    this.a++;\n",
+          "    this.a++;\n",
+          "    this.a++;\n",
+          "    this.a++;\n",
+          "    this.a++;\n",
+          "    this.a++;\n",
+          "    this.a++;\n",
+          "    this.a++;\n",
+          "    this.a++;\n",
+          "    this.a++;\n",
+          "    this.a++;\n",
+          "    this.a++;\n",
+          "    this.a++;\n",
+          "    this.a++;\n",
+          "    this.a++;\n",
+          "    this.a++;\n",
+          "    this.a++;\n",
+          "    this.a++;\n",
+          "    this.a++;\n",
+          "    this.a++;\n",
+          "    this.a++;\n",
+          "    this.a++;\n",
+          "    this.a++;\n",
+          "    this.a++;\n",
+          "    this.a++;\n",
+          "    this.a++;\n",
+          "  }\n",
+          "}\n"
+        ]
+      }
+    }
+  },
+  "steps": [
+    {
+      "open": "a"
+    },
+    {
+      "call": "graph.symbol_source",
+      "params": {
+        "workspace_id": "$a",
+        "symbol": {
+          "name": "Long"
+        }
+      },
+      "expect": {
+        "answers": [
+          {
+            "symbol": {
+              "qualified_name": "Long",
+              "body_lines": {
+                "first": 1,
+                "last": 170
+              }
+            },
+            "text": "class Long {",
+            "members": [
+              {
+                "name": "count",
+                "line": 2,
+                "lines": {
+                  "first": 2,
+                  "last": 2
+                },
+                "signature": "private count = 0;"
+              },
+              {
+                "name": "first",
+                "kind": "method",
+                "line": 4,
+                "lines": {
+                  "first": 4,
+                  "last": 86
+                },
+                "signature": "first(n: number): number {"
+              },
+              {
+                "name": "second",
+                "kind": "method",
+                "line": 88,
+                "lines": {
+                  "first": 88,
+                  "last": 169
+                },
+                "signature": "second(): void {"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "about": "The whole text when asked for, with no members.",
+      "call": "graph.symbol_source",
+      "params": {
+        "workspace_id": "$a",
+        "symbol": {
+          "name": "Long"
+        },
+        "full": true
+      },
+      "expect": {
+        "answers": [
+          {
+            "text": "class Long {\n  private count = 0;\n\n  first(n: number): number {\n    n += 1;\n    n += 1;\n    n += 1;\n    n += 1;\n    n += 1;\n    n += 1;\n    n += 1;\n    n += 1;\n    n += 1;\n    n += 1;\n    n += 1;\n    n += 1;\n    n += 1;\n    n += 1;\n    n += 1;\n    n += 1;\n    n += 1;\n    n += 1;\n    n += 1;\n    n += 1;\n    n += 1;\n    n += 1;\n    n += 1;\n    n += 1;\n    n += 1;\n    n += 1;\n    n += 1;\n    n += 1;\n    n += 1;\n    n += 1;\n    n += 1;\n    n += 1;\n    n += 1;\n    n += 1;\n    n += 1;\n    n += 1;\n    n += 1;\n    n += 1;\n    n += 1;\n    n += 1;\n    n += 1;\n    n += 1;\n    n += 1;\n    n += 1;\n    n += 1;\n    n += 1;\n    n += 1;\n    n += 1;\n    n += 1;\n    n += 1;\n    n += 1;\n    n += 1;\n    n += 1;\n    n += 1;\n    n += 1;\n    n += 1;\n    n += 1;\n    n += 1;\n    n += 1;\n    n += 1;\n    n += 1;\n    n += 1;\n    n += 1;\n    n += 1;\n    n += 1;\n    n += 1;\n    n += 1;\n    n += 1;\n    n += 1;\n    n += 1;\n    n += 1;\n    n += 1;\n    n += 1;\n    n += 1;\n    n += 1;\n    n += 1;\n    n += 1;\n    n += 1;\n    n += 1;\n    n += 1;\n    return n;\n  }\n\n  second(): void {\n    this.count++;\n    this.count++;\n    this.count++;\n    this.count++;\n    this.count++;\n    this.count++;\n    this.count++;\n    this.count++;\n    this.count++;\n    this.count++;\n    this.count++;\n    this.count++;\n    this.count++;\n    this.count++;\n    this.count++;\n    this.count++;\n    this.count++;\n    this.count++;\n    this.count++;\n    this.count++;\n    this.count++;\n    this.count++;\n    this.count++;\n    this.count++;\n    this.count++;\n    this.count++;\n    this.count++;\n    this.count++;\n    this.count++;\n    this.count++;\n    this.count++;\n    this.count++;\n    this.count++;\n    this.count++;\n    this.count++;\n    this.count++;\n    this.count++;\n    this.count++;\n    this.count++;\n    this.count++;\n    this.count++;\n    this.count++;\n    this.count++;\n    this.count++;\n    this.count++;\n    this.count++;\n    this.count++;\n    this.count++;\n    this.count++;\n    this.count++;\n    this.count++;\n    this.count++;\n    this.count++;\n    this.count++;\n    this.count++;\n    this.count++;\n    this.count++;\n    this.count++;\n    this.count++;\n    this.count++;\n    this.count++;\n    this.count++;\n    this.count++;\n    this.count++;\n    this.count++;\n    this.count++;\n    this.count++;\n    this.count++;\n    this.count++;\n    this.count++;\n    this.count++;\n    this.count++;\n    this.count++;\n    this.count++;\n    this.count++;\n    this.count++;\n    this.count++;\n    this.count++;\n    this.count++;\n    this.count++;\n  }\n}",
+            "members": null
+          }
+        ]
+      }
+    },
+    {
+      "about": "A member read by its line.",
+      "call": "graph.symbol_source",
+      "params": {
+        "workspace_id": "$a",
+        "symbol": {
+          "path": "src/long.ts",
+          "line": 4
+        }
+      },
+      "expect": {
+        "answers": [
+          {
+            "symbol": {
+              "qualified_name": "Long.first"
+            },
+            "text": {
+              "$starts": "first(n: number): number {\n    n += 1;"
+            },
+            "members": null
+          }
+        ]
+      }
+    },
+    {
+      "about": "A long definition whose first member starts on its own first line has no head apart from it: its whole text.",
+      "call": "graph.symbol_source",
+      "params": {
+        "workspace_id": "$a",
+        "symbol": {
+          "name": "Inline"
+        }
+      },
+      "expect": {
+        "answers": [
+          {
+            "text": {
+              "$starts": "class Inline { a = 1;\n  m(): void {"
+            },
+            "members": null
+          }
+        ]
+      }
+    },
+    {
+      "about": "A short definition answers its whole text.",
+      "call": "graph.symbol_source",
+      "params": {
+        "workspace_id": "$a",
+        "symbol": {
+          "name": "Short"
+        }
+      },
+      "expect": {
+        "answers": [
+          {
+            "text": "class Short {\n  size = 1;\n}",
+            "members": null
+          }
+        ]
+      }
+    }
+  ]
+}

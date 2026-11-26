@@ -28,9 +28,16 @@
 //!   consecutive rows of the same file, is `by file`: a line of the path, then its rows
 //!   indented under it, where each place in that file is `:place`. A cell that is a string
 //!   starting with `:` is therefore quoted.
-//! - A table with no tables under its rows has `names nested` when a row's qualified name
-//!   continues that of a row above it in the same file after a `.`: the row is indented
+//! - A table by file with no tables under its rows has `names nested` when a row's qualified
+//!   name continues that of a row above it in the same file after a `.`: the row is indented
 //!   under it and writes only the rest (`Widget`, then `render` for `Widget.render`).
+//! - A table by file whose rows joined their own symbol (a match's enclosing definition) is
+//!   `by symbol (columns)` where that is shorter: a line of those columns, then the rows of
+//!   that symbol indented under it, without them. Names do not nest then.
+//! - A column with one value in every row of three or more is said once in the header,
+//!   `all: k=v`, where that is shorter, unless every column would be. Consecutive identical
+//!   rows with nothing under them are one row ending in `×n`. A cell starting with `×` is
+//!   therefore quoted.
 //!
 //! - `resolve_with`, the operations that resolve what a graph answer matched by name, is one
 //!   `hint:` line at the end naming each one's tool and where to call it.
@@ -268,7 +275,7 @@ impl Refs {
         if let Some(n) = self.index.get(&handle) {
             return *n;
         }
-        let row = record(symbol, self);
+        let row = unmarked(record(symbol, self));
         self.rows.push(row);
         let n = self.rows.len();
         self.index.insert(handle, n);
@@ -310,7 +317,7 @@ fn node(value: &Value, refs: &mut Refs) -> Option<Node> {
             )
         }
         Value::Array(items) => Node::List(items.iter().filter_map(|i| node(i, refs)).collect()),
-        Value::Object(map) => Node::Record(record(map, refs)),
+        Value::Object(map) => Node::Record(unmarked(record(map, refs))),
         scalar => Node::Scalar(scalar.clone()),
     })
 }
@@ -336,6 +343,15 @@ fn record(map: &Map<String, Value>, refs: &mut Refs) -> Fields {
 
 /// The field holding an element's own symbol, as every response names it.
 const OWN: &str = "symbol";
+
+/// A field naming the columns an element's own symbol joined, which only a table reads.
+const OWN_MARK: &str = "\u{1}own";
+
+/// A record outside a table, without the mark only a table reads.
+fn unmarked(mut fields: Fields) -> Fields {
+    fields.retain(|(key, _)| key != OWN_MARK);
+    fields
+}
 
 /// Applies the location, redundancy and symbol rules to an object's converted fields.
 fn record_fields(map: &Map<String, Value>, mut fields: Fields, merge_own: bool) -> Fields {
@@ -367,13 +383,18 @@ fn record_fields(map: &Map<String, Value>, mut fields: Fields, merge_own: bool) 
         && let Some(index) = fields.iter().position(|(k, _)| k == OWN)
         && let (_, Node::Record(inner)) = fields.remove(index)
     {
+        let mut joined = Vec::new();
         for (field, value) in inner {
-            match fields.iter().find(|(k, _)| *k == field) {
-                Some((_, same)) if *same == value => {}
-                Some(_) => fields.push((format!("{OWN}.{field}"), value)),
-                None => fields.push((field, value)),
-            }
+            let column = match fields.iter().find(|(k, _)| *k == field) {
+                Some((_, same)) if *same == value => continue,
+                Some(_) => format!("{OWN}.{field}"),
+                None => field,
+            };
+            joined.push(Node::Scalar(Value::String(column.clone())));
+            fields.push((column, value));
         }
+        // Which fields came from the symbol, for a table to group its rows by it.
+        fields.push((OWN_MARK.to_owned(), Node::List(joined)));
     }
     // A byte range left, where nothing gives the place in lines, is one value.
     for (_, node) in &mut fields {
@@ -486,7 +507,7 @@ fn cell(value: &Value) -> String {
         Value::String(text) => {
             let bare = !text.is_empty()
                 && text != "-"
-                && !text.starts_with(['#', '"', '{', '[', ':'])
+                && !text.starts_with(['#', '"', '{', '[', ':', '×'])
                 && !text
                     .chars()
                     .any(|c| c.is_whitespace() || c == '"' || c.is_control());
@@ -665,12 +686,13 @@ fn column_rank(column: &str) -> usize {
     }
 }
 
-/// A cell of a row: its column, its text, and the path and place it holds when it is a place
-/// in a file.
+/// A cell of a row: its column, its text, the path and place it holds when it is a place in
+/// a file, and whether it came from the element's own symbol.
 struct Cell {
     column: String,
     text: String,
     at: Option<(String, String)>,
+    own: bool,
 }
 
 fn cell_of(column: String, node: &Node) -> Cell {
@@ -685,12 +707,16 @@ fn cell_of(column: String, node: &Node) -> Cell {
         column,
         text: inline(node).unwrap_or_default(),
         at,
+        own: false,
     }
 }
 
 /// A row's cells by column, and the tables and texts under it.
 fn cells(fields: &[(String, Node)], prefix: &str, row: &mut Vec<Cell>, under: &mut Fields) {
     for (key, node) in fields {
+        if key == OWN_MARK {
+            continue;
+        }
         let column = format!("{prefix}{key}");
         match node {
             Node::Records(_) | Node::Text(_) => under.push((column, node.clone())),
@@ -698,6 +724,7 @@ fn cells(fields: &[(String, Node)], prefix: &str, row: &mut Vec<Cell>, under: &m
                 column,
                 text: "{}".to_owned(),
                 at: None,
+                own: false,
             }),
             Node::Record(inner) => {
                 if let [(at, value)] = inner.as_slice()
@@ -723,6 +750,19 @@ fn cells(fields: &[(String, Node)], prefix: &str, row: &mut Vec<Cell>, under: &m
             other => row.push(cell_of(column, other)),
         }
     }
+    // The cells the element's own symbol joined, named by the mark.
+    if prefix.is_empty()
+        && let Some((_, Node::List(joined))) = fields.iter().find(|(key, _)| key == OWN_MARK)
+    {
+        for cell in row.iter_mut() {
+            let field = cell.column.split('.').next().unwrap_or_default();
+            cell.own = joined.iter().any(|j| {
+                matches!(j, Node::Scalar(Value::String(name))
+                    if *name == cell.column || name == field
+                        || cell.column.starts_with(&format!("{name}.")))
+            });
+        }
+    }
 }
 
 /// The path a row is grouped under: that of its cell in `column`.
@@ -740,21 +780,46 @@ fn member<'a>(name: &'a str, parent: &str) -> Option<&'a str> {
         .filter(|rest| !rest.is_empty())
 }
 
-/// Whether writing `built` by file under `column` is shorter: the paths its places in each
+/// One row to write: its cells, the tables under it, and how many identical rows it stands
+/// for.
+struct Row {
+    cells: Vec<Cell>,
+    under: Fields,
+    count: usize,
+}
+
+impl Row {
+    fn text(&self, column: &str) -> Option<&str> {
+        self.cells
+            .iter()
+            .find(|c| c.column == column)
+            .map(|c| c.text.as_str())
+    }
+}
+
+/// A cell as a row in a file writes it: a place in that file is `:place`.
+fn shown(cell: &Cell, file: Option<&str>) -> String {
+    match &cell.at {
+        Some((path, place)) if Some(path.as_str()) == file => format!(":{place}"),
+        _ => cell.text.clone(),
+    }
+}
+
+/// Whether writing `rows` by file under `column` is shorter: the paths its places in each
 /// row's file no longer repeat outweigh a path line per run of one file and the deeper
 /// indent of every row.
-fn grouping_saves(built: &[(Vec<Cell>, Fields)], column: &str, indent: usize) -> bool {
+fn grouping_saves(rows: &[Row], column: &str, indent: usize) -> bool {
     let mut saved = 0isize;
     let mut file = None;
-    for (row, _) in built {
-        let here = row_path(row, column);
+    for row in rows {
+        let here = row_path(&row.cells, column);
         if here != file {
             let path = here.unwrap_or_default();
             saved -= (indent + 3 + cell(&Value::String(path.to_owned())).len()) as isize;
             file = here;
         }
         saved -= 2;
-        for c in row {
+        for c in &row.cells {
             if let Some((path, _)) = &c.at
                 && Some(path.as_str()) == here
             {
@@ -765,52 +830,159 @@ fn grouping_saves(built: &[(Vec<Cell>, Fields)], column: &str, indent: usize) ->
     saved > 0
 }
 
+/// The symbol a row is grouped under in a table by symbol: its file and the cells its own
+/// symbol joined, as written.
+fn symbol_key(row: &Row, file: Option<&str>, columns: &[String]) -> Vec<String> {
+    columns
+        .iter()
+        .map(|column| {
+            row.cells
+                .iter()
+                .find(|c| c.column == *column)
+                .map_or_else(|| "-".to_owned(), |c| shown(c, file))
+        })
+        .collect()
+}
+
 fn table(out: &mut String, indent: usize, key: &str, rows: &[Fields]) {
     let pad = " ".repeat(indent);
-    let built: Vec<_> = rows
+    let mut built: Vec<Row> = rows
         .iter()
         .map(|fields| {
-            let mut row = Vec::new();
+            let mut cells_of_row = Vec::new();
             let mut under = Vec::new();
-            cells(fields, "", &mut row, &mut under);
-            (row, under)
+            cells(fields, "", &mut cells_of_row, &mut under);
+            Row {
+                cells: cells_of_row,
+                under,
+                count: 1,
+            }
         })
         .collect();
     let mut columns: Vec<String> = Vec::new();
-    for (row, _) in &built {
-        for cell in row {
+    for row in &built {
+        for cell in &row.cells {
             if !columns.contains(&cell.column) {
                 columns.push(cell.column.clone());
             }
         }
     }
     columns.sort_by_key(|c| column_rank(c));
+
+    // A column with one value in every row of three or more is said once, `all: k=v`, where
+    // that is shorter.
+    let mut all: Vec<(String, String)> = Vec::new();
+    if built.len() >= 3 {
+        for column in &columns {
+            let first = built[0].text(column);
+            if let Some(first) = first
+                && built.iter().all(|row| row.text(column) == Some(first))
+                && built.len() * (first.len() + 1) > column.len() + first.len() + 2
+            {
+                all.push((column.clone(), first.to_owned()));
+            }
+        }
+        // Not every column: a row needs a cell.
+        if all.len() == columns.len() {
+            all.clear();
+        }
+        columns.retain(|c| !all.iter().any(|(k, _)| k == c));
+        for row in &mut built {
+            row.cells.retain(|c| columns.contains(&c.column));
+        }
+    }
+
+    // Identical rows in a row, with nothing under them, are one row and a count, `×n`.
+    let mut merged: Vec<Row> = Vec::with_capacity(built.len());
+    for row in built {
+        if let Some(last) = merged.last_mut()
+            && last.under.is_empty()
+            && row.under.is_empty()
+            && last.cells.len() == row.cells.len()
+            && last
+                .cells
+                .iter()
+                .zip(&row.cells)
+                .all(|(a, b)| a.column == b.column && a.text == b.text)
+        {
+            last.count += 1;
+            continue;
+        }
+        merged.push(row);
+    }
+    let built = merged;
+
     // Rows are grouped by file when every row has a place in a file in one column, the
-    // first such, and two rows in a row share the file.
+    // first such, and that is shorter.
     let group = columns
         .iter()
-        .find(|column| built.iter().all(|(row, _)| row_path(row, column).is_some()))
+        .find(|column| {
+            built
+                .iter()
+                .all(|row| row_path(&row.cells, column).is_some())
+        })
         .filter(|column| grouping_saves(&built, column, indent))
         .cloned();
+
+    // In a table by file, rows of one symbol in a row (matches inside one definition) are
+    // grouped under a line of the cells their own symbol joined, where that is shorter.
+    let own: Vec<String> = columns
+        .iter()
+        .filter(|column| {
+            built
+                .iter()
+                .any(|row| row.cells.iter().any(|c| c.column == **column && c.own))
+        })
+        .cloned()
+        .collect();
+    let mut by_symbol = false;
+    if let Some(group) = &group
+        && !own.is_empty()
+        && built.iter().all(|row| row.under.is_empty())
+    {
+        let mut saved = 0isize;
+        let mut last: Option<Vec<String>> = None;
+        for row in &built {
+            let file = row_path(&row.cells, group);
+            let here = symbol_key(row, file, &own);
+            let width = here.iter().map(|t| t.len() + 1).sum::<usize>() as isize;
+            if last.as_ref() == Some(&here) {
+                saved += width;
+            } else {
+                saved -= (indent + 5) as isize;
+            }
+            saved -= 2;
+            last = Some(here);
+        }
+        by_symbol = saved > 0;
+    }
+    let row_columns: Vec<String> = if by_symbol {
+        columns
+            .iter()
+            .filter(|c| !own.contains(c))
+            .cloned()
+            .collect()
+    } else {
+        columns.clone()
+    };
+
     // A qualified name that is a member of one in a row above, in the same file, is written
     // as the rest of it, indented under that row: only in a table by file, whose path lines
     // say which file a row is of. Not where a row has tables under it, which would read as
-    // nested rows.
-    let nests = group.is_some() && built.iter().all(|(_, under)| under.is_empty());
+    // nested rows, nor by symbol.
+    let nests = group.is_some() && !by_symbol && built.iter().all(|row| row.under.is_empty());
     let mut depths = Vec::with_capacity(built.len());
     let mut names: Vec<Option<String>> = Vec::with_capacity(built.len());
     let mut open: Vec<String> = Vec::new();
     let mut file = None;
-    for (row, _) in &built {
-        let here = group.as_deref().and_then(|g| row_path(row, g));
+    for row in &built {
+        let here = group.as_deref().and_then(|g| row_path(&row.cells, g));
         if here != file {
             open.clear();
             file = here;
         }
         let name = row
-            .iter()
-            .find(|c| c.column == "qualified_name")
-            .map(|c| c.text.as_str())
+            .text("qualified_name")
             .filter(|text| nests && !text.starts_with('"'));
         let Some(name) = name else {
             open.clear();
@@ -833,34 +1005,42 @@ fn table(out: &mut String, indent: usize, key: &str, rows: &[Fields]) {
         open.push(name.to_owned());
     }
     let nested = depths.iter().any(|d| *d > 0);
+
     let mut how = Vec::new();
     if group.is_some() {
-        how.push("by file");
+        how.push("by file".to_owned());
+    }
+    if by_symbol {
+        how.push(format!("by symbol ({})", own.join(" ")));
     }
     if nested {
-        how.push("names nested");
+        how.push("names nested".to_owned());
     }
-    let how = if how.is_empty() {
-        String::new()
-    } else {
-        format!("  {}", how.join(", "))
-    };
-    if columns.is_empty() {
-        writeln!(out, "{pad}{key}: {}", rows.len()).unwrap();
+    let mut suffix = String::new();
+    if !how.is_empty() {
+        write!(suffix, "  {}", how.join(", ")).unwrap();
+    }
+    if !all.is_empty() {
+        let pairs: Vec<String> = all.iter().map(|(k, v)| format!("{k}={v}")).collect();
+        write!(suffix, "  all: {}", pairs.join(" ")).unwrap();
+    }
+    if row_columns.is_empty() && !by_symbol {
+        writeln!(out, "{pad}{key}: {}{suffix}", rows.len()).unwrap();
     } else {
         writeln!(
             out,
-            "{pad}{key}: {}  (cols: {}){how}",
+            "{pad}{key}: {}  (cols: {}){suffix}",
             rows.len(),
-            columns.join(" ")
+            row_columns.join(" ")
         )
         .unwrap();
     }
-    let base = indent + if group.is_some() { 4 } else { 2 };
+    let base = indent + if group.is_some() { 4 } else { 2 } + if by_symbol { 2 } else { 0 };
     let mut file: Option<&str> = None;
-    for (n, (row, under)) in built.iter().enumerate() {
+    let mut symbol: Option<Vec<String>> = None;
+    for (n, row) in built.iter().enumerate() {
         if let Some(group) = &group {
-            let here = row_path(row, group);
+            let here = row_path(&row.cells, group);
             if here != file {
                 writeln!(
                     out,
@@ -869,12 +1049,20 @@ fn table(out: &mut String, indent: usize, key: &str, rows: &[Fields]) {
                 )
                 .unwrap();
                 file = here;
+                symbol = None;
             }
         }
-        let line: Vec<String> = columns
+        if by_symbol {
+            let here = symbol_key(row, file, &own);
+            if symbol.as_ref() != Some(&here) {
+                writeln!(out, "{pad}    {}", here.join(" ")).unwrap();
+                symbol = Some(here);
+            }
+        }
+        let mut line: Vec<String> = row_columns
             .iter()
             .map(|column| {
-                let Some(cell) = row.iter().find(|c| c.column == *column) else {
+                let Some(cell) = row.cells.iter().find(|c| c.column == *column) else {
                     return "-".to_owned();
                 };
                 if column == "qualified_name"
@@ -882,13 +1070,12 @@ fn table(out: &mut String, indent: usize, key: &str, rows: &[Fields]) {
                 {
                     return rest.clone();
                 }
-                match &cell.at {
-                    // A place in the group's file is `:place`.
-                    Some((path, place)) if Some(path.as_str()) == file => format!(":{place}"),
-                    _ => cell.text.clone(),
-                }
+                shown(cell, file)
             })
             .collect();
+        if row.count > 1 {
+            line.push(format!("×{}", row.count));
+        }
         let row_pad = " ".repeat(base + 2 * depths[n]);
         // An element of tables alone is a list item.
         if line.is_empty() {
@@ -896,7 +1083,7 @@ fn table(out: &mut String, indent: usize, key: &str, rows: &[Fields]) {
         } else {
             writeln!(out, "{row_pad}{}", line.join(" ")).unwrap();
         }
-        block(out, base + 2, under);
+        block(out, base + 2, &row.under);
     }
 }
 
@@ -1015,13 +1202,13 @@ mod tests {
         assert_eq!(
             text,
             lines(&[
-                "symbols: 5  (cols: qualified_name kind at)  by file, names nested",
+                "symbols: 5  (cols: qualified_name at)  by file, names nested  all: kind=type",
                 "  src/widget.x",
-                "    Widget type :1-9",
-                "      render type :2-5",
-                "        inner type :3-4",
-                "      size type :6",
-                "    WidgetFactory type :10-12",
+                "    Widget :1-9",
+                "      render :2-5",
+                "        inner :3-4",
+                "      size :6",
+                "    WidgetFactory :10-12",
             ])
         );
     }
@@ -1050,7 +1237,7 @@ mod tests {
         ]}));
         assert!(!mostly_single.contains("by file"), "{mostly_single}");
         assert!(
-            mostly_single.contains("\n  C.d type src/c.x:2\n"),
+            mostly_single.contains("\n  C.d src/c.x:2\n"),
             "{mostly_single}"
         );
     }
@@ -1069,17 +1256,82 @@ mod tests {
 
     #[test]
     fn a_path_line_with_a_space_is_quoted_and_a_cell_starting_with_a_colon_too() {
-        let row = |line: u64| json!({"path": "my src/widget.x", "line": line, "note": ":x"});
-        let text = rendered(json!({"matches": [row(1), row(2), row(3)]}));
+        let row =
+            |line: u64, note: &str| json!({"path": "my src/widget.x", "line": line, "note": note});
+        let text = rendered(json!({"matches": [row(1, ":x"), row(2, "×2"), row(3, "y")]}));
         assert_eq!(
             text,
             lines(&[
                 "matches: 3  (cols: at note)  by file",
                 "  \"my src/widget.x\"",
                 "    :1 \":x\"",
-                "    :2 \":x\"",
-                "    :3 \":x\"",
+                "    :2 \"×2\"",
+                "    :3 y",
             ])
         );
+    }
+
+    #[test]
+    fn a_column_with_one_value_in_every_row_is_said_once_and_identical_rows_are_counted() {
+        let edge = |site: u64, from: &str| {
+            json!({"name": "TryParse", "kind": "calls", "candidates": 8, "from": from,
+                "path": format!("src/{from}.x"), "line": site})
+        };
+        let text = rendered(json!({"edges": [
+            edge(13, "a"), edge(170, "b"), edge(170, "b"), edge(9, "c"),
+        ]}));
+        assert_eq!(
+            text,
+            lines(&[
+                // `candidates=8` would be longer than its cells.
+                "edges: 4  (cols: at candidates from)  all: name=TryParse kind=calls",
+                "  src/a.x:13 8 a",
+                "  src/b.x:170 8 b ×2",
+                "  src/c.x:9 8 c",
+            ])
+        );
+        // Two rows: a header pair would not be shorter, and identical rows that have tables
+        // under them stay apart.
+        let two = rendered(json!({"edges": [edge(13, "a"), edge(14, "a")]}));
+        assert!(!two.contains("all:"), "{two}");
+        let under = |n: u64| json!({"name": "x", "items": [{"n": n}]});
+        let apart = rendered(json!({"rows": [under(1), under(1)]}));
+        assert!(!apart.contains('×'), "{apart}");
+    }
+
+    #[test]
+    fn matches_in_one_symbol_go_under_a_line_of_it_where_that_is_shorter() {
+        let symbol = |name: &str, first: u64, last: u64| {
+            json!({"qualified_name": name, "kind": "method", "handle": format!("h{name}"),
+                "path": "src/widget.x", "lines": {"first": first, "last": last}})
+        };
+        let found = |line: u64, preview: &str, own: Value| json!({"path": "src/widget.x", "line": line, "preview": preview, "symbol": own});
+        let text = rendered(json!({"matches": [
+            found(3, "a.conflicts()", symbol("Widget.render", 2, 9)),
+            found(5, "b.conflicts()", symbol("Widget.render", 2, 9)),
+            found(7, "c.conflicts()", symbol("Widget.render", 2, 9)),
+            found(12, "d.conflicts()", symbol("Widget.size", 11, 14)),
+        ]}));
+        assert_eq!(
+            text,
+            lines(&[
+                "matches: 4  (cols: at preview)  by file, by symbol (qualified_name symbol.at)  \
+                 all: kind=method",
+                "  src/widget.x",
+                "    Widget.render :2-9",
+                "      :3 a.conflicts()",
+                "      :5 b.conflicts()",
+                "      :7 c.conflicts()",
+                "    Widget.size :11-14",
+                "      :12 d.conflicts()",
+            ])
+        );
+        // Each match in a symbol of its own: no symbol lines.
+        let apart = rendered(json!({"matches": [
+            found(3, "a", symbol("A", 2, 4)),
+            found(6, "b", symbol("B", 5, 7)),
+            found(9, "c", symbol("C", 8, 10)),
+        ]}));
+        assert!(!apart.contains("by symbol"), "{apart}");
     }
 }

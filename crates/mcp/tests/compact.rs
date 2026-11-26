@@ -175,41 +175,90 @@ fn put(row: &mut Map<String, Value>, column: &str, value: Value) {
     }
 }
 
-/// The header of a table: its row count, its columns, and whether its rows are grouped by
-/// file and its names nested.
+/// The header of a table: its row count, its columns, whether its rows are grouped by file
+/// and by symbol (with the symbol line's columns) and its names nested, and the cells said
+/// once for every row.
 struct Header<'a> {
     count: usize,
     columns: Vec<&'a str>,
     by_file: bool,
+    by_symbol: Option<Vec<&'a str>>,
     nested: bool,
+    all: Vec<(&'a str, &'a str)>,
 }
 
 fn header(rest: &str) -> Option<Header<'_>> {
     let (count, columns) = rest.split_once("  (cols: ")?;
-    let (columns, how) = columns.split_once(')')?;
+    let (columns, rest) = columns.split_once(')')?;
+    // Rule: `all: k=v …` is a cell every row has.
+    let (how, all) = match rest.split_once("  all: ") {
+        Some((how, all)) => (how, all),
+        None => (rest, ""),
+    };
     let how: Vec<&str> = match how.strip_prefix("  ") {
         Some(how) => how.split(", ").collect(),
         None if how.is_empty() => Vec::new(),
         None => return None,
     };
-    assert!(
-        how.iter().all(|h| ["by file", "names nested"].contains(h)),
-        "{how:?}"
-    );
+    let mut by_symbol = None;
+    for h in &how {
+        if let Some(own) = h
+            .strip_prefix("by symbol (")
+            .and_then(|o| o.strip_suffix(')'))
+        {
+            by_symbol = Some(own.split(' ').collect());
+        } else {
+            assert!(["by file", "names nested"].contains(h), "{how:?}");
+        }
+    }
+    let all = tokens(all)
+        .into_iter()
+        .map(|pair| pair.split_once('=').expect("all: k=v"))
+        .collect();
     Some(Header {
         count: count.parse().ok()?,
         columns: columns.split(' ').collect(),
         by_file: how.contains(&"by file"),
+        by_symbol,
         nested: how.contains(&"names nested"),
+        all,
     })
-    .inspect(|h| assert!(!h.nested || h.by_file, "names nest only by file"))
+    .inspect(|h| {
+        assert!(!h.nested || h.by_file, "names nest only by file");
+        assert!(
+            h.by_symbol.is_none() || h.by_file,
+            "rows go by symbol only by file"
+        );
+    })
+}
+
+/// Puts each of `columns`' cells of a line in `row`: a place in the file `:place`.
+fn put_cells(
+    row: &mut Map<String, Value>,
+    columns: &[&str],
+    cells: &[&str],
+    file: Option<&str>,
+    mut name: impl FnMut(&str, Value) -> Value,
+) {
+    for (column, token) in columns.iter().zip(cells) {
+        let token = match (file, token.strip_prefix(':')) {
+            (Some(path), Some(place)) => format!("{path}:{place}"),
+            _ => (*token).to_owned(),
+        };
+        if let Some(v) = cell(&token) {
+            put(row, column, name(column, v));
+        }
+    }
 }
 
 fn table(lines: &[Line], at: &mut usize, indent: usize, header: &Header) -> Vec<Value> {
     let columns = &header.columns;
-    let base = indent + if header.by_file { 4 } else { 2 };
+    let base = indent
+        + if header.by_file { 4 } else { 2 }
+        + if header.by_symbol.is_some() { 2 } else { 0 };
     let mut rows = Vec::new();
     let mut file: Option<String> = None;
+    let mut symbol = Map::new();
     let mut open: Vec<String> = Vec::new();
     while *at < lines.len() && lines[*at].indent >= indent + 2 && !lines[*at].text.is_empty() {
         let Line {
@@ -227,6 +276,16 @@ fn table(lines: &[Line], at: &mut usize, indent: usize, header: &Header) -> Vec<
             open.clear();
             continue;
         }
+        // Rule: a table `by symbol` has a line of the symbol's cells, then its rows.
+        if let Some(own) = &header.by_symbol
+            && here == indent + 4
+        {
+            let cells = tokens(line);
+            assert_eq!(cells.len(), own.len(), "a symbol line of {own:?}: {line}");
+            symbol = Map::new();
+            put_cells(&mut symbol, own, &cells, file.as_deref(), |_, v| v);
+            continue;
+        }
         assert!(
             here >= base && (here - base).is_multiple_of(2),
             "a row at {here}: {line}"
@@ -236,21 +295,27 @@ fn table(lines: &[Line], at: &mut usize, indent: usize, header: &Header) -> Vec<
             header.nested || depth == 0,
             "an indented row in {columns:?}: {line}"
         );
-        let mut row = Map::new();
+        let mut row = symbol.clone();
+        for (column, text) in &header.all {
+            if let Some(v) = cell(text) {
+                put(&mut row, column, v);
+            }
+        }
+        let mut count = 1;
         if line != "-" {
-            let cells = tokens(line);
+            let mut cells = tokens(line);
+            // Rule: `×n` after a row's cells is n identical rows.
+            if cells.len() == columns.len() + 1
+                && let Some(n) = cells.last().and_then(|c| c.strip_prefix('×'))
+            {
+                count = n.parse().expect("a count");
+                cells.pop();
+            }
             assert_eq!(cells.len(), columns.len(), "a row of {columns:?}: {line}");
-            for (column, token) in columns.iter().zip(cells) {
-                let token = match (&file, token.strip_prefix(':')) {
-                    (Some(path), Some(place)) => format!("{path}:{place}"),
-                    _ => token.to_owned(),
-                };
-                let Some(mut v) = cell(&token) else {
-                    continue;
-                };
+            put_cells(&mut row, columns, &cells, file.as_deref(), |column, v| {
                 // Rule: with names nested, a row's name below another continues it after a `.`.
                 if header.nested
-                    && *column == "qualified_name"
+                    && column == "qualified_name"
                     && let Value::String(name) = &v
                 {
                     open.truncate(depth);
@@ -259,15 +324,17 @@ fn table(lines: &[Line], at: &mut usize, indent: usize, header: &Header) -> Vec<
                         None => name.clone(),
                     };
                     open.push(full.clone());
-                    v = Value::String(full);
+                    return Value::String(full);
                 }
-                put(&mut row, column, v);
-            }
+                v
+            });
         }
         if *at < lines.len() && lines[*at].indent == here + 2 && !header.nested {
             row.extend(block(lines, at, here + 2));
         }
-        rows.push(Value::Object(row));
+        for _ in 0..count {
+            rows.push(Value::Object(row.clone()));
+        }
     }
     rows
 }
@@ -655,6 +722,65 @@ fn compare(path: &str, expected: &Value, actual: &Value, diffs: &mut Vec<String>
         (e, a) if e == a => {}
         (e, a) => diffs.push(format!("{path}: expected {e}, read {a}")),
     }
+}
+
+/// Answers whose tables take every grouped form, which the small fixtures do not all reach:
+/// columns said once, identical rows counted, matches by symbol, names nested.
+#[test]
+fn the_grouped_forms_read_back_as_the_answer() {
+    let symbol = |name: &str, first: u64, last: u64| {
+        json!({"qualified_name": name, "kind": "method", "handle": format!("h{name}"),
+            "path": "src/widget.x", "lines": {"first": first, "last": last}})
+    };
+    let found = |line: u64, preview: &str, own: Option<Value>| {
+        let mut m = json!({"path": "src/widget.x", "line": line, "preview": preview});
+        if let Some(own) = own {
+            m["symbol"] = own;
+        }
+        m
+    };
+    let edge = |site: u64, path: &str| {
+        json!({"name": "TryParse", "kind": "calls", "confidence": "candidate", "path": path,
+            "line": site})
+    };
+    let answers = [
+        json!({"matches": [
+            found(1, "// conflicts", None),
+            found(3, "a.conflicts()", Some(symbol("Widget.render", 2, 9))),
+            found(5, "b.conflicts()", Some(symbol("Widget.render", 2, 9))),
+            found(7, "c.conflicts()", Some(symbol("Widget.render", 2, 9))),
+            found(12, "d.conflicts()", Some(symbol("Widget.size", 11, 14))),
+            found(13, "e.conflicts()", Some(symbol("Widget.size", 11, 14))),
+        ]}),
+        json!({"edges": [
+            edge(13, "src/a.x"), edge(170, "src/b.x"), edge(170, "src/b.x"),
+            edge(171, "src/b.x"), edge(9, "src/c.x"),
+        ]}),
+        json!({"symbols": [
+            symbol("Widget", 1, 20), symbol("Widget.render", 2, 9),
+            symbol("Widget.render.inner", 3, 4), symbol("Widget.size", 11, 14),
+            symbol("Gadget", 21, 30),
+        ]}),
+    ];
+    let shape = compact::shape("graph.search_text").unwrap();
+    let mut forms = BTreeSet::new();
+    for value in answers {
+        let text = compact::render(shape, &value, Some(ASKED));
+        for form in ["all: ", "×", "by symbol", "names nested", "by file"] {
+            if text.contains(form) {
+                forms.insert(form);
+            }
+        }
+        let mut diffs = Vec::new();
+        compare(
+            "",
+            &expected_answer(shape, &value),
+            &read(&text),
+            &mut diffs,
+        );
+        assert!(diffs.is_empty(), "{}\n{text}", diffs.join("\n"));
+    }
+    assert_eq!(forms.len(), 5, "every form is reached: {forms:?}");
 }
 
 fn compact_of(method: &str) -> (Value, String) {

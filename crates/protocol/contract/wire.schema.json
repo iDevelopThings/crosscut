@@ -3250,6 +3250,10 @@
     "SymbolSourceRequest": {
       "description": "`graph.symbol_source`",
       "properties": {
+        "full": {
+          "description": "The whole text of a definition over 150 lines, instead of its head and members;\nfalse by default.",
+          "type": "boolean"
+        },
         "symbol": {
           "$ref": "#/$defs/WireSymbolRef",
           "description": "`{\"path\", \"line\"}` from a listed symbol's `at`, `{\"name\"}`, or a `handle`."
@@ -5666,6 +5670,39 @@
       ],
       "type": "object"
     },
+    "WireSourceMember": {
+      "description": "A member of a long definition.",
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/WireSymbolKind"
+        },
+        "line": {
+          "description": "The line its name is on, numbered from 1.",
+          "format": "uint32",
+          "minimum": 1,
+          "type": "integer"
+        },
+        "lines": {
+          "$ref": "#/$defs/WireLines",
+          "description": "The lines it spans, numbered from 1."
+        },
+        "name": {
+          "type": "string"
+        },
+        "signature": {
+          "description": "The line its name is on, trimmed; a long one is cut, ending in `…`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "kind",
+        "line",
+        "lines",
+        "signature"
+      ],
+      "type": "object"
+    },
     "WireSpan": {
       "description": "Where a range starts and where it ends, the end being the position just after its last\ncharacter.",
       "properties": {
@@ -5849,12 +5886,22 @@
     "WireSymbolText": {
       "description": "One answered definition's declaration.",
       "properties": {
+        "members": {
+          "description": "For a definition over 150 lines with members, unless `full` was asked: the\ndefinitions directly inside it, in file order, and `text` is only its head. Read one\nby its `line`, or the whole with `full`.",
+          "items": {
+            "$ref": "#/$defs/WireSourceMember"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
         "symbol": {
           "$ref": "#/$defs/WireSymbol",
           "description": "The definition at the answer's revision; its `body` and `body_lines` are where `text`\nis in the file."
         },
         "text": {
-          "description": "The declaration's text, its whole `body` range, any bytes that are not UTF-8\nreplaced by U+FFFD. Absent only when `coverage` says why.",
+          "description": "The declaration's text, its whole `body` range, any bytes that are not UTF-8\nreplaced by U+FFFD; beside `members`, only its head. Absent only when `coverage` says\nwhy.",
           "type": [
             "string",
             "null"
@@ -6608,7 +6655,7 @@
       "response": {
         "$ref": "#/$defs/SymbolSourceResponse"
       },
-      "summary": "Read one symbol's full source with its lines, instead of reading its file. A name matching several definitions reads each, up to 8."
+      "summary": "Read one symbol's full source with its lines, instead of reading its file. A name matching several definitions reads each, up to 8. A definition over 150 lines answers its head and its members; read a member by its line, or pass full."
     },
     {
       "method": "graph.search_text",

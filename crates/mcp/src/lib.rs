@@ -245,8 +245,10 @@ impl ServerHandler for McpServer {
              (Tree-sitter) and match edges by name; semantic_* tools answer from the \
              language's compiler-backed provider. In a table marked `by file`, a path line \
              heads its rows, and a place in that file is written `:place`; with `names \
-             nested`, an indented name continues the name above it after a `.`. A \
-             `revision` is the named workspace's sequence. `format: \"json\"` gives the \
+             nested`, an indented name continues the name above it after a `.`; with `by \
+             symbol (…)`, a line of those columns heads the rows inside that symbol. \
+             `all: k=v` is a cell every row has, and `×n` after a row is n identical rows. \
+             A `revision` is the named workspace's sequence. `format: \"json\"` gives the \
              full answer, with its provenance and symbol handles."
                 .into(),
         );

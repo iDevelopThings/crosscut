@@ -1009,6 +1009,10 @@ pub struct SymbolSourceRequest {
     pub workspace_id: WorkspaceIdStr,
     /// `{"path", "line"}` from a listed symbol's `at`, `{"name"}`, or a `handle`.
     pub symbol: WireSymbolRef,
+    /// The whole text of a definition over 150 lines, instead of its head and members;
+    /// false by default.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub full: bool,
 }
 
 /// One answered definition's declaration.
@@ -1018,9 +1022,29 @@ pub struct WireSymbolText {
     /// is in the file.
     pub symbol: WireSymbol,
     /// The declaration's text, its whole `body` range, any bytes that are not UTF-8
-    /// replaced by U+FFFD. Absent only when `coverage` says why.
+    /// replaced by U+FFFD; beside `members`, only its head. Absent only when `coverage` says
+    /// why.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text: Option<String>,
+    /// For a definition over 150 lines with members, unless `full` was asked: the
+    /// definitions directly inside it, in file order, and `text` is only its head. Read one
+    /// by its `line`, or the whole with `full`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub members: Option<Vec<WireSourceMember>>,
+}
+
+/// A member of a long definition.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct WireSourceMember {
+    pub name: String,
+    pub kind: WireSymbolKind,
+    /// The line its name is on, numbered from 1.
+    #[schemars(range(min = 1))]
+    pub line: u32,
+    /// The lines it spans, numbered from 1.
+    pub lines: WireLines,
+    /// The line its name is on, trimmed; a long one is cut, ending in `…`.
+    pub signature: String,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -1060,6 +1084,21 @@ impl From<&Answer<Sources>> for SymbolSourceResponse {
                 .map(|source| WireSymbolText {
                     symbol: WireSymbol::from(&source.symbol),
                     text: source.text.clone(),
+                    members: source.members.as_ref().map(|members| {
+                        members
+                            .iter()
+                            .map(|member| WireSourceMember {
+                                name: member.name.clone(),
+                                kind: (&member.kind).into(),
+                                line: member.name_line.saturating_add(1),
+                                lines: WireLines {
+                                    first: member.body_lines.first.saturating_add(1),
+                                    last: member.body_lines.last.saturating_add(1),
+                                },
+                                signature: member.signature.clone(),
+                            })
+                            .collect()
+                    }),
                 })
                 .collect(),
         }
