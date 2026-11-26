@@ -847,7 +847,7 @@ hint: candidates and counts are name matches; for compiler-resolved results call
 
 ### graph_symbol_source
 
-Read one symbol's full source with its lines, instead of reading its file. A name matching several definitions reads each, up to 8. A definition over 150 lines answers its head and its members; read a member by its line, or pass full.
+Read one symbol's full source with its lines, instead of reading its file. A name matching several definitions reads each, up to 8. A definition over 150 lines answers its head and its members; read a member by its line, or pass full: true for its whole text.
 
 Read-only: **yes** (`readOnlyHint`; a client may run it beside other calls)
 
@@ -869,6 +869,7 @@ Loaded up front: **yes** (`_meta` `anthropic/alwaysLoad`: Claude Code puts its s
 | `answers` | array of [`WireSymbolText`](#wiresymboltext) | required | One per definition answered, by qualified name, then path and line; empty when a name matched none. |
 | `coverage` | [`WireCoverage`](#wirecoverage) | required | Incomplete when a declaration did not parse throughout, or when a file changed on disk since the revision so its text is absent; for a name, also when files a lookup may miss are not indexed. |
 | `matched` | [`WireMatched`](#wirematched) | required | What `symbol` matched. |
+| `more` | string | optional | When an answer is a long definition's head and members, how to read the rest. |
 | `provenance` | [`WireProvenance`](#wireprovenance) | required |  |
 | `revision` | [`WireWorkspaceRevision`](#wireworkspacerevision) | required | The revision the symbols and their text belong to. |
 
@@ -892,6 +893,7 @@ Result:
 coverage: complete
 revision: 1763600000000
 matched: answered=1 total=1 total_exact=true
+more: a long definition's text is its head and its members; read a member by its path and line, or call again with full: true for the whole text
 answers: 1  (cols: qualified_name kind at text)
   Widget type src/widget.toy:13-15 "type Widget {"
     members: 1  (cols: name kind at signature)

@@ -3285,6 +3285,13 @@
           "$ref": "#/$defs/WireMatched",
           "description": "What `symbol` matched."
         },
+        "more": {
+          "description": "When an answer is a long definition's head and members, how to read the rest.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "provenance": {
           "$ref": "#/$defs/WireProvenance"
         },
@@ -6655,7 +6662,7 @@
       "response": {
         "$ref": "#/$defs/SymbolSourceResponse"
       },
-      "summary": "Read one symbol's full source with its lines, instead of reading its file. A name matching several definitions reads each, up to 8. A definition over 150 lines answers its head and its members; read a member by its line, or pass full."
+      "summary": "Read one symbol's full source with its lines, instead of reading its file. A name matching several definitions reads each, up to 8. A definition over 150 lines answers its head and its members; read a member by its line, or pass full: true for its whole text."
     },
     {
       "method": "graph.search_text",

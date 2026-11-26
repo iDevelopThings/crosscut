@@ -360,6 +360,9 @@
         }
       },
       "expect": {
+        "more": {
+          "$starts": "a long definition's text is its head and its members"
+        },
         "answers": [
           {
             "symbol": {
@@ -416,6 +419,7 @@
         "full": true
       },
       "expect": {
+        "more": null,
         "answers": [
           {
             "text": "class Long {\n  private count = 0;\n\n  first(n: number): number {\n    n += 1;\n    n += 1;\n    n += 1;\n    n += 1;\n    n += 1;\n    n += 1;\n    n += 1;\n    n += 1;\n    n += 1;\n    n += 1;\n    n += 1;\n    n += 1;\n    n += 1;\n    n += 1;\n    n += 1;\n    n += 1;\n    n += 1;\n    n += 1;\n    n += 1;\n    n += 1;\n    n += 1;\n    n += 1;\n    n += 1;\n    n += 1;\n    n += 1;\n    n += 1;\n    n += 1;\n    n += 1;\n    n += 1;\n    n += 1;\n    n += 1;\n    n += 1;\n    n += 1;\n    n += 1;\n    n += 1;\n    n += 1;\n    n += 1;\n    n += 1;\n    n += 1;\n    n += 1;\n    n += 1;\n    n += 1;\n    n += 1;\n    n += 1;\n    n += 1;\n    n += 1;\n    n += 1;\n    n += 1;\n    n += 1;\n    n += 1;\n    n += 1;\n    n += 1;\n    n += 1;\n    n += 1;\n    n += 1;\n    n += 1;\n    n += 1;\n    n += 1;\n    n += 1;\n    n += 1;\n    n += 1;\n    n += 1;\n    n += 1;\n    n += 1;\n    n += 1;\n    n += 1;\n    n += 1;\n    n += 1;\n    n += 1;\n    n += 1;\n    n += 1;\n    n += 1;\n    n += 1;\n    n += 1;\n    n += 1;\n    n += 1;\n    n += 1;\n    n += 1;\n    n += 1;\n    n += 1;\n    return n;\n  }\n\n  second(): void {\n    this.count++;\n    this.count++;\n    this.count++;\n    this.count++;\n    this.count++;\n    this.count++;\n    this.count++;\n    this.count++;\n    this.count++;\n    this.count++;\n    this.count++;\n    this.count++;\n    this.count++;\n    this.count++;\n    this.count++;\n    this.count++;\n    this.count++;\n    this.count++;\n    this.count++;\n    this.count++;\n    this.count++;\n    this.count++;\n    this.count++;\n    this.count++;\n    this.count++;\n    this.count++;\n    this.count++;\n    this.count++;\n    this.count++;\n    this.count++;\n    this.count++;\n    this.count++;\n    this.count++;\n    this.count++;\n    this.count++;\n    this.count++;\n    this.count++;\n    this.count++;\n    this.count++;\n    this.count++;\n    this.count++;\n    this.count++;\n    this.count++;\n    this.count++;\n    this.count++;\n    this.count++;\n    this.count++;\n    this.count++;\n    this.count++;\n    this.count++;\n    this.count++;\n    this.count++;\n    this.count++;\n    this.count++;\n    this.count++;\n    this.count++;\n    this.count++;\n    this.count++;\n    this.count++;\n    this.count++;\n    this.count++;\n    this.count++;\n    this.count++;\n    this.count++;\n    this.count++;\n    this.count++;\n    this.count++;\n    this.count++;\n    this.count++;\n    this.count++;\n    this.count++;\n    this.count++;\n    this.count++;\n    this.count++;\n    this.count++;\n    this.count++;\n    this.count++;\n    this.count++;\n    this.count++;\n    this.count++;\n  }\n}",

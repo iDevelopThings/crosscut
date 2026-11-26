@@ -239,7 +239,8 @@ pub fn visit_operations(visitor: &mut impl OperationVisitor) {
         METHOD_SYMBOL_SOURCE,
         "Read one symbol's full source with its lines, instead of reading its file. A name \
          matching several definitions reads each, up to 8. A definition over 150 lines \
-         answers its head and its members; read a member by its line, or pass full.",
+         answers its head and its members; read a member by its line, or pass full: true \
+         for its whole text.",
     );
     visitor.operation::<SearchTextRequest, SearchTextResponse>(
         METHOD_SEARCH_TEXT,

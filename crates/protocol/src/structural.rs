@@ -1061,7 +1061,15 @@ pub struct SymbolSourceResponse {
     /// One per definition answered, by qualified name, then path and line; empty when a
     /// name matched none.
     pub answers: Vec<WireSymbolText>,
+    /// When an answer is a long definition's head and members, how to read the rest.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub more: Option<String>,
 }
+
+/// What a source answer with members says about the rest.
+pub const SOURCE_MORE: &str = "a long definition's text is its head and its members; read a \
+                               member by its path and line, or call again with full: true for \
+                               the whole text";
 
 impl SymbolSourceRequest {
     /// The symbol, after checking it.
@@ -1072,7 +1080,14 @@ impl SymbolSourceRequest {
 
 impl From<&Answer<Sources>> for SymbolSourceResponse {
     fn from(answer: &Answer<Sources>) -> Self {
+        let more = answer
+            .value
+            .answers
+            .iter()
+            .any(|source| source.members.is_some())
+            .then(|| SOURCE_MORE.to_owned());
         Self {
+            more,
             revision: answer.revision.into(),
             provenance: provenance(answer),
             coverage: coverage(&answer.coverage),
