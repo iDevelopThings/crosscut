@@ -129,7 +129,16 @@ sealed partial class Base
             })
             .ToImmutableArray();
         var host = HostAnalyzers.Load(Path.GetDirectoryName(path)!);
-        (solution, var linked) = LinkBuiltSiblings(solution, path);
+        var linked = 0;
+        try
+        {
+            (solution, linked) = LinkBuiltSiblings(solution, path);
+        }
+        catch (Exception error)
+        {
+            // Linking only widens what answers reach; a solution it cannot link loads as built.
+            Log.Write($"linking built-file references failed, so none are linked: {error.Message}");
+        }
         Log.Write($"loaded {solution.ProjectIds.Count} projects in {clock.Elapsed.TotalSeconds:F1} s; {failed.Length} failed; {linked} built-file references linked to their projects");
         return new Base(workspace, solution, failed, host);
     }
@@ -138,7 +147,8 @@ sealed partial class Base
     /// project (ADR 0005 §8): a project that compiles against another's output in the same
     /// checkout, as a GameEngine sample does against the editor's, then binds to its source,
     /// so references, definitions and renames reach it. A file counts as a sibling's when it
-    /// lies beneath the checkout (the directory holding the solution and every project) and is
+    /// lies beneath the directory holding the solution and every project (the checkout, for a
+    /// solution at its root or in a folder of it) and is
     /// named for exactly one loaded project's assembly; a link that would close a cycle is not
     /// made. A package's file, outside the checkout, stays a built file.
     static (Solution Solution, int Linked) LinkBuiltSiblings(Solution solution, string solutionPath)
@@ -167,8 +177,12 @@ sealed partial class Base
                 // Linking id to target closes a cycle when target already depends on id.
                 if (solution.GetProjectDependencyGraph().GetProjectsThatTransitivelyDependOnThisProject(id).Contains(target))
                     continue;
-                solution = solution.RemoveMetadataReference(id, reference)
-                    .AddProjectReference(id, new ProjectReference(target, reference.Properties.Aliases));
+                solution = solution.RemoveMetadataReference(id, reference);
+                // A project that also references the target as a project, or names two copies
+                // of its file, is linked once.
+                if (!solution.GetProject(id)!.ProjectReferences.Any(r => r.ProjectId == target))
+                    solution = solution.AddProjectReference(id, new ProjectReference(target, reference.Properties.Aliases));
+                Log.Write($"linked {project.Name}'s built file {file} to {solution.GetProject(target)!.Name}");
                 linked++;
             }
         }

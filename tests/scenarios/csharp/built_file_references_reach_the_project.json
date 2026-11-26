@@ -1,5 +1,5 @@
 {
-  "about": "ADR 0005 §8: a project that compiles against a copy of a sibling project's built file in another project's output (as a GameEngine sample does against the engine assemblies in the editor's output, by HintPath) binds to the sibling's source once the base is loaded, so references to a symbol of the sibling reach it, completely, with no not_searched gap, and its use resolves to the source definition. MSBuildWorkspace links only a reference to the sibling's own output file.",
+  "about": "ADR 0005 §8: a project that compiles against a copy of a sibling project's built file in another project's output (as a GameEngine sample does against the engine assemblies in the editor's output, by HintPath) binds to the sibling's source once the base is loaded, so references to a symbol of the sibling reach it, completely, with no not_searched gap, and its use resolves to the source definition. MSBuildWorkspace links only a reference to the sibling's own output file. A link that would close a cycle is not made, and a project naming the sibling both as a project and as a built file is linked once.",
   "checkouts": {
     "a": {
       "repository": [],
@@ -13,6 +13,8 @@
           "  <Project Path=\"Lib/Lib.csproj\" />\n",
           "  <Project Path=\"Host/Host.csproj\" />\n",
           "  <Project Path=\"App/App.csproj\" />\n",
+          "  <Project Path=\"Both/Both.csproj\" />\n",
+          "  <Project Path=\"Tool/Tool.csproj\" />\n",
           "</Solution>\n"
         ],
         "Lib/Lib.csproj": [
@@ -20,6 +22,10 @@
           "  <PropertyGroup>\n",
           "    <TargetFramework>net8.0</TargetFramework>\n",
           "  </PropertyGroup>\n",
+          "  <ItemGroup>\n",
+          "    <!-- A copy of Host's built file in Tool's output. Host depends on Lib, so linking it would close a cycle: it stays a built file. -->\n",
+          "    <Reference Include=\"Host\" HintPath=\"..\\Tool\\bin\\Debug\\net8.0\\Host.dll\" />\n",
+          "  </ItemGroup>\n",
           "</Project>\n"
         ],
         "Lib/Widget.cs": [
@@ -45,7 +51,7 @@
         "crosscut.toml": [
           "[languages.csharp]\n",
           "solution = \"All.slnx\"\n",
-          "build = [\"Host/Host.csproj\"]\n"
+          "build = [\"Tool/Tool.csproj\"]\n"
         ],
         "Host/Host.csproj": [
           "<Project Sdk=\"Microsoft.NET.Sdk\">\n",
@@ -59,6 +65,37 @@
         ],
         "Host/Host.cs": [
           "public static class Host { }\n"
+        ],
+        "Both/Both.csproj": [
+          "<Project Sdk=\"Microsoft.NET.Sdk\">\n",
+          "  <PropertyGroup>\n",
+          "    <TargetFramework>net8.0</TargetFramework>\n",
+          "  </PropertyGroup>\n",
+          "  <ItemGroup>\n",
+          "    <ProjectReference Include=\"..\\Lib\\Lib.csproj\" />\n",
+          "    <!-- Lib again, as a built file: linked once. -->\n",
+          "    <Reference Include=\"Lib\" HintPath=\"..\\Host\\bin\\Debug\\net8.0\\Lib.dll\" />\n",
+          "  </ItemGroup>\n",
+          "</Project>\n"
+        ],
+        "Both/Both.cs": [
+          "public static class Both\n",
+          "{\n",
+          "    public static void Go() => new Widget().Run();\n",
+          "}\n"
+        ],
+        "Tool/Tool.csproj": [
+          "<Project Sdk=\"Microsoft.NET.Sdk\">\n",
+          "  <PropertyGroup>\n",
+          "    <TargetFramework>net8.0</TargetFramework>\n",
+          "  </PropertyGroup>\n",
+          "  <ItemGroup>\n",
+          "    <ProjectReference Include=\"..\\Host\\Host.csproj\" />\n",
+          "  </ItemGroup>\n",
+          "</Project>\n"
+        ],
+        "Tool/Tool.cs": [
+          "public static class Tool { }\n"
         ]
       }
     }
@@ -68,7 +105,7 @@
       "open": "a"
     },
     {
-      "about": "References of Widget.Run reach App, which names Lib only as a built file, and the search is complete.",
+      "about": "References of Widget.Run reach App, which names Lib only as a built file, and Both, which names it both ways; the base loaded although Lib names Host's built file, which a link would make a cycle; and the search is complete.",
       "call": "semantic.references",
       "params": {
         "workspace_id": "$a",
@@ -82,12 +119,18 @@
           "complete": true,
           "gaps": []
         },
-        "references": [
-          {
-            "kind": "workspace",
-            "path": "App/Program.cs"
-          }
-        ]
+        "references": {
+          "$unordered": [
+            {
+              "kind": "workspace",
+              "path": "App/Program.cs"
+            },
+            {
+              "kind": "workspace",
+              "path": "Both/Both.cs"
+            }
+          ]
+        }
       }
     },
     {

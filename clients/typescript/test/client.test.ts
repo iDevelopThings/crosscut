@@ -349,8 +349,16 @@ describe("the real daemon", () => {
     // `InitShutdown` is served by `wininit`, which runs as SYSTEM on every Windows machine: a
     // pipe another account created, as a squatter's would be.
     const pipe = "\\\\.\\pipe\\InitShutdown";
-    expect(() => pipeOwner(pipe)).toThrow(DaemonUnavailableError);
-    expect(() => pipeOwner(pipe)).toThrow(/does not run as you/);
+    // One call, checked twice: a second call can find the system's pipe with no free instance
+    // and answer `busy` before it learns the owner.
+    let refused: unknown;
+    try {
+      pipeOwner(pipe);
+    } catch (error) {
+      refused = error;
+    }
+    expect(refused).toBeInstanceOf(DaemonUnavailableError);
+    expect((refused as Error).message).toMatch(/does not run as you/);
     expect(pipeOwner("\\\\.\\pipe\\crosscut-no-such-daemon")).toBe("missing");
   });
 
