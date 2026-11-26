@@ -176,16 +176,18 @@ impl Format {
 }
 
 /// The tool result of an outcome of the operation `shape` describes, written as `format` says.
+/// `asked` is the workspace the call named.
 pub fn tool_result(
     shape: &compact::Shape,
     outcome: Result<Value, WireError>,
     format: Format,
+    asked: Option<&str>,
 ) -> CallToolResult {
     match (outcome, format) {
         (Ok(value), Format::Json) => CallToolResult::structured(value),
-        (Ok(value), Format::Compact) => {
-            CallToolResult::success(vec![ContentBlock::text(compact::render(shape, &value))])
-        }
+        (Ok(value), Format::Compact) => CallToolResult::success(vec![ContentBlock::text(
+            compact::render(shape, &value, asked),
+        )]),
         (Err(error), format) => error_result(&error, format),
     }
 }
@@ -239,7 +241,13 @@ impl ServerHandler for McpServer {
         info.instructions = Some(
             "Code intelligence across Git repositories and worktrees. Call workspace_open \
              with the absolute path of the checkout you are working in, then pass its \
-             workspace_id to every other tool."
+             workspace_id to every other tool. graph_* tools answer from a syntax index \
+             (Tree-sitter) and match edges by name; semantic_* tools answer from the \
+             language's compiler-backed provider. In a table marked `by file`, a path line \
+             heads its rows, and a place in that file is written `:place`; with `names \
+             nested`, an indented name continues the name above it after a `.`. A \
+             `revision` is the named workspace's sequence. `format: \"json\"` gives the \
+             full answer, with its provenance and symbol handles."
                 .into(),
         );
         info
@@ -274,6 +282,10 @@ impl ServerHandler for McpServer {
         let Some((method, shape)) = self.catalog.methods.get(request.name.as_ref()) else {
             return Ok(error_result(&WireError::unknown_method(&request.name), format).into());
         };
+        let asked = arguments
+            .get("workspace_id")
+            .and_then(Value::as_str)
+            .map(str::to_owned);
         let params = Value::Object(arguments);
         // Dropping the call cancels it.
         let outcome = tokio::select! {
@@ -286,7 +298,7 @@ impl ServerHandler for McpServer {
                 ));
             }
         };
-        Ok(tool_result(shape, outcome, format).into())
+        Ok(tool_result(shape, outcome, format, asked.as_deref()).into())
     }
 }
 

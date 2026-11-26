@@ -402,10 +402,18 @@ fn text_match(
     }
     let text = String::from_utf8_lossy(text);
     let text = text.trim_end_matches(['\r', '\n']);
-    let (preview, preview_column) = if text.chars().count() <= PREVIEW_CHARS {
-        (text.to_owned(), 0)
+    // The preview starts at the line's code, not its indentation, unless the match is in it.
+    let indent = text
+        .chars()
+        .take_while(|c| c.is_whitespace())
+        .count()
+        .min(span.start.column as usize);
+    let (preview, preview_column) = if text.chars().count() - indent <= PREVIEW_CHARS {
+        (text.chars().skip(indent).collect(), indent as u32)
     } else {
-        let first = (span.start.column as usize).saturating_sub(PREVIEW_BEFORE);
+        let first = (span.start.column as usize)
+            .saturating_sub(PREVIEW_BEFORE)
+            .max(indent);
         (
             text.chars().skip(first).take(PREVIEW_CHARS).collect(),
             first as u32,

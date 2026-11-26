@@ -636,7 +636,8 @@ fn render() -> String {
             body.push_str(&rest);
         }
         body.push_str("#### Example\n\nArguments:\n\n");
-        jsonc(&mut body, &fixture(&format!("{name}.request")));
+        let request = fixture(&format!("{name}.request"));
+        jsonc(&mut body, &request);
         body.push_str("Result:\n\n");
         let method = operations
             .iter()
@@ -647,7 +648,12 @@ fn render() -> String {
         let shape = compact::shape(method).unwrap();
         text_block(
             &mut body,
-            &tool_result(shape, Ok(response), Format::Compact),
+            &tool_result(
+                shape,
+                Ok(response),
+                Format::Compact,
+                request["workspace_id"].as_str(),
+            ),
         );
     }
 

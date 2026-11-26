@@ -758,7 +758,7 @@ fn text_cursor_text() -> String {
 /// one file that changed on disk.
 fn text_answer() -> Answer<Page<TextMatch>> {
     let widget = symbol("src/widget.toy", &[], "Widget", SymbolKind::Type, 120);
-    let found = |at: u32, line: u32, preview: &str, symbol: Option<Symbol>| TextMatch {
+    let found = |at: u32, line: u32, preview: &str, from: u32, symbol: Option<Symbol>| TextMatch {
         path: WorkspacePath::new("src/widget.toy").unwrap(),
         range: ByteRange::new(at, at + 6).unwrap(),
         span: CharSpan {
@@ -766,7 +766,7 @@ fn text_answer() -> Answer<Page<TextMatch>> {
             end: CharPosition { line, column: 8 },
         },
         preview: preview.into(),
-        preview_column: 0,
+        preview_column: from,
         symbol,
     };
     Answer {
@@ -779,8 +779,8 @@ fn text_answer() -> Answer<Page<TextMatch>> {
         }]),
         value: Page {
             items: vec![
-                found(4, 0, "# Widget kinds", None),
-                found(126, 12, "  Widget.size", Some(widget)),
+                found(4, 0, "# Widget kinds", 0, None),
+                found(126, 12, "Widget.size", 2, Some(widget)),
             ],
             next: Some(Cursor {
                 revision: revision(),

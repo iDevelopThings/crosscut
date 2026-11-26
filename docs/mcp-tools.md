@@ -324,11 +324,11 @@ Result:
 coverage: partial
   gaps: 1  (cols: at reason detail)
     src/broken.toy parse_error "the parser could not read part of the file"
-provenance: provider=tree-sitter version=0.1.0
-revision: sequence=1763600000000 workspace_id=ws_00000000000000000000000000002222
-symbols: 2  (cols: qualified_name kind at)
-  Widget type src/widget.toy:13-15
-  Widget.widget_count rule src/widget.toy:31-33
+revision: 1763600000000
+symbols: 2  (cols: qualified_name kind at)  by file, names nested
+  src/widget.toy
+    Widget type :13-15
+      widget_count rule :31-33
 next_cursor: ws_00000000000000000000000000002222.1763600000000.0a0b
 ```
 
@@ -379,11 +379,11 @@ Result:
 coverage: partial
   gaps: 1  (cols: at reason detail)
     src/widget.toy parse_error "the parser could not read part of the file"
-provenance: provider=tree-sitter version=0.1.0
-revision: sequence=1763600000000 workspace_id=ws_00000000000000000000000000002222
-symbols: 2  (cols: qualified_name kind at)
-  Widget type src/widget.toy:13-15
-  Widget.widget_count rule src/widget.toy:31-33
+revision: 1763600000000
+symbols: 2  (cols: qualified_name kind at)  by file, names nested
+  src/widget.toy
+    Widget type :13-15
+      widget_count rule :31-33
 next_cursor: ws_00000000000000000000000000002222.1763600000000.outline.0a0b.2
 ```
 
@@ -437,8 +437,7 @@ Result:
 coverage: partial
   gaps: 1  (cols: reason detail)
     other "3 toy files ending in .toyx: no structural rules"
-provenance: provider=tree-sitter version=0.1.0
-revision: sequence=1763600000000 workspace_id=ws_00000000000000000000000000002222
+revision: 1763600000000
 files: 120
 files_indexed: 98
 files_with_parse_errors: 1
@@ -505,17 +504,17 @@ Result:
 
 ```text
 coverage: complete
-provenance: provider=tree-sitter version=0.1.0
-revision: sequence=1763600000000 workspace_id=ws_00000000000000000000000000002222
+revision: 1763600000000
 matched: answered=1 total=1 total_exact=true
 answers: 1  (cols: qualified_name kind at next_cursor)
   Widget.render method src/widget.toy:17-19 ws_00000000000000000000000000002222.1763600000000.o160.4
-    edges: 5  (cols: name kind candidates confidence from site to)
-      render contains 1 resolved #1 src/widget.toy:17 #2
-      draw calls 2 candidate #2 src/widget.toy:19 #3
-      draw calls 2 candidate #2 src/widget.toy:19 #4
-      blit calls 0 candidate #2 src/widget.toy:20 -
-      render references 1 candidate - src/widget.toy:3 #2
+    edges: 5  (cols: name kind candidates confidence from site to)  by file
+      src/widget.toy
+        render contains 1 resolved #1 :17 #2
+        draw calls 2 candidate #2 :19 #3
+        draw calls 2 candidate #2 :19 #4
+        blit calls 0 candidate #2 :20 -
+        render references 1 candidate - :3 #2
 refs: 4  (cols: ref qualified_name kind at)
   #1 Widget type src/widget.toy:13-15
   #2 Widget.render method src/widget.toy:17-19
@@ -576,8 +575,7 @@ Result:
 coverage: partial
   gaps: 1  (cols: reason detail)
     limit_reached "main (function, src/main.toy:2) to draw (function, src/canvas.toy:5): the trace stopped at max_depth, 2 edges"
-provenance: provider=tree-sitter version=0.1.0
-revision: sequence=1763600000000 workspace_id=ws_00000000000000000000000000002222
+revision: 1763600000000
 matched:
   from: answered=1 total=1 total_exact=true
   to: answered=2 total=2 total_exact=true
@@ -646,16 +644,17 @@ Result:
 
 ```text
 coverage: complete
-provenance: provider=tree-sitter version=0.1.0
-revision: sequence=1763600000000 workspace_id=ws_00000000000000000000000000002222
-callers: 2  (cols: depth edge.candidates edge.confidence edge.from edge.kind edge.name edge.site edge.to of)
-  1 1 candidate #1 calls render src/main.toy:4 #2 0
-  1 0 candidate #1 calls blit src/main.toy:5 - 1
+revision: 1763600000000
+callers: 2  (cols: depth edge.candidates edge.confidence edge.from edge.kind edge.name edge.site edge.to of)  by file
+  src/main.toy
+    1 1 candidate #1 calls render :4 #2 0
+    1 0 candidate #1 calls blit :5 - 1
 files: 1  (cols: at change language outside_definitions)
   src/widget.toy modified toy true
-symbols: 2  (cols: qualified_name kind at change)
-  Widget.render method src/widget.toy:17-19 modified
-  blit method src/widget.toy:31-32 removed
+symbols: 2  (cols: qualified_name kind at change)  by file
+  src/widget.toy
+    Widget.render method :17-19 modified
+    blit method :31-32 removed
 refs: 2  (cols: ref qualified_name kind at)
   #1 main function src/main.toy:2-4
   #2 Widget.render method src/widget.toy:17-19
@@ -717,8 +716,7 @@ Result:
 coverage: partial
   gaps: 1  (cols: reason detail)
     limit_reached "2 of 3 packages are listed"
-provenance: provider=tree-sitter version=0.1.0
-revision: sequence=1763600000000 workspace_id=ws_00000000000000000000000000002222
+revision: 1763600000000
 dependencies_total: 2
 entry_points_total: 2
 packages_total: 3
@@ -783,8 +781,7 @@ Result:
 
 ```text
 coverage: complete
-provenance: provider=tree-sitter version=0.1.0
-revision: sequence=1763600000000 workspace_id=ws_00000000000000000000000000002222
+revision: 1763600000000
 symbols: 2  (cols: qualified_name kind at fan_in fan_out sole_fan_in)
   draw function lib/canvas.toy:5-7 3 1 2
   main function app/main.toy:2-4 1 2 0
@@ -841,8 +838,7 @@ Result:
 
 ```text
 coverage: complete
-provenance: provider=tree-sitter version=0.1.0
-revision: sequence=1763600000000 workspace_id=ws_00000000000000000000000000002222
+revision: 1763600000000
 symbols: 1  (cols: qualified_name kind at)
   spare function lib/old.toy:3-5
 next_cursor: ws_00000000000000000000000000002222.1763600000000.unref.0a0b.0.1
@@ -892,8 +888,7 @@ Result:
 
 ```text
 coverage: complete
-provenance: provider=tree-sitter version=0.1.0
-revision: sequence=1763600000000 workspace_id=ws_00000000000000000000000000002222
+revision: 1763600000000
 matched: answered=1 total=1 total_exact=true
 answers: 1  (cols: qualified_name kind at)
   Widget type src/widget.toy:13-15
@@ -956,11 +951,11 @@ Result:
 coverage: partial
   gaps: 1  (cols: at reason detail)
     src/moved.toy checkout_changed "the file changed on disk after the answer's revision was indexed"
-provenance: provider=tree-sitter version=0.1.0
-revision: sequence=1763600000000 workspace_id=ws_00000000000000000000000000002222
-matches: 2  (cols: qualified_name kind at preview_column symbol.at preview)
-  - - src/widget.toy:1:3-1:9 1 - "# Widget kinds"
-  Widget type src/widget.toy:13:3-13:9 1 src/widget.toy:13-15 "  Widget.size"
+revision: 1763600000000
+matches: 2  (cols: qualified_name kind at preview_column symbol.at preview)  by file
+  src/widget.toy
+    - - :1:3-1:9 1 - "# Widget kinds"
+    Widget type :13:3-13:9 3 :13-15 Widget.size
 next_cursor: ws_00000000000000000000000000002222.1763600000000.text.0123456789abcdef.7372632f7769646765742e746f79.42
 ```
 
@@ -1016,11 +1011,11 @@ Result:
 
 ```text
 coverage: complete
-provenance: provider=tree-sitter version=0.1.0
-revision: sequence=1763600000000 workspace_id=ws_00000000000000000000000000002222
-symbols: 2  (cols: qualified_name kind at basis edits)
-  Widget type src/widget.toy:13-15 prefix -
-  Widget.widget_count rule src/widget.toy:31-33 misspelling 2
+revision: 1763600000000
+symbols: 2  (cols: qualified_name kind at basis edits)  by file, names nested
+  src/widget.toy
+    Widget type :13-15 prefix -
+      widget_count rule :31-33 misspelling 2
 next_cursor: ws_00000000000000000000000000002222.1763600000000.rank.0123456789abcdef.576964676574.
 ```
 
@@ -1072,8 +1067,7 @@ Result:
 coverage: partial
   gaps: 1  (cols: at reason detail)
     samples/app.toyproj not_searched "uses the project as a built file"
-provenance: provider=toy-server version=2.0
-revision: sequence=1763600000000 workspace_id=ws_00000000000000000000000000002222
+revision: 1763600000000
 project_id: ctx_00000000000000000000000000000051
 definitions: 3  (cols: kind at range generator hint_name project)
   workspace src/widget.toy:13:8-13:14 - - - -
@@ -1135,8 +1129,7 @@ Result:
 coverage: partial
   gaps: 1  (cols: at reason detail)
     samples/app.toyproj not_searched "uses the project as a built file"
-provenance: provider=toy-server version=2.0
-revision: sequence=1763600000000 workspace_id=ws_00000000000000000000000000002222
+revision: 1763600000000
 project_id: ctx_00000000000000000000000000000051
 references: 3  (cols: kind at range generator hint_name project)
   workspace src/widget.toy:13:8-13:14 - - - -
@@ -1192,8 +1185,7 @@ Result:
 
 ```text
 coverage: complete
-provenance: provider=toy-server version=2.0
-revision: sequence=1763600000000 workspace_id=ws_00000000000000000000000000002222
+revision: 1763600000000
 analyzed: at=src/widget.toy kind=file
 project_id: ctx_00000000000000000000000000000051
 diagnostics: 2  (cols: code location location.kind severity location.generator location.hint_name location.project location.range message)
@@ -1252,8 +1244,7 @@ Result:
 
 ```text
 coverage: complete
-provenance: provider=toy-server version=2.0
-revision: sequence=1763600000000 workspace_id=ws_00000000000000000000000000002222
+revision: 1763600000000
 text: |
   partial class Widget { int Size; }
 ```
@@ -1304,8 +1295,7 @@ Result:
 
 ```text
 coverage: complete
-provenance: provider=toy-server version=2.0
-revision: sequence=1763600000000 workspace_id=ws_00000000000000000000000000002222
+revision: 1763600000000
 project_id: ctx_00000000000000000000000000000051
 hover:
   documentation: The widget's size.
@@ -1365,8 +1355,7 @@ Result:
 coverage: partial
   gaps: 1  (cols: at reason detail)
     samples/app.toyproj not_searched "uses the project as a built file"
-provenance: provider=toy-server version=2.0
-revision: sequence=1763600000000 workspace_id=ws_00000000000000000000000000002222
+revision: 1763600000000
 project_id: ctx_00000000000000000000000000000051
 implementations: 3  (cols: kind at range generator hint_name project)
   workspace src/widget.toy:13:8-13:14 - - - -
@@ -1427,8 +1416,7 @@ Result:
 
 ```text
 coverage: complete
-provenance: provider=toy-server version=2.0
-revision: sequence=1763600000000 workspace_id=ws_00000000000000000000000000002222
+revision: 1763600000000
 project_id: ctx_00000000000000000000000000000051
 item:
   name: Grow
@@ -1437,9 +1425,10 @@ item:
   detail: Widget
 calls: 1  (cols: item.kind item.location item.location.kind item.location.range item.name item.detail)
   function C:\sdk\toy\core.toy external 4..9 Clamp Widget
-    sites: 2  (cols: kind at)
-      workspace src/widget.toy:13:8-13:14
-      workspace src/widget.toy:13:8-13:14
+    sites: 2  (cols: kind at)  by file
+      src/widget.toy
+        workspace :13:8-13:14
+        workspace :13:8-13:14
 next_cursor: ws_00000000000000000000000000002222.1763600000000.0a0b
 ```
 
@@ -1492,8 +1481,7 @@ Result:
 
 ```text
 coverage: complete
-provenance: provider=toy-server version=2.0
-revision: sequence=1763600000000 workspace_id=ws_00000000000000000000000000002222
+revision: 1763600000000
 plan_id: plan_00000000000000000000000000005555
 project_id: ctx_00000000000000000000000000000051
 files: 2  (cols: at)
@@ -1544,7 +1532,7 @@ Arguments:
 Result:
 
 ```text
-revision: sequence=43 workspace_id=ws_00000000000000000000000000002222
+revision: 43
 applied: 1
   src/main.toy
 conflicts: 1
@@ -1598,8 +1586,7 @@ Result:
 
 ```text
 coverage: complete
-provenance: provider=tree-sitter version=0.1.0
-revision: sequence=1763600000000 workspace_id=ws_00000000000000000000000000002222
+revision: 1763600000000
 anchor: {"commit":"0123456789abcdef0123456789abcdef01234567","hash":"blake3:5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a","kind":"symbol","language":"toy","name":"render","ordinal":0,"path":"src/widget.toy","qualified_name":"Widget.render","repository_id":"repo_00000000000000000000000000001111"}
 location: at=src/widget.toy:17-19 kind=method qualified_name=Widget.render
 shared_by: 1
@@ -1671,8 +1658,7 @@ Result:
 coverage: partial
   gaps: 1  (cols: at reason detail)
     src/draft.toy other "anchor 2 (`src/draft.toy`): its text was never committed and is nowhere in its file now, so nothing says where it went"
-provenance: provider=tree-sitter version=0.1.0
-revision: sequence=1763600000000 workspace_id=ws_00000000000000000000000000002222
+revision: 1763600000000
 anchors: 4  (cols: location location.kind location.qualified_name status)
   src/widget.toy:17-19 method Widget.render live
   src/widget.toy:13-17 - - changed
@@ -2685,7 +2671,7 @@ One match of a text search.
 | Name | Type | Required | Description |
 |---|---|---|---|
 | `path` | string | required | Forward-slash path relative to the workspace root. |
-| `preview` | string | required | The line the match starts on, without its line ending; of a long line, a window of at most 240 characters around the match. |
+| `preview` | string | required | The line the match starts on from its first non-blank character (or the match, if it starts in the indentation), without its line ending; of a long line, a window of at most 240 characters around the match. |
 | `preview_column` | integer ≥ 1 | required | The column, numbered from 1, of the first character of `preview`. |
 | `range` | [`WireRange`](#wirerange) | required | The match, in bytes. |
 | `span` | [`WireSpan`](#wirespan) | required | Where the match starts and ends. |

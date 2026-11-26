@@ -1107,7 +1107,8 @@ pub struct WireTextMatch {
     pub range: WireRange,
     /// Where the match starts and ends.
     pub span: WireSpan,
-    /// The line the match starts on, without its line ending; of a long line, a window of
+    /// The line the match starts on from its first non-blank character (or the match, if
+    /// it starts in the indentation), without its line ending; of a long line, a window of
     /// at most 240 characters around the match.
     pub preview: String,
     /// The column, numbered from 1, of the first character of `preview`.

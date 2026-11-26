@@ -24,6 +24,13 @@
 //!   (`path:line:column-line:column`), lines (`path:first-last`) or line, and its byte ranges
 //!   go, since a model never passes them back. A byte range with nothing in lines beside it
 //!   is `start..end`.
+//! - A table whose rows each have a place in a file in one column, the first such, and two
+//!   consecutive rows of the same file, is `by file`: a line of the path, then its rows
+//!   indented under it, where each place in that file is `:place`. A cell that is a string
+//!   starting with `:` is therefore quoted.
+//! - A table with no tables under its rows has `names nested` when a row's qualified name
+//!   continues that of a row above it in the same file after a `.`: the row is indented
+//!   under it and writes only the rest (`Widget`, then `render` for `Widget.render`).
 //!
 //! - `resolve_with`, the operations that resolve what a graph answer matched by name, is one
 //!   `hint:` line at the end naming each one's tool and where to call it.
@@ -43,10 +50,14 @@
 //!   already holds with the same value. Any other symbol in an element (an edge's `from` and
 //!   `to`) is written once in a `refs` table and named `#n` where it occurs.
 //!
-//! Every name,
-//! kind, path, line, ID, cursor, count, limit, coverage gap, revision and provenance stays,
-//! and the cursors stay whole, since later calls take them. The `compact` tests hold every
-//! response fixture to that.
+//! - `provenance`, which provider answered: the server's instructions say it once, and the
+//!   json form keeps it;
+//! - a revision's `workspace_id` when it is the workspace the call named, leaving the
+//!   revision its sequence.
+//!
+//! Every name, kind, path, line, ID, cursor, count, limit and coverage gap stays, and the
+//! cursors stay whole, since later calls take them. The `compact` tests hold every response
+//! fixture to that.
 
 use std::collections::HashMap;
 use std::fmt::Write as _;
@@ -109,14 +120,18 @@ pub fn shape(method: &str) -> Option<&'static Shape> {
     SHAPES.iter().find(|shape| shape.method == method)
 }
 
-/// The answer as compact text.
-pub fn render(shape: &Shape, value: &Value) -> String {
-    let mut refs = Refs::default();
+/// The answer as compact text. `asked` is the workspace the call named, which a revision of
+/// it need not repeat.
+pub fn render(shape: &Shape, value: &Value, asked: Option<&str>) -> String {
+    let mut refs = Refs {
+        asked: asked.map(str::to_owned),
+        ..Refs::default()
+    };
     let mut fields = match value {
         Value::Object(map) => {
             let mut fields = Vec::new();
             for (key, field) in map {
-                if key == RESOLVE_WITH {
+                if key == RESOLVE_WITH || is_provenance(key, field) {
                     continue;
                 }
                 if shape.verbatim.contains(&key.as_str()) {
@@ -230,6 +245,11 @@ enum Node {
     Json(Value),
     /// A symbol in the `refs` table.
     Ref(usize),
+    /// A place: a path, a place in lines, or the path and the place, written `path:place`.
+    At {
+        path: Option<String>,
+        place: Option<String>,
+    },
 }
 
 /// Symbols an element names but is not (an edge's `from` and `to`), written once each in a
@@ -238,6 +258,8 @@ enum Node {
 struct Refs {
     index: HashMap<String, usize>,
     rows: Vec<Fields>,
+    /// The workspace the call named.
+    asked: Option<String>,
 }
 
 impl Refs {
@@ -258,9 +280,26 @@ fn is_symbol(value: &Value) -> bool {
     value.get("handle").is_some_and(Value::is_string) && value.get("qualified_name").is_some()
 }
 
+/// A `provenance` object: which provider answered, said once in the server's instructions,
+/// so compact leaves it to the json form.
+fn is_provenance(key: &str, value: &Value) -> bool {
+    key == "provenance" && value.get("provider").is_some()
+}
+
+/// The sequence of a revision of the workspace the call named, which is all of it a model
+/// needs.
+fn own_revision<'a>(map: &'a Map<String, Value>, asked: Option<&str>) -> Option<&'a Value> {
+    (map.len() == 2 && asked.is_some() && map.get("workspace_id").and_then(Value::as_str) == asked)
+        .then(|| map.get("sequence"))
+        .flatten()
+}
+
 fn node(value: &Value, refs: &mut Refs) -> Option<Node> {
     Some(match value {
         Value::Null => return None,
+        Value::Object(map) if own_revision(map, refs.asked.as_deref()).is_some() => {
+            Node::Scalar(own_revision(map, refs.asked.as_deref())?.clone())
+        }
         Value::String(text) if text.contains('\n') => Node::Text(text.clone()),
         Value::Array(items) if !items.is_empty() && items.iter().all(Value::is_object) => {
             Node::Records(
@@ -280,6 +319,9 @@ fn node(value: &Value, refs: &mut Refs) -> Option<Node> {
 fn record(map: &Map<String, Value>, refs: &mut Refs) -> Fields {
     let mut fields = Vec::new();
     for (key, value) in map {
+        if is_provenance(key, value) {
+            continue;
+        }
         if key != OWN && is_symbol(value) {
             fields.push((
                 key.clone(),
@@ -317,7 +359,7 @@ fn record_fields(map: &Map<String, Value>, mut fields: Fields, merge_own: bool) 
     }
     fields.retain(|(key, _)| !drop.contains(&key.as_str()));
     if let Some(at) = at {
-        fields.insert(0, ("at".to_owned(), Node::Scalar(Value::String(at))));
+        fields.insert(0, ("at".to_owned(), at));
     }
     // An element's own symbol joins its row, less the fields the row has with the same value.
     if merge_own
@@ -381,7 +423,7 @@ fn is_bytes(value: Option<&Value>) -> bool {
 }
 
 /// The `at` of an object with a path or a place in lines, and the fields it replaces.
-fn location(map: &Map<String, Value>, used: &mut Vec<&'static str>) -> Option<String> {
+fn location(map: &Map<String, Value>, used: &mut Vec<&'static str>) -> Option<Node> {
     let path = map.get("path").and_then(Value::as_str);
     let point =
         |value: &Value| Some((value.get("line")?.as_u64()?, value.get("column")?.as_u64()?));
@@ -419,17 +461,21 @@ fn location(map: &Map<String, Value>, used: &mut Vec<&'static str>) -> Option<St
             used.push("line");
         }
     }
+    if path.is_some() {
+        used.push("path");
+    }
+    (path.is_some() || place.is_some()).then(|| Node::At {
+        path: path.map(str::to_owned),
+        place,
+    })
+}
+
+fn at_text(path: Option<&str>, place: Option<&str>) -> String {
     match (path, place) {
-        (Some(path), Some(place)) => {
-            used.push("path");
-            Some(format!("{path}:{place}"))
-        }
-        (Some(path), None) => {
-            used.push("path");
-            Some(path.to_owned())
-        }
-        (None, Some(place)) => Some(place),
-        (None, None) => None,
+        (Some(path), Some(place)) => format!("{path}:{place}"),
+        (Some(path), None) => path.to_owned(),
+        (None, Some(place)) => place.to_owned(),
+        (None, None) => String::new(),
     }
 }
 
@@ -440,7 +486,7 @@ fn cell(value: &Value) -> String {
         Value::String(text) => {
             let bare = !text.is_empty()
                 && text != "-"
-                && !text.starts_with(['#', '"', '{', '['])
+                && !text.starts_with(['#', '"', '{', '[', ':'])
                 && !text
                     .chars()
                     .any(|c| c.is_whitespace() || c == '"' || c.is_control());
@@ -461,6 +507,9 @@ fn inline(node: &Node) -> Option<String> {
         Node::Text(text) => Value::String(text.clone()).to_string(),
         Node::Json(value) => value.to_string(),
         Node::Ref(n) => format!("#{n}"),
+        Node::At { path, place } => {
+            cell(&Value::String(at_text(path.as_deref(), place.as_deref())))
+        }
         Node::List(items) => {
             if items.is_empty() {
                 return Some("[]".to_owned());
@@ -616,31 +665,51 @@ fn column_rank(column: &str) -> usize {
     }
 }
 
+/// A cell of a row: its column, its text, and the path and place it holds when it is a place
+/// in a file.
+struct Cell {
+    column: String,
+    text: String,
+    at: Option<(String, String)>,
+}
+
+fn cell_of(column: String, node: &Node) -> Cell {
+    let at = match node {
+        Node::At {
+            path: Some(path),
+            place: Some(place),
+        } => Some((path.clone(), place.clone())),
+        _ => None,
+    };
+    Cell {
+        column,
+        text: inline(node).unwrap_or_default(),
+        at,
+    }
+}
+
 /// A row's cells by column, and the tables and texts under it.
-fn cells(
-    fields: &[(String, Node)],
-    prefix: &str,
-    row: &mut Vec<(String, String)>,
-    under: &mut Fields,
-) {
+fn cells(fields: &[(String, Node)], prefix: &str, row: &mut Vec<Cell>, under: &mut Fields) {
     for (key, node) in fields {
         let column = format!("{prefix}{key}");
         match node {
             Node::Records(_) | Node::Text(_) => under.push((column, node.clone())),
-            Node::Record(inner) if inner.is_empty() => row.push((column, "{}".to_owned())),
+            Node::Record(inner) if inner.is_empty() => row.push(Cell {
+                column,
+                text: "{}".to_owned(),
+                at: None,
+            }),
             Node::Record(inner) => {
                 if let [(at, value)] = inner.as_slice()
                     && at == "at"
                 {
-                    row.push((column, inline(value).unwrap_or_default()));
+                    row.push(cell_of(column, value));
                     continue;
                 }
                 // The nested location is the field itself; its other fields are beside it.
                 for (k, n) in inner {
                     if k == "at" {
-                        if let Some(text) = inline(n) {
-                            row.push((column.clone(), text));
-                        }
+                        row.push(cell_of(column.clone(), n));
                     } else {
                         cells(
                             std::slice::from_ref(&(k.clone(), n.clone())),
@@ -651,9 +720,49 @@ fn cells(
                     }
                 }
             }
-            other => row.push((column, inline(other).unwrap_or_default())),
+            other => row.push(cell_of(column, other)),
         }
     }
+}
+
+/// The path a row is grouped under: that of its cell in `column`.
+fn row_path<'a>(row: &'a [Cell], column: &str) -> Option<&'a str> {
+    row.iter()
+        .find(|c| c.column == column)
+        .and_then(|c| c.at.as_ref())
+        .map(|(path, _)| path.as_str())
+}
+
+/// The rest of `name` after `parent` and a `.`, when `name` is a member of it.
+fn member<'a>(name: &'a str, parent: &str) -> Option<&'a str> {
+    name.strip_prefix(parent)?
+        .strip_prefix('.')
+        .filter(|rest| !rest.is_empty())
+}
+
+/// Whether writing `built` by file under `column` is shorter: the paths its places in each
+/// row's file no longer repeat outweigh a path line per run of one file and the deeper
+/// indent of every row.
+fn grouping_saves(built: &[(Vec<Cell>, Fields)], column: &str, indent: usize) -> bool {
+    let mut saved = 0isize;
+    let mut file = None;
+    for (row, _) in built {
+        let here = row_path(row, column);
+        if here != file {
+            let path = here.unwrap_or_default();
+            saved -= (indent + 3 + cell(&Value::String(path.to_owned())).len()) as isize;
+            file = here;
+        }
+        saved -= 2;
+        for c in row {
+            if let Some((path, _)) = &c.at
+                && Some(path.as_str()) == here
+            {
+                saved += path.len() as isize;
+            }
+        }
+    }
+    saved > 0
 }
 
 fn table(out: &mut String, indent: usize, key: &str, rows: &[Fields]) {
@@ -669,40 +778,125 @@ fn table(out: &mut String, indent: usize, key: &str, rows: &[Fields]) {
         .collect();
     let mut columns: Vec<String> = Vec::new();
     for (row, _) in &built {
-        for (column, _) in row {
-            if !columns.contains(column) {
-                columns.push(column.clone());
+        for cell in row {
+            if !columns.contains(&cell.column) {
+                columns.push(cell.column.clone());
             }
         }
     }
     columns.sort_by_key(|c| column_rank(c));
+    // Rows are grouped by file when every row has a place in a file in one column, the
+    // first such, and two rows in a row share the file.
+    let group = columns
+        .iter()
+        .find(|column| built.iter().all(|(row, _)| row_path(row, column).is_some()))
+        .filter(|column| grouping_saves(&built, column, indent))
+        .cloned();
+    // A qualified name that is a member of one in a row above, in the same file, is written
+    // as the rest of it, indented under that row: only in a table by file, whose path lines
+    // say which file a row is of. Not where a row has tables under it, which would read as
+    // nested rows.
+    let nests = group.is_some() && built.iter().all(|(_, under)| under.is_empty());
+    let mut depths = Vec::with_capacity(built.len());
+    let mut names: Vec<Option<String>> = Vec::with_capacity(built.len());
+    let mut open: Vec<String> = Vec::new();
+    let mut file = None;
+    for (row, _) in &built {
+        let here = group.as_deref().and_then(|g| row_path(row, g));
+        if here != file {
+            open.clear();
+            file = here;
+        }
+        let name = row
+            .iter()
+            .find(|c| c.column == "qualified_name")
+            .map(|c| c.text.as_str())
+            .filter(|text| nests && !text.starts_with('"'));
+        let Some(name) = name else {
+            open.clear();
+            depths.push(0);
+            names.push(None);
+            continue;
+        };
+        while open
+            .last()
+            .is_some_and(|parent| member(name, parent).is_none())
+        {
+            open.pop();
+        }
+        depths.push(open.len());
+        names.push(
+            open.last()
+                .and_then(|parent| member(name, parent))
+                .map(str::to_owned),
+        );
+        open.push(name.to_owned());
+    }
+    let nested = depths.iter().any(|d| *d > 0);
+    let mut how = Vec::new();
+    if group.is_some() {
+        how.push("by file");
+    }
+    if nested {
+        how.push("names nested");
+    }
+    let how = if how.is_empty() {
+        String::new()
+    } else {
+        format!("  {}", how.join(", "))
+    };
     if columns.is_empty() {
         writeln!(out, "{pad}{key}: {}", rows.len()).unwrap();
     } else {
         writeln!(
             out,
-            "{pad}{key}: {}  (cols: {})",
+            "{pad}{key}: {}  (cols: {}){how}",
             rows.len(),
             columns.join(" ")
         )
         .unwrap();
     }
-    for (row, under) in built {
-        let line: Vec<&str> = columns
+    let base = indent + if group.is_some() { 4 } else { 2 };
+    let mut file: Option<&str> = None;
+    for (n, (row, under)) in built.iter().enumerate() {
+        if let Some(group) = &group {
+            let here = row_path(row, group);
+            if here != file {
+                writeln!(
+                    out,
+                    "{pad}  {}",
+                    cell(&Value::String(here.unwrap_or_default().to_owned()))
+                )
+                .unwrap();
+                file = here;
+            }
+        }
+        let line: Vec<String> = columns
             .iter()
-            .map(|c| {
-                row.iter()
-                    .find(|(k, _)| k == c)
-                    .map_or("-", |(_, v)| v.as_str())
+            .map(|column| {
+                let Some(cell) = row.iter().find(|c| c.column == *column) else {
+                    return "-".to_owned();
+                };
+                if column == "qualified_name"
+                    && let Some(rest) = &names[n]
+                {
+                    return rest.clone();
+                }
+                match &cell.at {
+                    // A place in the group's file is `:place`.
+                    Some((path, place)) if Some(path.as_str()) == file => format!(":{place}"),
+                    _ => cell.text.clone(),
+                }
             })
             .collect();
+        let row_pad = " ".repeat(base + 2 * depths[n]);
         // An element of tables alone is a list item.
         if line.is_empty() {
-            writeln!(out, "{pad}  -").unwrap();
+            writeln!(out, "{row_pad}-").unwrap();
         } else {
-            writeln!(out, "{pad}  {}", line.join(" ")).unwrap();
+            writeln!(out, "{row_pad}{}", line.join(" ")).unwrap();
         }
-        block(out, indent + 4, &under);
+        block(out, base + 2, under);
     }
 }
 
@@ -718,7 +912,7 @@ mod tests {
     };
 
     fn rendered(value: Value) -> String {
-        render(&ROWS, &value)
+        render(&ROWS, &value, None)
     }
 
     #[test]
@@ -795,6 +989,97 @@ mod tests {
             "a: \"#1\"\nb: \"x=y\"\nc: \"{}\"\nd: \"\"\ne: {}\nf: 2\n  []\n  1 2\n\
              rows: 1  (cols: g h i)\n  \"#2\" \"[]\" {}\n",
             "{text}"
+        );
+    }
+
+    fn symbol(name: &str, path: &str, first: u64, last: u64) -> Value {
+        json!({"qualified_name": name, "kind": "type", "path": path,
+            "lines": {"first": first, "last": last}})
+    }
+
+    /// Lines, each ended with a newline.
+    fn lines(lines: &[&str]) -> String {
+        lines.iter().map(|line| format!("{line}\n")).collect()
+    }
+
+    #[test]
+    fn members_in_one_file_nest_under_their_container_and_its_places_drop_the_path() {
+        let text = rendered(json!({"symbols": [
+            symbol("Widget", "src/widget.x", 1, 9),
+            symbol("Widget.render", "src/widget.x", 2, 5),
+            symbol("Widget.render.inner", "src/widget.x", 3, 4),
+            symbol("Widget.size", "src/widget.x", 6, 6),
+            // A longer name, not a member.
+            symbol("WidgetFactory", "src/widget.x", 10, 12),
+        ]}));
+        assert_eq!(
+            text,
+            lines(&[
+                "symbols: 5  (cols: qualified_name kind at)  by file, names nested",
+                "  src/widget.x",
+                "    Widget type :1-9",
+                "      render type :2-5",
+                "        inner type :3-4",
+                "      size type :6",
+                "    WidgetFactory type :10-12",
+            ])
+        );
+    }
+
+    #[test]
+    fn rows_are_by_file_only_where_that_is_shorter_and_names_nest_only_by_file() {
+        // Each row in a file of its own: the same name in two files is not nested.
+        let apart = rendered(json!({"symbols": [
+            symbol("Widget", "src/a.x", 1, 3),
+            symbol("Widget.render", "src/b.x", 5, 5),
+        ]}));
+        assert_eq!(
+            apart,
+            lines(&[
+                "symbols: 2  (cols: qualified_name kind at)",
+                "  Widget type src/a.x:1-3",
+                "  Widget.render type src/b.x:5",
+            ])
+        );
+        // One pair in a file among single rows saves less than its path lines cost.
+        let mostly_single = rendered(json!({"symbols": [
+            symbol("A", "src/a.x", 1, 1),
+            symbol("B", "src/b.x", 1, 1),
+            symbol("C", "src/c.x", 1, 1),
+            symbol("C.d", "src/c.x", 2, 2),
+        ]}));
+        assert!(!mostly_single.contains("by file"), "{mostly_single}");
+        assert!(
+            mostly_single.contains("\n  C.d type src/c.x:2\n"),
+            "{mostly_single}"
+        );
+    }
+
+    #[test]
+    fn rows_with_tables_under_them_are_by_file_but_not_nested() {
+        let row = |name: &str, line: u64| {
+            json!({"qualified_name": name, "path": "src/widget.x", "line": line,
+                "edges": [{"kind": "calls", "path": "src/widget.x", "line": line}]})
+        };
+        let text = rendered(json!({"answers": [row("Widget", 1), row("Widget.render", 2)]}));
+        assert!(text.contains(")  by file\n"), "{text}");
+        assert!(!text.contains("names nested"), "{text}");
+        assert!(text.contains("\n    Widget.render :2\n"), "{text}");
+    }
+
+    #[test]
+    fn a_path_line_with_a_space_is_quoted_and_a_cell_starting_with_a_colon_too() {
+        let row = |line: u64| json!({"path": "my src/widget.x", "line": line, "note": ":x"});
+        let text = rendered(json!({"matches": [row(1), row(2), row(3)]}));
+        assert_eq!(
+            text,
+            lines(&[
+                "matches: 3  (cols: at note)  by file",
+                "  \"my src/widget.x\"",
+                "    :1 \":x\"",
+                "    :2 \":x\"",
+                "    :3 \":x\"",
+            ])
         );
     }
 }

@@ -5874,7 +5874,7 @@
           "type": "string"
         },
         "preview": {
-          "description": "The line the match starts on, without its line ending; of a long line, a window of\nat most 240 characters around the match.",
+          "description": "The line the match starts on from its first non-blank character (or the match, if\nit starts in the indentation), without its line ending; of a long line, a window of\nat most 240 characters around the match.",
           "type": "string"
         },
         "preview_column": {

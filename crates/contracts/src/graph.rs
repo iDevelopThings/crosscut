@@ -606,8 +606,9 @@ pub struct TextMatch {
     pub range: ByteRange,
     /// Where `range` starts and ends, as language servers count characters.
     pub span: CharSpan,
-    /// Part of the line the match starts on, without its line ending: the whole line, or a
-    /// bounded window of a long one.
+    /// Part of the line the match starts on, without its line ending or its indentation
+    /// (unless the match starts in it): the rest of the line, or a bounded window of a long
+    /// one.
     pub preview: String,
     /// The zero-based character column on that line where `preview` starts.
     pub preview_column: u32,

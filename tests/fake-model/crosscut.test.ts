@@ -92,21 +92,44 @@ function cellsOf(line: string): string[] {
     return (line.match(/"(?:[^"\\]|\\.)*"|\S+/g) ?? []).map(cell => cell.startsWith("\"") ? JSON.parse(cell) : cell);
 }
 
-/** The rows of the compact table `key` (`key: N  (cols: …)`), each by its columns. */
+/**
+ * The rows of the compact table `key` (`key: N  (cols: …)`), each by its columns. In a table
+ * `by file` a path line heads its rows, whose places in it are `:place`; with `names nested`
+ * an indented row's name continues the name above it after a `.`.
+ */
 function rowsOf(text: string, key: string): Record<string, string>[] {
     const lines = text.split(/\r?\n/);
-    const header = lines.findIndex(line => new RegExp(`^\\s*${key}: \\d+  \\(cols: [^)]*\\)$`).test(line));
+    const header = lines.findIndex(line =>
+        new RegExp(`^\\s*${key}: \\d+  \\(cols: [^)]*\\)(  by file(, names nested)?)?$`).test(line));
     if (header < 0) throw new Error(`no ${key} table in:\n${text}`);
     const indent = lines[header]!.length - lines[header]!.trimStart().length;
     const count = Number(/: (\d+)  /.exec(lines[header]!)![1]);
     const columns = /\(cols: ([^)]*)\)/.exec(lines[header]!)![1]!.split(" ");
+    const byFile = lines[header]!.includes(")  by file");
+    const nested = lines[header]!.endsWith("names nested");
+    const base = indent + (byFile ? 4 : 2);
     const rows: Record<string, string>[] = [];
+    let file: string | undefined;
+    const open: string[] = [];
     for (const line of lines.slice(header + 1)) {
         const pad = line.length - line.trimStart().length;
         if (pad <= indent || !line.trim()) break;
-        if (pad !== indent + 2) continue;
-        const cells = cellsOf(line.trim());
-        rows.push(Object.fromEntries(columns.map((column, n) => [column, cells[n]!])));
+        if (byFile && pad === indent + 2) {
+            file = cellsOf(line.trim())[0];
+            open.length = 0;
+            continue;
+        }
+        const depth = (pad - base) / 2;
+        // A deeper line that is not a nested row is a table under a row.
+        if (pad < base || !Number.isInteger(depth) || (depth > 0 && !nested)) continue;
+        const cells = cellsOf(line.trim()).map(cell => file !== undefined && cell.startsWith(":") ? `${file}${cell}` : cell);
+        const row = Object.fromEntries(columns.map((column, n) => [column, cells[n]!]));
+        if (nested && row.qualified_name !== undefined) {
+            open.length = depth;
+            if (depth > 0) row.qualified_name = `${open[depth - 1]}.${row.qualified_name}`;
+            open.push(row.qualified_name);
+        }
+        rows.push(row);
     }
     if (rows.length !== count) throw new Error(`${key} says ${count} rows but has ${rows.length}:\n${text}`);
     return rows;
@@ -185,7 +208,7 @@ for (const provider of ["claude", "codex"] as const satisfies readonly Provider[
             workspace = (await connection.open(repo)).workspace_id;
         }
         const model = startFakeModel({accept: [
-            open(repo), search(workspace, "Widget"), definition(workspace, cases.widgets.a[1], 1),
+            open(repo), search(workspace, "Widget"), json(definition(workspace, cases.widgets.a[1], 1)),
             open("relative/path"),
             outline(workspace, cases.widgets.a[0]), indexCoverage(workspace),
             json(search(workspace, "Widget")), json(open("relative/path")),
@@ -206,7 +229,7 @@ for (const provider of ["claude", "codex"] as const satisfies readonly Provider[
             const [opened, searched, defined, refused, outlined, covered, searchedJson, refusedJson] = results(calls[8]);
             // By default each answer reaches the model as compact text and as nothing else: no
             // JSON object in Claude's text blocks nor in what Codex passes.
-            for (const compact of [opened, searched, defined, refused, outlined, covered]) {
+            for (const compact of [opened, searched, refused, outlined, covered]) {
                 expect(objects(textOf(compact.content))).toEqual([]);
             }
 
@@ -227,9 +250,11 @@ for (const provider of ["claude", "codex"] as const satisfies readonly Provider[
             expect(searched.name).toBe("mcp__crosscut__graph_search_symbols");
             if (provider === "claude") expect(searched.error).toBe(false);
             const answer = textOf(searched.content);
+            // The revision of the workspace the call named is its sequence; which provider
+            // answered is said once in the server's instructions and in the json form.
             const revision = lineOf(answer, "revision");
-            expect(revision).toMatch(new RegExp(`^sequence=\\d+ workspace_id=${workspace}$`));
-            expect(lineOf(answer, "provenance")).toMatch(/^provider=tree-sitter version=/);
+            expect(revision).toMatch(/^\d+$/);
+            expect(lineOf(answer, "provenance")).toBeUndefined();
             expect(lineOf(answer, "coverage")).toBe("complete");
             const symbols = rowsOf(answer, "symbols");
             expect(symbols.map(symbol => symbol.at!.replace(/:\d+(-\d+)?$/, "")).sort()).toEqual(cases.widgets.a);
@@ -243,11 +268,11 @@ for (const provider of ["claude", "codex"] as const satisfies readonly Provider[
             // is on a keyword and the server may still be loading, so only where the answer
             // came from is asserted here; the fixture case below asserts locations.
             expect(defined.name).toBe("mcp__crosscut__semantic_definition");
-            expect(defined.input).toEqual({workspace_id: workspace, path: cases.widgets.a[1], line: 1});
+            expect(defined.input).toEqual({workspace_id: workspace, path: cases.widgets.a[1], line: 1, format: "json"});
             if (provider === "claude") expect(defined.error).toBe(false);
-            const located = textOf(defined.content);
-            expect(lineOf(located, "revision")).toMatch(new RegExp(`workspace_id=${workspace}$`));
-            expect(lineOf(located, "provenance")).toMatch(/^provider=typescript-language-server /);
+            const located = answerOf<{revision?: {workspace_id: string}; provenance?: {provider: string}}>(defined, "provenance");
+            expect(located.revision?.workspace_id).toBe(workspace);
+            expect(located.provenance?.provider).toBe("typescript-language-server");
 
             // The typed error: its code and fields on the first line, where either CLI's model
             // can branch on it, and the sentence after it. With no structured content to show
@@ -279,7 +304,8 @@ for (const provider of ["claude", "codex"] as const satisfies readonly Provider[
             // Asked for json, the same search is the full structured answer.
             expect(searchedJson.input).toEqual({workspace_id: workspace, name: "Widget", format: "json"});
             const full = answerOf<Record<string, any>>(searchedJson, "symbols");
-            expect(`sequence=${full.revision?.sequence} workspace_id=${full.revision?.workspace_id}`).toBe(revision);
+            expect(full.revision?.sequence).toBe(revision);
+            expect(full.revision?.workspace_id).toBe(workspace);
             expect(full.provenance?.provider).toBe("tree-sitter");
             expect(full.coverage).toEqual({complete: true, gaps: []});
             expect((full.symbols as {path: string}[]).map(symbol => symbol.path).sort()).toEqual(cases.widgets.a);
@@ -350,7 +376,7 @@ for (const provider of ["claude", "codex"] as const satisfies readonly Provider[
             expect(searched.name).toBe("mcp__crosscut__graph_search_symbols");
             if (provider === "claude") expect(searched.error).toBe(false);
             const answer = textOf(searched.content);
-            expect(lineOf(answer, "revision")).toMatch(new RegExp(`workspace_id=${workspace}$`));
+            expect(lineOf(answer, "revision")).toMatch(/^\d+$/);
             expect(rowsOf(answer, "symbols").length).toBeGreaterThan(0);
             pids.push((await direct.start()).pid);
             expect(pids[1]).not.toBe(pids[0]);
@@ -915,12 +941,14 @@ function prepareRename(workspace_id: string, path: string, line: number, column:
 }
 
 /**
- * A compact `semantic_prepare_rename` answer read back: the plan, its revision, coverage and
- * provenance from the header, and each file's edits from the table under its row.
+ * A compact `semantic_prepare_rename` answer read back: the plan, its revision and coverage
+ * from the header, and each file's edits from the table under its row. A revision written as
+ * its bare sequence is of the workspace the call named.
  */
-function previewOf(result: Result): Preview & {provenance: {provider: string}} {
+function previewOf(result: Result): Preview {
     const text = textOf(result.content);
-    const [, sequence, workspace_id] = /^sequence=(\d+) workspace_id=(\S+)$/.exec(lineOf(text, "revision") ?? "") ?? [];
+    const sequence = /^(\d+)$/.exec(lineOf(text, "revision") ?? "")?.[1];
+    const workspace_id = sequence === undefined ? undefined : (result.input as {workspace_id: string}).workspace_id;
     const complete = lineOf(text, "coverage") === "complete";
     const lines = text.split(/\r?\n/);
     const start = lines.findIndex(line => /^files: \d+  \(cols: at\)$/.test(line));
@@ -946,7 +974,6 @@ function previewOf(result: Result): Preview & {provenance: {provider: string}} {
     return {revision: {workspace_id: workspace_id!, sequence: sequence!},
         coverage: {complete, gaps: complete ? [] : rowsOf(text, "gaps")},
         plan_id: lineOf(text, "plan_id")!,
-        provenance: {provider: /^provider=(\S+)/.exec(lineOf(text, "provenance") ?? "")?.[1] ?? ""},
         files};
 }
 
@@ -961,7 +988,8 @@ function applyPrepared(workspace_id: string): Step {
     };
     step.before = call => {
         const prepared = results(call).filter(result => result.name === "mcp__crosscut__semantic_prepare_rename").at(-1);
-        const plan_id = prepared && lineOf(textOf(prepared.content), "plan_id");
+        const plan_id = prepared && (lineOf(textOf(prepared.content), "plan_id")
+            ?? answerOf<{plan_id?: string}>(prepared, "plan_id").plan_id);
         if (!plan_id) throw new Error("no plan_id in the prepare result");
         step.call!.input = {workspace_id, plan_id, format: "json"};
         step.codex!.input = {workspace_id, plan_id, format: "json"};
@@ -1015,7 +1043,7 @@ for (const provider of ["claude", "codex"] as const satisfies readonly Provider[
                 prepareRename(workspace, PICK.path, PICK.line, PICK.column, "Choose"),
                 applyPrepared(workspace),
                 json(search(workspace, "Choose")),
-                prepareRename(goWorkspace, scale.path, scale.line, scale.column, "Multiply"),
+                json(prepareRename(goWorkspace, scale.path, scale.line, scale.column, "Multiply")),
                 applyPrepared(goWorkspace),
                 json(search(goWorkspace, "Multiply")),
                 {text: "Renamed."},
@@ -1069,9 +1097,10 @@ for (const provider of ["claude", "codex"] as const satisfies readonly Provider[
             // applied from the Go plan, and searched in that workspace's new revision.
             expect(preparedGo.name).toBe("mcp__crosscut__semantic_prepare_rename");
             if (provider === "claude") expect(preparedGo.error).toBe(false);
-            const previewGo = previewOf(preparedGo);
+            // Asked for json, so the answer names gopls as its provider.
+            const previewGo = answerOf<Preview & {provenance?: {provider: string}}>(preparedGo, "plan_id");
+            expect(previewGo.provenance?.provider).toBe("gopls");
             expect(previewGo.revision.workspace_id).toBe(goWorkspace);
-            expect(previewGo.provenance.provider).toBe("gopls");
             expect(previewGo.coverage).toEqual({complete: true, gaps: []});
             expect(previewGo.files.map(file => [file.path, file.edits.map(edit => [edit.old_text, edit.new_text])]))
                 .toEqual([["app/main.go", [["Scale", "Multiply"]]],

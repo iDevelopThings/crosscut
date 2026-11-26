@@ -562,6 +562,8 @@
             "range": {
               "start": 173
             },
+            "preview": "f.Count++",
+            "preview_column": 2,
             "symbol": {
               "name": "MakeWidget",
               "kind": "method"
@@ -591,12 +593,34 @@
             "range": {
               "start": 191
             },
+            "preview": "return f.Count",
+            "preview_column": 2,
             "symbol": {
               "name": "MakeWidget"
             }
           }
         ],
         "next_cursor": null
+      }
+    },
+    {
+      "about": "A preview starts at the line's code, after its indentation, as above; a match that starts in the indentation keeps it.",
+      "call": "graph.search_text",
+      "params": {
+        "workspace_id": "$a",
+        "pattern": "\treturn",
+        "under": "geometry"
+      },
+      "expect": {
+        "matches": [
+          {
+            "range": {
+              "start": 181
+            },
+            "preview": "\treturn f.Count",
+            "preview_column": 1
+          }
+        ]
       }
     },
     {

@@ -175,30 +175,97 @@ fn put(row: &mut Map<String, Value>, column: &str, value: Value) {
     }
 }
 
-/// The header of a table: its row count and columns.
-fn header(rest: &str) -> Option<(usize, Vec<&str>)> {
-    let (count, columns) = rest.split_once("  (cols: ")?;
-    let columns = columns.strip_suffix(')')?;
-    Some((count.parse().ok()?, columns.split(' ').collect()))
+/// The header of a table: its row count, its columns, and whether its rows are grouped by
+/// file and its names nested.
+struct Header<'a> {
+    count: usize,
+    columns: Vec<&'a str>,
+    by_file: bool,
+    nested: bool,
 }
 
-fn table(lines: &[Line], at: &mut usize, indent: usize, columns: &[&str]) -> Vec<Value> {
+fn header(rest: &str) -> Option<Header<'_>> {
+    let (count, columns) = rest.split_once("  (cols: ")?;
+    let (columns, how) = columns.split_once(')')?;
+    let how: Vec<&str> = match how.strip_prefix("  ") {
+        Some(how) => how.split(", ").collect(),
+        None if how.is_empty() => Vec::new(),
+        None => return None,
+    };
+    assert!(
+        how.iter().all(|h| ["by file", "names nested"].contains(h)),
+        "{how:?}"
+    );
+    Some(Header {
+        count: count.parse().ok()?,
+        columns: columns.split(' ').collect(),
+        by_file: how.contains(&"by file"),
+        nested: how.contains(&"names nested"),
+    })
+    .inspect(|h| assert!(!h.nested || h.by_file, "names nest only by file"))
+}
+
+fn table(lines: &[Line], at: &mut usize, indent: usize, header: &Header) -> Vec<Value> {
+    let columns = &header.columns;
+    let base = indent + if header.by_file { 4 } else { 2 };
     let mut rows = Vec::new();
-    while *at < lines.len() && lines[*at].indent == indent + 2 {
-        let line = lines[*at].text;
+    let mut file: Option<String> = None;
+    let mut open: Vec<String> = Vec::new();
+    while *at < lines.len() && lines[*at].indent >= indent + 2 && !lines[*at].text.is_empty() {
+        let Line {
+            indent: here,
+            text: line,
+        } = lines[*at];
         *at += 1;
+        // Rule: a table `by file` has a path line, then the rows of that file, whose places
+        // in it are `:place`.
+        if header.by_file && here == indent + 2 {
+            file = match cell(line) {
+                Some(Value::String(path)) => Some(path),
+                other => panic!("a path line: {other:?}"),
+            };
+            open.clear();
+            continue;
+        }
+        assert!(
+            here >= base && (here - base).is_multiple_of(2),
+            "a row at {here}: {line}"
+        );
+        let depth = (here - base) / 2;
+        assert!(
+            header.nested || depth == 0,
+            "an indented row in {columns:?}: {line}"
+        );
         let mut row = Map::new();
         if line != "-" {
             let cells = tokens(line);
             assert_eq!(cells.len(), columns.len(), "a row of {columns:?}: {line}");
             for (column, token) in columns.iter().zip(cells) {
-                if let Some(v) = cell(token) {
-                    put(&mut row, column, v);
+                let token = match (&file, token.strip_prefix(':')) {
+                    (Some(path), Some(place)) => format!("{path}:{place}"),
+                    _ => token.to_owned(),
+                };
+                let Some(mut v) = cell(&token) else {
+                    continue;
+                };
+                // Rule: with names nested, a row's name below another continues it after a `.`.
+                if header.nested
+                    && *column == "qualified_name"
+                    && let Value::String(name) = &v
+                {
+                    open.truncate(depth);
+                    let full = match open.last() {
+                        Some(parent) => format!("{parent}.{name}"),
+                        None => name.clone(),
+                    };
+                    open.push(full.clone());
+                    v = Value::String(full);
                 }
+                put(&mut row, column, v);
             }
         }
-        if *at < lines.len() && lines[*at].indent == indent + 4 {
-            row.extend(block(lines, at, indent + 4));
+        if *at < lines.len() && lines[*at].indent == here + 2 && !header.nested {
+            row.extend(block(lines, at, here + 2));
         }
         rows.push(Value::Object(row));
     }
@@ -242,9 +309,9 @@ fn block(lines: &[Line], at: &mut usize, indent: usize) -> Map<String, Value> {
                 _ => joined.push_str(&"\n".repeat(trailing + 1)),
             }
             Value::String(joined)
-        } else if let Some((count, columns)) = header(rest) {
-            let rows = table(lines, at, indent, &columns);
-            assert_eq!(rows.len(), count, "{key}: {count} rows");
+        } else if let Some(header) = header(rest) {
+            let rows = table(lines, at, indent, &header);
+            assert_eq!(rows.len(), header.count, "{key}: {} rows", header.count);
             Value::Array(rows)
         } else if deeper && rest.bytes().all(|b| b.is_ascii_digit()) && !rest.is_empty() {
             // One element a line: a string, an array, or an element of tables alone.
@@ -440,6 +507,9 @@ fn expected(value: &Value, field: bool) -> Option<Value> {
     })
 }
 
+/// The workspace the calls of the fixtures name.
+const ASKED: &str = "ws_00000000000000000000000000002222";
+
 fn expected_object(map: &Map<String, Value>, merge_own: bool) -> Map<String, Value> {
     if let (Some(Value::Bool(complete)), Some(Value::Array(gaps))) =
         (map.get("complete"), map.get("gaps"))
@@ -469,6 +539,19 @@ fn expected_object(map: &Map<String, Value>, merge_own: bool) -> Map<String, Val
     }
     for (key, value) in map {
         if dropped.contains(&key.as_str()) {
+            continue;
+        }
+        // Rule: provenance is the json form's.
+        if key == "provenance" && value.get("provider").is_some() {
+            continue;
+        }
+        // Rule: a revision of the workspace the call named is its sequence.
+        if let Some(revision) = value.as_object()
+            && revision.len() == 2
+            && revision.get("workspace_id") == Some(&json!(ASKED))
+            && let Some(sequence) = revision.get("sequence")
+        {
+            out.insert(key.clone(), expected(sequence, true).unwrap());
             continue;
         }
         // Rule: a byte range with nothing in lines beside it is `start..end`.
@@ -577,7 +660,7 @@ fn compare(path: &str, expected: &Value, actual: &Value, diffs: &mut Vec<String>
 fn compact_of(method: &str) -> (Value, String) {
     let shape = compact::shape(method).unwrap();
     let value = fixture(&format!("{}.response", method.replace('.', "_")));
-    let text = compact::render(shape, &value);
+    let text = compact::render(shape, &value, Some(ASKED));
     (value, text)
 }
 
@@ -697,12 +780,12 @@ fn an_answer_of_several_definitions_with_candidates_has_one_hint_line() {
         "the fixture's answer has several candidate edges"
     );
     value["answers"] = json!([answer.clone(), answer]);
-    let text = compact::render(shape, &value);
+    let text = compact::render(shape, &value, Some(ASKED));
     let hints: Vec<&str> = text.lines().filter(|line| line.contains("hint:")).collect();
     assert_eq!(hints.len(), 1, "{text}");
     assert_eq!(text.lines().last(), Some(hints[0]), "{text}");
     assert!(hints[0].starts_with("hint: "), "{text}");
 
     value.as_object_mut().unwrap().remove("resolve_with");
-    assert!(!compact::render(shape, &value).contains("hint:"));
+    assert!(!compact::render(shape, &value, Some(ASKED)).contains("hint:"));
 }
