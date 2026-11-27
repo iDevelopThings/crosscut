@@ -163,6 +163,7 @@ fn options() -> BaseCheckoutOptions {
     BaseCheckoutOptions {
         grace: Duration::from_secs(600),
         disk_budget_bytes: 1 << 30,
+        failed_kept: Duration::from_secs(600),
     }
 }
 
@@ -810,29 +811,75 @@ fn a_prepare_step_sees_the_repository_of_its_tree_without_touching_the_source() 
 }
 
 #[test]
-fn a_failed_prepare_step_leaves_nothing_a_later_acquire_reuses() {
+fn a_failed_prepare_step_leaves_nothing_and_stands_until_it_lapses() {
     for_each_root("base-failed", |scratch| {
         let source = repository(&scratch.join("origin"));
         let flag = scratch.join("fail-now");
         fs::write(&flag, "").unwrap();
+        let check = scratch.join("check.cmd");
+        fs::write(
+            &check,
+            format!(
+                "@echo off\r\nif not exist {} exit /b 0\r\necho noise one\r\n\
+                 echo %CD%\\src\\A.x(3,5): error E1002: ; expected\r\necho noise two\r\nexit /b 3\r\n",
+                flag.display()
+            ),
+        )
+        .unwrap();
         runtime().block_on(async {
             let host = Counting::new(true);
-            let store = store(scratch, host.clone(), options());
+            // Long enough that the second acquisition comes well within it.
+            let kept = Duration::from_secs(3);
+            let store = store(
+                scratch,
+                host.clone(),
+                BaseCheckoutOptions {
+                    failed_kept: kept,
+                    ..options()
+                },
+            );
             let cx = RequestContext::interactive();
             let spec = whole(vec![
                 cmd("half", "echo half> half.txt"),
                 // Unquoted: Rust's argument quoting garbles quotes for `cmd`. Scratch roots
-                // have no spaces.
-                cmd("check", &format!("if exist {} exit 3", flag.display())),
+                // have no spaces. The step prints a build tool's error line among others, as
+                // a build of a commit that does not compile does.
+                cmd("check", &check.display().to_string()),
             ]);
             let failed = store.acquire(&cx, request(&source, spec.clone())).await;
-            match failed {
-                Err(DomainError::Io(message)) => {
-                    assert!(message.contains("`check` exited with code 3"), "{message}");
-                }
+            let reason = match failed {
+                Err(DomainError::Io(message)) => message,
                 other => panic!("expected the step's failure, got {:?}", other.map(|_| ())),
-            }
+            };
+            assert!(reason.contains("`check` exited with code 3"), "{reason}");
+            // The error quotes the line naming the error, not the rest of the output.
+            assert!(
+                reason.ends_with(r"src\A.x(3,5): error E1002: ; expected"),
+                "{reason}"
+            );
+            assert!(!reason.contains("noise"), "{reason}");
+            // The step printed the line with the checkout's absolute path; it is quoted
+            // relative to the checkout.
+            assert_eq!(
+                reason.split("exited with code 3: ").nth(1),
+                Some(r"src\A.x(3,5): error E1002: ; expected"),
+                "{reason}"
+            );
             assert_eq!(host.spawned(), 2);
+            // The failure stands: the next acquisition answers it without running a step,
+            // even though the step would pass now.
+            fs::remove_file(&flag).unwrap();
+            assert_eq!(
+                store.failed(&request(&source, spec.clone())),
+                Some(reason.clone())
+            );
+            match store.acquire(&cx, request(&source, spec.clone())).await {
+                Err(DomainError::Io(message)) => assert_eq!(message, reason),
+                other => panic!("expected the standing failure, got {:?}", other.map(|_| ())),
+            }
+            assert_eq!(host.spawned(), 2, "no step ran again");
+            std::thread::sleep(kept);
+            assert_eq!(store.failed(&request(&source, spec.clone())), None);
             assert!(
                 store_contents(scratch).is_empty(),
                 "{:?}",
@@ -845,9 +892,8 @@ fn a_failed_prepare_step_leaves_nothing_a_later_acquire_reuses() {
                     ..Default::default()
                 }
             );
-            fs::remove_file(&flag).unwrap();
             let held = store.acquire(&cx, request(&source, spec)).await.unwrap();
-            assert_eq!(host.spawned(), 4, "both steps ran again");
+            assert_eq!(host.spawned(), 4, "once lapsed, both steps ran again");
             assert!(held.root().join("half.txt").is_file());
         });
     });

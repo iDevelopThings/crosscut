@@ -78,6 +78,8 @@ copy = ["samples/*/.kiln/Kiln.Plugins.targets"]
 
 The program stays fixed, consistent with the file never naming a program. The plugin checks that each `build` and `restore` entry is a relative path inside the workspace ending in a solution or project extension, or a glob that could match one.
 
+A base whose prepare step fails, such as the build of a commit that does not compile, is the tree's failure, not the worker's. The store remembers it for its key ([`DEFAULT_FAILED_KEPT`, ten minutes](../../crates/host/src/base.rs)) and answers it at once instead of building again, quoting the output's `: error ` lines with their paths relative to the checkout (its last 2 KiB when none). The service then places the view as one whose inputs changed, on the workspace's own checkout with the dedicated server, so answers keep coming from the workspace's files, each with an `other` gap naming the tree and quoting the failure; a failed base never counts toward giving the worker up. A commit that builds is a new tree and a new base, prepared on the next call, and its views move back to it. The cost is the own-checkout one: each worktree on a failing tree runs its own dedicated server, so eight such worktrees run eight, and each lapse of the failure pays the build again. A transient failure (a locked file, a network restore) also stands for the full period; nothing re-prepares the base in the background.
+
 Trust: a build runs more of a repository's code than a design-time load does, namely its targets, `Exec` tasks, build events, analyzers and generators, on the tree of whichever commit a worktree is on. [ADR 0004 §6](0004-project-configuration.md#6-trust) already accepts that opening a repository runs its code, and Crosscut is a personal tool serving the user's own repositories, so a build needs no separate consent.
 
 ### 5. Loading and warming
@@ -172,6 +174,8 @@ Eight GameEngine worktrees on one tree claim 0.25 + 1.75 + 7 × 0.25 = 3.75 GiB 
 - A base whose load fails reports `Failed` with the reason, and the worker restarts under backoff.
 - A project referencing a copy of a sibling project's built file beneath the checkout is searched by that project's references, completely (`tests/scenarios/csharp/built_file_references_reach_the_project.json`); one referencing a built file outside the checkout is reported `NotSearched` (`References_name_a_project_using_the_searched_one_as_a_built_file_outside_the_checkout_as_not_searched`).
 - A project importing an untracked file that `copy` names loads with it on the shared base, and without `copy` the base lacks it (`tests/scenarios/csharp/copy_brings_untracked_files_into_the_base.json`).
+- A committed tree whose base does not build answers from the workspace's own files with a gap quoting the compiler's error, the worker is not given up, and a commit that builds moves the view back to a prepared base (`tests/scenarios/csharp/a_base_that_does_not_build_answers_from_the_worktree.json`; the store's standing failure in `a_failed_prepare_step_leaves_nothing_and_stands_until_it_lapses`).
+- A project's analyzers and generators load from shadow copies, so a build may overwrite the files a loaded project names, such as a game's generator in the engine's output (`A_loaded_projects_analyzer_and_built_file_outside_the_checkout_can_be_rebuilt`).
 
 ## Risks
 

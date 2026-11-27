@@ -283,7 +283,7 @@ try {
     $required.Add('a_checkout_is_deleted_after_its_grace_period_and_not_before', 0)
     $required.Add('its_disk_use_is_reported_and_counted_against_the_budget', 0)
     $required.Add('a_written_files_bytes_equal_the_base_maps_under_two_autocrlf_settings', 0)
-    $required.Add('a_failed_prepare_step_leaves_nothing_a_later_acquire_reuses', 0)
+    $required.Add('a_failed_prepare_step_leaves_nothing_and_stands_until_it_lapses', 0)
     $required.Add('a_prepare_step_sees_the_repository_of_its_tree_without_touching_the_source', 0)
     $required.Add('a_bare_program_name_starts_a_cmd_shim_on_the_processes_path', 0)
     $required.Add('a_step_for_each_matching_file_runs_once_per_written_file_in_path_order', 0)
@@ -671,6 +671,7 @@ try {
                 'A_generated_location_names_its_generator_and_hint_and_its_text_is_readable',
                 'References_include_declarations_as_asked_and_follow_the_sessions_fork',
                 'References_name_a_project_using_the_searched_one_as_a_built_file_outside_the_checkout_as_not_searched',
+                'A_loaded_projects_analyzer_and_built_file_outside_the_checkout_can_be_rebuilt',
                 'A_project_or_analyzer_that_fails_to_load_is_a_gap_and_fails_nothing',
                 'A_failed_load_sends_crosscut_failed_and_the_worker_exits',
                 'Messages_before_the_load_apply_in_order_and_requests_wait_for_it',

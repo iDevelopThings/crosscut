@@ -128,6 +128,7 @@ sealed partial class Base
                     "the project did not load" + (why.Count > 0 ? ": " + string.Join("; ", why) : ""));
             })
             .ToImmutableArray();
+        solution = Unlocked(solution);
         var host = HostAnalyzers.Load(Path.GetDirectoryName(path)!);
         var linked = 0;
         try
@@ -141,6 +142,30 @@ sealed partial class Base
         }
         Log.Write($"loaded {solution.ProjectIds.Count} projects in {clock.Elapsed.TotalSeconds:F1} s; {failed.Length} failed; {linked} built-file references linked to their projects");
         return new Base(workspace, solution, failed, host);
+    }
+
+    /// Loads project analyzers and generators from shadow copies, so the files stay free for
+    /// a build to overwrite while the worker runs: a game project's generator in the engine's
+    /// build output, for one. Loaded from its path, an assembly stays locked until the process
+    /// exits.
+    static readonly IAnalyzerAssemblyLoader ShadowCopies = new ShadowCopyLoader();
+
+    /// The solution with each project's analyzer files loaded through <see cref="ShadowCopies" />.
+    static Solution Unlocked(Solution solution)
+    {
+        foreach (var project in solution.Projects)
+        {
+            if (!project.AnalyzerReferences.Any(r => r is AnalyzerFileReference))
+                continue;
+            // An analyzer may depend on an assembly that another of its references holds.
+            foreach (var file in project.AnalyzerReferences.OfType<AnalyzerFileReference>())
+                ShadowCopies.AddDependencyLocation(file.FullPath);
+            var references = project.AnalyzerReferences
+                .Select(r => r is AnalyzerFileReference file ? new AnalyzerFileReference(file.FullPath, ShadowCopies) : r)
+                .ToList();
+            solution = solution.WithProjectAnalyzerReferences(project.Id, references);
+        }
+        return solution;
     }
 
     /// Replaces each reference to a sibling project's built file with a reference to that

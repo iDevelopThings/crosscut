@@ -69,7 +69,19 @@ const SWEEP_IDLE: Duration = Duration::from_secs(60);
 const STEP_POLL: Duration = Duration::from_millis(25);
 
 /// Bytes of a failed step's output kept for its error.
-const OUTPUT_TAIL: usize = 4096;
+const OUTPUT_TAIL: usize = 64 * 1024;
+
+/// Bytes of a failed step's output its error quotes when no line of it names an error.
+const QUOTED_TAIL: usize = 2048;
+
+/// Lines naming an error a failed step's error quotes.
+const QUOTED_ERRORS: usize = 10;
+
+/// How long, by default, a base whose prepare step failed answers that failure without
+/// running its steps again. A different tree is a different base, so a commit that fixes the
+/// build is prepared at once; this bounds how long a failure that was not the tree's (a file
+/// another process held) is repeated.
+pub const DEFAULT_FAILED_KEPT: Duration = Duration::from_secs(600);
 
 #[derive(Clone, Copy, Debug)]
 pub struct BaseCheckoutOptions {
@@ -78,6 +90,8 @@ pub struct BaseCheckoutOptions {
     pub grace: Duration,
     /// The most bytes every base checkout together may occupy on disk.
     pub disk_budget_bytes: u64,
+    /// How long a failed prepare step's failure stands ([`DEFAULT_FAILED_KEPT`]).
+    pub failed_kept: Duration,
 }
 
 impl Default for BaseCheckoutOptions {
@@ -85,6 +99,7 @@ impl Default for BaseCheckoutOptions {
         Self {
             grace: DEFAULT_GRACE,
             disk_budget_bytes: DEFAULT_DISK_BUDGET_BYTES,
+            failed_kept: DEFAULT_FAILED_KEPT,
         }
     }
 }
@@ -127,6 +142,9 @@ struct State {
     grace: Duration,
     budget: u64,
     entries: HashMap<Key, Entry>,
+    /// Bases whose prepare step failed, with the reason and when.
+    failed: HashMap<Key, (String, Instant)>,
+    failed_kept: Duration,
     /// Directories to delete, with the bytes they still occupy.
     doomed: Vec<Doomed>,
     /// Bytes admitted for preparations every waiter has left, by preparation, until their
@@ -199,6 +217,8 @@ impl BaseCheckoutStore {
                 grace: options.grace,
                 budget: options.disk_budget_bytes,
                 entries,
+                failed: HashMap::new(),
+                failed_kept: options.failed_kept,
                 doomed,
                 abandoned: HashMap::new(),
                 next_id: 1,
@@ -243,6 +263,18 @@ impl Drop for BaseCheckoutStore {
 }
 
 impl State {
+    /// The failure of the base `key` while it stands; a lapsed one is forgotten.
+    fn failure(&mut self, key: &Key) -> Option<String> {
+        match self.failed.get(key) {
+            Some((reason, at)) if at.elapsed() < self.failed_kept => Some(reason.clone()),
+            Some(_) => {
+                self.failed.remove(key);
+                None
+            }
+            None => None,
+        }
+    }
+
     /// Bytes counted against the budget, leaving out the preparation `except`.
     fn used(&self, except: Option<u64>) -> u64 {
         let entries: u64 = self
@@ -293,6 +325,10 @@ impl BaseCheckouts for BaseCheckoutStore {
 
     fn copies(&self, source: &Path, patterns: &[String]) -> Result<Vec<CopiedFile>, DomainError> {
         read_copies(source, patterns)
+    }
+
+    fn failed(&self, request: &BaseCheckoutRequest) -> Option<String> {
+        lock(&self.inner.state).failure(&key_of(request))
     }
 
     /// Keeps idle checkouts at least `grace`, as the service calls with each worker's
@@ -367,6 +403,9 @@ impl Inner {
         let key = key_of(&request);
         let (mut done, id) = {
             let mut state = lock(&self.state);
+            if let Some(reason) = state.failure(&key) {
+                return Err(DomainError::Io(reason));
+            }
             match state.entries.get_mut(&key) {
                 Some(Entry::Ready(ready)) => {
                     ready.holders += 1;
@@ -626,7 +665,7 @@ impl Inner {
         }
         for step in &request.spec.prepare {
             for run in expand(step, &files) {
-                self.step(cx, directory, &run).await?;
+                self.step(cx, key, directory, &run).await?;
             }
         }
         let measured = directory.to_path_buf();
@@ -697,6 +736,7 @@ impl Inner {
     async fn step(
         &self,
         cx: &RequestContext,
+        key: Key,
         root: &Path,
         step: &PrepareStep,
     ) -> Result<(), DomainError> {
@@ -743,12 +783,16 @@ impl Inner {
         if code == 0 {
             return Ok(());
         }
-        Err(DomainError::Io(format!(
+        let reason = format!(
             "preparing the base checkout {}: step `{}` exited with code {code}: {}",
             root.display(),
             step.label,
-            String::from_utf8_lossy(&output).trim()
-        )))
+            quoted(&String::from_utf8_lossy(&output), root)
+        );
+        lock(&self.state)
+            .failed
+            .insert(key, (reason.clone(), Instant::now()));
+        Err(DomainError::Io(reason))
     }
 
     fn sweep_loop(self: Arc<Self>) {
@@ -758,6 +802,11 @@ impl Inner {
                 return;
             }
             let now = Instant::now();
+            // A lapsed failure is forgotten here too, for a tree nothing asks for again.
+            let kept = state.failed_kept;
+            state
+                .failed
+                .retain(|_, (_, at)| now.duration_since(*at) < kept);
             let grace = state.grace;
             let expired: Vec<Key> = state
                 .entries
@@ -1102,6 +1151,40 @@ fn directory_bytes(directory: &Path) -> u64 {
         .filter_map(|entry| entry.metadata().ok())
         .map(|metadata| metadata.len())
         .sum()
+}
+
+/// What a failed step's error quotes of its output: the lines naming an error (a compiler's
+/// or a build tool's `: error ` lines), each once, their paths beneath the checkout made
+/// relative to it; or, when no line names one, the output's end.
+fn quoted(output: &str, root: &Path) -> String {
+    let prefix = format!("{}{}", root.display(), std::path::MAIN_SEPARATOR);
+    let mut errors: Vec<String> = Vec::new();
+    for line in output.lines() {
+        let line = line.trim();
+        let lower = line.to_ascii_lowercase();
+        if !(lower.contains(": error ") || lower.starts_with("error ")) {
+            continue;
+        }
+        let line = line.replace(&prefix, "");
+        if !errors.contains(&line) {
+            errors.push(line);
+        }
+    }
+    if errors.is_empty() {
+        let output = output.trim();
+        let mut start = output.len().saturating_sub(QUOTED_TAIL);
+        while !output.is_char_boundary(start) {
+            start += 1;
+        }
+        return output[start..].replace(&prefix, "");
+    }
+    let total = errors.len();
+    errors.truncate(QUOTED_ERRORS);
+    let mut text = errors.join("\n");
+    if total > QUOTED_ERRORS {
+        text.push_str(&format!("\n… and {} more", total - QUOTED_ERRORS));
+    }
+    text
 }
 
 fn tail(mut pipe: impl Read) -> Vec<u8> {

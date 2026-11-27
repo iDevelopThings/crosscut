@@ -90,7 +90,7 @@ sealed class Base
 
     /// Compiles the fixture's analyzers against this process's Roslyn and runtime, which are
     /// the worker's.
-    static void EmitAnalyzers(string path)
+    internal static void EmitAnalyzers(string path)
     {
         var references = ((string)AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES")!)
             .Split(Path.PathSeparator)

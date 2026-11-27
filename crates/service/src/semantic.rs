@@ -41,7 +41,7 @@ use std::time::{Duration, Instant};
 use crosscut_contracts::capability::{Availability, Operation};
 use crosscut_contracts::edit::{FileOperation, RenameQuery};
 use crosscut_contracts::error::DomainError;
-use crosscut_contracts::evidence::{Answer, Coverage, CoverageGap, Page, PageRequest};
+use crosscut_contracts::evidence::{Answer, Coverage, CoverageGap, GapReason, Page, PageRequest};
 use crosscut_contracts::host::{BaseCheckoutRequest, BaseCheckouts};
 use crosscut_contracts::manage::{
     Change, ChangeSink, MAX_WARMED, Notifier, ViewCheckout, ViewState, WarmOutcome, WarmReport,
@@ -234,6 +234,9 @@ struct Plan {
     placement: Placement,
     identity: Identity,
     record: WorkspaceRecord,
+    /// Set when the view's shared base failed to prepare, so the view reads the workspace's
+    /// own checkout instead: the gap every answer of it carries.
+    fallback: Option<CoverageGap>,
 }
 
 impl Semantic {
@@ -615,10 +618,18 @@ impl Semantic {
         let at = at
             .map(|at| position(cx, snapshot.as_ref(), path, at))
             .transpose()?;
-        let plan = self.plan(cx, &plugin, operation, record, &snapshot, path)?;
-        let (answer, used) = self.route(cx, &plugin, &plan, &snapshot, |worker, view| {
-            call(worker, view, at.clone())
-        })?;
+        let plan = self.plan(cx, &plugin, operation, record.clone(), &snapshot, path)?;
+        let ((answer, used), plan) = self.on_plan(
+            plan,
+            || self.plan(cx, &plugin, operation, record.clone(), &snapshot, path),
+            |plan| {
+                self.route(cx, &plugin, plan, &snapshot, |worker, view| {
+                    call(worker, view, at.clone())
+                })
+            },
+        )?;
+        let mut gaps = current.gaps;
+        gaps.extend(plan.fallback.clone());
         let lines = [&snapshot, &used]
             .into_iter()
             .find(|candidate| candidate.revision() == answer.revision)
@@ -626,7 +637,7 @@ impl Semantic {
         Ok(Routed {
             answer,
             lines,
-            gaps: current.gaps,
+            gaps,
             binding: ViewBinding {
                 project: plan.key.project,
                 inputs: plan.spec.inputs,
@@ -957,35 +968,40 @@ impl Semantic {
         project: ProjectCandidate,
     ) -> WarmOutcome {
         let warmed = (|| {
-            let plan = self.plan_project(
-                cx,
-                plugin,
-                Operation::Definition,
-                record,
-                snapshot,
-                settings,
-                project,
-            )?;
-            let entry = self.entry(
-                WorkerKey {
-                    language: plugin.id(),
-                    sharing: plan.placement.sharing_key.clone(),
-                },
-                plugin,
-            );
-            let open = {
-                let state = lock(&entry.state);
-                state.views.get(&plan.key).is_some_and(|view| {
-                    view.identity == plan.identity
-                        && view.snapshot.revision().sequence >= snapshot.revision().sequence
-                        && state
-                            .running
-                            .as_ref()
-                            .is_some_and(|running| running.generation == view.generation)
-                })
+            let planned = || {
+                self.plan_project(
+                    cx,
+                    plugin,
+                    Operation::Definition,
+                    record.clone(),
+                    snapshot,
+                    settings.clone(),
+                    project.clone(),
+                )
             };
-            let (_running, lease) = self.hold(cx, &entry, &plan, snapshot)?;
-            drop(lease);
+            let (open, _) = self.on_plan(planned()?, planned, |plan| {
+                let entry = self.entry(
+                    WorkerKey {
+                        language: plugin.id(),
+                        sharing: plan.placement.sharing_key.clone(),
+                    },
+                    plugin,
+                );
+                let open = {
+                    let state = lock(&entry.state);
+                    state.views.get(&plan.key).is_some_and(|view| {
+                        view.identity == plan.identity
+                            && view.snapshot.revision().sequence >= snapshot.revision().sequence
+                            && state
+                                .running
+                                .as_ref()
+                                .is_some_and(|running| running.generation == view.generation)
+                    })
+                };
+                let (_running, lease) = self.hold(cx, &entry, plan, snapshot)?;
+                drop(lease);
+                Ok(open)
+            })?;
             Ok::<_, DomainError>(open)
         })();
         match warmed {
@@ -1153,8 +1169,48 @@ impl Semantic {
             settings,
             base,
         };
+        let mut spec = spec;
         let mut placement = backend.place(&spec);
         copy_into_base(&mut placement, self.parts.bases.as_ref(), &record.root)?;
+        // A base that failed to prepare (a commit that does not build) is not waited on
+        // again: the view reads the workspace's own checkout, as one whose inputs changed
+        // does, and every answer says why.
+        let mut fallback = None;
+        if let (CheckoutChoice::SharedBase(base_spec), Some(base)) =
+            (&placement.checkout, spec.base.as_ref())
+            && let Some(reason) = self.parts.bases.failed(&BaseCheckoutRequest {
+                repository: record.repository,
+                source: record.root.clone(),
+                tree: base.tree.clone(),
+                conversion: base.conversion,
+                spec: base_spec.clone(),
+            })
+        {
+            let tree = base.tree.clone();
+            if let Some(base) = spec.base.as_mut() {
+                base.inputs_changed = true;
+            }
+            placement = backend.place(&spec);
+            if let CheckoutChoice::SharedBase(_) = &placement.checkout {
+                return Err(DomainError::Unavailable {
+                    operation,
+                    reason: format!(
+                        "the base checkout of {} did not prepare: {reason}",
+                        plugin.display_name()
+                    ),
+                });
+            }
+            fallback = Some(CoverageGap {
+                reason: GapReason::Other,
+                path: None,
+                detail: format!(
+                    "the base checkout of the committed tree {} did not prepare, so this \
+                     answer comes from the workspace's own files, which can resolve less than \
+                     a prepared base: {reason}",
+                    tree.0
+                ),
+            });
+        }
         if let CheckoutChoice::SharedBase(_) = &placement.checkout
             && !spec.base.as_ref().is_some_and(|base| !base.inputs_changed)
         {
@@ -1184,6 +1240,47 @@ impl Semantic {
             placement,
             identity,
             record,
+            fallback,
+        })
+    }
+
+    /// Runs `run` on `plan`; when that fails because the plan's shared base failed to prepare
+    /// meanwhile, plans again (the view then reads the workspace's own checkout) and runs it
+    /// on the new plan. Returns the result and the plan it came from, whose `fallback` gap
+    /// the answer carries.
+    fn on_plan<T>(
+        &self,
+        plan: Plan,
+        replan: impl FnOnce() -> Result<Plan, DomainError>,
+        mut run: impl FnMut(&Plan) -> Result<T, DomainError>,
+    ) -> Result<(T, Plan), DomainError> {
+        match run(&plan) {
+            Err(_)
+                if plan.fallback.is_none()
+                    && matches!(plan.placement.checkout, CheckoutChoice::SharedBase(_))
+                    && self.base_failure(&plan).is_some() =>
+            {
+                let plan = replan()?;
+                let value = run(&plan)?;
+                Ok((value, plan))
+            }
+            other => other.map(|value| (value, plan)),
+        }
+    }
+
+    /// Why the shared base `plan` places its view on failed to prepare, while that stands.
+    fn base_failure(&self, plan: &Plan) -> Option<String> {
+        let (CheckoutChoice::SharedBase(spec), Some(base)) =
+            (&plan.placement.checkout, plan.spec.base.as_ref())
+        else {
+            return None;
+        };
+        self.parts.bases.failed(&BaseCheckoutRequest {
+            repository: plan.record.repository,
+            source: plan.record.root.clone(),
+            tree: base.tree.clone(),
+            conversion: base.conversion,
+            spec: spec.clone(),
         })
     }
 
@@ -1569,11 +1666,24 @@ impl Semantic {
                     conversion: base.conversion,
                     spec: spec.clone(),
                 };
-                ViewSource::Base(
-                    self.parts
-                        .runtime
-                        .block_on(self.parts.bases.acquire(cx, request))?,
-                )
+                // A base that fails to prepare is the tree's failure, not the worker's: it does
+                // not count toward giving the worker up, and the call plans again.
+                let acquired = self
+                    .parts
+                    .runtime
+                    .block_on(self.parts.bases.acquire(cx, request.clone()));
+                match acquired {
+                    Ok(base) => ViewSource::Base(base),
+                    Err(error) => {
+                        return Err(match self.parts.bases.failed(&request) {
+                            Some(reason) => DomainError::Unavailable {
+                                operation: plan.operation,
+                                reason,
+                            },
+                            None => error,
+                        });
+                    }
+                }
             }
         };
         let id = self.parts.runtime.block_on(running.worker.open_view(

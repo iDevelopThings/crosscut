@@ -1,0 +1,178 @@
+{
+  "about": "ADR 0005 §4: the committed tree's base fails to build (a commit that does not compile). Semantic calls answer from the workspace's own files, with a gap quoting the compiler's error line, instead of failing; the failure stands for its tree, so a later call does not build again and the worker is not given up. A commit that builds is a new tree: the next call prepares its base and answers from it, with no gap.",
+  "checkouts": {
+    "a": {
+      "repository": [],
+      "files": {
+        ".gitignore": [
+          "bin/\n",
+          "obj/\n"
+        ],
+        "All.slnx": [
+          "<Solution>\n",
+          "  <Project Path=\"Lib/Lib.csproj\" />\n",
+          "  <Project Path=\"App/App.csproj\" />\n",
+          "</Solution>\n"
+        ],
+        "Lib/Lib.csproj": [
+          "<Project Sdk=\"Microsoft.NET.Sdk\">\n",
+          "  <PropertyGroup>\n",
+          "    <TargetFramework>net8.0</TargetFramework>\n",
+          "  </PropertyGroup>\n",
+          "</Project>\n"
+        ],
+        "Lib/Widget.cs": [
+          "public class Widget\n",
+          "{\n",
+          "    public void Run() { int broken = \"text\"; }\n",
+          "}\n"
+        ],
+        "App/App.csproj": [
+          "<Project Sdk=\"Microsoft.NET.Sdk\">\n",
+          "  <PropertyGroup>\n",
+          "    <OutputType>Exe</OutputType>\n",
+          "    <TargetFramework>net8.0</TargetFramework>\n",
+          "  </PropertyGroup>\n",
+          "  <ItemGroup>\n",
+          "    <ProjectReference Include=\"..\\Lib\\Lib.csproj\" />\n",
+          "  </ItemGroup>\n",
+          "</Project>\n"
+        ],
+        "App/Program.cs": [
+          "new Widget().Run();\n"
+        ],
+        "crosscut.toml": [
+          "[languages.csharp]\n",
+          "solution = \"All.slnx\"\n",
+          "build = [\"Lib/Lib.csproj\"]\n"
+        ]
+      }
+    }
+  },
+  "steps": [
+    {
+      "open": "a"
+    },
+    {
+      "about": "Warming, as a client does on opening, opens the view on the workspace's own checkout once the base fails, rather than failing.",
+      "call": "semantic.warm",
+      "params": {
+        "workspace_id": "$a"
+      },
+      "expect": {
+        "views": [
+          {
+            "outcome": "opened"
+          }
+        ]
+      }
+    },
+    {
+      "about": "The base's build fails on the committed error: the answer comes from the workspace's own files, and its gap quotes the error line.",
+      "call": "semantic.references",
+      "params": {
+        "workspace_id": "$a",
+        "path": "Lib/Widget.cs",
+        "line": 3,
+        "column": 17,
+        "include_declaration": false
+      },
+      "expect": {
+        "coverage": {
+          "complete": false,
+          "gaps": [
+            {
+              "reason": "other",
+              "detail": {
+                "$contains": "did not prepare, so this answer comes from the workspace's own files"
+              }
+            }
+          ]
+        },
+        "references": [
+          {
+            "kind": "workspace",
+            "path": "App/Program.cs"
+          }
+        ]
+      }
+    },
+    {
+      "about": "The gap names the compiler's error, relative to the checkout.",
+      "call": "semantic.references",
+      "params": {
+        "workspace_id": "$a",
+        "path": "Lib/Widget.cs",
+        "line": 3,
+        "column": 17,
+        "include_declaration": false
+      },
+      "expect": {
+        "coverage": {
+          "gaps": [
+            {
+              "detail": {
+                "$contains": "Lib\\Widget.cs(3,38): error CS0029"
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "placement": {
+        "of": "a",
+        "anchor": "All.slnx",
+        "shared": false
+      }
+    },
+    {
+      "about": "A commit that builds is a new tree: its base prepares, and the answer has no gap.",
+      "write": {
+        "a/Lib/Widget.cs": [
+          "public class Widget\n",
+          "{\n",
+          "    public void Run() { }\n",
+          "}\n"
+        ]
+      },
+      "run": {
+        "in": "a",
+        "command": [
+          "git",
+          "commit",
+          "-q",
+          "-am",
+          "builds"
+        ]
+      },
+      "call": "semantic.references",
+      "params": {
+        "workspace_id": "$a",
+        "path": "Lib/Widget.cs",
+        "line": 3,
+        "column": 17,
+        "include_declaration": false
+      },
+      "expect": {
+        "coverage": {
+          "complete": true,
+          "gaps": []
+        },
+        "references": [
+          {
+            "kind": "workspace",
+            "path": "App/Program.cs"
+          }
+        ]
+      }
+    },
+    {
+      "placement": {
+        "of": "a",
+        "anchor": "All.slnx",
+        "shared": true
+      }
+    }
+  ]
+}

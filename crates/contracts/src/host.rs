@@ -230,6 +230,12 @@ pub trait BaseCheckouts: Send + Sync {
     /// with their bytes. A pattern lists only the directories its segments name.
     fn copies(&self, source: &Path, patterns: &[String]) -> Result<Vec<CopiedFile>, DomainError>;
 
+    /// Why the base `request` names failed to prepare, while that failure stands: a prepare
+    /// step that exited with an error, such as a build of a commit that does not compile.
+    /// Until it lapses, an acquisition of that base fails at once with the same reason
+    /// rather than running the steps again; a different tree is a different base.
+    fn failed(&self, request: &BaseCheckoutRequest) -> Option<String>;
+
     /// Raises the grace period to at least `grace`; never lowers it. The service calls it
     /// with each worker's [`idle_stop`](crate::semantic::WorkerPolicy::idle_stop) as the
     /// worker starts.

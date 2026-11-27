@@ -579,6 +579,84 @@ public sealed class WorkerLifetimeTests
     }
 
     [Fact]
+    public async Task A_loaded_projects_analyzer_and_built_file_outside_the_checkout_can_be_rebuilt()
+    {
+        // consumer/ takes a built file and an analyzer from outside its checkout, as a game
+        // takes the engine's assemblies and Kiln.Generators.dll from the engine's build
+        // output. Once the worker has loaded and analyzed it, that build overwrites both.
+        var root = Scratch.Directory;
+        var outside = Scratch.Directory;
+        var probe = Path.Combine(root, "probe");
+        Directory.CreateDirectory(probe);
+        foreach (var file in Directory.GetFiles(Path.Combine(Repository.Root, "tests", "fixtures", "overload", "baseline")))
+            File.Copy(file, Path.Combine(probe, Path.GetFileName(file)));
+        var consumer = Path.Combine(root, "consumer");
+        Directory.CreateDirectory(consumer);
+        File.WriteAllText(Path.Combine(consumer, "Consumer.csproj"), """
+            <Project Sdk="Microsoft.NET.Sdk">
+              <PropertyGroup>
+                <TargetFramework>net8.0</TargetFramework>
+              </PropertyGroup>
+              <ItemGroup>
+                <Reference Include="Probe" HintPath="OUTSIDE\Probe.dll" />
+                <Analyzer Include="OUTSIDE\Analyzers\Microsoft.CodeAnalysis.CodeStyle.dll" />
+                <Analyzer Include="OUTSIDE\Analyzers\Microsoft.CodeAnalysis.CSharp.CodeStyle.dll" />
+                <Analyzer Include="OUTSIDE\Generators\Crosscut.Fixture.Analyzers.dll" />
+              </ItemGroup>
+            </Project>
+            """.Replace("OUTSIDE", outside));
+        // Real analyzers, which the worker loads to run: the SDK's code-style assemblies, and
+        // the fixture's generator, whose helper the consumer's code uses.
+        Directory.CreateDirectory(Path.Combine(outside, "Generators"));
+        Base.EmitAnalyzers(Path.Combine(outside, "Generators", "Crosscut.Fixture.Analyzers.dll"));
+        var dotnet = Path.GetFullPath(Path.Combine(Path.GetDirectoryName(typeof(object).Assembly.Location)!, "..", "..", ".."));
+        var codeStyle = Directory.GetDirectories(Path.Combine(dotnet, "sdk"))
+            .Select(sdk => Path.Combine(sdk, "Sdks", "Microsoft.NET.Sdk", "codestyle", "cs"))
+            .Last(Directory.Exists);
+        File.WriteAllText(Path.Combine(consumer, "Consumer.cs"), "public static class Consumer { public static int Answer => GeneratedHelper.Answer; }\n");
+        var built = Path.Combine(probe, "bin", "Debug", "net8.0", "Probe.dll");
+        await Task.Run(() =>
+        {
+            Processes.Run("dotnet", ["build", Path.Combine(probe, "Probe.csproj"), "-c", "Debug"], root);
+            Directory.CreateDirectory(Path.Combine(outside, "Analyzers"));
+            File.Copy(built, Path.Combine(outside, "Probe.dll"));
+            foreach (var file in Directory.GetFiles(codeStyle))
+                File.Copy(file, Path.Combine(outside, "Analyzers", Path.GetFileName(file)));
+            Processes.Run("dotnet", ["restore", Path.Combine(consumer, "Consumer.csproj")], root);
+        }, TestContext.Current.CancellationToken);
+
+        await using var worker = await WorkerProcess.StartAsync();
+        await using var client = await worker.ConnectAsync();
+        await client.InitializeAsync(root, Path.Combine(consumer, "Consumer.csproj"));
+        // Diagnostics load the project's analyzers and compile it against the built file.
+        var result = await client.CallAsync("textDocument/diagnostic", new JsonObject
+        {
+            ["textDocument"] = Wire.Document(Wire.FileUri(Path.Combine(consumer, "Consumer.cs"))),
+        });
+        Assert.Equal("full", (string?)result!["kind"]);
+        // They loaded, from copies: no gap says an analyzer did not.
+        var gaps = client.Received
+            .Where(m => (string?)m["method"] == "$/crosscut/coverage")
+            .SelectMany(m => m["params"]!["gaps"]!.AsArray())
+            .Select(g => (string?)g!["detail"] ?? "");
+        Assert.DoesNotContain(gaps, detail => detail.Contains("did not load", StringComparison.Ordinal));
+        // The generator ran: its helper binds.
+        Assert.DoesNotContain(result["items"]!.AsArray(), d => (string?)d!["code"] == "CS0103");
+        foreach (var target in new[]
+        {
+            Path.Combine(outside, "Probe.dll"),
+            Path.Combine(outside, "Analyzers", "Microsoft.CodeAnalysis.CodeStyle.dll"),
+            Path.Combine(outside, "Analyzers", "Microsoft.CodeAnalysis.CSharp.CodeStyle.dll"),
+            Path.Combine(outside, "Generators", "Crosscut.Fixture.Analyzers.dll"),
+        })
+        {
+            // A rebuild writes each output in place.
+            using var rewrite = new FileStream(target, FileMode.Open, FileAccess.Write, FileShare.None);
+            rewrite.SetLength(0);
+        }
+    }
+
+    [Fact]
     public async Task A_project_or_analyzer_that_fails_to_load_is_a_gap_and_fails_nothing()
     {
         // probe/ is the fixture, referencing an analyzer file that is not an assembly; broken/
