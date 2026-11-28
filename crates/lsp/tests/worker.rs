@@ -906,6 +906,54 @@ async fn pulled_diagnostics_are_complete_for_the_revision_and_unavailable_withou
     );
 }
 
+/// A server registers its pull diagnostics as it starts, which can come after a first call
+/// (a worker process starting on a busy machine): while it loads, the call waits for the
+/// registration rather than refusing.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_diagnostics_call_while_loading_waits_for_the_servers_registration() {
+    let fake = Fake::new(|_, method, _| match method {
+        "textDocument/diagnostic" => Reply::Result(json!({"kind": "full", "items": [
+            {"range": range(0, 0, 0, 4), "severity": 2, "message": "careful"},
+        ]})),
+        _ => Reply::Error(-32601, "unscripted".into()),
+    });
+    let rig = rig(
+        &fake,
+        Toy {
+            diagnostics: Diagnostics::Pull,
+            ready: ReadyWhen::Notification("toy/ready".into()),
+            ..Toy::per_view()
+        },
+    );
+    let root = TempDir::new("late-registration");
+    files(&root, &[("a.toy", "warn me")]);
+    let view = open_own(
+        &rig,
+        &root,
+        FakeSnapshot::new(1, &root.0, &[("a.toy", "warn me")]),
+        None,
+    )
+    .await;
+    let server = fake.session(0);
+    let worker = rig.worker.clone();
+    let call = tokio::spawn(async move {
+        worker
+            .diagnostics(&cx(), view, DiagnosticScope::File(wp("a.toy")), all())
+            .await
+    });
+    server.wait_method("textDocument/didOpen");
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(!call.is_finished(), "the call waits for the registration");
+    server.ask(
+        "client/registerCapability",
+        json!({"registrations": [{"id": "d", "method": "textDocument/diagnostic",
+            "registerOptions": {}}]}),
+    );
+    let report = call.await.unwrap().unwrap();
+    assert_eq!(report.value.diagnostics.items.len(), 1, "{report:?}");
+    assert_eq!(report.value.diagnostics.items[0].message, "careful");
+}
+
 fn rig_with(fake: &Arc<Fake>, toy: Toy) -> Rig {
     rig(fake, toy)
 }

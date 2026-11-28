@@ -1335,7 +1335,10 @@ impl LspWorker {
         let session = &view.session.state;
         match self.server.diagnostics() {
             Diagnostics::Pull => {
-                let registrations = session.registrations_of("textDocument/diagnostic");
+                let registrations = tokio::select! {
+                    found = view.session.registered("textDocument/diagnostic") => found,
+                    why = interruption(cx) => return Err(why.into()),
+                };
                 if registrations.is_empty() {
                     return Err(DomainError::Unavailable {
                         operation: Operation::Diagnostics,
@@ -1743,13 +1746,18 @@ async fn find_rename(
 }
 
 /// Refuses an operation the server did not say it answers, before anything is sent.
-fn offered(
+async fn offered(
+    cx: &RequestContext,
     view: &View,
     operation: Operation,
     provider: &str,
     method: &str,
 ) -> Result<(), DomainError> {
-    if view.session.offers(provider, method) {
+    let offers = tokio::select! {
+        offers = view.session.offers(provider, method) => offers,
+        why = interruption(cx) => return Err(why.into()),
+    };
+    if offers {
         return Ok(());
     }
     Err(DomainError::Unavailable {
@@ -1765,11 +1773,13 @@ async fn find_hover(
     at: &SourcePosition,
 ) -> Result<Computed<Option<Hover>>, DomainError> {
     offered(
+        cx,
         view,
         Operation::Hover,
         "hoverProvider",
         "textDocument/hover",
-    )?;
+    )
+    .await?;
     let before = view.session.mark();
     let (text, position) = blocking(|| view.position(cx, state, at))?;
     let _open = view.hold(state, &at.path, &text, false)?;
@@ -1816,11 +1826,13 @@ async fn find_implementations(
     at: &SourcePosition,
 ) -> Result<Computed<Vec<ResolvedLocation>>, DomainError> {
     offered(
+        cx,
         view,
         Operation::Implementations,
         "implementationProvider",
         "textDocument/implementation",
-    )?;
+    )
+    .await?;
     let before = view.session.mark();
     let (text, position) = blocking(|| view.position(cx, state, at))?;
     let _open = view.hold(state, &at.path, &text, false)?;
@@ -1847,11 +1859,13 @@ async fn find_calls(
 ) -> Result<Computed<(Option<CallItem>, Vec<Call>)>, DomainError> {
     let operation = Operation::CallHierarchy;
     offered(
+        cx,
         view,
         operation,
         "callHierarchyProvider",
         "textDocument/prepareCallHierarchy",
-    )?;
+    )
+    .await?;
     let before = view.session.mark();
     let (text, position) = blocking(|| view.position(cx, state, at))?;
     let _open = view.hold(state, &at.path, &text, false)?;

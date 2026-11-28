@@ -45,6 +45,8 @@ pub(crate) struct SessionState {
     reloads: Mutex<HashSet<String>>,
     /// Registrations by ID: the method and its options.
     registrations: Mutex<HashMap<String, (String, Value)>>,
+    /// Counts registrations and unregistrations, so a waiter can wait for the next.
+    registered: watch::Sender<u64>,
     diagnostics: Mutex<HashMap<WorkspacePath, Published>>,
     /// Counts publications, so a waiter can wait for the next one.
     published: watch::Sender<u64>,
@@ -73,6 +75,7 @@ impl SessionState {
             progress: Mutex::default(),
             reloads: Mutex::default(),
             registrations: Mutex::default(),
+            registered: watch::channel(0).0,
             diagnostics: Mutex::default(),
             published: watch::channel(0).0,
             stopped,
@@ -254,6 +257,8 @@ impl Incoming for SessionState {
                         );
                     }
                 }
+                drop(registrations);
+                self.registered.send_modify(|count| *count += 1);
                 Ok(Value::Null)
             }
             "client/unregisterCapability" => {
@@ -265,6 +270,8 @@ impl Incoming for SessionState {
                         registrations.remove(id);
                     }
                 }
+                drop(registrations);
+                self.registered.send_modify(|count| *count += 1);
                 Ok(Value::Null)
             }
             "window/workDoneProgress/create" | "window/showMessageRequest" => Ok(Value::Null),
@@ -503,8 +510,30 @@ impl Session {
 
     /// Whether the server answers `method`: it declared `provider` in `initialize`, or
     /// registered the method since.
-    pub(crate) fn offers(&self, provider: &str, method: &str) -> bool {
-        self.providers.contains(provider) || !self.state.registrations_of(method).is_empty()
+    pub(crate) async fn offers(&self, provider: &str, method: &str) -> bool {
+        self.providers.contains(provider) || !self.registered(method).await.is_empty()
+    }
+
+    /// The options of every registration for `method`, once the server has made one or its
+    /// load has ended. A server registers its dynamic capabilities as it starts, which can
+    /// come after a first call: a worker process starting on a busy machine had not registered
+    /// diagnostics 350 ms after `initialized`, and the calls sent then were refused.
+    pub(crate) async fn registered(&self, method: &str) -> Vec<Value> {
+        let mut registered = self.state.registered.subscribe();
+        let mut readiness = self.state.readiness.subscribe();
+        loop {
+            registered.borrow_and_update();
+            readiness.borrow_and_update();
+            let found = self.state.registrations_of(method);
+            if !found.is_empty() || self.readiness() != Readiness::Loading {
+                return found;
+            }
+            tokio::select! {
+                _ = registered.changed() => {}
+                _ = readiness.changed() => {}
+                _ = self.connection.closed() => {}
+            }
+        }
     }
 
     pub(crate) fn uri(&self, path: &WorkspacePath) -> String {
