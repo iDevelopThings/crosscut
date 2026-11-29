@@ -211,6 +211,15 @@ pub trait BaseCheckout: Send + Sync {
     fn conversion(&self) -> [u8; 32];
 }
 
+/// What a base checkout's preparation is doing: see [`BaseCheckouts::preparing`].
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Preparation {
+    /// The checkout being written, or the step running, such as a build.
+    pub activity: String,
+    /// How long the activity has run.
+    pub running_for: std::time::Duration,
+}
+
 /// Makes and keeps base checkouts. One per (repository, tree, conversion settings, spec),
 /// which together determine its bytes and preparation: concurrent requests for
 /// the same one wait for a single preparation, and an interrupted waiter leaves without
@@ -235,6 +244,11 @@ pub trait BaseCheckouts: Send + Sync {
     /// Until it lapses, an acquisition of that base fails at once with the same reason
     /// rather than running the steps again; a different tree is a different base.
     fn failed(&self, request: &BaseCheckoutRequest) -> Option<String>;
+
+    /// What the preparation of `request`'s base is doing now, and for how long it has: the
+    /// checkout being written, or the prepare step running. `None` when it is not being
+    /// prepared.
+    fn preparing(&self, request: &BaseCheckoutRequest) -> Option<Preparation>;
 
     /// Raises the grace period to at least `grace`; never lowers it. The service calls it
     /// with each worker's [`idle_stop`](crate::semantic::WorkerPolicy::idle_stop) as the

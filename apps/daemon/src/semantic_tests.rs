@@ -24,7 +24,7 @@ use crosscut_contracts::capability::{Availability, CapabilitySet, Operation};
 use crosscut_contracts::error::DomainError;
 use crosscut_contracts::evidence::{Coverage, Cursor, Page, PageRequest, ProviderInfo};
 use crosscut_contracts::graph::StructuralRules;
-use crosscut_contracts::manage::{Management, WarmOutcome, WorkerRun, WorkerState};
+use crosscut_contracts::manage::{Management, ViewCheckout, WarmOutcome, WorkerRun, WorkerState};
 use crosscut_contracts::plugin::{LanguageId, LanguagePlugin, WalkExclusion};
 use crosscut_contracts::project::{ProjectCandidate, ProjectDiscovery, SemanticInputs};
 use crosscut_contracts::resource::{ManagedProcess, ProcessHost, ProcessSpec, RequestContext};
@@ -33,12 +33,12 @@ use crosscut_contracts::scope::{ConnectionId, WorkspaceId};
 use crosscut_contracts::semantic::{
     AnsweredDiagnostics, AnsweredLocation, BaseCheckoutSpec, CheckoutChoice, DefinitionQuery,
     DiagnosticScope, DiagnosticsQuery, GeneratedDocument, GeneratedTextQuery, Placement,
-    QueryPosition, Readiness, ReferencesQuery, ResolvedFile, SemanticBackend, SemanticQueries,
-    SemanticResult, SemanticWorker, Severity, SharingKey, ViewSpec, WorkerPolicy,
+    PrepareStep, QueryPosition, Readiness, ReferencesQuery, ResolvedFile, SemanticBackend,
+    SemanticQueries, SemanticResult, SemanticWorker, Severity, SharingKey, ViewSpec, WorkerPolicy,
 };
 use crosscut_contracts::settings::{SettingValue, SettingsProblem};
 use crosscut_contracts::source::{PositionEncoding, WorkspacePath};
-use crosscut_contracts::workspace::{Operations, WorkspaceLifecycle};
+use crosscut_contracts::workspace::{Operations, ViewPhase, WorkspaceLifecycle};
 use crosscut_graph_tree_sitter::TreeSitterExtractor;
 use crosscut_host::{
     BaseCheckoutOptions, BaseCheckoutStore, CheckoutWalker, GitCheckoutProbe, GitSourceReader,
@@ -124,6 +124,8 @@ struct ToyLanguage {
     starts: AtomicUsize,
     /// Every view it placed, with where it placed it.
     placed: Mutex<Vec<(ViewSpec, CheckoutChoice)>>,
+    /// The prepare steps of its shared base.
+    prepare: Mutex<Vec<PrepareStep>>,
 }
 
 impl ToyLanguage {
@@ -133,6 +135,7 @@ impl ToyLanguage {
             logs,
             starts: AtomicUsize::new(0),
             placed: Mutex::default(),
+            prepare: Mutex::default(),
         })
     }
 
@@ -283,7 +286,7 @@ impl SemanticBackend for ToyLanguage {
                 copy: Vec::new(),
                 copied: Vec::new(),
                 include: vec!["*".into()],
-                prepare: Vec::new(),
+                prepare: self.prepare.lock().unwrap().clone(),
             })
         } else {
             CheckoutChoice::Own
@@ -1108,7 +1111,7 @@ fn a_server_that_crashes_on_every_start_is_given_up_after_a_bounded_number_of_re
         );
         let views = world.semantic.views(workspace);
         assert_eq!(views.len(), 1, "{views:?}");
-        let Readiness::Failed { reason: why } = &views[0].readiness else {
+        let ViewPhase::Open(Readiness::Failed { reason: why }) = &views[0].1.phase else {
             panic!("{views:?}");
         };
         assert!(reason.contains(why.as_str()), "{why} in {reason}");
@@ -1219,7 +1222,7 @@ fn a_given_up_server_is_tried_again_after_a_wait_and_serves_once_installed() {
         assert!(
             views
                 .iter()
-                .all(|v| !matches!(v.readiness, Readiness::Failed { .. })),
+                .all(|(_, v)| !matches!(v.phase, ViewPhase::Open(Readiness::Failed { .. }))),
             "{views:?}"
         );
         let status = world.registry.status(&cx(), workspace).unwrap();
@@ -1240,12 +1243,14 @@ fn a_given_up_server_is_tried_again_after_a_wait_and_serves_once_installed() {
 }
 
 /// A server that exits after answering is started again and its view reopened without a
-/// call; the next call is answered by the restarted server.
+/// call; the next call is answered by the restarted server. Meanwhile `workspace.status`
+/// shows the view being opened again.
 #[test]
 fn a_server_that_stops_is_restarted_and_its_views_reopened() {
     on_one_root("semantic-restart", |scratch| {
         let options = SemanticOptions {
-            restart_backoff: Duration::from_millis(20),
+            // Long enough for status to be read during the restart's backoff.
+            restart_backoff: Duration::from_millis(600),
             ..SemanticOptions::default()
         };
         let world = World::new(scratch, per_view(), options, false);
@@ -1255,6 +1260,23 @@ fn a_server_that_stops_is_restarted_and_its_views_reopened() {
         assert_alpha(&answer, workspace, "p1/main.toy", 0);
         world.fake.process(0).exit(9);
         let deadline = Instant::now() + fake::WAIT;
+        loop {
+            let status = world.registry.status(&cx(), workspace).unwrap();
+            let views = &status
+                .languages
+                .iter()
+                .find(|l| l.id == LanguageId("toy".into()))
+                .unwrap()
+                .views;
+            if views.len() == 1 && matches!(views[0].phase, ViewPhase::Opening { .. }) {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "never shown reopening: {views:?}"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
         while world.fake.session_count() < 2 {
             assert!(Instant::now() < deadline, "the view was never reopened");
             std::thread::sleep(Duration::from_millis(5));
@@ -1264,6 +1286,88 @@ fn a_server_that_stops_is_restarted_and_its_views_reopened() {
         assert_alpha(&answer, workspace, "p1/main.toy", 0);
         assert_eq!(world.fake.spawns.lock().unwrap().len(), 2);
         assert_eq!(world.language.starts.load(Ordering::SeqCst), 2);
+    });
+}
+
+/// While a call opens a view, `workspace.status` says so: preparing its base checkout, with
+/// the step running and for how long, then the view open and ready on the shared base
+/// (KI-5091: references waited on a build no status showed).
+#[test]
+fn status_shows_a_view_being_opened_with_the_base_step_running_then_ready() {
+    on_one_root("semantic-opening", |scratch| {
+        let world = World::new(scratch, per_view(), SemanticOptions::default(), false);
+        let release = scratch.join("release");
+        let script = scratch.join("hold.cmd");
+        std::fs::write(
+            &script,
+            format!(
+                ":wait\r\nif exist \"{}\" exit /b 0\r\nping -n 2 127.0.0.1 >nul\r\ngoto wait\r\n",
+                release.display()
+            ),
+        )
+        .unwrap();
+        *world.language.prepare.lock().unwrap() = vec![PrepareStep {
+            label: "toy build".into(),
+            program: "cmd.exe".into(),
+            args: vec!["/c".into(), script.display().to_string()],
+            directory: None,
+            environment: Vec::new(),
+            expected_bytes: 16 << 20,
+            each: None,
+        }];
+        let main = toy_repository(&scratch.join("repo"));
+        let workspace = world.open(&main);
+        let toy_views = || {
+            let status = world.registry.status(&cx(), workspace).unwrap();
+            status
+                .languages
+                .into_iter()
+                .find(|l| l.id == LanguageId("toy".into()))
+                .unwrap()
+                .views
+        };
+        assert!(toy_views().is_empty(), "no call has needed a view yet");
+        // Releases the held step however the scope ends, so a failed assertion fails the test
+        // rather than leaving the call waiting.
+        struct Release<'a>(&'a Path);
+        impl Drop for Release<'_> {
+            fn drop(&mut self) {
+                let _ = std::fs::write(self.0, "");
+            }
+        }
+        std::thread::scope(|scope| {
+            let release = Release(&release);
+            let call = scope.spawn(|| world.definition(workspace, "p1/main.toy", 1, 4));
+            let deadline = Instant::now() + fake::WAIT;
+            let opening = loop {
+                let views = toy_views();
+                if let Some(view) = views.iter().find(|view| {
+                    matches!(&view.phase, ViewPhase::Opening { preparation: Some(p), .. }
+                        if p.activity == "running `toy build`")
+                }) {
+                    break view.clone();
+                }
+                assert!(
+                    Instant::now() < deadline,
+                    "never shown preparing: {views:?}"
+                );
+                std::thread::sleep(Duration::from_millis(20));
+            };
+            assert_eq!(opening.checkout, None);
+            assert!(
+                opening.project.display_name.starts_with("p1"),
+                "{opening:?}"
+            );
+            assert!(!call.is_finished(), "the call waits for the build");
+            drop(release);
+            let answer = call.join().unwrap().unwrap();
+            assert_alpha(&answer, workspace, "p1/main.toy", 0);
+        });
+        let views = toy_views();
+        assert_eq!(views.len(), 1, "{views:?}");
+        assert_eq!(views[0].checkout, Some(ViewCheckout::SharedBase));
+        assert_eq!(views[0].phase, ViewPhase::Open(Readiness::Ready));
+        assert_eq!(views[0].fallback, None);
     });
 }
 

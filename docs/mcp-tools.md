@@ -167,6 +167,9 @@ languages: 1  (cols: display_name id)
       false hover "toy backend not installed"
       false implementations "toy backend not installed"
       false call_hierarchy "toy backend not installed"
+    views: 2  (cols: opening_secs phase preparing preparing_secs project checkout fallback)
+      95 opening "running `toy build`" 80 Toy - -
+      - ready - - Toy own "the base checkout of the committed tree did not prepare"
 nested: 1  (cols: kind relative_root)
   submodule vendor/lib
 recovered_edits: 1  (cols: conflicts files plan_id state)
@@ -2341,6 +2344,7 @@ How far a workspace's index is.
 | `capabilities` | array of [`WireCapability`](#wirecapability) | required | One entry per public operation, in a fixed order. |
 | `display_name` | string | required |  |
 | `id` | string | required | Opaque plugin-declared identifier. |
+| `views` | array of [`WireSemanticView`](#wiresemanticview) | optional | The workspace's semantic views of this language, one per project a call has needed: what a semantic call on it waits for now. A project with none has no view yet; its first call opens one, which can mean preparing a base checkout, such as a build. Absent when there are none. |
 
 ### WireLines
 
@@ -2597,6 +2601,21 @@ One of:
 | `semantic.definition` | `semantic.definition` at an edge's site: what the reference there names. |
 | `semantic.implementations` | `semantic.implementations` at an interface's or its member's name. |
 
+### WireSemanticView
+
+One semantic view of a workspace, one project's, and how far it is.
+
+| Name | Type | Required | Description |
+|---|---|---|---|
+| `checkout` | [`WireViewCheckout`](#wireviewcheckout) | optional | Where it reads; absent until it is open. |
+| `fallback` | string | optional | Why it reads the workspace's own checkout rather than a shared base: the base of the committed tree failed to prepare. |
+| `opening_secs` | integer | optional | For `opening`: how long the opening has taken so far, in seconds. |
+| `phase` | [`WireViewPhase`](#wireviewphase) | required |  |
+| `preparing` | string | optional | For `opening` while its base checkout is being prepared: what the preparation is doing (writing the checkout, or running a step such as a build) and for how long. |
+| `preparing_secs` | integer | optional |  |
+| `project` | string | required | The project's display name. |
+| `reason` | string | optional | For `failed`: why. |
+
 ### WireSeverity
 
 One of: `error`, `warning`, `information`, `hint`.
@@ -2708,6 +2727,30 @@ The paths between one pair of the definitions a trace's ends matched.
 | `from` | [`WireSymbol`](#wiresymbol) | required |  |
 | `paths` | array of [`WirePath`](#wirepath) | required | Shortest first. |
 | `to` | [`WireSymbol`](#wiresymbol) | required |  |
+
+### WireViewCheckout
+
+One of:
+
+| Value | Description |
+|---|---|
+| `own` | The workspace's own checkout, as it is on disk. |
+| `shared_base` | A shared base checkout with the workspace's differences overlaid. |
+
+### WireViewPhase
+
+How far a semantic view is. A call waits through `opening`; one answered while
+`loading` or `reloading` says so in its coverage.
+
+One of:
+
+| Value | Description |
+|---|---|
+| `opening` | Being opened: by a call, preparing its base checkout (see `preparing`) or opening the view on its server; or by a restart, on a new server after the last one stopped. |
+| `loading` | Open; its server is loading the project. |
+| `ready` | Open and loaded. |
+| `reloading` | Loaded once, now re-reading project inputs; answers may be partial. |
+| `failed` | Its worker was given up, as `reason` says. |
 
 ### WireWorkspaceRevision
 

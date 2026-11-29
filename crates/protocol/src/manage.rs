@@ -415,6 +415,15 @@ impl From<&MaintenanceStatus> for MaintenanceResponse {
     }
 }
 
+impl From<ViewCheckout> for WireViewCheckout {
+    fn from(checkout: ViewCheckout) -> Self {
+        match checkout {
+            ViewCheckout::Own => Self::Own,
+            ViewCheckout::SharedBase => Self::SharedBase,
+        }
+    }
+}
+
 fn readiness(readiness: &Readiness) -> (WireReadiness, Option<String>) {
     match readiness {
         Readiness::Loading => (WireReadiness::Loading, None),
@@ -434,10 +443,7 @@ impl From<&ViewState> for WireView {
             revision: view.revision.map(|r| WireRevision(r.sequence)),
             readiness,
             reason,
-            checkout: view.checkout.map(|checkout| match checkout {
-                ViewCheckout::Own => WireViewCheckout::Own,
-                ViewCheckout::SharedBase => WireViewCheckout::SharedBase,
-            }),
+            checkout: view.checkout.map(WireViewCheckout::from),
             busy: view.busy,
         }
     }

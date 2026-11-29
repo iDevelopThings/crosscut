@@ -4935,6 +4935,13 @@
         "id": {
           "description": "Opaque plugin-declared identifier.",
           "type": "string"
+        },
+        "views": {
+          "description": "The workspace's semantic views of this language, one per project a call has needed:\nwhat a semantic call on it waits for now. A project with none has no view yet; its\nfirst call opens one, which can mean preparing a base checkout, such as a build.\nAbsent when there are none.",
+          "items": {
+            "$ref": "#/$defs/WireSemanticView"
+          },
+          "type": "array"
         }
       },
       "required": [
@@ -5620,6 +5627,72 @@
       "pattern": "^[0-9]{1,20}$",
       "type": "string"
     },
+    "WireSemanticView": {
+      "description": "One semantic view of a workspace, one project's, and how far it is.",
+      "properties": {
+        "checkout": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/WireViewCheckout"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Where it reads; absent until it is open."
+        },
+        "fallback": {
+          "description": "Why it reads the workspace's own checkout rather than a shared base: the base of\nthe committed tree failed to prepare.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "opening_secs": {
+          "description": "For `opening`: how long the opening has taken so far, in seconds.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "phase": {
+          "$ref": "#/$defs/WireViewPhase"
+        },
+        "preparing": {
+          "description": "For `opening` while its base checkout is being prepared: what the preparation is\ndoing (writing the checkout, or running a step such as a build) and for how long.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "preparing_secs": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "project": {
+          "description": "The project's display name.",
+          "type": "string"
+        },
+        "reason": {
+          "description": "For `failed`: why.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "project",
+        "phase"
+      ],
+      "type": "object"
+    },
     "WireSetting": {
       "additionalProperties": false,
       "properties": {
@@ -6075,6 +6148,36 @@
         {
           "const": "shared_base",
           "description": "A shared base checkout with the workspace's differences overlaid.",
+          "type": "string"
+        }
+      ]
+    },
+    "WireViewPhase": {
+      "description": "How far a semantic view is. A call waits through `opening`; one answered while\n`loading` or `reloading` says so in its coverage.",
+      "oneOf": [
+        {
+          "const": "opening",
+          "description": "Being opened: by a call, preparing its base checkout (see `preparing`) or opening\nthe view on its server; or by a restart, on a new server after the last one stopped.",
+          "type": "string"
+        },
+        {
+          "const": "loading",
+          "description": "Open; its server is loading the project.",
+          "type": "string"
+        },
+        {
+          "const": "ready",
+          "description": "Open and loaded.",
+          "type": "string"
+        },
+        {
+          "const": "reloading",
+          "description": "Loaded once, now re-reading project inputs; answers may be partial.",
+          "type": "string"
+        },
+        {
+          "const": "failed",
+          "description": "Its worker was given up, as `reason` says.",
           "type": "string"
         }
       ]

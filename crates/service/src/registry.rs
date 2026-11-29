@@ -64,8 +64,8 @@ use crosscut_contracts::store::{
     RepositoryRecord, StoreError, StoreResult, WorkspaceRecord, root_key,
 };
 use crosscut_contracts::workspace::{
-    IndexReport, LanguageStatus, MaintenanceReport, OpenedWorkspace, WorkspaceDescription,
-    WorkspaceLifecycle, WorkspaceStatus,
+    IndexReport, LanguageStatus, MaintenanceReport, OpenedWorkspace, SemanticViewStatus,
+    WorkspaceDescription, WorkspaceLifecycle, WorkspaceStatus,
 };
 
 /// A probe that reports an endless superproject chain is broken; stop instead of looping.
@@ -1019,6 +1019,11 @@ impl WorkspaceLifecycle for Registry {
             Some(edits) => edits.recovered(cx, workspace)?,
             None => Vec::new(),
         };
+        let mut views = self
+            .semantic
+            .as_ref()
+            .map(|semantic| semantic.views(workspace))
+            .unwrap_or_default();
         Ok(WorkspaceStatus {
             description,
             attachments,
@@ -1092,10 +1097,18 @@ impl WorkspaceLifecycle for Registry {
                         capabilities
                             .set(Operation::Definition, Availability::Unavailable { reason });
                     }
+                    let (own, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut views)
+                        .into_iter()
+                        .partition(|(language, _)| *language == id);
+                    views = rest;
+                    let mut own: Vec<SemanticViewStatus> =
+                        own.into_iter().map(|(_, view)| view).collect();
+                    own.sort_by(|a, b| a.project.key.cmp(&b.project.key));
                     LanguageStatus {
                         id,
                         display_name: plugin.display_name(),
                         capabilities,
+                        views: own,
                     }
                 })
                 .collect(),

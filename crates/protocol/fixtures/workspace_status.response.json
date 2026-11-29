@@ -128,7 +128,22 @@
         }
       ],
       "display_name": "Toy",
-      "id": "toy"
+      "id": "toy",
+      "views": [
+        {
+          "opening_secs": 95,
+          "phase": "opening",
+          "preparing": "running `toy build`",
+          "preparing_secs": 80,
+          "project": "Toy"
+        },
+        {
+          "checkout": "own",
+          "fallback": "the base checkout of the committed tree did not prepare",
+          "phase": "ready",
+          "project": "Toy"
+        }
+      ]
     }
   ],
   "nested": [

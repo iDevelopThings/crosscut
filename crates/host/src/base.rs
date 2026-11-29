@@ -31,7 +31,9 @@ use std::time::{Duration, Instant};
 
 use crosscut_contracts::BoxFuture;
 use crosscut_contracts::error::DomainError;
-use crosscut_contracts::host::{BaseCheckout, BaseCheckoutRequest, BaseCheckouts, ProbeError};
+use crosscut_contracts::host::{
+    BaseCheckout, BaseCheckoutRequest, BaseCheckouts, Preparation, ProbeError,
+};
 use crosscut_contracts::plugin::LanguagePlugin;
 use crosscut_contracts::resource::{
     CancelSignal, CpuClass, Interruption, ProcessHost, ProcessSpec, RequestContext, WorkClass,
@@ -144,6 +146,9 @@ struct State {
     entries: HashMap<Key, Entry>,
     /// Bases whose prepare step failed, with the reason and when.
     failed: HashMap<Key, (String, Instant)>,
+    /// What each base's latest preparation is doing now, and since when, by its id: an
+    /// abandoned preparation still unwinding leaves the entry of the one after it alone.
+    activity: HashMap<Key, (u64, String, Instant)>,
     failed_kept: Duration,
     /// Directories to delete, with the bytes they still occupy.
     doomed: Vec<Doomed>,
@@ -218,6 +223,7 @@ impl BaseCheckoutStore {
                 budget: options.disk_budget_bytes,
                 entries,
                 failed: HashMap::new(),
+                activity: HashMap::new(),
                 failed_kept: options.failed_kept,
                 doomed,
                 abandoned: HashMap::new(),
@@ -331,12 +337,62 @@ impl BaseCheckouts for BaseCheckoutStore {
         lock(&self.inner.state).failure(&key_of(request))
     }
 
+    fn preparing(&self, request: &BaseCheckoutRequest) -> Option<Preparation> {
+        let state = lock(&self.inner.state);
+        let (_, activity, since) = state.activity.get(&key_of(request))?;
+        Some(Preparation {
+            activity: activity.clone(),
+            running_for: since.elapsed(),
+        })
+    }
+
     /// Keeps idle checkouts at least `grace`, as the service calls with each worker's
     /// [`idle_stop`](crosscut_contracts::semantic::WorkerPolicy::idle_stop), so a worker
     /// restarted after an idle stop finds its checkout prepared.
     fn grace_at_least(&self, grace: Duration) {
         let mut state = lock(&self.inner.state);
         state.grace = state.grace.max(grace);
+    }
+}
+
+/// What a preparation is doing, for [`BaseCheckouts::preparing`]; dropping it, as the
+/// preparation ends either way, forgets it.
+struct Activity<'a> {
+    inner: &'a Inner,
+    key: Key,
+    id: u64,
+}
+
+impl<'a> Activity<'a> {
+    /// Starts reporting the preparation `id` of `key`, in place of any earlier one's.
+    fn new(inner: &'a Inner, key: Key, id: u64, what: String) -> Self {
+        lock(&inner.state)
+            .activity
+            .insert(key, (id, what, Instant::now()));
+        Self { inner, key, id }
+    }
+
+    /// Reports `what`, unless a later preparation of the key has taken over.
+    fn set(&self, what: String) {
+        let mut state = lock(&self.inner.state);
+        if let Some(entry) = state.activity.get_mut(&self.key)
+            && entry.0 == self.id
+        {
+            *entry = (self.id, what, Instant::now());
+        }
+    }
+}
+
+impl Drop for Activity<'_> {
+    fn drop(&mut self) {
+        let mut state = lock(&self.inner.state);
+        if state
+            .activity
+            .get(&self.key)
+            .is_some_and(|(id, _, _)| *id == self.id)
+        {
+            state.activity.remove(&self.key);
+        }
     }
 }
 
@@ -633,6 +689,7 @@ impl Inner {
         request: &BaseCheckoutRequest,
         directory: &Path,
     ) -> Result<u64, DomainError> {
+        let activity = Activity::new(self, key, id, "writing the checkout of the tree".into());
         let writer = {
             let inner = self.clone();
             let cx = cx.clone();
@@ -665,6 +722,7 @@ impl Inner {
         }
         for step in &request.spec.prepare {
             for run in expand(step, &files) {
+                activity.set(format!("running `{}`", run.label));
                 self.step(cx, key, directory, &run).await?;
             }
         }

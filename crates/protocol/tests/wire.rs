@@ -31,7 +31,7 @@ use crosscut_contracts::graph::{
     StructuralQueries, Symbol, SymbolEdges, SymbolHandle, SymbolKind, SymbolQuery, SymbolRef,
     SymbolSource, TextMatch, TextQuery, TracePair, TraceQuery, Traces,
 };
-use crosscut_contracts::host::ProbeError;
+use crosscut_contracts::host::{Preparation, ProbeError};
 use crosscut_contracts::manage::*;
 use crosscut_contracts::plugin::LanguageId;
 use crosscut_contracts::project::ProjectCandidate;
@@ -271,6 +271,28 @@ fn status() -> WorkspaceStatus {
             id: LanguageId("toy".into()),
             display_name: "Toy".into(),
             capabilities: caps,
+            views: vec![
+                SemanticViewStatus {
+                    project: toy_project(),
+                    checkout: None,
+                    phase: ViewPhase::Opening {
+                        for_: Duration::from_secs(95),
+                        preparation: Some(Preparation {
+                            activity: "running `toy build`".into(),
+                            running_for: Duration::from_secs(80),
+                        }),
+                    },
+                    fallback: None,
+                },
+                SemanticViewStatus {
+                    project: toy_project(),
+                    checkout: Some(ViewCheckout::Own),
+                    phase: ViewPhase::Open(crosscut_contracts::semantic::Readiness::Ready),
+                    fallback: Some(
+                        "the base checkout of the committed tree did not prepare".into(),
+                    ),
+                },
+            ],
         }],
         index: Some(IndexStatus {
             running: true,

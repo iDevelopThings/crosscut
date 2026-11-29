@@ -1,6 +1,7 @@
 //! Workspace lifecycle as transports see it. The service's registry implements it.
 
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use crate::analysis::AnalysisQueries;
 use crate::anchor::AnchorQueries;
@@ -8,14 +9,17 @@ use crate::capability::CapabilitySet;
 use crate::edit::{EditOperations, JournalRecord};
 use crate::error::DomainError;
 use crate::graph::StructuralQueries;
+use crate::host::Preparation;
 use crate::manage::Management;
+use crate::manage::ViewCheckout;
 use crate::plugin::LanguageId;
+use crate::project::ProjectCandidate;
 use crate::resource::{RequestContext, Share};
 use crate::scope::{
     AttachmentId, CheckoutKind, ConnectionId, NestedCheckout, RepositoryId, RepositoryKind,
     WorkspaceId, WorkspaceRevision,
 };
-use crate::semantic::SemanticQueries;
+use crate::semantic::{Readiness, SemanticQueries};
 use crate::store::{BaseMapKey, IndexCounts};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -40,6 +44,38 @@ pub struct LanguageStatus {
     pub id: LanguageId,
     pub display_name: String,
     pub capabilities: CapabilitySet,
+    /// The workspace's semantic views of this language: what a call on each project waits
+    /// for now. A project with none has no view open yet; its first call opens one.
+    pub views: Vec<SemanticViewStatus>,
+}
+
+/// One semantic view of a workspace, one project's, and how far it is.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SemanticViewStatus {
+    pub project: ProjectCandidate,
+    /// `None` until the view is open, and for a view whose worker was given up.
+    pub checkout: Option<ViewCheckout>,
+    pub phase: ViewPhase,
+    /// Why the view reads the workspace's own checkout rather than a shared base: the base
+    /// of its committed tree failed to prepare.
+    pub fallback: Option<String>,
+}
+
+/// How far a semantic view is. A call on it waits through every phase before `Ready`,
+/// except that one answered while `Loading` or `Reloading` says so in its coverage.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum ViewPhase {
+    /// Being opened on its worker's running server: by a call, preparing its base checkout
+    /// while `preparation` says what that is doing (a build can take minutes), else opening
+    /// the view on the server; or by a restart, on a new server after the last one stopped.
+    /// `for_` is how long the opening has taken so far. A worker's first start, before any
+    /// view opens, is not shown.
+    Opening {
+        for_: Duration,
+        preparation: Option<Preparation>,
+    },
+    /// Open; its server is loading the project, as the readiness it reports.
+    Open(Readiness),
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]

@@ -33,7 +33,7 @@
 //! one task per worker that waits for it to stop or idle runs there too. The two mutexes
 //! guard maps only and are never held across a worker, store or checkout call.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::{Duration, Instant};
@@ -63,6 +63,7 @@ use crosscut_contracts::semantic::{
 use crosscut_contracts::settings::{SettingValue, SettingsReader};
 use crosscut_contracts::source::{CharPosition, LineIndex, SourcePosition, WorkspacePath};
 use crosscut_contracts::store::{BaseMapKey, PAGE_LIMIT, WorkspaceRecord};
+use crosscut_contracts::workspace::{SemanticViewStatus, ViewPhase};
 
 use crate::indexer::Indexer;
 use crate::inputs;
@@ -105,16 +106,6 @@ impl Default for SemanticOptions {
             retry_given_up: Duration::from_secs(30),
         }
     }
-}
-
-/// A view as `workspace.status` and the tests see it.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct ViewReport {
-    pub language: LanguageId,
-    pub project: ProjectCandidate,
-    /// The revision the view answers for; `None` for a view of a worker given up.
-    pub revision: Option<WorkspaceRevision>,
-    pub readiness: Readiness,
 }
 
 /// The project context and inputs fingerprint of the view a call was answered in.
@@ -172,7 +163,10 @@ struct EntryState {
     views: HashMap<ViewKey, OpenView>,
     /// Views being opened, which count against `max_views`. A caller wanting one of them
     /// waits for it rather than opening it a second time.
-    opening: HashSet<ViewKey>,
+    opening: HashMap<ViewKey, Opening>,
+    /// The views a restart is opening again on a new worker, until it installs or gives
+    /// up, as status reports them.
+    reopening: Vec<(ViewKey, Opening)>,
     /// Requests running on the worker.
     in_flight: usize,
     /// The views that were open, or asked for, when the worker was given up.
@@ -192,6 +186,15 @@ struct Running {
 struct FailedView {
     key: ViewKey,
     project: ProjectCandidate,
+}
+
+/// A view a call is opening, as status reports it.
+struct Opening {
+    project: ProjectCandidate,
+    since: Instant,
+    /// The shared base it is being opened on, whose preparation status reports.
+    base: Option<BaseCheckoutRequest>,
+    fallback: Option<String>,
 }
 
 /// A view is one project of one workspace.
@@ -220,10 +223,12 @@ struct OpenView {
     busy: usize,
     syncing: bool,
     last_used: Instant,
+    /// Why it reads the workspace's own checkout: its shared base failed to prepare.
+    fallback: Option<String>,
 }
 
 /// An open view as [`Semantic::views`] reports it.
-type ViewRow = (ViewId, ViewSpec, WorkspaceRevision);
+type ViewRow = (ViewId, ProjectCandidate, ViewCheckout, Option<String>);
 
 /// The view a call needs, before any worker is involved.
 struct Plan {
@@ -662,18 +667,39 @@ impl Semantic {
         })
     }
 
-    /// Every view of `workspace` the service holds or gave up, with its readiness.
-    pub fn views(&self, workspace: WorkspaceId) -> Vec<ViewReport> {
+    /// Every view of `workspace` the service holds, is opening or gave up, by language, with
+    /// how far it is: what `workspace.status` reports.
+    pub fn views(&self, workspace: WorkspaceId) -> Vec<(LanguageId, SemanticViewStatus)> {
         let entries: Vec<Arc<Entry>> = lock(&self.workers).values().cloned().collect();
         let mut reports = Vec::new();
         for entry in entries {
-            let (running, views): (Option<Arc<Running>>, Vec<ViewRow>) = {
+            let language = entry.key.language.clone();
+            let (running, views, opening): (Option<Arc<Running>>, Vec<ViewRow>, Vec<Opening>) = {
                 let state = lock(&entry.state);
                 let views = state
                     .views
                     .iter()
                     .filter(|(key, _)| key.workspace == workspace)
-                    .map(|(_, view)| (view.id, view.spec.clone(), view.snapshot.revision()))
+                    .map(|(_, view)| {
+                        (
+                            view.id,
+                            view.spec.project.clone(),
+                            checkout_of(&view.identity.checkout),
+                            view.fallback.clone(),
+                        )
+                    })
+                    .collect();
+                let opening = state
+                    .opening
+                    .iter()
+                    .chain(state.reopening.iter().map(|(key, opening)| (key, opening)))
+                    .filter(|(key, _)| key.workspace == workspace)
+                    .map(|(_, opening)| Opening {
+                        project: opening.project.clone(),
+                        since: opening.since,
+                        base: opening.base.clone(),
+                        fallback: opening.fallback.clone(),
+                    })
                     .collect();
                 if let Some(reason) = &state.failed {
                     for failed in state
@@ -681,27 +707,52 @@ impl Semantic {
                         .iter()
                         .filter(|view| view.key.workspace == workspace)
                     {
-                        reports.push(ViewReport {
-                            language: entry.key.language.clone(),
-                            project: failed.project.clone(),
-                            revision: None,
-                            readiness: Readiness::Failed {
-                                reason: reason.clone(),
+                        reports.push((
+                            language.clone(),
+                            SemanticViewStatus {
+                                project: failed.project.clone(),
+                                checkout: None,
+                                phase: ViewPhase::Open(Readiness::Failed {
+                                    reason: reason.clone(),
+                                }),
+                                fallback: None,
                             },
-                        });
+                        ));
                     }
                 }
-                (state.running.clone(), views)
+                (state.running.clone(), views, opening)
             };
-            for (id, spec, revision) in views {
-                reports.push(ViewReport {
-                    language: entry.key.language.clone(),
-                    project: spec.project,
-                    revision: Some(revision),
-                    readiness: running
-                        .as_ref()
-                        .map_or(Readiness::Loading, |running| running.worker.readiness(id)),
-                });
+            for (id, project, checkout, fallback) in views {
+                let readiness = running
+                    .as_ref()
+                    .map_or(Readiness::Loading, |running| running.worker.readiness(id));
+                reports.push((
+                    language.clone(),
+                    SemanticViewStatus {
+                        project,
+                        checkout: Some(checkout),
+                        phase: ViewPhase::Open(readiness),
+                        fallback,
+                    },
+                ));
+            }
+            for opening in opening {
+                let preparation = opening
+                    .base
+                    .as_ref()
+                    .and_then(|request| self.parts.bases.preparing(request));
+                reports.push((
+                    language.clone(),
+                    SemanticViewStatus {
+                        project: opening.project,
+                        checkout: None,
+                        phase: ViewPhase::Opening {
+                            for_: opening.since.elapsed(),
+                            preparation,
+                        },
+                        fallback: opening.fallback,
+                    },
+                ));
             }
         }
         reports
@@ -760,10 +811,7 @@ impl Semantic {
                         project: view.spec.project.clone(),
                         revision: Some(view.snapshot.revision()),
                         readiness: Readiness::Loading,
-                        checkout: Some(match view.identity.checkout {
-                            CheckoutChoice::Own => ViewCheckout::Own,
-                            CheckoutChoice::SharedBase(_) => ViewCheckout::SharedBase,
-                        }),
+                        checkout: Some(checkout_of(&view.identity.checkout)),
                         busy: u32::try_from(view.busy).unwrap_or(u32::MAX),
                     },
                     current.then_some(view.id),
@@ -1270,18 +1318,7 @@ impl Semantic {
 
     /// Why the shared base `plan` places its view on failed to prepare, while that stands.
     fn base_failure(&self, plan: &Plan) -> Option<String> {
-        let (CheckoutChoice::SharedBase(spec), Some(base)) =
-            (&plan.placement.checkout, plan.spec.base.as_ref())
-        else {
-            return None;
-        };
-        self.parts.bases.failed(&BaseCheckoutRequest {
-            repository: plan.record.repository,
-            source: plan.record.root.clone(),
-            tree: base.tree.clone(),
-            conversion: base.conversion,
-            spec: spec.clone(),
-        })
+        self.parts.bases.failed(&base_request(plan)?)
     }
 
     fn entry(&self, key: WorkerKey, plugin: &Arc<dyn LanguagePlugin>) -> Arc<Entry> {
@@ -1512,7 +1549,7 @@ impl Semantic {
             }
             let wanted = snapshot.revision().sequence;
             // Another caller is opening this view: use theirs once it is open.
-            if !state.views.contains_key(&plan.key) && state.opening.contains(&plan.key) {
+            if !state.views.contains_key(&plan.key) && state.opening.contains_key(&plan.key) {
                 state = wait(&entry.changed, state);
                 continue;
             }
@@ -1613,7 +1650,15 @@ impl Semantic {
                         state = lock(&entry.state);
                         continue;
                     }
-                    state.opening.insert(plan.key);
+                    state.opening.insert(
+                        plan.key,
+                        Opening {
+                            project: plan.spec.project.clone(),
+                            since: Instant::now(),
+                            base: base_request(plan),
+                            fallback: plan.fallback.as_ref().map(|gap| gap.detail.clone()),
+                        },
+                    );
                     drop(state);
                     let opened = self.open(cx, running, plan, snapshot);
                     state = lock(&entry.state);
@@ -1636,6 +1681,7 @@ impl Semantic {
                                     busy: 0,
                                     syncing: false,
                                     last_used: Instant::now(),
+                                    fallback: plan.fallback.as_ref().map(|gap| gap.detail.clone()),
                                 },
                             );
                             self.changed(entry);
@@ -1655,17 +1701,9 @@ impl Semantic {
         plan: &Plan,
         snapshot: &Arc<dyn Snapshot>,
     ) -> Result<(ViewId, ViewSource), DomainError> {
-        let source = match &plan.placement.checkout {
-            CheckoutChoice::Own => ViewSource::Own(self.activity(plan.record.id)),
-            CheckoutChoice::SharedBase(spec) => {
-                let base = plan.spec.base.as_ref().expect("checked by plan");
-                let request = BaseCheckoutRequest {
-                    repository: plan.record.repository,
-                    source: plan.record.root.clone(),
-                    tree: base.tree.clone(),
-                    conversion: base.conversion,
-                    spec: spec.clone(),
-                };
+        let source = match base_request(plan) {
+            None => ViewSource::Own(self.activity(plan.record.id)),
+            Some(request) => {
                 // A base that fails to prepare is the tree's failure, not the worker's: it does
                 // not count toward giving the worker up, and the call plans again.
                 let acquired = self
@@ -1794,7 +1832,23 @@ impl Semantic {
             state.generation += 1;
             state.starting = true;
             entry.changed.notify_all();
-            state.views.drain().collect()
+            let views: Vec<(ViewKey, OpenView)> = state.views.drain().collect();
+            let since = Instant::now();
+            state.reopening = views
+                .iter()
+                .map(|(key, view)| {
+                    (
+                        *key,
+                        Opening {
+                            project: view.spec.project.clone(),
+                            since,
+                            base: None,
+                            fallback: view.fallback.clone(),
+                        },
+                    )
+                })
+                .collect();
+            views
         };
         loop {
             let failures = {
@@ -1806,6 +1860,7 @@ impl Semantic {
                         state.remember(*key, &view.spec.project);
                     }
                     state.starting = false;
+                    state.reopening.clear();
                     entry.changed.notify_all();
                     drop(state);
                     self.changed(entry);
@@ -1834,6 +1889,7 @@ impl Semantic {
             let running = {
                 let mut state = lock(&entry.state);
                 state.starting = false;
+                state.reopening.clear();
                 let running = state.install((worker, policy));
                 for (key, mut view) in reopened {
                     view.generation = running.generation;
@@ -2064,6 +2120,30 @@ struct Unknown;
 impl CheckoutActivity for Unknown {
     fn changed_after(&self, _revision: WorkspaceRevision) -> bool {
         false
+    }
+}
+
+/// The shared base `plan` places its view on, as the store is asked for it; `None` for a
+/// view on the workspace's own checkout.
+fn base_request(plan: &Plan) -> Option<BaseCheckoutRequest> {
+    let (CheckoutChoice::SharedBase(spec), Some(base)) =
+        (&plan.placement.checkout, plan.spec.base.as_ref())
+    else {
+        return None;
+    };
+    Some(BaseCheckoutRequest {
+        repository: plan.record.repository,
+        source: plan.record.root.clone(),
+        tree: base.tree.clone(),
+        conversion: base.conversion,
+        spec: spec.clone(),
+    })
+}
+
+fn checkout_of(choice: &CheckoutChoice) -> ViewCheckout {
+    match choice {
+        CheckoutChoice::Own => ViewCheckout::Own,
+        CheckoutChoice::SharedBase(_) => ViewCheckout::SharedBase,
     }
 }
 

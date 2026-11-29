@@ -2,16 +2,18 @@
 
 use crosscut_contracts::capability::{Availability, CapabilitySet, Operation};
 use crosscut_contracts::scope::{CheckoutKind, NestedCheckout, NestedKind, RepositoryKind};
+use crosscut_contracts::semantic::Readiness;
 use crosscut_contracts::store::{BaseMapKey, IndexCounts};
 use crosscut_contracts::workspace::{
-    IndexReport, IndexStatus, LanguageStatus, OpenedWorkspace, WorkspaceDescription,
-    WorkspaceStatus,
+    IndexReport, IndexStatus, LanguageStatus, OpenedWorkspace, SemanticViewStatus, ViewPhase,
+    WorkspaceDescription, WorkspaceStatus,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::error::WireError;
 use crate::id::{AttachmentIdStr, RepositoryIdStr, WireRevision, WorkspaceIdStr};
+use crate::manage::WireViewCheckout;
 
 /// How the connection will be used.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -415,6 +417,57 @@ pub struct WireLanguage {
     pub display_name: String,
     /// One entry per public operation, in a fixed order.
     pub capabilities: Vec<WireCapability>,
+    /// The workspace's semantic views of this language, one per project a call has needed:
+    /// what a semantic call on it waits for now. A project with none has no view yet; its
+    /// first call opens one, which can mean preparing a base checkout, such as a build.
+    /// Absent when there are none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub views: Vec<WireSemanticView>,
+}
+
+/// One semantic view of a workspace, one project's, and how far it is.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct WireSemanticView {
+    /// The project's display name.
+    pub project: String,
+    pub phase: WireViewPhase,
+    /// For `opening`: how long the opening has taken so far, in seconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opening_secs: Option<u64>,
+    /// For `opening` while its base checkout is being prepared: what the preparation is
+    /// doing (writing the checkout, or running a step such as a build) and for how long.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preparing: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preparing_secs: Option<u64>,
+    /// For `failed`: why.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    /// Where it reads; absent until it is open.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checkout: Option<WireViewCheckout>,
+    /// Why it reads the workspace's own checkout rather than a shared base: the base of
+    /// the committed tree failed to prepare.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fallback: Option<String>,
+}
+
+/// How far a semantic view is. A call waits through `opening`; one answered while
+/// `loading` or `reloading` says so in its coverage.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum WireViewPhase {
+    /// Being opened: by a call, preparing its base checkout (see `preparing`) or opening
+    /// the view on its server; or by a restart, on a new server after the last one stopped.
+    Opening,
+    /// Open; its server is loading the project.
+    Loading,
+    /// Open and loaded.
+    Ready,
+    /// Loaded once, now re-reading project inputs; answers may be partial.
+    Reloading,
+    /// Its worker was given up, as `reason` says.
+    Failed,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -628,7 +681,40 @@ impl From<&LanguageStatus> for WireLanguage {
             id: language.id.0.clone(),
             display_name: language.display_name.clone(),
             capabilities: wire_capabilities(&language.capabilities),
+            views: language.views.iter().map(WireSemanticView::from).collect(),
         }
+    }
+}
+
+impl From<&SemanticViewStatus> for WireSemanticView {
+    fn from(view: &SemanticViewStatus) -> Self {
+        let mut wire = Self {
+            project: view.project.display_name.clone(),
+            phase: WireViewPhase::Opening,
+            opening_secs: None,
+            preparing: None,
+            preparing_secs: None,
+            reason: None,
+            checkout: view.checkout.map(WireViewCheckout::from),
+            fallback: view.fallback.clone(),
+        };
+        match &view.phase {
+            ViewPhase::Opening { for_, preparation } => {
+                wire.opening_secs = Some(for_.as_secs());
+                if let Some(preparation) = preparation {
+                    wire.preparing = Some(preparation.activity.clone());
+                    wire.preparing_secs = Some(preparation.running_for.as_secs());
+                }
+            }
+            ViewPhase::Open(Readiness::Loading) => wire.phase = WireViewPhase::Loading,
+            ViewPhase::Open(Readiness::Ready) => wire.phase = WireViewPhase::Ready,
+            ViewPhase::Open(Readiness::Reloading) => wire.phase = WireViewPhase::Reloading,
+            ViewPhase::Open(Readiness::Failed { reason }) => {
+                wire.phase = WireViewPhase::Failed;
+                wire.reason = Some(reason.clone());
+            }
+        }
+        wire
     }
 }
 
