@@ -1688,16 +1688,28 @@
           ]
         },
         "path": {
-          "description": "The file, relative to the workspace root.",
-          "type": "string"
+          "description": "The file, relative to the workspace root. Give this or `paths`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "paths": {
+          "description": "Several files at once, up to 16, outlined at one revision; their symbols follow in\nthis order, each with its `path`. `limit` is per file, and a file with more symbols\nsays so in `coverage` instead of a cursor: outline it alone to page through it.",
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
         },
         "workspace_id": {
           "$ref": "#/$defs/WorkspaceIdStr"
         }
       },
       "required": [
-        "workspace_id",
-        "path"
+        "workspace_id"
       ],
       "type": "object"
     },
@@ -3261,16 +3273,32 @@
           "type": "boolean"
         },
         "symbol": {
-          "$ref": "#/$defs/WireSymbolRef",
-          "description": "A qualified name or a `handle` as a string, `{\"path\", \"line\"}` from a listed symbol's\n`at`, or `{\"name\"}`."
+          "anyOf": [
+            {
+              "$ref": "#/$defs/WireSymbolRef"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "A qualified name or a `handle` as a string, `{\"path\", \"line\"}` from a listed symbol's\n`at`, or `{\"name\"}`. Give this or `symbols`."
+        },
+        "symbols": {
+          "description": "Several symbols at once, up to 16, in any form `symbol` takes, answered at one\nrevision: `answers` follow in this order, and `each` says how many each matched.",
+          "items": {
+            "$ref": "#/$defs/WireSymbolRef"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
         },
         "workspace_id": {
           "$ref": "#/$defs/WorkspaceIdStr"
         }
       },
       "required": [
-        "workspace_id",
-        "symbol"
+        "workspace_id"
       ],
       "type": "object"
     },
@@ -3287,9 +3315,19 @@
           "$ref": "#/$defs/WireCoverage",
           "description": "Incomplete when a declaration did not parse throughout, or when a file changed on\ndisk since the revision so its text is absent; for a name, also when files a lookup\nmay miss are not indexed."
         },
+        "each": {
+          "description": "For `symbols`: what each matched, in order. Its first `answered` answers are the\nfirst symbol's, the next the second's, and so on.",
+          "items": {
+            "$ref": "#/$defs/WireMatched"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
         "matched": {
           "$ref": "#/$defs/WireMatched",
-          "description": "What `symbol` matched."
+          "description": "What `symbol` matched; for `symbols`, the sum."
         },
         "more": {
           "description": "When an answer is a long definition's head and members, how to read the rest.",

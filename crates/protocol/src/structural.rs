@@ -234,8 +234,14 @@ pub struct SearchSymbolsResponse {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct FileOutlineRequest {
     pub workspace_id: WorkspaceIdStr,
-    /// The file, relative to the workspace root.
-    pub path: String,
+    /// The file, relative to the workspace root. Give this or `paths`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    /// Several files at once, up to 16, outlined at one revision; their symbols follow in
+    /// this order, each with its `path`. `limit` is per file, and a file with more symbols
+    /// says so in `coverage` instead of a cursor: outline it alone to page through it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub paths: Option<Vec<String>>,
     /// Page size, 1 to 1024; 100 by default.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limit: Option<u32>,
@@ -316,9 +322,25 @@ pub(crate) fn page_request(
 
 impl FileOutlineRequest {
     /// The file and the page, after checking every field.
-    pub fn query(&self) -> Result<(WorkspacePath, PageRequest), WireError> {
+    pub fn query(&self) -> Result<(Vec<WorkspacePath>, PageRequest), WireError> {
+        let paths = match (&self.path, &self.paths) {
+            (Some(path), None) => vec![path_param("path", path)?],
+            (None, Some(paths)) => {
+                if self.cursor.is_some() {
+                    return Err(WireError::invalid_params(
+                        "cursor pages one file's outline: give it with `path`, not `paths`",
+                    ));
+                }
+                batch_len("paths", paths.len())?;
+                paths
+                    .iter()
+                    .map(|path| path_param("paths", path))
+                    .collect::<Result<_, _>>()?
+            }
+            _ => return Err(WireError::invalid_params("give exactly one of path and paths")),
+        };
         Ok((
-            path_param("path", &self.path)?,
+            paths,
             page_request(self.limit, DEFAULT_SYMBOL_LIMIT, self.cursor.as_deref())?,
         ))
     }
@@ -1006,6 +1028,18 @@ impl From<&Answer<CoverageReport>> for IndexCoverageResponse {
     }
 }
 
+/// Items one batched call (`symbols`, `paths`) may name.
+pub const MAX_BATCH: usize = 16;
+
+fn batch_len(field: &str, len: usize) -> Result<(), WireError> {
+    if len == 0 || len > MAX_BATCH {
+        return Err(WireError::invalid_params(format!(
+            "{field} names 1 to {MAX_BATCH} items"
+        )));
+    }
+    Ok(())
+}
+
 /// Matches per page of a text search when a request names no limit.
 pub const DEFAULT_MATCH_LIMIT: u32 = 100;
 
@@ -1014,8 +1048,13 @@ pub const DEFAULT_MATCH_LIMIT: u32 = 100;
 pub struct SymbolSourceRequest {
     pub workspace_id: WorkspaceIdStr,
     /// A qualified name or a `handle` as a string, `{"path", "line"}` from a listed symbol's
-    /// `at`, or `{"name"}`.
-    pub symbol: WireSymbolRef,
+    /// `at`, or `{"name"}`. Give this or `symbols`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub symbol: Option<WireSymbolRef>,
+    /// Several symbols at once, up to 16, in any form `symbol` takes, answered at one
+    /// revision: `answers` follow in this order, and `each` says how many each matched.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub symbols: Option<Vec<WireSymbolRef>>,
     /// The whole text of a definition over 150 lines, instead of its head and members;
     /// false by default.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -1063,8 +1102,12 @@ pub struct SymbolSourceResponse {
     /// disk since the revision so its text is absent; for a name, also when files a lookup
     /// may miss are not indexed.
     pub coverage: WireCoverage,
-    /// What `symbol` matched.
+    /// What `symbol` matched; for `symbols`, the sum.
     pub matched: WireMatched,
+    /// For `symbols`: what each matched, in order. Its first `answered` answers are the
+    /// first symbol's, the next the second's, and so on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub each: Option<Vec<WireMatched>>,
     /// One per definition answered, by qualified name, then path and line; empty when a
     /// name matched none.
     pub answers: Vec<WireSymbolText>,
@@ -1079,9 +1122,18 @@ pub const SOURCE_MORE: &str = "a long definition's text is its head and its memb
                                the whole text";
 
 impl SymbolSourceRequest {
-    /// The symbol, after checking it.
-    pub fn query(&self) -> Result<SymbolRef, WireError> {
-        self.symbol.to_domain("symbol")
+    /// The symbols, after checking them.
+    pub fn query(&self) -> Result<Vec<SymbolRef>, WireError> {
+        match (&self.symbol, &self.symbols) {
+            (Some(symbol), None) => Ok(vec![symbol.to_domain("symbol")?]),
+            (None, Some(symbols)) => {
+                batch_len("symbols", symbols.len())?;
+                symbols.iter().map(|symbol| symbol.to_domain("symbols")).collect()
+            }
+            _ => Err(WireError::invalid_params(
+                "give exactly one of symbol and symbols",
+            )),
+        }
     }
 }
 
@@ -1095,6 +1147,7 @@ impl From<&Answer<Sources>> for SymbolSourceResponse {
             .then(|| SOURCE_MORE.to_owned());
         Self {
             more,
+            each: None,
             revision: answer.revision.into(),
             provenance: provenance(answer),
             coverage: coverage(&answer.coverage),

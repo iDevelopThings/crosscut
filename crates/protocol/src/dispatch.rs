@@ -5,6 +5,8 @@ use std::path::Path;
 use std::pin::Pin;
 
 use crosscut_contracts::error::DomainError;
+use crosscut_contracts::evidence::{Answer, Coverage, CoverageGap, GapReason, Page};
+use crosscut_contracts::graph::{Matched, Sources};
 use crosscut_contracts::manage::{DEFAULT_LISTED_WORKSPACES, MAX_LISTED_WORKSPACES, WorkerNumber};
 use crosscut_contracts::resource::RequestContext;
 use crosscut_contracts::scope::{ConnectionId, WorkspaceId};
@@ -607,9 +609,39 @@ pub fn dispatch(
         }
         METHOD_FILE_OUTLINE => {
             let request: FileOutlineRequest = parse(params)?;
-            let (path, page) = request.query()?;
-            let answer = operations.file_outline(cx, request.workspace_id.0, path, page)?;
-            encode(&FileOutlineResponse::from(&answer))
+            let (paths, page) = request.query()?;
+            let workspace = request.workspace_id.0;
+            let mut answers = at_one_revision(paths.len(), |i| {
+                operations
+                    .file_outline(cx, workspace, paths[i].clone(), page.clone())
+                    .map_err(WireError::from)
+            })?;
+            if request.paths.is_none() {
+                return encode(&FileOutlineResponse::from(&answers[0]));
+            }
+            let mut gaps = Vec::new();
+            for (answer, path) in answers.iter_mut().zip(&paths) {
+                if answer.value.next.take().is_some() {
+                    gaps.push(CoverageGap {
+                        reason: GapReason::LimitReached,
+                        path: Some(path.clone()),
+                        detail: format!(
+                            "{} has more than {} symbols; outline it alone with `path` to page \
+                             through them",
+                            path.as_str(),
+                            page.limit
+                        ),
+                    });
+                }
+            }
+            let value = Page {
+                items: answers
+                    .iter_mut()
+                    .flat_map(|answer| std::mem::take(&mut answer.value.items))
+                    .collect(),
+                next: None,
+            };
+            encode(&FileOutlineResponse::from(&joined(answers, value, gaps)))
         }
         METHOD_INDEX_COVERAGE => {
             let request: IndexCoverageRequest = parse(params)?;
@@ -679,10 +711,31 @@ pub fn dispatch(
         }
         METHOD_SYMBOL_SOURCE => {
             let request: SymbolSourceRequest = parse(params)?;
-            let symbol = request.query()?;
-            let answer =
-                operations.symbol_source(cx, request.workspace_id.0, symbol, request.full)?;
-            encode(&SymbolSourceResponse::from(&answer))
+            let symbols = request.query()?;
+            let workspace = request.workspace_id.0;
+            let answers = at_one_revision(symbols.len(), |i| {
+                operations
+                    .symbol_source(cx, workspace, symbols[i].clone(), request.full)
+                    .map_err(WireError::from)
+            })?;
+            if request.symbols.is_none() {
+                return encode(&SymbolSourceResponse::from(&answers[0]));
+            }
+            let each: Vec<Matched> = answers.iter().map(|answer| answer.value.matched).collect();
+            let value = Sources {
+                matched: Matched {
+                    total: each.iter().map(|m| m.total).sum(),
+                    answered: each.iter().map(|m| m.answered).sum(),
+                    total_exact: each.iter().all(|m| m.total_exact),
+                },
+                answers: answers
+                    .iter()
+                    .flat_map(|answer| answer.value.answers.iter().cloned())
+                    .collect(),
+            };
+            let mut response = SymbolSourceResponse::from(&joined(answers, value, Vec::new()));
+            response.each = Some(each.into_iter().map(Into::into).collect());
+            encode(&response)
         }
         METHOD_SEARCH_TEXT => {
             let request: SearchTextRequest = parse(params)?;
@@ -797,5 +850,50 @@ pub fn dispatch(
             encode(&ResolveAnchorsResponse::from(&answer))
         }
         other => Err(WireError::unknown_method(other)),
+    }
+}
+
+/// How many times a batch is computed before a workspace that keeps changing refuses it.
+const BATCH_ATTEMPTS: u32 = 2;
+
+/// The answers to `items` calls, all at one revision: computed again when the workspace
+/// moved while they were.
+fn at_one_revision<T>(
+    items: usize,
+    mut each: impl FnMut(usize) -> Result<Answer<T>, WireError>,
+) -> Result<Vec<Answer<T>>, WireError> {
+    for _ in 0..BATCH_ATTEMPTS {
+        let answers = (0..items).map(&mut each).collect::<Result<Vec<_>, _>>()?;
+        if answers.windows(2).all(|w| w[0].revision == w[1].revision) {
+            return Ok(answers);
+        }
+    }
+    Err(DomainError::Busy("the workspace kept changing while the batch was answered".into()).into())
+}
+
+/// One answer of `value` for a batch: the first answer's revision and provenance, and every
+/// answer's gaps with `extra`.
+fn joined<T, U>(answers: Vec<Answer<T>>, value: U, extra: Vec<CoverageGap>) -> Answer<U> {
+    let mut gaps = Vec::new();
+    for answer in &answers {
+        if let Coverage::Partial(more) = &answer.coverage {
+            for gap in more {
+                if !gaps.contains(gap) {
+                    gaps.push(gap.clone());
+                }
+            }
+        }
+    }
+    gaps.extend(extra);
+    let first = answers.into_iter().next().expect("a batch has an item");
+    Answer {
+        revision: first.revision,
+        provenance: first.provenance,
+        coverage: if gaps.is_empty() {
+            Coverage::Complete
+        } else {
+            Coverage::Partial(gaps)
+        },
+        value,
     }
 }

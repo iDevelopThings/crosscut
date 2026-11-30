@@ -350,7 +350,8 @@ Loaded up front: **yes** (`_meta` `anthropic/alwaysLoad`: Claude Code puts its s
 | `cursor` | string | optional | The previous page's `next_cursor`. |
 | `format` | `compact` \| `json` | optional, default `compact` | `compact`: terse lines, a symbol by its `at` and qualified name (which name it to later calls). `json`: the full structured answer, handles included. |
 | `limit` | integer | optional | Page size, 1 to 1024; 100 by default. |
-| `path` | string | required | The file, relative to the workspace root. |
+| `path` | string | optional | The file, relative to the workspace root. Give this or `paths`. |
+| `paths` | array of string | optional | Several files at once, up to 16, outlined at one revision; their symbols follow in this order, each with its `path`. `limit` is per file, and a file with more symbols says so in `coverage` instead of a cursor: outline it alone to page through it. |
 | `workspace_id` | string `^ws_[0-9a-f]{32}$` | required | A workspace's ID, from workspace.open. |
 
 #### Output
@@ -862,7 +863,8 @@ Loaded up front: **yes** (`_meta` `anthropic/alwaysLoad`: Claude Code puts its s
 |---|---|---|---|
 | `format` | `compact` \| `json` | optional, default `compact` | `compact`: terse lines, a symbol by its `at` and qualified name (which name it to later calls). `json`: the full structured answer, handles included. |
 | `full` | boolean | optional | The whole text of a definition over 150 lines, instead of its head and members; false by default. |
-| `symbol` | [`WireSymbolRef`](#wiresymbolref) | required | A qualified name or a `handle` as a string, `{"path", "line"}` from a listed symbol's `at`, or `{"name"}`. |
+| `symbol` | [`WireSymbolRef`](#wiresymbolref) | optional | A qualified name or a `handle` as a string, `{"path", "line"}` from a listed symbol's `at`, or `{"name"}`. Give this or `symbols`. |
+| `symbols` | array of [`WireSymbolRef`](#wiresymbolref) | optional | Several symbols at once, up to 16, in any form `symbol` takes, answered at one revision: `answers` follow in this order, and `each` says how many each matched. |
 | `workspace_id` | string `^ws_[0-9a-f]{32}$` | required | A workspace's ID, from workspace.open. |
 
 #### Output
@@ -871,7 +873,8 @@ Loaded up front: **yes** (`_meta` `anthropic/alwaysLoad`: Claude Code puts its s
 |---|---|---|---|
 | `answers` | array of [`WireSymbolText`](#wiresymboltext) | required | One per definition answered, by qualified name, then path and line; empty when a name matched none. |
 | `coverage` | [`WireCoverage`](#wirecoverage) | required | Incomplete when a declaration did not parse throughout, or when a file changed on disk since the revision so its text is absent; for a name, also when files a lookup may miss are not indexed. |
-| `matched` | [`WireMatched`](#wirematched) | required | What `symbol` matched. |
+| `each` | array of [`WireMatched`](#wirematched) | optional | For `symbols`: what each matched, in order. Its first `answered` answers are the first symbol's, the next the second's, and so on. |
+| `matched` | [`WireMatched`](#wirematched) | required | What `symbol` matched; for `symbols`, the sum. |
 | `more` | string | optional | When an answer is a long definition's head and members, how to read the rest. |
 | `provenance` | [`WireProvenance`](#wireprovenance) | required |  |
 | `revision` | [`WireWorkspaceRevision`](#wireworkspacerevision) | required | The revision the symbols and their text belong to. |

@@ -173,6 +173,40 @@
       }
     },
     {
+      "about": "Several symbols in one call: answered in order at one revision, with what each matched.",
+      "call": "graph.symbol_source",
+      "params": {"workspace_id": "$a", "symbols": ["Total", {"name": "Area"}, "Perimeter"]},
+      "expect": {
+        "matched": {"total": 3, "answered": 3, "total_exact": true},
+        "each": [
+          {"total": 1, "answered": 1, "total_exact": true},
+          {"total": 2, "answered": 2, "total_exact": true},
+          {"total": 0, "answered": 0, "total_exact": true}
+        ],
+        "answers": [
+          {"symbol": {"qualified_name": "Total"}},
+          {"symbol": {"qualified_name": "Circle.Area"}},
+          {"symbol": {"qualified_name": "Square.Area"}}
+        ]
+      }
+    },
+    {
+      "about": "Several files outlined in one call; a file cut at the limit says so instead of a cursor.",
+      "call": "graph.file_outline",
+      "params": {"workspace_id": "$a", "paths": ["other/other.go", "shapes/shapes.go"], "limit": 1},
+      "expect": {
+        "symbols": [{"path": "other/other.go"}, {"path": "shapes/shapes.go"}],
+        "next_cursor": null,
+        "coverage": {
+          "complete": false,
+          "gaps": {"$select": {"reason": "limit_reached"}, "$are": [
+            {"path": "other/other.go", "detail": {"$contains": "outline it alone"}},
+            {"path": "shapes/shapes.go", "detail": {"$contains": "outline it alone"}}
+          ]}
+        }
+      }
+    },
+    {
       "about": "An exact qualified name wins over the names it ends: `R` is the function `R` alone, not also the field `Circle.R`.",
       "call": "graph.symbol_source",
       "params": {"workspace_id": "$a", "symbol": {"name": "R"}},

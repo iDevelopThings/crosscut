@@ -1366,7 +1366,8 @@ fn lifecycle_request_fixtures() {
         "graph_file_outline.request",
         &FileOutlineRequest {
             workspace_id: WorkspaceId(WS).into(),
-            path: "src/widget.toy".into(),
+            path: Some("src/widget.toy".into()),
+            paths: None,
             limit: Some(2),
             cursor: Some(outline_cursor_text()),
         },
@@ -1384,9 +1385,10 @@ fn lifecycle_request_fixtures() {
         "graph_symbol_source.request",
         &SymbolSourceRequest {
             workspace_id: WorkspaceId(WS).into(),
-            symbol: WireSymbolRef::Name(WireSymbolName {
+            symbol: Some(WireSymbolRef::Name(WireSymbolName {
                 name: "Widget".into(),
-            }),
+            })),
+            symbols: None,
             full: true,
         },
     );
@@ -4018,7 +4020,8 @@ fn dispatch_runs_a_file_outline_and_an_index_coverage_with_every_parameter() {
 
     let params = serde_json::to_value(FileOutlineRequest {
         workspace_id: workspace,
-        path: "src/widget.toy".into(),
+        path: Some("src/widget.toy".into()),
+        paths: None,
         limit: Some(2),
         cursor: Some(outline_cursor_text()),
     })
