@@ -1313,15 +1313,21 @@
           "type": "object"
         },
         {
-          "description": "A queue is full. Retrying later may succeed.",
+          "additionalProperties": false,
+          "description": "A queue is full, or the checkout moved on under the call. Retrying later may\nsucceed; `detail` says which limit refused it.",
           "properties": {
             "code": {
               "const": "busy",
               "type": "string"
+            },
+            "detail": {
+              "description": "What went wrong, as a human sentence.",
+              "type": "string"
             }
           },
           "required": [
-            "code"
+            "code",
+            "detail"
           ],
           "type": "object"
         },
@@ -2359,7 +2365,7 @@
         },
         "symbol": {
           "$ref": "#/$defs/WireSymbolRef",
-          "description": "`{\"path\", \"line\"}` from a listed symbol's `at`, `{\"name\"}`, or a `handle`."
+          "description": "A qualified name or a `handle` as a string, `{\"path\", \"line\"}` from a listed symbol's\n`at`, or `{\"name\"}`."
         },
         "workspace_id": {
           "$ref": "#/$defs/WorkspaceIdStr"
@@ -3256,7 +3262,7 @@
         },
         "symbol": {
           "$ref": "#/$defs/WireSymbolRef",
-          "description": "`{\"path\", \"line\"}` from a listed symbol's `at`, `{\"name\"}`, or a `handle`."
+          "description": "A qualified name or a `handle` as a string, `{\"path\", \"line\"}` from a listed symbol's\n`at`, or `{\"name\"}`."
         },
         "workspace_id": {
           "$ref": "#/$defs/WorkspaceIdStr"
@@ -3314,7 +3320,7 @@
       "properties": {
         "from": {
           "$ref": "#/$defs/WireSymbolRef",
-          "description": "The symbol the paths start at, in any form `graph.neighbors` takes: `{\"path\",\n\"line\"}` from a listed symbol's `at`, `{\"name\"}` or a `handle`. Of several matches,\neach is traced."
+          "description": "The symbol the paths start at, in any form `graph.neighbors` takes: a qualified name\nor a `handle` as a string, `{\"path\", \"line\"}` from a listed symbol's `at`, or\n`{\"name\"}`. Of several matches, each is traced."
         },
         "max_depth": {
           "description": "Most edges in a path, 1 to 16; 4 when absent.",
@@ -5951,7 +5957,7 @@
     "WireSymbolRef": {
       "anyOf": [
         {
-          "description": "A symbol's `handle`, from an earlier answer.",
+          "description": "A symbol's `handle`, from an earlier answer. A string that is not one is read as a\nqualified name.",
           "type": "string"
         },
         {

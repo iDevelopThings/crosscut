@@ -164,6 +164,15 @@
       }
     },
     {
+      "about": "A plain string that is not a handle is the same qualified name, the form agents send.",
+      "call": "graph.symbol_source",
+      "params": {"workspace_id": "$a", "symbol": "Square.Area"},
+      "expect": {
+        "matched": {"total": 1, "answered": 1, "total_exact": true},
+        "answers": [{"symbol": {"qualified_name": "Square.Area", "line": 9}}]
+      }
+    },
+    {
       "about": "An exact qualified name wins over the names it ends: `R` is the function `R` alone, not also the field `Circle.R`.",
       "call": "graph.symbol_source",
       "params": {"workspace_id": "$a", "symbol": {"name": "R"}},

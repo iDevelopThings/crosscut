@@ -560,10 +560,10 @@ fn an_open_of_a_checkout_replaced_faster_than_it_can_be_registered_is_busy_after
     f.probe.churn("/wt/f");
     let registry = f.registry(Vec::new());
 
-    assert_eq!(
+    assert!(matches!(
         registry.open(&cx(), A, Path::new("/wt/f")),
-        Err(DomainError::Busy)
-    );
+        Err(DomainError::Busy(_))
+    ));
     assert_eq!(f.probe.probes(), 3);
     assert_eq!(f.store.transactions(), 0);
     assert!(f.store.repositories().is_empty());

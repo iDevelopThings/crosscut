@@ -71,8 +71,13 @@ pub enum DomainError {
     Cancelled,
     DeadlineExceeded,
     /// The work could not start now: a queue is full, or the checkout being opened kept
-    /// being replaced while it was inspected. Retrying later may succeed.
-    Busy,
+    /// being replaced while it was inspected. Retrying later may succeed. The text says
+    /// which limit refused it.
+    Busy(String),
+    /// The file at this path changed on disk after the revision being answered, before its
+    /// bytes were read. The newer revision answers once indexed, so the service computes the
+    /// call again on it; a client that still gets this sees it as busy.
+    Superseded(String),
     /// The work needs more memory than the whole machine-wide budget, so no amount of
     /// waiting lets it start. A well-formed request: never [`DomainError::InvalidArgument`].
     OverBudget {
@@ -96,6 +101,14 @@ impl From<Interruption> for DomainError {
     }
 }
 
+/// Why a call on a file that moved on under it was refused.
+pub fn superseded(path: &str) -> String {
+    format!("{path} changed on disk after the revision being answered")
+}
+
+/// Why a full store queue refused a call.
+pub const STORE_BUSY: &str = "the store's queue for this repository is full";
+
 /// An interrupted store call is the request's interruption, a full store queue is the
 /// service being busy, and a foreign cursor is the caller's argument. None is a failure of
 /// the store.
@@ -103,7 +116,7 @@ impl From<StoreError> for DomainError {
     fn from(error: StoreError) -> Self {
         match error {
             StoreError::Interrupted(why) => why.into(),
-            StoreError::Busy => Self::Busy,
+            StoreError::Busy => Self::Busy(STORE_BUSY.into()),
             StoreError::ForeignCursor(detail) => Self::InvalidArgument(detail),
             other => Self::Store(other),
         }
@@ -146,7 +159,8 @@ impl fmt::Display for DomainError {
             ),
             Self::Cancelled => f.write_str("the request was cancelled"),
             Self::DeadlineExceeded => f.write_str("the request ran out of time"),
-            Self::Busy => f.write_str("the service is busy"),
+            Self::Busy(reason) => write!(f, "the service is busy: {reason}"),
+            Self::Superseded(path) => write!(f, "{}", superseded(path)),
             Self::OverBudget {
                 requested_bytes,
                 total_bytes,

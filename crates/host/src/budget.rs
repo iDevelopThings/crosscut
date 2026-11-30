@@ -111,7 +111,11 @@ impl MachineBudget {
             let ticket = state
                 .queue
                 .push(cx.class, cx.origin, waiter.clone())
-                .map_err(|_| DomainError::Busy)?;
+                .map_err(|_| {
+                    DomainError::Busy(format!(
+                        "{WAITING_PER_ORIGIN} memory claims of this repository are already waiting"
+                    ))
+                })?;
             inner.dispatch(&mut state);
             ticket
         };

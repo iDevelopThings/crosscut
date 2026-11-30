@@ -246,7 +246,7 @@ fn warm_report() -> WarmReport {
                     anchor: Some(WorkspacePath::new("other.proj").unwrap()),
                     ..toy_project()
                 },
-                outcome: WarmOutcome::Failed(DomainError::Busy),
+                outcome: WarmOutcome::Failed(DomainError::Busy("a queue is full".into())),
             },
         ],
         complete: true,
@@ -1969,7 +1969,7 @@ fn error_cases() -> Vec<(&'static str, DomainError)> {
         ),
         ("cancelled", DomainError::Cancelled),
         ("deadline_exceeded", DomainError::DeadlineExceeded),
-        ("busy", DomainError::Busy),
+        ("busy", DomainError::Busy("a queue is full".into())),
         (
             "over_budget",
             DomainError::OverBudget {
@@ -2193,8 +2193,13 @@ fn an_interruption_has_one_wire_form_wherever_it_was_observed() {
             assert_eq!(WireError::from(&observed), direct, "{observed:?}");
         }
     }
-    let busy = WireError::from(DomainError::Busy);
-    assert_eq!(data_of(&busy), json!({ "code": "busy" }));
+    let busy = WireError::from(DomainError::Busy(
+        crosscut_contracts::error::STORE_BUSY.into(),
+    ));
+    assert_eq!(
+        data_of(&busy),
+        json!({ "code": "busy", "detail": crosscut_contracts::error::STORE_BUSY })
+    );
     assert_eq!(
         WireError::from(DomainError::Store(StoreError::Busy)),
         busy,
@@ -4172,7 +4177,7 @@ fn dispatch_runs_a_symbol_source_a_text_search_and_a_ranked_search_with_every_pa
         json!({"name": "Widget", "kind": "type"}),
         json!({}),
         json!(7),
-        json!("Widget"),
+        json!(""),
     ] {
         let error = call(
             METHOD_SYMBOL_SOURCE,
@@ -4291,7 +4296,7 @@ fn dispatch_runs_a_symbol_source_a_text_search_and_a_ranked_search_with_every_pa
     for (method, params) in [
         (
             METHOD_SYMBOL_SOURCE,
-            json!({"workspace_id": workspace, "symbol": "h"}),
+            json!({"workspace_id": workspace, "symbol": ""}),
         ),
         (
             METHOD_SEARCH_TEXT,
@@ -4708,7 +4713,7 @@ fn dispatch_runs_neighbors_and_a_trace_with_every_parameter() {
     for (method, params) in [
         (
             METHOD_NEIGHBORS,
-            json!({"workspace_id": workspace, "symbol": "Widget", "direction": "incoming"}),
+            json!({"workspace_id": workspace, "symbol": "", "direction": "incoming"}),
         ),
         (
             METHOD_NEIGHBORS,
@@ -4728,7 +4733,7 @@ fn dispatch_runs_neighbors_and_a_trace_with_every_parameter() {
         ),
         (
             METHOD_TRACE_PATHS,
-            json!({"workspace_id": workspace, "from": handle_text(&main), "to": "draw"}),
+            json!({"workspace_id": workspace, "from": handle_text(&main), "to": ""}),
         ),
     ] {
         let error = call(method, params.clone()).unwrap_err();
@@ -5311,7 +5316,7 @@ fn every_listed_operation_names_its_scope_and_malformed_params_name_none() {
         ),
         (
             METHOD_SYMBOL_SOURCE,
-            json!({"workspace_id": workspace, "symbol": "h"}),
+            json!({"workspace_id": workspace, "symbol": ""}),
             CallScope::Workspace(WorkspaceId(0xa1)),
         ),
         (

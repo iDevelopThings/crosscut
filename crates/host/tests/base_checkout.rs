@@ -585,10 +585,10 @@ fn its_disk_use_is_reported_and_counted_against_the_budget() {
             assert!(written >= 100_000);
             let second = store.acquire(&cx, take(&b)).await.unwrap();
             // Both held: a third does not fit and nothing can be evicted.
-            assert_eq!(
+            assert!(matches!(
                 store.acquire(&cx, take(&c)).await.err(),
-                Some(DomainError::Busy)
-            );
+                Some(DomainError::Busy(_))
+            ));
             assert!(
                 fs::read_dir(scratch.join("bases"))
                     .unwrap()

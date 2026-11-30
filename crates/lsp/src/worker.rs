@@ -2174,7 +2174,7 @@ fn retry(
     error: &DomainError,
     attempt: &mut u32,
 ) -> Option<Arc<ViewState>> {
-    if !matches!(error, DomainError::Busy) || view.is_current(state) {
+    if !matches!(error, DomainError::Busy(_) | DomainError::Superseded(_)) || view.is_current(state) {
         return None;
     }
     *attempt += 1;
@@ -2361,8 +2361,8 @@ pub(crate) fn snapshot_error(error: SnapshotError) -> DomainError {
 
 /// The revision's bytes of a file are gone from its checkout. A newer revision is on its way,
 /// and retrying on it succeeds.
-pub(crate) fn superseded(_path: &WorkspacePath) -> DomainError {
-    DomainError::Busy
+pub(crate) fn superseded(path: &WorkspacePath) -> DomainError {
+    DomainError::Superseded(path.as_str().to_owned())
 }
 
 pub(crate) fn gap(reason: GapReason, path: &WorkspacePath, detail: &str) -> CoverageGap {

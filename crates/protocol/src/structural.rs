@@ -527,7 +527,8 @@ pub(crate) fn decode_handle(text: &str) -> Result<SymbolHandle, WireError> {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, JsonSchema)]
 #[serde(untagged)]
 pub enum WireSymbolRef {
-    /// A symbol's `handle`, from an earlier answer.
+    /// A symbol's `handle`, from an earlier answer. A string that is not one is read as a
+    /// qualified name.
     Handle(String),
     At(WireSymbolAt),
     Name(WireSymbolName),
@@ -556,9 +557,9 @@ pub struct WireSymbolName {
     pub name: String,
 }
 
-const SYMBOL_FORMS: &str = "a symbol is a `handle` string, {\"path\", \"line\"} from a listed \
-     symbol's `at` (with \"name\" to choose between two on one line), or {\"name\"} for a \
-     qualified name";
+const SYMBOL_FORMS: &str = "a symbol is a qualified name or a `handle` as a string, {\"path\", \
+     \"line\"} from a listed symbol's `at` (with \"name\" to choose between two on one line), or \
+     {\"name\"} for a qualified name";
 
 impl<'de> Deserialize<'de> for WireSymbolRef {
     /// By shape, so a malformed reference is told which forms there are.
@@ -567,6 +568,10 @@ impl<'de> Deserialize<'de> for WireSymbolRef {
         let shaped =
             |error: serde_json::Error| D::Error::custom(format!("{error}; {SYMBOL_FORMS}"));
         match value {
+            // A string that is not a handle is a qualified name, the form agents reach for.
+            serde_json::Value::String(text) if decode_handle(&text).is_err() => {
+                Ok(Self::Name(WireSymbolName { name: text }))
+            }
             serde_json::Value::String(handle) => Ok(Self::Handle(handle)),
             serde_json::Value::Object(ref map)
                 if map.contains_key("path") || map.contains_key("line") =>
@@ -770,7 +775,8 @@ impl From<&Edge> for WireEdge {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct NeighborsRequest {
     pub workspace_id: WorkspaceIdStr,
-    /// `{"path", "line"}` from a listed symbol's `at`, `{"name"}`, or a `handle`.
+    /// A qualified name or a `handle` as a string, `{"path", "line"}` from a listed symbol's
+    /// `at`, or `{"name"}`.
     pub symbol: WireSymbolRef,
     pub direction: WireDirection,
     /// Only these edge kinds.
@@ -864,9 +870,9 @@ impl From<&Answer<Neighbors>> for NeighborsResponse {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct TracePathsRequest {
     pub workspace_id: WorkspaceIdStr,
-    /// The symbol the paths start at, in any form `graph.neighbors` takes: `{"path",
-    /// "line"}` from a listed symbol's `at`, `{"name"}` or a `handle`. Of several matches,
-    /// each is traced.
+    /// The symbol the paths start at, in any form `graph.neighbors` takes: a qualified name
+    /// or a `handle` as a string, `{"path", "line"}` from a listed symbol's `at`, or
+    /// `{"name"}`. Of several matches, each is traced.
     pub from: WireSymbolRef,
     /// The symbol the paths end at, in the same forms.
     pub to: WireSymbolRef,
@@ -1007,7 +1013,8 @@ pub const DEFAULT_MATCH_LIMIT: u32 = 100;
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct SymbolSourceRequest {
     pub workspace_id: WorkspaceIdStr,
-    /// `{"path", "line"}` from a listed symbol's `at`, `{"name"}`, or a `handle`.
+    /// A qualified name or a `handle` as a string, `{"path", "line"}` from a listed symbol's
+    /// `at`, or `{"name"}`.
     pub symbol: WireSymbolRef,
     /// The whole text of a definition over 150 lines, instead of its head and members;
     /// false by default.

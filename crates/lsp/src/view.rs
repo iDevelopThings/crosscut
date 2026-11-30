@@ -306,7 +306,9 @@ impl View {
         // `install` holds the documents while it replaces the state, so this is decided
         // against the state as it stands until the guard is made.
         if !self.is_current(state) {
-            return Err(DomainError::Busy);
+            return Err(DomainError::Busy(
+                "a sync replaced the view's state while the request started".into(),
+            ));
         }
         if docs.get(path).is_some_and(|doc| doc.persistent) {
             return Ok(None);

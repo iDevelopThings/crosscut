@@ -467,7 +467,7 @@ Loaded up front: **yes** (`_meta` `anthropic/alwaysLoad`: Claude Code puts its s
 | `format` | `compact` \| `json` | optional, default `compact` | `compact`: terse lines, a symbol by its `at` and qualified name (which name it to later calls). `json`: the full structured answer, handles included. |
 | `kinds` | array of [`WireEdgeKind`](#wireedgekind) | optional | Only these edge kinds. |
 | `limit` | integer | optional | Page size per definition, 1 to 1024; 100 by default. |
-| `symbol` | [`WireSymbolRef`](#wiresymbolref) | required | `{"path", "line"}` from a listed symbol's `at`, `{"name"}`, or a `handle`. |
+| `symbol` | [`WireSymbolRef`](#wiresymbolref) | required | A qualified name or a `handle` as a string, `{"path", "line"}` from a listed symbol's `at`, or `{"name"}`. |
 | `workspace_id` | string `^ws_[0-9a-f]{32}$` | required | A workspace's ID, from workspace.open. |
 
 #### Output
@@ -539,7 +539,7 @@ Loaded up front: **no** (Claude Code finds it through tool search)
 | Name | Type | Required | Description |
 |---|---|---|---|
 | `format` | `compact` \| `json` | optional, default `compact` | `compact`: terse lines, a symbol by its `at` and qualified name (which name it to later calls). `json`: the full structured answer, handles included. |
-| `from` | [`WireSymbolRef`](#wiresymbolref) | required | The symbol the paths start at, in any form `graph.neighbors` takes: `{"path", "line"}` from a listed symbol's `at`, `{"name"}` or a `handle`. Of several matches, each is traced. |
+| `from` | [`WireSymbolRef`](#wiresymbolref) | required | The symbol the paths start at, in any form `graph.neighbors` takes: a qualified name or a `handle` as a string, `{"path", "line"}` from a listed symbol's `at`, or `{"name"}`. Of several matches, each is traced. |
 | `max_depth` | integer | optional | Most edges in a path, 1 to 16; 4 when absent. |
 | `max_paths` | integer | optional | Most paths returned, 1 to 64; 8 when absent. |
 | `to` | [`WireSymbolRef`](#wiresymbolref) | required | The symbol the paths end at, in the same forms. |
@@ -862,7 +862,7 @@ Loaded up front: **yes** (`_meta` `anthropic/alwaysLoad`: Claude Code puts its s
 |---|---|---|---|
 | `format` | `compact` \| `json` | optional, default `compact` | `compact`: terse lines, a symbol by its `at` and qualified name (which name it to later calls). `json`: the full structured answer, handles included. |
 | `full` | boolean | optional | The whole text of a definition over 150 lines, instead of its head and members; false by default. |
-| `symbol` | [`WireSymbolRef`](#wiresymbolref) | required | `{"path", "line"}` from a listed symbol's `at`, `{"name"}`, or a `handle`. |
+| `symbol` | [`WireSymbolRef`](#wiresymbolref) | required | A qualified name or a `handle` as a string, `{"path", "line"}` from a listed symbol's `at`, or `{"name"}`. |
 | `workspace_id` | string `^ws_[0-9a-f]{32}$` | required | A workspace's ID, from workspace.open. |
 
 #### Output
@@ -1835,7 +1835,12 @@ The request ran out of time before it finished.
 
 **`code`: `busy`**
 
-A queue is full. Retrying later may succeed.
+A queue is full, or the checkout moved on under the call. Retrying later may
+succeed; `detail` says which limit refused it.
+
+| Name | Type | Required | Description |
+|---|---|---|---|
+| `detail` | string | required | What went wrong, as a human sentence. |
 
 **`code`: `over_budget`**
 

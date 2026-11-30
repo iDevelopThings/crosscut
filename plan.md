@@ -553,6 +553,8 @@ This section is for work that is not a deliverable in [section 5](#5-delivery-or
 
 ### Unscheduled
 
+- [ ] `crates/service` **The superseded-file retry has no test.** A semantic call whose file changes on disk after its revision is now computed again on the next settled revision (`routed`, up to three), instead of answering busy; nothing fails if that loop breaks. Test: a Go scenario or service test that edits the file between the snapshot and the server's read, and gets an answer at the newer revision.
+- [ ] `apps/daemon` **Which limit answers Kiln's C# busy is not yet known.** Each busy now names its limit in its `detail` and in `daemon.log` (`<method> was busy: <reason>`). Read the log after the next Codex run on Kiln and fix the limit it names.
 - [ ] `crates/host` **The identity fallback is untested on a real volume.** It applies only to errors 1, 50 and 87, and no FAT, exFAT or SMB volume was tried. On such a volume two directories differ only by creation time. Closes when one is first used.
 - [ ] semantic overlay **No design yet for persisting compiler-resolved edges.**
 - [ ] plugins **Svelte files are neither indexed nor served.** No plugin claims `.svelte`, so its components (Lathe's UI) have no symbols, edges or language-server answers, while the project's `.ts` files are served. Needs a Svelte plugin (a Tree-sitter Svelte grammar with the TypeScript rules injected into `<script lang="ts">`, and svelte-language-server). Test: a Svelte fixture's component and script symbols in search and outline, and a definition from a `.svelte` file into a `.ts` one.

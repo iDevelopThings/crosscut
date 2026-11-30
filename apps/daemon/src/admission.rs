@@ -129,7 +129,11 @@ impl Admission {
             let ticket = state
                 .waiting
                 .push(WorkClass::Interactive, share, sender)
-                .map_err(|_| DomainError::Busy)?;
+                .map_err(|_| {
+                    DomainError::Busy(format!(
+                        "{SHARE_WAITING} calls of this repository are already waiting for a thread"
+                    ))
+                })?;
             (ticket, receiver)
         };
         let _withdraw = Withdraw {
@@ -317,7 +321,7 @@ mod tests {
             let mut waiting: Vec<_> = (0..SHARE_WAITING).map(|_| wait(&admission, 1)).collect();
             tokio::time::sleep(Duration::from_millis(50)).await;
             let refused = admission.thread(share(1)).await;
-            assert!(matches!(refused, Err(DomainError::Busy)));
+            assert!(matches!(refused, Err(DomainError::Busy(_))));
             assert!(admission.thread(share(2)).await.is_ok());
             for call in &mut waiting {
                 call.abort();

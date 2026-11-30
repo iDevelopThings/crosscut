@@ -40,7 +40,7 @@ use crosscut_protocol::rpc::{
 use crosscut_protocol::{
     BaseCheckoutsUsage, CallScope, Calls, DaemonConfig, DaemonConnections, DaemonLogRequest,
     DaemonStatus, DaemonUsage, LifetimeUsage, MemoryBudgetUsage, Mode, PROTOCOL_VERSION, Preamble,
-    PreambleReply, UsageTotals, WireChange, WireConnection, WireError, WireGrant, WireRevision,
+    ErrorData, PreambleReply, UsageTotals, WireChange, WireConnection, WireError, WireGrant, WireRevision,
 };
 use serde_json::{Value, json};
 use tokio::io::{
@@ -796,7 +796,9 @@ async fn direct<R, W>(
             // Measured on the measuring thread under the connection's own small allowance,
             // so neither busy calls, full places nor a full blocking pool hold it up.
             let asked = match &usage {
-                Ok(asker) => asker.ask().ok_or(DomainError::Busy),
+                Ok(asker) => asker.ask().ok_or_else(|| {
+                    DomainError::Busy("a usage measurement is already running".into())
+                }),
                 Err(reason) => Err(DomainError::Internal(format!(
                     "usage cannot be measured: {reason}"
                 ))),
@@ -845,7 +847,7 @@ async fn direct<R, W>(
         }
         let Ok(place) = places.clone().try_acquire_owned() else {
             // Waits for queue space, so reading stops while the client is not reading.
-            let busy = rpc::response(id, Err(DomainError::Busy.into()));
+            let busy = rpc::response(id, Err(connection_full().into()));
             if lines.send((busy, None)).await.is_err() {
                 break;
             }
@@ -980,7 +982,7 @@ impl Calls for ConnectionCalls {
         params: Value,
     ) -> Pin<Box<dyn Future<Output = Result<Value, WireError>> + Send + 'static>> {
         let Some(place) = self.places.take() else {
-            return Box::pin(std::future::ready(Err(DomainError::Busy.into())));
+            return Box::pin(std::future::ready(Err(connection_full().into())));
         };
         let scope = crosscut_protocol::scope_of(method, &params);
         let admission = self.admission.clone();
@@ -997,7 +999,8 @@ impl Calls for ConnectionCalls {
         let waiting = self.waiting.enter();
         let running = self.running.clone();
         let cancel_on_drop = token.clone().drop_guard();
-        Box::pin(async move {
+        let called = method.to_owned();
+        let call = async move {
             let _cancel_on_drop = cancel_on_drop;
             let admitted = async {
                 let share = match scope {
@@ -1038,6 +1041,18 @@ impl Calls for ConnectionCalls {
                 Ok(outcome) => outcome,
                 Err(e) => Err(DomainError::Internal(format!("the call failed: {e}")).into()),
             }
+        };
+        Box::pin(async move {
+            let outcome = call.await;
+            // Each refusal names its limit, so a busy answer can be traced to it afterwards.
+            if let Err(WireError {
+                data: ErrorData::Busy(busy),
+                ..
+            }) = &outcome
+            {
+                eprintln!("crosscutd: {called} was busy: {}", busy.detail);
+            }
+            outcome
         })
     }
 }
@@ -1045,4 +1060,12 @@ impl Calls for ConnectionCalls {
 /// The database file of a state directory.
 pub fn database(state: &Path) -> std::path::PathBuf {
     state.join("crosscut.db")
+}
+
+/// The refusal of a call past the calls one connection may hold.
+fn connection_full() -> DomainError {
+    DomainError::Busy(format!(
+        "this connection already holds {} calls",
+        crate::admission::CONNECTION_CALLS
+    ))
 }

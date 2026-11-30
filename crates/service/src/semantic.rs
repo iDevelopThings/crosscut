@@ -244,6 +244,10 @@ struct Plan {
     fallback: Option<CoverageGap>,
 }
 
+/// How many revisions a call on a file that keeps changing on disk is computed from before
+/// it answers busy.
+const SUPERSEDED_ATTEMPTS: u32 = 3;
+
 impl Semantic {
     pub fn new(parts: SemanticParts, options: SemanticOptions) -> Arc<Self> {
         Arc::new_cyclic(|this| Self {
@@ -617,23 +621,38 @@ impl Semantic {
         ) -> crosscut_contracts::BoxFuture<'c, SemanticResult<T>>,
     ) -> Result<Routed<T>, DomainError> {
         let plugin = self.plugin_for(operation, path)?;
-        // Every change completed before the call, or the gap that says why not (ADR 0006 §1).
-        let current = self.parts.indexer.current(cx, record.clone())?;
-        let snapshot: Arc<dyn Snapshot> = Arc::new(current.snapshot);
-        let at = at
-            .map(|at| position(cx, snapshot.as_ref(), path, at))
-            .transpose()?;
-        let plan = self.plan(cx, &plugin, operation, record.clone(), &snapshot, path)?;
-        let ((answer, used), plan) = self.on_plan(
-            plan,
-            || self.plan(cx, &plugin, operation, record.clone(), &snapshot, path),
-            |plan| {
-                self.route(cx, &plugin, plan, &snapshot, |worker, view| {
-                    call(worker, view, at.clone())
-                })
-            },
-        )?;
-        let mut gaps = current.gaps;
+        let mut attempt = 0;
+        let (freshness, snapshot, (answer, used), plan) = loop {
+            // Every change completed before the call, or the gap that says why not (ADR 0006
+            // §1).
+            let current = self.parts.indexer.current(cx, record.clone())?;
+            let snapshot: Arc<dyn Snapshot> = Arc::new(current.snapshot);
+            let at = at
+                .map(|at| position(cx, snapshot.as_ref(), path, at))
+                .transpose()?;
+            let plan = self.plan(cx, &plugin, operation, record.clone(), &snapshot, path)?;
+            let routed = self.on_plan(
+                plan,
+                || self.plan(cx, &plugin, operation, record.clone(), &snapshot, path),
+                |plan| {
+                    self.route(cx, &plugin, plan, &snapshot, |worker, view| {
+                        call(worker, view, at.clone())
+                    })
+                },
+            );
+            match routed {
+                // A file changed on disk after this revision: the next one, settled again,
+                // holds the change.
+                Err(DomainError::Superseded(_)) if attempt + 1 < SUPERSEDED_ATTEMPTS => {
+                    attempt += 1;
+                }
+                routed => {
+                    let (answered, plan) = routed?;
+                    break (current.gaps, snapshot, answered, plan);
+                }
+            }
+        };
+        let mut gaps = freshness;
         gaps.extend(plan.fallback.clone());
         let lines = [&snapshot, &used]
             .into_iter()
@@ -2156,7 +2175,8 @@ fn counts(error: &DomainError) -> bool {
         error,
         DomainError::Cancelled
             | DomainError::DeadlineExceeded
-            | DomainError::Busy
+            | DomainError::Busy(_)
+            | DomainError::Superseded(_)
             | DomainError::OverBudget { .. }
             | DomainError::RevisionExpired { .. }
             | DomainError::Unavailable { .. }

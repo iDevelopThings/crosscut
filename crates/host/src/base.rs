@@ -762,7 +762,9 @@ impl Inner {
             drop(state);
             let freed = self.delete_doomed();
             if !evicted && freed == 0 {
-                return Err(DomainError::Busy);
+                return Err(DomainError::Busy(
+                    "base checkouts fill their disk budget and none is idle to evict".into(),
+                ));
             }
         }
     }

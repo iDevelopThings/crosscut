@@ -89,8 +89,9 @@ pub enum ErrorData {
     Cancelled,
     /// The request ran out of time before it finished.
     DeadlineExceeded,
-    /// A queue is full. Retrying later may succeed.
-    Busy,
+    /// A queue is full, or the checkout moved on under the call. Retrying later may
+    /// succeed; `detail` says which limit refused it.
+    Busy(DetailData),
     /// The work needs more memory than the whole machine-wide budget, so waiting cannot help.
     /// A well-formed request: it travels as an operation failure, never as invalid parameters.
     OverBudget(OverBudgetData),
@@ -129,7 +130,7 @@ impl ErrorData {
             | Self::InvalidRoot(_)
             | Self::Cancelled
             | Self::DeadlineExceeded
-            | Self::Busy
+            | Self::Busy(_)
             | Self::OverBudget(_)
             | Self::Store(_)
             | Self::Io(_)
@@ -457,8 +458,13 @@ fn interrupted(why: Interruption) -> WireError {
     }
 }
 
-fn busy() -> WireError {
-    WireError::new("The service is busy; retry later.", ErrorData::Busy)
+fn busy(reason: &str) -> WireError {
+    WireError::new(
+        format!("The service is busy: {reason}; retry later."),
+        ErrorData::Busy(DetailData {
+            detail: reason.to_owned(),
+        }),
+    )
 }
 
 fn invalid_root(probe: &ProbeError) -> WireError {
@@ -497,7 +503,7 @@ fn invalid_root(probe: &ProbeError) -> WireError {
 
 fn store(error: &StoreError) -> WireError {
     let (message, data) = match error {
-        StoreError::Busy => return busy(),
+        StoreError::Busy => return busy(crosscut_contracts::error::STORE_BUSY),
         StoreError::Interrupted(why) => return interrupted(*why),
         StoreError::Constraint(text) => (
             "The store refused a write.",
@@ -636,7 +642,8 @@ impl From<&DomainError> for WireError {
             ),
             DomainError::Cancelled => interrupted(Interruption::Cancelled),
             DomainError::DeadlineExceeded => interrupted(Interruption::DeadlineExceeded),
-            DomainError::Busy => busy(),
+            DomainError::Busy(reason) => busy(reason),
+            DomainError::Superseded(path) => busy(&crosscut_contracts::error::superseded(path)),
             DomainError::OverBudget {
                 requested_bytes,
                 total_bytes,

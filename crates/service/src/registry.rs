@@ -967,7 +967,9 @@ impl WorkspaceLifecycle for Registry {
             }
         }
         let Some((workspace, repository_kind, share)) = registered else {
-            return Err(DomainError::Busy);
+            return Err(DomainError::Busy(
+                "the checkout kept being replaced while it was opened".into(),
+            ));
         };
         lock(&self.shares).insert(workspace.id, share);
 
