@@ -1000,6 +1000,13 @@ impl Calls for ConnectionCalls {
         let running = self.running.clone();
         let cancel_on_drop = token.clone().drop_guard();
         let called = method.to_owned();
+        let workspace = match &scope {
+            Some(CallScope::Workspace(id)) => format!(" {}", crosscut_protocol::WorkspaceIdStr::from(*id)),
+            _ => String::new(),
+        };
+        let asked = std::time::Instant::now();
+        let started = Arc::new(std::sync::Mutex::new(None::<std::time::Instant>));
+        let ran = started.clone();
         let call = async move {
             let _cancel_on_drop = cancel_on_drop;
             let admitted = async {
@@ -1028,6 +1035,8 @@ impl Calls for ConnectionCalls {
                 thread = admitted => thread?,
                 () = token.cancelled() => return Err(DomainError::Cancelled.into()),
             };
+            *ran.lock().unwrap_or_else(std::sync::PoisonError::into_inner) =
+                Some(std::time::Instant::now());
             let active = (active, running.enter());
             drop(waiting);
             // The place and the thread stay with the work until it stops, cancelled or not.
@@ -1044,13 +1053,34 @@ impl Calls for ConnectionCalls {
         };
         Box::pin(async move {
             let outcome = call.await;
+            let total = asked.elapsed();
+            if total >= SLOW_CALL {
+                let waited = started
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .map_or(total, |at| at.duration_since(asked));
+                eprintln!(
+                    "{} crosscutd: {called}{workspace} took {:.1} s: {:.1} s waiting for a thread,                      {}",
+                    humantime::format_rfc3339_seconds(std::time::SystemTime::now() - total),
+                    total.as_secs_f64(),
+                    waited.as_secs_f64(),
+                    match &outcome {
+                        Ok(_) => "answered".to_owned(),
+                        Err(error) => format!("failed: {}", error.message),
+                    }
+                );
+            }
             // Each refusal names its limit, so a busy answer can be traced to it afterwards.
             if let Err(WireError {
                 data: ErrorData::Busy(busy),
                 ..
             }) = &outcome
             {
-                eprintln!("crosscutd: {called} was busy: {}", busy.detail);
+                eprintln!(
+                    "{} crosscutd: {called}{workspace} was busy: {}",
+                    humantime::format_rfc3339_seconds(std::time::SystemTime::now()),
+                    busy.detail
+                );
             }
             outcome
         })
@@ -1061,6 +1091,9 @@ impl Calls for ConnectionCalls {
 pub fn database(state: &Path) -> std::path::PathBuf {
     state.join("crosscut.db")
 }
+
+/// A call that takes this long is logged with how long it waited for a thread.
+const SLOW_CALL: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// The refusal of a call past the calls one connection may hold.
 fn connection_full() -> DomainError {

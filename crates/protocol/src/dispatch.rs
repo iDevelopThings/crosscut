@@ -415,9 +415,11 @@ pub fn scope_of(method: &str, params: &Value) -> Option<CallScope> {
         METHOD_OPEN => OpenRequest::deserialize(params)
             .ok()
             .map(|request| CallScope::Root(request.root)),
+        // A status reports what the workspace is doing, so it never waits behind the
+        // repository's own long calls (KI #6360: ten C# references held every thread).
         METHOD_STATUS => StatusRequest::deserialize(params)
             .ok()
-            .map(|request| CallScope::Workspace(request.workspace_id.0)),
+            .map(|_| CallScope::Management),
         METHOD_RELEASE => ReleaseRequest::deserialize(params)
             .ok()
             .map(|request| CallScope::Workspace(request.workspace_id.0)),

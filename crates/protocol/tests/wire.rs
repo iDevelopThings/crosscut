@@ -5260,7 +5260,7 @@ fn every_listed_operation_names_its_scope_and_malformed_params_name_none() {
         (
             METHOD_STATUS,
             json!({"workspace_id": workspace}),
-            CallScope::Workspace(WorkspaceId(0xa1)),
+            CallScope::Management,
         ),
         (
             METHOD_RELEASE,
