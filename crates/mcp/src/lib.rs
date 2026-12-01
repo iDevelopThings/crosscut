@@ -249,7 +249,9 @@ impl ServerHandler for McpServer {
              symbol (…)`, a line of those columns heads the rows inside that symbol. \
              `all: k=v` is a cell every row has, and `×n` after a row is n identical rows. \
              A `revision` is the named workspace's sequence. `format: \"json\"` gives the \
-             full answer, with its provenance and symbol handles."
+             full answer, with its provenance and symbol handles. To ask about several \
+             symbols or files, use one call's list form (`symbols`, `positions`, `paths`) \
+             instead of parallel calls of one tool."
                 .into(),
         );
         info

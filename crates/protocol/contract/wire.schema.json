@@ -6854,7 +6854,7 @@
       "response": {
         "$ref": "#/$defs/FileOutlineResponse"
       },
-      "summary": "List a file's declarations with their kinds, qualified names and lines: a file's shape without reading it."
+      "summary": "List a file's declarations with their kinds, qualified names and lines: a file's shape without reading it. For several files, pass `paths` (up to 16) in one call rather than calling once per file."
     },
     {
       "method": "graph.index_coverage",
@@ -6934,7 +6934,7 @@
       "response": {
         "$ref": "#/$defs/SymbolSourceResponse"
       },
-      "summary": "Read one symbol's full source with its lines, instead of reading its file. A name matching several definitions reads each, up to 8. A definition over 150 lines answers its head and its members; read a member by its line, or pass full: true for its whole text."
+      "summary": "Read a symbol's full source with its lines, instead of reading its file. For several symbols, pass `symbols` (up to 16) in one call rather than calling once per symbol. A name matching several definitions reads each, up to 8. A definition over 150 lines answers its head and its members; read a member by its line, or pass full: true for its whole text."
     },
     {
       "method": "graph.search_text",
@@ -6974,7 +6974,7 @@
       "response": {
         "$ref": "#/$defs/ReferencesResponse"
       },
-      "summary": "Compiler-resolved references to the symbol at a position (a path and line, or a byte offset), its declarations included unless include_declaration is false."
+      "summary": "Compiler-resolved references to the symbol at a position (a path and line, or a byte offset), its declarations included unless include_declaration is false. For several symbols, pass `positions` (up to 16) in one call rather than parallel calls: parallel calls compete for the repository's few running slots, a batch takes one."
     },
     {
       "method": "semantic.diagnostics",
@@ -6984,7 +6984,7 @@
       "response": {
         "$ref": "#/$defs/DiagnosticsResponse"
       },
-      "summary": "Compiler and analyzer diagnostics for a file, or with scope `project` for its project, as the files stand now."
+      "summary": "Compiler and analyzer diagnostics for a file, or with scope `project` for its project, as the files stand now. For several files, pass `paths` (up to 16) in one call rather than parallel calls."
     },
     {
       "method": "semantic.generated_text",

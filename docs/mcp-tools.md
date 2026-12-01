@@ -337,7 +337,7 @@ next_cursor: ws_00000000000000000000000000002222.1763600000000.0a0b
 
 ### graph_file_outline
 
-List a file's declarations with their kinds, qualified names and lines: a file's shape without reading it.
+List a file's declarations with their kinds, qualified names and lines: a file's shape without reading it. For several files, pass `paths` (up to 16) in one call rather than calling once per file.
 
 Read-only: **yes** (`readOnlyHint`; a client may run it beside other calls)
 
@@ -851,7 +851,7 @@ hint: candidates and counts are name matches; for compiler-resolved results call
 
 ### graph_symbol_source
 
-Read one symbol's full source with its lines, instead of reading its file. A name matching several definitions reads each, up to 8. A definition over 150 lines answers its head and its members; read a member by its line, or pass full: true for its whole text.
+Read a symbol's full source with its lines, instead of reading its file. For several symbols, pass `symbols` (up to 16) in one call rather than calling once per symbol. A name matching several definitions reads each, up to 8. A definition over 150 lines answers its head and its members; read a member by its line, or pass full: true for its whole text.
 
 Read-only: **yes** (`readOnlyHint`; a client may run it beside other calls)
 
@@ -1085,7 +1085,7 @@ definitions: 3  (cols: kind at range generator hint_name project)
 
 ### semantic_references
 
-Compiler-resolved references to the symbol at a position (a path and line, or a byte offset), its declarations included unless include_declaration is false.
+Compiler-resolved references to the symbol at a position (a path and line, or a byte offset), its declarations included unless include_declaration is false. For several symbols, pass `positions` (up to 16) in one call rather than parallel calls: parallel calls compete for the repository's few running slots, a batch takes one.
 
 Read-only: **yes** (`readOnlyHint`; a client may run it beside other calls)
 
@@ -1150,7 +1150,7 @@ next_cursor: ws_00000000000000000000000000002222.1763600000000.0a0b
 
 ### semantic_diagnostics
 
-Compiler and analyzer diagnostics for a file, or with scope `project` for its project, as the files stand now.
+Compiler and analyzer diagnostics for a file, or with scope `project` for its project, as the files stand now. For several files, pass `paths` (up to 16) in one call rather than parallel calls.
 
 Read-only: **yes** (`readOnlyHint`; a client may run it beside other calls)
 

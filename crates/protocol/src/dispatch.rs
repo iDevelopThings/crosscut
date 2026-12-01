@@ -173,7 +173,8 @@ pub fn visit_operations(visitor: &mut impl OperationVisitor) {
     visitor.operation::<FileOutlineRequest, FileOutlineResponse>(
         METHOD_FILE_OUTLINE,
         "List a file's declarations with their kinds, qualified names and lines: a file's \
-         shape without reading it.",
+         shape without reading it. For several files, pass `paths` (up to 16) in one call \
+         rather than calling once per file.",
     );
     visitor.operation::<IndexCoverageRequest, IndexCoverageResponse>(
         METHOD_INDEX_COVERAGE,
@@ -243,10 +244,11 @@ pub fn visit_operations(visitor: &mut impl OperationVisitor) {
     );
     visitor.operation::<SymbolSourceRequest, SymbolSourceResponse>(
         METHOD_SYMBOL_SOURCE,
-        "Read one symbol's full source with its lines, instead of reading its file. A name \
-         matching several definitions reads each, up to 8. A definition over 150 lines \
-         answers its head and its members; read a member by its line, or pass full: true \
-         for its whole text.",
+        "Read a symbol's full source with its lines, instead of reading its file. For \
+         several symbols, pass `symbols` (up to 16) in one call rather than calling once per \
+         symbol. A name matching several definitions reads each, up to 8. A definition over \
+         150 lines answers its head and its members; read a member by its line, or pass \
+         full: true for its whole text.",
     );
     visitor.operation::<SearchTextRequest, SearchTextResponse>(
         METHOD_SEARCH_TEXT,
@@ -279,12 +281,16 @@ pub fn visit_operations(visitor: &mut impl OperationVisitor) {
     visitor.operation::<ReferencesRequest, ReferencesResponse>(
         METHOD_REFERENCES,
         "Compiler-resolved references to the symbol at a position (a path and line, or a \
-         byte offset), its declarations included unless include_declaration is false.",
+         byte offset), its declarations included unless include_declaration is false. For \
+         several symbols, pass `positions` (up to 16) in one call rather than parallel \
+         calls: parallel calls compete for the repository's few running slots, a batch \
+         takes one.",
     );
     visitor.operation::<DiagnosticsRequest, DiagnosticsResponse>(
         METHOD_DIAGNOSTICS,
         "Compiler and analyzer diagnostics for a file, or with scope `project` for its \
-         project, as the files stand now.",
+         project, as the files stand now. For several files, pass `paths` (up to 16) in one \
+         call rather than parallel calls.",
     );
     visitor.operation::<GeneratedTextRequest, GeneratedTextResponse>(
         METHOD_GENERATED_TEXT,
