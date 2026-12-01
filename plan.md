@@ -815,6 +815,11 @@ Anchors (operations: MCP tools `anchor_create` and `anchor_resolve`, and methods
 - [x] Racy writes: a file whose last-write time is within the timestamp's resolution of when its stat was recorded is not trusted on its stat alone, as Git treats a racy file, so two same-size writes within one tick are both indexed ([Indexer](#indexer)).
 - [x] Call-site lines: a reference stores its line as a definition does, and every edge, trace and change-impact site carries it, so an agent can cite a call without reading the file ([Graph operations](#graph-operations)).
 
+**Milestone 8 — Code quality signals (unscheduled; spec before building).** The use is spotting low quality or needless complexity in code, AI-written code above all. Both metrics come from syntax alone, so plugins declare what counts as data and no language server is involved.
+
+- [ ] An ADR with its acceptance list: which constructs score in each language for cyclomatic and cognitive complexity (SonarSource's definition as the reference, recursion included or left out); the plugin capture vocabulary and the shared scoring pass in `crates/graph-tree-sitter`; what a function with parse errors reports; the stored form and its migration; and which operations expose the scores, to which clients. `graph.file_outline` over MCP is not assumed. Candidates are a query over a workspace's changes (what a change made more complex), a workspace ranking, and the direct client only. Crates are rechecked first: `arborist-metrics` 0.1.3 and `big-code-analysis` 2.6.0 each need an older `tree-sitter` than ours and bundle their own grammars.
+- [ ] Cyclomatic and cognitive complexity per function and method in C#, Go and TypeScript/TSX, as the ADR decides.
+
 ## 6. Repository instructions and verification
 
 [AGENTS.md](AGENTS.md) is the canonical contributor contract. [CLAUDE.md](CLAUDE.md) imports it for Claude Code. [ADR 0001](docs/decisions/0001-service-boundaries.md) assigns ownership and records shared invariants. [ADR 0002](docs/decisions/0002-identity-transport-and-backends.md) records identity, transport, library and backend decisions. The [workspace dependency test](tests/architecture.rs) runs through Cargo. The public integration scenarios above gate their respective implementation milestones.
