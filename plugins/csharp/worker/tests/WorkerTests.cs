@@ -810,6 +810,40 @@ public sealed class WorkerLifetimeTests
 
     /// A linked file is a document of each project that compiles it; a position in it is read
     /// in the project whose directory holds it, whatever order the solution lists them in.
+    [Fact]
+    public async Task A_linked_file_is_read_in_the_project_whose_directory_holds_it()
+    {
+        // z/ holds Shared.cs; a/ links it. a/ comes first in the solution and by path.
+        var solution = await Task.Run(() => Solutions.Prepare(new Dictionary<string, string>
+        {
+            ["z/Z.csproj"] = Solutions.Library,
+            ["z/Shared.cs"] = "internal static class Shared\n{\n    public static string M() => Which.Name;\n}\n",
+            ["z/Which.cs"] = "internal static class Which\n{\n    public const string Name = \"z\";\n}\n",
+            ["a/A.csproj"] = """
+                <Project Sdk="Microsoft.NET.Sdk">
+                  <PropertyGroup>
+                    <TargetFramework>net8.0</TargetFramework>
+                  </PropertyGroup>
+                  <ItemGroup>
+                    <Compile Include="../z/Shared.cs" Link="Shared.cs" />
+                  </ItemGroup>
+                </Project>
+                """,
+            ["a/Which.cs"] = "internal static class Which\n{\n    public const string Name = \"a\";\n}\n",
+        }, ["a/A.csproj", "z/Z.csproj"]));
+        var root = Path.GetDirectoryName(solution)!;
+        await using var worker = await WorkerProcess.StartAsync();
+        await using var client = await worker.ConnectAsync();
+        await client.InitializeAsync(root, solution);
+        var result = await client.CallAsync("textDocument/definition", new JsonObject
+        {
+            ["textDocument"] = Wire.Document(Wire.FileUri(Path.Combine(root, "z", "Shared.cs"))),
+            ["position"] = Wire.Position(2, "    public static string M() => ".Length),
+        });
+        var location = Assert.Single(Wire.Locations(result));
+        Assert.EndsWith("/z/Which.cs", (string)location["uri"]!);
+    }
+
     const string ShaderGenerator = """
         using Microsoft.CodeAnalysis;
 
@@ -823,6 +857,12 @@ public sealed class WorkerLifetimeTests
                     .Select((p, _) => System.IO.Path.GetFileNameWithoutExtension(p.Left.Path));
                 context.RegisterSourceOutput(shaders, (output, name) =>
                     output.AddSource(name + ".g.cs", "internal static class Shader_" + name + " { }\n"));
+                var also = context.AdditionalTextsProvider
+                    .SelectMany((text, cancel) => (text.GetText(cancel)?.ToString() ?? "").Split('\n'))
+                    .Where(line => line.StartsWith("// also "))
+                    .Select((line, _) => line.Substring("// also ".Length).Trim());
+                context.RegisterSourceOutput(also, (output, name) =>
+                    output.AddSource(name + ".g.cs", "internal static class " + name + " { }\n"));
             }
         }
         """;
@@ -849,6 +889,7 @@ public sealed class WorkerLifetimeTests
                 """,
             ["p/Shaders/a.hlsl"] = "float4 main() : SV_Target { return 0; }\n",
             ["p/Caller.cs"] = "internal static class Caller\n{\n    static object[] M() => [typeof(Shader_a), typeof(Shader_b)];\n}\n",
+            ["p/Uses.cs"] = "internal static class Uses\n{\n    static object M() => typeof(Edited);\n}\n",
         }, ["p/P.csproj"]));
         var root = Path.GetDirectoryName(solution)!;
         Base.EmitAnalyzers(Path.Combine(root, "p", "Shaders.Generator.dll"), ShaderGenerator);
@@ -856,11 +897,11 @@ public sealed class WorkerLifetimeTests
         await using var client = await worker.ConnectAsync();
         await client.InitializeAsync(root, solution);
         string Uri(string relative) => Wire.FileUri(Path.Combine(root, relative.Replace('/', Path.DirectorySeparatorChar)));
-        async Task<(List<string> Codes, JsonNode? Coverage)> Diagnose()
+        async Task<(List<string> Codes, JsonNode? Coverage)> Diagnose(string file = "p/Caller.cs")
         {
             var response = await client.RequestAsync("textDocument/diagnostic", new JsonObject
             {
-                ["textDocument"] = Wire.Document(Uri("p/Caller.cs")),
+                ["textDocument"] = Wire.Document(Uri(file)),
             }, TestContext.Current.CancellationToken);
             var codes = response["result"]!["items"]!.AsArray().Select(d => (string)d!["code"]!).ToList();
             return (codes, WorkerTests.Coverage(client, response));
@@ -898,40 +939,19 @@ public sealed class WorkerLifetimeTests
 
         // Its removal takes the generated name away again.
         await client.NotifyAsync("textDocument/didClose", new JsonObject { ["textDocument"] = Wire.Document(Uri("p/Shaders/b.hlsl")) });
-        Assert.Contains("CS0246", (await Diagnose()).Codes);
-    }
+        Assert.Single((await Diagnose()).Codes, "CS0246");
 
-    [Fact]
-    public async Task A_linked_file_is_read_in_the_project_whose_directory_holds_it()
-    {
-        // z/ holds Shared.cs; a/ links it. a/ comes first in the solution and by path.
-        var solution = await Task.Run(() => Solutions.Prepare(new Dictionary<string, string>
+        // A base additional file: an edit reaches the generator, its deletion removes it.
+        Assert.Contains("CS0246", (await Diagnose("p/Uses.cs")).Codes);
+        await Open("p/Shaders/a.hlsl", "// also Edited\n");
+        Assert.DoesNotContain("CS0246", (await Diagnose("p/Uses.cs")).Codes);
+        Assert.Single((await Diagnose()).Codes, "CS0246");
+        await client.NotifyAsync("textDocument/didClose", new JsonObject { ["textDocument"] = Wire.Document(Uri("p/Shaders/a.hlsl")) });
+        Assert.Contains("CS0246", (await Diagnose("p/Uses.cs")).Codes);
+        await client.NotifyAsync("workspace/didChangeWatchedFiles", new JsonObject
         {
-            ["z/Z.csproj"] = Solutions.Library,
-            ["z/Shared.cs"] = "internal static class Shared\n{\n    public static string M() => Which.Name;\n}\n",
-            ["z/Which.cs"] = "internal static class Which\n{\n    public const string Name = \"z\";\n}\n",
-            ["a/A.csproj"] = """
-                <Project Sdk="Microsoft.NET.Sdk">
-                  <PropertyGroup>
-                    <TargetFramework>net8.0</TargetFramework>
-                  </PropertyGroup>
-                  <ItemGroup>
-                    <Compile Include="../z/Shared.cs" Link="Shared.cs" />
-                  </ItemGroup>
-                </Project>
-                """,
-            ["a/Which.cs"] = "internal static class Which\n{\n    public const string Name = \"a\";\n}\n",
-        }, ["a/A.csproj", "z/Z.csproj"]));
-        var root = Path.GetDirectoryName(solution)!;
-        await using var worker = await WorkerProcess.StartAsync();
-        await using var client = await worker.ConnectAsync();
-        await client.InitializeAsync(root, solution);
-        var result = await client.CallAsync("textDocument/definition", new JsonObject
-        {
-            ["textDocument"] = Wire.Document(Wire.FileUri(Path.Combine(root, "z", "Shared.cs"))),
-            ["position"] = Wire.Position(2, "    public static string M() => ".Length),
+            ["changes"] = new JsonArray(new JsonObject { ["uri"] = Uri("p/Shaders/a.hlsl"), ["type"] = 3 }),
         });
-        var location = Assert.Single(Wire.Locations(result));
-        Assert.EndsWith("/z/Which.cs", (string)location["uri"]!);
+        Assert.Equal(2, (await Diagnose()).Codes.Count(code => code == "CS0246"));
     }
 }

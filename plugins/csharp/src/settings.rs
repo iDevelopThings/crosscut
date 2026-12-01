@@ -34,9 +34,22 @@ pub(crate) struct Table {
     /// Untracked files copied into a base checkout from the checkout that asks for it,
     /// before the restore and builds: each a path whose segments may hold `*` and `?`.
     pub copy: Vec<String>,
-    /// Extensions, each with its leading dot, of the `AdditionalFiles` generators read: a
-    /// view's changed files of these go to the worker as documents (ADR 0005 §6).
-    pub additional_file_extensions: Vec<String>,
+}
+
+/// Whether `key`, a lower-cased path, ends with an extension `additional_file_extensions`
+/// names: an `AdditionalFiles` item generators read, whose changes go to the worker as
+/// documents (ADR 0005 §6). Reads that key alone, since it runs per changed file.
+pub(crate) fn is_additional_file(table: &SettingValue, key: &str) -> bool {
+    let Some(SettingValue::Array(items)) = table
+        .as_table()
+        .and_then(|entries| entries.get("additional_file_extensions"))
+    else {
+        return false;
+    };
+    items.iter().filter_map(SettingValue::as_str).any(|ext| {
+        key.len() >= ext.len()
+            && key.as_bytes()[key.len() - ext.len()..].eq_ignore_ascii_case(ext.as_bytes())
+    })
 }
 
 impl Table {
@@ -62,7 +75,6 @@ impl Table {
             restore: strings("restore"),
             inputs: strings("inputs"),
             copy: strings("copy"),
-            additional_file_extensions: strings("additional_file_extensions"),
         }
     }
 }

@@ -104,11 +104,7 @@ impl LspServer for CSharpWorker {
             Some("csharp".into())
         } else if name == ".editorconfig" || key.ends_with(".globalconfig") {
             Some("editorconfig".into())
-        } else if crate::settings::Table::of(settings)
-            .additional_file_extensions
-            .iter()
-            .any(|ext| key.ends_with(&ext.to_lowercase()))
-        {
+        } else if crate::settings::is_additional_file(settings, &key) {
             Some("plaintext".into())
         } else {
             None

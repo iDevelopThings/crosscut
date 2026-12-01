@@ -1,0 +1,98 @@
+{
+  "about": "ADR 0005 §6, KI-6407: `additional_file_extensions` in the repository's crosscut.toml reaches the view's settings, the plugin's `language_id` and the worker, so a view's added `.hlsl` is sent as a document. One no project takes (no `.hlsl` beside it) is a gap in diagnostics; in a repository without the setting the file is never sent, so there is no such gap. That a placed one feeds a generator is the worker test `An_added_additional_file_feeds_generators_with_its_siblings_metadata`.",
+  "checkouts": {
+    "with": {
+      "repository": [],
+      "files": {
+        ".gitignore": ["bin/\n", "obj/\n"],
+        "Probe.csproj": [
+          "<Project Sdk=\"Microsoft.NET.Sdk\">\n",
+          "  <PropertyGroup>\n",
+          "    <OutputType>Exe</OutputType>\n",
+          "    <TargetFramework>net8.0</TargetFramework>\n",
+          "  </PropertyGroup>\n",
+          "  <ItemGroup>\n",
+          "    <AdditionalFiles Include=\"Shaders/*.hlsl\" Shader=\"true\" />\n",
+          "  </ItemGroup>\n",
+          "</Project>\n"
+        ],
+        "Shaders/a.hlsl": ["float4 main() : SV_Target { return 0; }\n"],
+        "Caller.cs": ["System.Console.WriteLine(1);\n"],
+        "crosscut.toml": [
+          "[languages.csharp]\n",
+          "additional_file_extensions = [\".hlsl\"]\n"
+        ]
+      }
+    },
+    "without": {
+      "repository": [],
+      "files": {
+        ".gitignore": ["bin/\n", "obj/\n"],
+        "Probe.csproj": [
+          "<Project Sdk=\"Microsoft.NET.Sdk\">\n",
+          "  <PropertyGroup>\n",
+          "    <OutputType>Exe</OutputType>\n",
+          "    <TargetFramework>net8.0</TargetFramework>\n",
+          "  </PropertyGroup>\n",
+          "  <ItemGroup>\n",
+          "    <AdditionalFiles Include=\"Shaders/*.hlsl\" Shader=\"true\" />\n",
+          "  </ItemGroup>\n",
+          "</Project>\n"
+        ],
+        "Shaders/a.hlsl": ["float4 main() : SV_Target { return 0; }\n"],
+        "Caller.cs": ["System.Console.WriteLine(2);\n"]
+      }
+    }
+  },
+  "steps": [
+    {
+      "open": "with"
+    },
+    {
+      "open": "without"
+    },
+    {
+      "about": "With the setting, the added shader reaches the worker, which finds no project to take it.",
+      "write": {
+        "with/Other/c.hlsl": ["// nowhere\n"]
+      },
+      "call": "semantic.diagnostics",
+      "params": {
+        "workspace_id": "$with",
+        "path": "Caller.cs"
+      },
+      "expect": {
+        "coverage": {
+          "complete": false,
+          "gaps": {
+            "$select": {"detail": {"$contains": "no generator reads it"}},
+            "$are": [{"reason": "outside_project", "path": "Other/c.hlsl"}]
+          }
+        }
+      }
+    },
+    {
+      "placement": {
+        "of": "with",
+        "shared": true,
+        "settings": {"additional_file_extensions": [".hlsl"]}
+      }
+    },
+    {
+      "about": "Without it, the same file is a semantic input read from the base, never sent.",
+      "write": {
+        "without/Other/c.hlsl": ["// nowhere\n"]
+      },
+      "call": "semantic.diagnostics",
+      "params": {
+        "workspace_id": "$without",
+        "path": "Caller.cs"
+      },
+      "expect": {
+        "coverage": {
+          "complete": true
+        }
+      }
+    }
+  ]
+}
