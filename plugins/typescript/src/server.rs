@@ -349,7 +349,11 @@ impl LspServer for TypeScriptLanguageServer {
         Extensions::default()
     }
 
-    fn language_id(&self, path: &WorkspacePath) -> Option<String> {
+    fn language_id(
+        &self,
+        _: &crosscut_contracts::settings::SettingValue,
+        path: &WorkspacePath,
+    ) -> Option<String> {
         language_id(path)
     }
 }
@@ -458,7 +462,10 @@ mod tests {
         );
         assert!(!TypeScriptLanguageServer::default().accepts_base_checkout());
         let id = |p: &str| {
-            TypeScriptLanguageServer::default().language_id(&WorkspacePath::new(p).unwrap())
+            TypeScriptLanguageServer::default().language_id(
+                &crosscut_contracts::settings::SettingValue::empty_table(),
+                &WorkspacePath::new(p).unwrap(),
+            )
         };
         assert_eq!(id("src/App.TSX"), Some("typescriptreact".into()));
         assert_eq!(id("src/host.ts"), Some("typescript".into()));

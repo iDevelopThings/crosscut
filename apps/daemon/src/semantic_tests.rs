@@ -102,8 +102,12 @@ impl LspServer for Server {
     fn deleted_file(&self) -> DeletedFile {
         self.toy.deleted_file()
     }
-    fn language_id(&self, path: &WorkspacePath) -> Option<String> {
-        self.toy.language_id(path)
+    fn language_id(
+        &self,
+        settings: &crosscut_contracts::settings::SettingValue,
+        path: &WorkspacePath,
+    ) -> Option<String> {
+        self.toy.language_id(settings, path)
     }
     fn accepts_base_checkout(&self) -> bool {
         self.toy.accepts_base_checkout()

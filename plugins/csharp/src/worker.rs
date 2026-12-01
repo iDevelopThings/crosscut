@@ -90,15 +90,26 @@ impl LspServer for CSharpWorker {
         DeletedFile::WatchedFileDeleted
     }
 
-    /// The documents a fork carries (ADR 0005 §3, §6); every other file a load reads is a
-    /// semantic input.
-    fn language_id(&self, path: &WorkspacePath) -> Option<String> {
+    /// The documents a fork carries (ADR 0005 §3, §6): source, analyzer configuration, and
+    /// the additional files of the extensions `additional_file_extensions` names, which
+    /// generators read. Every other file a load reads is a semantic input.
+    fn language_id(
+        &self,
+        settings: &crosscut_contracts::settings::SettingValue,
+        path: &WorkspacePath,
+    ) -> Option<String> {
         let key = path.comparison_key();
         let name = key.rsplit('/').next().unwrap_or_default();
         if key.ends_with(".cs") {
             Some("csharp".into())
         } else if name == ".editorconfig" || key.ends_with(".globalconfig") {
             Some("editorconfig".into())
+        } else if crate::settings::Table::of(settings)
+            .additional_file_extensions
+            .iter()
+            .any(|ext| key.ends_with(&ext.to_lowercase()))
+        {
+            Some("plaintext".into())
         } else {
             None
         }
@@ -161,11 +172,29 @@ mod tests {
             }),
             json!({ "solution": r"F:\bases\b1\.lsp\Kiln.All.slnx" })
         );
-        let id = |p: &str| CSharpWorker.language_id(&WorkspacePath::new(p).unwrap());
+        let id = |p: &str| {
+            CSharpWorker.language_id(
+                &crosscut_contracts::settings::SettingValue::empty_table(),
+                &WorkspacePath::new(p).unwrap(),
+            )
+        };
         assert_eq!(id("src/A.CS"), Some("csharp".into()));
         assert_eq!(id("src/.editorconfig"), Some("editorconfig".into()));
         assert_eq!(id("build/All.globalconfig"), Some("editorconfig".into()));
         assert_eq!(id("src/App.csproj"), None);
         assert_eq!(id("Directory.Build.props"), None);
+        assert_eq!(id("src/Shaders/a.hlsl"), None);
+        let shaders = SettingValue::Table(
+            [(
+                "additional_file_extensions".to_owned(),
+                SettingValue::Array(vec![SettingValue::String(".HLSL".into())]),
+            )]
+            .into(),
+        );
+        let configured =
+            |p: &str| CSharpWorker.language_id(&shaders, &WorkspacePath::new(p).unwrap());
+        assert_eq!(configured("src/Shaders/a.hlsl"), Some("plaintext".into()));
+        assert_eq!(configured("src/A.cs"), Some("csharp".into()));
+        assert_eq!(configured("src/Shaders/a.hlsli"), None);
     }
 }

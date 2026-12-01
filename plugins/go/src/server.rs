@@ -126,7 +126,11 @@ impl LspServer for Gopls {
         Extensions::default()
     }
 
-    fn language_id(&self, path: &WorkspacePath) -> Option<String> {
+    fn language_id(
+        &self,
+        _: &crosscut_contracts::settings::SettingValue,
+        path: &WorkspacePath,
+    ) -> Option<String> {
         // go.mod, go.sum and go.work are semantic inputs, read from disk.
         path.comparison_key().ends_with(".go").then(|| "go".into())
     }
@@ -139,7 +143,12 @@ mod tests {
     #[test]
     fn the_gopls_description_is_consistent() {
         assert_eq!(crosscut_lsp::validate(&Gopls), Ok(()));
-        let id = |p: &str| Gopls.language_id(&WorkspacePath::new(p).unwrap());
+        let id = |p: &str| {
+            Gopls.language_id(
+                &crosscut_contracts::settings::SettingValue::empty_table(),
+                &WorkspacePath::new(p).unwrap(),
+            )
+        };
         assert_eq!(id("internal/app/batch.go"), Some("go".into()));
         assert_eq!(id("go.mod"), None);
         assert_eq!(id("README.md"), None);

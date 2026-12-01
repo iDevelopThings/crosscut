@@ -35,6 +35,7 @@ static class Answers
     public static async Task<List<Lsp.Location>> References(
         Fork fork, string path, Lsp.Position position, bool declarations, List<Gap> gaps, CancellationToken cancel)
     {
+        Unplaced(fork, gaps);
         var symbol = await SymbolAt(fork, path, position, gaps, cancel);
         var locations = new List<Lsp.Location>();
         if (symbol is null)
@@ -129,6 +130,7 @@ static class Answers
     {
         var solution = fork.Solution;
         gaps.AddRange(fork.Base.FailedProjects);
+        Unplaced(fork, gaps);
         var documents = solution.GetDocumentIdsWithFilePath(path)
             .Select(solution.GetDocument).OfType<Document>().ToList();
         if (documents.Count == 0)
@@ -541,6 +543,29 @@ static class Answers
         return directory is not null && path.StartsWith(directory + Path.DirectorySeparatorChar, Uris.PathComparison)
             ? directory.Length
             : -1;
+    }
+
+    const int UnplacedListed = 8;
+
+    /// Additional files the view added that no project took, since none holds a file of
+    /// their extension in their directory: a generator reading them would have changed the
+    /// answer. The first few by path, then a count.
+    static void Unplaced(Fork fork, List<Gap> gaps)
+    {
+        var files = fork.Outside
+            .Where(p => !p.EndsWith(".cs", StringComparison.OrdinalIgnoreCase))
+            .Order(StringComparer.Ordinal)
+            .ToList();
+        foreach (var file in files.Take(UnplacedListed))
+        {
+            gaps.Add(new Gap(Gap.OutsideProject, file,
+                "an added additional file no project took: none holds a file of its extension in its directory, so no generator reads it"));
+        }
+        if (files.Count > UnplacedListed)
+        {
+            gaps.Add(new Gap(Gap.OutsideProject, null,
+                $"{files.Count - UnplacedListed} more added additional files no project took"));
+        }
     }
 
     static Gap Outside(Fork fork, string path) => new(Gap.OutsideProject, path,

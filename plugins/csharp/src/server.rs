@@ -123,7 +123,11 @@ impl LspServer for RoslynLanguageServer {
         Extensions::default()
     }
 
-    fn language_id(&self, path: &WorkspacePath) -> Option<String> {
+    fn language_id(
+        &self,
+        _: &crosscut_contracts::settings::SettingValue,
+        path: &WorkspacePath,
+    ) -> Option<String> {
         // Project and solution files are semantic inputs, read from disk.
         path.comparison_key()
             .ends_with(".cs")
@@ -182,7 +186,12 @@ mod tests {
             paths: &paths,
         });
         assert_eq!(sent[0].method, "project/open");
-        let id = |p: &str| RoslynLanguageServer.language_id(&WorkspacePath::new(p).unwrap());
+        let id = |p: &str| {
+            RoslynLanguageServer.language_id(
+                &crosscut_contracts::settings::SettingValue::empty_table(),
+                &WorkspacePath::new(p).unwrap(),
+            )
+        };
         assert_eq!(id("src/Kiln.Foundation/StableId.cs"), Some("csharp".into()));
         assert_eq!(id("src/App/App.csproj"), None);
         assert_eq!(id("README.md"), None);

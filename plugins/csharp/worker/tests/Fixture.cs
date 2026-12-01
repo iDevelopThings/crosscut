@@ -90,14 +90,14 @@ sealed class Base
 
     /// Compiles the fixture's analyzers against this process's Roslyn and runtime, which are
     /// the worker's.
-    internal static void EmitAnalyzers(string path)
+    internal static void EmitAnalyzers(string path, string source = AnalyzerSource)
     {
         var references = ((string)AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES")!)
             .Split(Path.PathSeparator)
             .Where(p => p.EndsWith(".dll", StringComparison.OrdinalIgnoreCase))
             .Select(p => MetadataReference.CreateFromFile(p));
         var compilation = CSharpCompilation.Create("Crosscut.Fixture.Analyzers",
-            [CSharpSyntaxTree.ParseText(AnalyzerSource)], references,
+            [CSharpSyntaxTree.ParseText(source)], references,
             new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
         var result = compilation.Emit(path);
         if (!result.Success)

@@ -686,7 +686,7 @@ impl LspWorker {
                 let differences = all_differences(cx, snapshot.as_ref())?;
                 for change in in_path_order(&differences) {
                     let path = changed_path(change);
-                    if self.server.language_id(path).is_none() {
+                    if self.server.language_id(&view.spec.settings, path).is_none() {
                         continue;
                     }
                     if previous.differences.get(path) == Some(change) {
@@ -999,7 +999,10 @@ impl LspWorker {
     ) -> Result<Option<(WorkspacePath, Arc<Text>)>, DomainError> {
         let mut candidates = Vec::new();
         if let Some(anchor) = &view.spec.project.anchor
-            && self.server.language_id(anchor).is_some()
+            && self
+                .server
+                .language_id(&view.spec.settings, anchor)
+                .is_some()
         {
             candidates.push(anchor.clone());
         }
@@ -1016,7 +1019,11 @@ impl LspWorker {
                 }
                 for entry in &page {
                     seen += 1;
-                    if self.server.language_id(&entry.path).is_some() {
+                    if self
+                        .server
+                        .language_id(&view.spec.settings, &entry.path)
+                        .is_some()
+                    {
                         candidates.push(entry.path.clone());
                         break 'pages;
                     }

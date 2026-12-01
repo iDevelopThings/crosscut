@@ -351,8 +351,13 @@ pub trait LspServer: Send + Sync {
     }
 
     /// The LSP language identifier the server takes this file as a document with, or `None`
-    /// for a file it does not take as one, which is then never sent.
-    fn language_id(&self, path: &WorkspacePath) -> Option<String>;
+    /// for a file it does not take as one, which is then never sent. `settings` is the view's
+    /// table of the plugin's settings, for a plugin whose documents the repository configures.
+    fn language_id(
+        &self,
+        settings: &crosscut_contracts::settings::SettingValue,
+        path: &WorkspacePath,
+    ) -> Option<String>;
 
     /// Whether the server can read a view from a base checkout. A server that puts a file
     /// opened as a document, but absent from disk, outside its project (as a miscellaneous
@@ -512,7 +517,11 @@ mod tests {
         fn deleted_file(&self) -> DeletedFile {
             DeletedFile::EmptyDocument
         }
-        fn language_id(&self, _: &WorkspacePath) -> Option<String> {
+        fn language_id(
+            &self,
+            _: &crosscut_contracts::settings::SettingValue,
+            _: &WorkspacePath,
+        ) -> Option<String> {
             Some("toy".into())
         }
         fn accepts_base_checkout(&self) -> bool {

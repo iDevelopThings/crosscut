@@ -249,7 +249,7 @@ impl View {
             .session
             .state
             .server()
-            .language_id(path)
+            .language_id(&self.spec.settings, path)
             .unwrap_or_default();
         self.session.connection.notify(
             "textDocument/didOpen",
@@ -299,7 +299,13 @@ impl View {
         always: bool,
     ) -> Result<Option<Held<'_>>, DomainError> {
         // A file the server takes no document for is read from disk.
-        if self.session.state.server().language_id(path).is_none() {
+        if self
+            .session
+            .state
+            .server()
+            .language_id(&self.spec.settings, path)
+            .is_none()
+        {
             return Ok(None);
         }
         let mut docs = self.docs.lock().unwrap();

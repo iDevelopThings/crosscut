@@ -118,7 +118,11 @@ impl LspServer for NativeTypeScriptServer {
         Extensions::default()
     }
 
-    fn language_id(&self, path: &WorkspacePath) -> Option<String> {
+    fn language_id(
+        &self,
+        _: &crosscut_contracts::settings::SettingValue,
+        path: &WorkspacePath,
+    ) -> Option<String> {
         language_id(path)
     }
 }

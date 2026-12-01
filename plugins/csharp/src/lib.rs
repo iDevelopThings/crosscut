@@ -265,6 +265,7 @@ mod tests {
                 "copy",
                 strings(&["samples/*/.kiln/Kiln.Plugins.targets", "gen/?.props"]),
             ),
+            ("additional_file_extensions", strings(&[".hlsl", ".hlsli"])),
         ]);
         assert_eq!(problems(&valid), Vec::<String>::new());
         assert_eq!(
@@ -279,8 +280,15 @@ mod tests {
                     "copy",
                     strings(&["../up.targets", "**/x.targets", "gen/[ab].props"])
                 ),
+                (
+                    "additional_file_extensions",
+                    strings(&["hlsl", ".", "*.hlsl"])
+                ),
             ])),
             [
+                "additional_file_extensions[0]: is not an extension with its leading dot, such as `.hlsl`",
+                "additional_file_extensions[1]: is not an extension with its leading dot, such as `.hlsl`",
+                "additional_file_extensions[2]: is not an extension with its leading dot, such as `.hlsl`",
                 "build[0]: is not a relative path inside the workspace",
                 "build[1]: names neither a solution nor a project: .sln, .slnx, .slnf, .csproj",
                 "copy[0]: is not a relative path inside the workspace",

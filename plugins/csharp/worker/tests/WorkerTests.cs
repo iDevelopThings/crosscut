@@ -429,7 +429,7 @@ public sealed class WorkerTests(SharedWorker shared)
     readonly record struct Position(int Line, int Character);
 
     /// The coverage notification for a response, or null if none was sent.
-    static JsonNode? Coverage(LspClient client, JsonObject response)
+    internal static JsonNode? Coverage(LspClient client, JsonObject response)
     {
         var id = response["id"]!.GetValue<long>();
         return client.Received
@@ -810,6 +810,97 @@ public sealed class WorkerLifetimeTests
 
     /// A linked file is a document of each project that compiles it; a position in it is read
     /// in the project whose directory holds it, whatever order the solution lists them in.
+    const string ShaderGenerator = """
+        using Microsoft.CodeAnalysis;
+
+        [Generator(LanguageNames.CSharp)]
+        public sealed class ShaderGenerator : IIncrementalGenerator
+        {
+            public void Initialize(IncrementalGeneratorInitializationContext context)
+            {
+                var shaders = context.AdditionalTextsProvider.Combine(context.AnalyzerConfigOptionsProvider)
+                    .Where(p => p.Right.GetOptions(p.Left).TryGetValue("build_metadata.AdditionalFiles.Shader", out var v) && v == "true")
+                    .Select((p, _) => System.IO.Path.GetFileNameWithoutExtension(p.Left.Path));
+                context.RegisterSourceOutput(shaders, (output, name) =>
+                    output.AddSource(name + ".g.cs", "internal static class Shader_" + name + " { }\n"));
+            }
+        }
+        """;
+
+    /// KI-6407: an additional file the view adds feeds the generators of each project holding
+    /// one of its extension in its directory, with that sibling's per-file metadata; one no
+    /// project takes is a gap in diagnostics and references.
+    [Fact]
+    public async Task An_added_additional_file_feeds_generators_with_its_siblings_metadata()
+    {
+        var solution = await Task.Run(() => Solutions.Prepare(new Dictionary<string, string>
+        {
+            ["p/P.csproj"] = """
+                <Project Sdk="Microsoft.NET.Sdk">
+                  <PropertyGroup>
+                    <TargetFramework>net8.0</TargetFramework>
+                  </PropertyGroup>
+                  <ItemGroup>
+                    <AdditionalFiles Include="Shaders/*.hlsl" Shader="true" />
+                    <CompilerVisibleItemMetadata Include="AdditionalFiles" MetadataName="Shader" />
+                    <Analyzer Include="Shaders.Generator.dll" />
+                  </ItemGroup>
+                </Project>
+                """,
+            ["p/Shaders/a.hlsl"] = "float4 main() : SV_Target { return 0; }\n",
+            ["p/Caller.cs"] = "internal static class Caller\n{\n    static object[] M() => [typeof(Shader_a), typeof(Shader_b)];\n}\n",
+        }, ["p/P.csproj"]));
+        var root = Path.GetDirectoryName(solution)!;
+        Base.EmitAnalyzers(Path.Combine(root, "p", "Shaders.Generator.dll"), ShaderGenerator);
+        await using var worker = await WorkerProcess.StartAsync();
+        await using var client = await worker.ConnectAsync();
+        await client.InitializeAsync(root, solution);
+        string Uri(string relative) => Wire.FileUri(Path.Combine(root, relative.Replace('/', Path.DirectorySeparatorChar)));
+        async Task<(List<string> Codes, JsonNode? Coverage)> Diagnose()
+        {
+            var response = await client.RequestAsync("textDocument/diagnostic", new JsonObject
+            {
+                ["textDocument"] = Wire.Document(Uri("p/Caller.cs")),
+            }, TestContext.Current.CancellationToken);
+            var codes = response["result"]!["items"]!.AsArray().Select(d => (string)d!["code"]!).ToList();
+            return (codes, WorkerTests.Coverage(client, response));
+        }
+        Task Open(string relative, string text) => client.NotifyAsync("textDocument/didOpen", new JsonObject
+        {
+            ["textDocument"] = new JsonObject { ["uri"] = Uri(relative), ["languageId"] = "plaintext", ["version"] = 1, ["text"] = text },
+        });
+
+        Assert.Contains("CS0246", (await Diagnose()).Codes);
+        await Open("p/Shaders/b.hlsl", "float4 main() : SV_Target { return 1; }\n");
+        var (codes, coverage) = await Diagnose();
+        Assert.DoesNotContain("CS0246", codes);
+        Assert.Null(coverage);
+
+        // An edit keeps it; a file with no sibling of its extension in its directory is a gap.
+        await client.NotifyAsync("textDocument/didChange", new JsonObject
+        {
+            ["textDocument"] = new JsonObject { ["uri"] = Uri("p/Shaders/b.hlsl"), ["version"] = 2 },
+            ["contentChanges"] = new JsonArray(new JsonObject { ["text"] = "// edited\n" }),
+        });
+        await Open("p/Other/c.hlsl", "// nowhere\n");
+        (codes, coverage) = await Diagnose();
+        Assert.DoesNotContain("CS0246", codes);
+        var gap = Assert.Single(coverage!["gaps"]!.AsArray())!;
+        Assert.Equal("outside_project", (string?)gap["reason"]);
+        Assert.EndsWith("c.hlsl", (string?)gap["path"]);
+        var references = await client.RequestAsync("textDocument/references", new JsonObject
+        {
+            ["textDocument"] = Wire.Document(Uri("p/Caller.cs")),
+            ["position"] = Wire.Position(2, "    static object[] ".Length),
+            ["context"] = new JsonObject { ["includeDeclaration"] = true },
+        }, TestContext.Current.CancellationToken);
+        Assert.EndsWith("c.hlsl", (string?)Assert.Single(WorkerTests.Coverage(client, references)!["gaps"]!.AsArray())!["path"]);
+
+        // Its removal takes the generated name away again.
+        await client.NotifyAsync("textDocument/didClose", new JsonObject { ["textDocument"] = Wire.Document(Uri("p/Shaders/b.hlsl")) });
+        Assert.Contains("CS0246", (await Diagnose()).Codes);
+    }
+
     [Fact]
     public async Task A_linked_file_is_read_in_the_project_whose_directory_holds_it()
     {

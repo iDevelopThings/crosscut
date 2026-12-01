@@ -136,7 +136,9 @@ sealed class Session : IDisposable
                 (_, _) => Task.CompletedTask,
                 (_, _) => new TextDocumentSyncRegistrationOptions(TextDocumentSyncKind.Incremental)
                 {
-                    DocumentSelector = all,
+                    // The daemon sends only the documents a fork carries, additional files of
+                    // configured extensions among them.
+                    DocumentSelector = new TextDocumentSelector(new TextDocumentFilter { Pattern = "**/*" }),
                     Save = new SaveOptions { IncludeText = false },
                 })
             .OnNotification<DidChangeWatchedFilesParams>("workspace/didChangeWatchedFiles", WatchedFilesChanged)
@@ -481,19 +483,13 @@ sealed class Session : IDisposable
         if (target is null)
         {
             foreach (var id in previous.IsDefault ? [] : previous)
-            {
-                solution = solution.GetDocument(id) is not null ? solution.RemoveDocument(id)
-                    : solution.RemoveAnalyzerConfigDocument(id);
-            }
+                solution = RemoveAdded(solution, id);
             return fork with { Solution = solution, Outside = outside };
         }
         if (!previous.IsDefault)
         {
             foreach (var id in previous)
-            {
-                solution = solution.GetDocument(id) is not null ? solution.WithDocumentText(id, target, PreservationMode.PreserveIdentity)
-                    : solution.WithAnalyzerConfigDocumentText(id, target);
-            }
+                solution = WithAddedText(solution, id, path, target);
             added[path] = previous;
             return fork with { Solution = solution, Outside = outside };
         }
@@ -522,9 +518,97 @@ sealed class Session : IDisposable
             if (ids.Count == 0)
                 outside = outside.Add(path);
         }
+        else
+        {
+            // An additional file a generator reads, of an extension the repository configures
+            // (the daemon sends no other): taken by each project holding one of the extension
+            // in the same directory, with that sibling's per-file metadata.
+            foreach (var sibling in AdditionalSiblings(fork.Base.Solution, path))
+            {
+                var project = sibling.Project;
+                var id = DocumentId.CreateNewId(project.Id, name);
+                solution = solution.AddAdditionalDocument(id, name, target, sibling.Folders, path);
+                ids.Add(id);
+                if (await SectionOf(project, sibling.FilePath!).ConfigureAwait(false) is { } metadata)
+                {
+                    var config = DocumentId.CreateNewId(project.Id, name + ".globalconfig");
+                    var text = $"is_global = true\n\n[{path.Replace('\\', '/')}]\n{metadata}";
+                    solution = solution.AddAnalyzerConfigDocument(config, name + ".globalconfig",
+                        SourceText.From(text), filePath: path + ".crosscut.globalconfig");
+                    ids.Add(config);
+                }
+            }
+            if (ids.Count == 0)
+                outside = outside.Add(path);
+        }
         if (ids.Count > 0)
             added[path] = ids.ToImmutable();
         return fork with { Solution = solution, Outside = outside };
+    }
+
+    /// For each project, the first (by path) additional document in `path`'s directory with
+    /// its extension.
+    static IEnumerable<TextDocument> AdditionalSiblings(Solution solution, string path)
+    {
+        var directory = Path.GetDirectoryName(path);
+        var extension = Path.GetExtension(path);
+        return solution.Projects
+            .Select(project => project.AdditionalDocuments
+                .Where(d => d.FilePath is { } file
+                    && Uris.PathComparer.Equals(Path.GetDirectoryName(file), directory)
+                    && Path.GetExtension(file).Equals(extension, StringComparison.OrdinalIgnoreCase))
+                .OrderBy(d => d.FilePath, StringComparer.Ordinal)
+                .FirstOrDefault())
+            .OfType<TextDocument>();
+    }
+
+    /// The body of the section for `file` in the project's analyzer configuration: the
+    /// `build_metadata` MSBuild writes for an additional file into its generated
+    /// `.editorconfig`, or null when no section names it.
+    static async Task<string?> SectionOf(Project project, string file)
+    {
+        var wanted = file.Replace('\\', '/');
+        foreach (var config in project.AnalyzerConfigDocuments)
+        {
+            var text = await config.GetTextAsync().ConfigureAwait(false);
+            var body = new System.Text.StringBuilder();
+            var inside = false;
+            foreach (var line in text.Lines)
+            {
+                var content = line.ToString().Trim();
+                if (content.StartsWith('[') && content.EndsWith(']'))
+                {
+                    if (inside)
+                        break;
+                    inside = content[1..^1].Replace('\\', '/').Equals(wanted, Uris.PathComparison);
+                    continue;
+                }
+                if (inside && content.Length > 0)
+                    body.Append(content).Append('\n');
+            }
+            if (inside)
+                return body.ToString();
+        }
+        return null;
+    }
+
+    /// Removes a document the session added: source, additional, or analyzer configuration.
+    static Solution RemoveAdded(Solution solution, DocumentId id) =>
+        solution.GetDocument(id) is not null ? solution.RemoveDocument(id)
+        : solution.GetAdditionalDocument(id) is not null ? solution.RemoveAdditionalDocument(id)
+        : solution.RemoveAnalyzerConfigDocument(id);
+
+    /// Gives a document the session added at `path` its new text. The metadata configuration
+    /// added beside an additional file has its own path and keeps its text.
+    static Solution WithAddedText(Solution solution, DocumentId id, string path, SourceText text)
+    {
+        if (solution.GetDocument(id) is not null)
+            return solution.WithDocumentText(id, text, PreservationMode.PreserveIdentity);
+        if (solution.GetAdditionalDocument(id) is not null)
+            return solution.WithAdditionalDocumentText(id, text, PreservationMode.PreserveIdentity);
+        return Uris.PathComparer.Equals(solution.GetAnalyzerConfigDocument(id)?.FilePath, path)
+            ? solution.WithAnalyzerConfigDocumentText(id, text)
+            : solution;
     }
 
     static TextDocument? TextDocumentOf(Solution solution, DocumentId id) =>

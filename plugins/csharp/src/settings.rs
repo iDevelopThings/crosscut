@@ -1,5 +1,6 @@
 //! The plugin's table of `crosscut.toml` (ADR 0004 §2, ADR 0005 §2–4): `solution`, `build`,
-//! `restore`, `inputs` and `copy`, beside the shared `server` block.
+//! `restore`, `inputs`, `copy` and `additional_file_extensions`, beside the shared `server`
+//! block.
 
 use crosscut_contracts::settings::{SettingValue, SettingsProblem, unusable_pattern};
 use crosscut_contracts::source::WorkspacePath;
@@ -8,7 +9,14 @@ use crosscut_contracts::source::WorkspacePath;
 /// project.
 pub(crate) const SOLUTION_EXTENSIONS: &[&str] = &[".sln", ".slnx", ".slnf", ".csproj"];
 
-const KEYS: &[&str] = &["solution", "build", "restore", "inputs", "copy"];
+const KEYS: &[&str] = &[
+    "solution",
+    "build",
+    "restore",
+    "inputs",
+    "copy",
+    "additional_file_extensions",
+];
 
 /// A table as the plugin reads it. The table was checked when the file was read, so a value
 /// of the wrong kind is skipped here, not reported again.
@@ -26,6 +34,9 @@ pub(crate) struct Table {
     /// Untracked files copied into a base checkout from the checkout that asks for it,
     /// before the restore and builds: each a path whose segments may hold `*` and `?`.
     pub copy: Vec<String>,
+    /// Extensions, each with its leading dot, of the `AdditionalFiles` generators read: a
+    /// view's changed files of these go to the worker as documents (ADR 0005 §6).
+    pub additional_file_extensions: Vec<String>,
 }
 
 impl Table {
@@ -51,6 +62,7 @@ impl Table {
             restore: strings("restore"),
             inputs: strings("inputs"),
             copy: strings("copy"),
+            additional_file_extensions: strings("additional_file_extensions"),
         }
     }
 }
@@ -74,6 +86,7 @@ pub(crate) fn check(table: &SettingValue) -> Vec<SettingsProblem> {
                     None => Some(format!("is {}, not a string", item.kind())),
                     Some(text) if key == "inputs" => unusable_pattern(text).map(str::to_owned),
                     Some(text) if key == "copy" => copy_problem(text),
+                    Some(text) if key == "additional_file_extensions" => extension_problem(text),
                     Some(text) => solution_problem(text),
                 };
                 if let Some(message) = message {
@@ -103,6 +116,14 @@ fn solution_problem(text: &str) -> Option<String> {
             SOLUTION_EXTENSIONS.join(", ")
         )
     })
+}
+
+/// Why `text` cannot be a file extension: a dot then at least one character, with no path
+/// separator or pattern.
+fn extension_problem(text: &str) -> Option<String> {
+    let valid =
+        text.len() > 1 && text.starts_with('.') && !text.contains(['/', '\\', '*', '?', '[']);
+    (!valid).then(|| "is not an extension with its leading dot, such as `.hlsl`".into())
 }
 
 /// Why `text` cannot name untracked files to copy into a base: a relative path inside the

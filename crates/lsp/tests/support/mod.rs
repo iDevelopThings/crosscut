@@ -665,7 +665,11 @@ impl LspServer for Toy {
     fn open_every(&self) -> Option<OpenEvery> {
         self.open_every.clone()
     }
-    fn language_id(&self, path: &WorkspacePath) -> Option<String> {
+    fn language_id(
+        &self,
+        _: &crosscut_contracts::settings::SettingValue,
+        path: &WorkspacePath,
+    ) -> Option<String> {
         path.as_str().ends_with(".toy").then(|| "toy".into())
     }
     fn accepts_base_checkout(&self) -> bool {

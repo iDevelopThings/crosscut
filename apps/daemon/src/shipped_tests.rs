@@ -599,8 +599,12 @@ impl LspServer for DedicatedOnBase {
     fn deleted_file(&self) -> DeletedFile {
         RoslynLanguageServer.deleted_file()
     }
-    fn language_id(&self, path: &WorkspacePath) -> Option<String> {
-        RoslynLanguageServer.language_id(path)
+    fn language_id(
+        &self,
+        settings: &crosscut_contracts::settings::SettingValue,
+        path: &WorkspacePath,
+    ) -> Option<String> {
+        RoslynLanguageServer.language_id(settings, path)
     }
     fn accepts_base_checkout(&self) -> bool {
         true
