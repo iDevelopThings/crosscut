@@ -60,6 +60,13 @@ const FORMAT: &[u8] = b"crosscut base checkout 1";
 /// any shipped worker declares. The service raises it with [`BaseCheckouts::grace_at_least`].
 pub const DEFAULT_GRACE: Duration = Duration::from_secs(30 * 60);
 
+/// Why a base was not prepared when the budget had no room.
+pub const BUDGET_FULL: &str = "base checkouts fill their disk budget and none is idle to evict";
+
+/// How long a base refused for room is answered from the workspace's own checkout before
+/// it is tried again.
+pub const FULL_KEPT: Duration = Duration::from_secs(60);
+
 /// The default disk budget for base checkouts.
 pub const DEFAULT_DISK_BUDGET_BYTES: u64 = 32 << 30;
 
@@ -145,6 +152,7 @@ struct State {
     budget: u64,
     entries: HashMap<Key, Entry>,
     /// Bases whose prepare step failed, with the reason and when.
+    /// Why each tree failed to prepare, until when that stands.
     failed: HashMap<Key, (String, Instant)>,
     /// What each base's latest preparation is doing now, and since when, by its id: an
     /// abandoned preparation still unwinding leaves the entry of the one after it alone.
@@ -272,7 +280,7 @@ impl State {
     /// The failure of the base `key` while it stands; a lapsed one is forgotten.
     fn failure(&mut self, key: &Key) -> Option<String> {
         match self.failed.get(key) {
-            Some((reason, at)) if at.elapsed() < self.failed_kept => Some(reason.clone()),
+            Some((reason, until)) if Instant::now() < *until => Some(reason.clone()),
             Some(_) => {
                 self.failed.remove(key);
                 None
@@ -570,7 +578,10 @@ impl Inner {
                     state.abandoned.insert(id, reserved);
                 }
             }
-            Some(Entry::Ready(ready)) if ready.id == id => release(ready),
+            Some(Entry::Ready(ready)) if ready.id == id => {
+                release(ready);
+                room_freed(&mut state);
+            }
             _ => {}
         }
         drop(state);
@@ -578,11 +589,14 @@ impl Inner {
     }
 
     fn release(&self, key: Key, id: u64) {
-        if let Some(Entry::Ready(ready)) = lock(&self.state).entries.get_mut(&key)
+        let mut state = lock(&self.state);
+        if let Some(Entry::Ready(ready)) = state.entries.get_mut(&key)
             && ready.id == id
         {
             release(ready);
+            room_freed(&mut state);
         }
+        drop(state);
         self.sweep.notify_all();
     }
 
@@ -762,9 +776,13 @@ impl Inner {
             drop(state);
             let freed = self.delete_doomed();
             if !evicted && freed == 0 {
-                return Err(DomainError::Busy(
-                    "base checkouts fill their disk budget and none is idle to evict".into(),
-                ));
+                // Kept briefly as the tree's failure, so its views read the workspace's own
+                // checkout meanwhile instead of refusing (KI-6559).
+                let reason = BUDGET_FULL.to_owned();
+                lock(&self.state)
+                    .failed
+                    .insert(key, (reason.clone(), Instant::now() + FULL_KEPT));
+                return Err(DomainError::Busy(reason));
             }
         }
     }
@@ -849,9 +867,10 @@ impl Inner {
             step.label,
             quoted(&String::from_utf8_lossy(&output), root)
         );
-        lock(&self.state)
-            .failed
-            .insert(key, (reason.clone(), Instant::now()));
+        let mut state = lock(&self.state);
+        let until = Instant::now() + state.failed_kept;
+        state.failed.insert(key, (reason.clone(), until));
+        drop(state);
         Err(DomainError::Io(reason))
     }
 
@@ -863,10 +882,7 @@ impl Inner {
             }
             let now = Instant::now();
             // A lapsed failure is forgotten here too, for a tree nothing asks for again.
-            let kept = state.failed_kept;
-            state
-                .failed
-                .retain(|_, (_, at)| now.duration_since(*at) < kept);
+            state.failed.retain(|_, (_, until)| now < *until);
             let grace = state.grace;
             let expired: Vec<Key> = state
                 .entries
@@ -1618,4 +1634,9 @@ fn expand(step: &PrepareStep, files: &[String]) -> Vec<PrepareStep> {
             run
         })
         .collect()
+}
+
+/// A released checkout can be evicted, so trees refused for room are tried again at once.
+fn room_freed(state: &mut State) {
+    state.failed.retain(|_, (reason, _)| reason != BUDGET_FULL);
 }

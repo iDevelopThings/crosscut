@@ -1102,7 +1102,8 @@ Loaded up front: **yes** (`_meta` `anthropic/alwaysLoad`: Claude Code puts its s
 | `limit` | integer | optional | Page size, 1 to 1024; 100 by default. |
 | `line` | integer ≥ 1 | optional | The line, from 1. |
 | `offset` | integer | optional | A byte offset instead of `line`, such as a symbol's `name_range.start`. |
-| `path` | string | required | Forward-slash path relative to the workspace root. |
+| `path` | string | optional | Forward-slash path relative to the workspace root. |
+| `positions` | array of [`WireFilePosition`](#wirefileposition) | optional | Several positions at once, up to 16, each as the single form takes it, answered at one revision on one call's turn: `references` follow position by position, and `each` says how many each has. `limit` is per position, and a position with more says so in `coverage` instead of a cursor: ask for it alone to page through it. |
 | `workspace_id` | string `^ws_[0-9a-f]{32}$` | required | A workspace's ID, from workspace.open. |
 
 #### Output
@@ -1110,6 +1111,7 @@ Loaded up front: **yes** (`_meta` `anthropic/alwaysLoad`: Claude Code puts its s
 | Name | Type | Required | Description |
 |---|---|---|---|
 | `coverage` | [`WireCoverage`](#wirecoverage) | required | What the search reached. A project it did not search, such as one using the symbol's project as a built file, is a `not_searched` gap. |
+| `each` | array of [`WireBatchItem`](#wirebatchitem) | optional | For `positions`: each position's share of `references`, in order. |
 | `next_cursor` | string | optional | Present when there are more: pass it as `cursor` to continue. |
 | `project_id` | string `^ctx_[0-9a-f]{32}$` | optional | The project the file was interpreted in, when the provider names one. |
 | `provenance` | [`WireProvenance`](#wireprovenance) | required |  |
@@ -1161,7 +1163,8 @@ Loaded up front: **yes** (`_meta` `anthropic/alwaysLoad`: Claude Code puts its s
 | `cursor` | string | optional | The previous page's `next_cursor`. |
 | `format` | `compact` \| `json` | optional, default `compact` | `compact`: terse lines, a symbol by its `at` and qualified name (which name it to later calls). `json`: the full structured answer, handles included. |
 | `limit` | integer | optional | Page size, 1 to 1024; 100 by default. |
-| `path` | string | required | Forward-slash path relative to the workspace root. |
+| `path` | string | optional | Forward-slash path relative to the workspace root. Give this or `paths`. |
+| `paths` | array of string | optional | Several files at once, up to 16, answered at one revision on one call's turn, with `scope` `file` only: `diagnostics` follow file by file, and `each` says how many each has. `limit` is per file, and a file with more says so in `coverage` instead of a cursor. |
 | `scope` | [`WireDiagnosticsScope`](#wirediagnosticsscope) | optional, default `file` | `file` when absent. |
 | `workspace_id` | string `^ws_[0-9a-f]{32}$` | required | A workspace's ID, from workspace.open. |
 
@@ -1172,6 +1175,7 @@ Loaded up front: **yes** (`_meta` `anthropic/alwaysLoad`: Claude Code puts its s
 | `analyzed` | [`WireAnalyzed`](#wireanalyzed) | required |  |
 | `coverage` | [`WireCoverage`](#wirecoverage) | required |  |
 | `diagnostics` | array of [`WireDiagnostic`](#wirediagnostic) | required |  |
+| `each` | array of [`WireBatchItem`](#wirebatchitem) | optional | For `paths`: each file's share of `diagnostics`, in order. |
 | `next_cursor` | string | optional | Present when there are more: pass it as `cursor` to continue. |
 | `project_id` | string `^ctx_[0-9a-f]{32}$` | optional | The project the file was interpreted in, when the provider names one. |
 | `provenance` | [`WireProvenance`](#wireprovenance) | required |  |
@@ -1944,6 +1948,14 @@ One of these, told apart by `kind`:
 
 **`kind`: `project`**
 
+**`kind`: `files`**
+
+The files of a `paths` call, in order.
+
+| Name | Type | Required | Description |
+|---|---|---|---|
+| `paths` | array of string | required |  |
+
 ### WireAnchor
 
 An anchor, kept by the client and handed back to `anchor.resolve` in any worktree of its
@@ -2076,6 +2088,16 @@ from 0, in file order), say which; without them the call is refused, naming each
 | `ordinal` | integer | optional |  |
 | `path` | string | optional |  |
 | `qualified_name` | string | required |  |
+
+### WireBatchItem
+
+One item of a batched semantic call: how many of the answer's results are its own,
+which follow the earlier items' results, and the project it was interpreted in.
+
+| Name | Type | Required | Description |
+|---|---|---|---|
+| `count` | integer | required |  |
+| `project_id` | string `^ctx_[0-9a-f]{32}$` | optional | A project context's ID: the project an answer was interpreted in. |
 
 ### WireCall
 
@@ -2280,6 +2302,17 @@ One of:
 | `fan_in` |  |
 | `fan_out` |  |
 | `total` | fan_in plus fan_out. |
+
+### WireFilePosition
+
+A position in a file: by `offset`, or by `line` and optionally `column`, not both.
+
+| Name | Type | Required | Description |
+|---|---|---|---|
+| `column` | integer ≥ 1 | optional | The column within `line`, from 1; 1 by default. |
+| `line` | integer ≥ 1 | optional | The line, from 1. |
+| `offset` | integer | optional | A byte offset instead of `line`, such as a symbol's `name_range.start`. |
+| `path` | string | required | Forward-slash path relative to the workspace root. |
 
 ### WireGap
 

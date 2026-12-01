@@ -24,8 +24,8 @@ mod watch;
 mod write;
 
 pub use base::{
-    BaseCheckoutOptions, BaseCheckoutStore, BaseCheckoutUsage, DEFAULT_DISK_BUDGET_BYTES,
-    DEFAULT_GRACE,
+    BUDGET_FULL, BaseCheckoutOptions, BaseCheckoutStore, BaseCheckoutUsage,
+    DEFAULT_DISK_BUDGET_BYTES, DEFAULT_GRACE,
 };
 pub use budget::{Grant, MachineBudget};
 pub use clock::SystemClock;

@@ -4,12 +4,16 @@ use std::future::Future;
 use std::path::Path;
 use std::pin::Pin;
 
+use crate::id::ContextIdStr;
+use crate::semantic::{WireAnalyzed, WireBatchItem};
 use crosscut_contracts::error::DomainError;
-use crosscut_contracts::evidence::{Answer, Coverage, CoverageGap, GapReason, Page};
+use crosscut_contracts::evidence::{Answer, Coverage, CoverageGap, Cursor, GapReason, Page};
 use crosscut_contracts::graph::{Matched, Sources};
 use crosscut_contracts::manage::{DEFAULT_LISTED_WORKSPACES, MAX_LISTED_WORKSPACES, WorkerNumber};
 use crosscut_contracts::resource::RequestContext;
 use crosscut_contracts::scope::{ConnectionId, WorkspaceId};
+use crosscut_contracts::semantic::AnsweredDiagnostics;
+use crosscut_contracts::source::WorkspacePath;
 use crosscut_contracts::workspace::Operations;
 use schemars::JsonSchema;
 use serde::de::DeserializeOwned;
@@ -759,15 +763,70 @@ pub fn dispatch(
         }
         METHOD_REFERENCES => {
             let request: ReferencesRequest = parse(params)?;
-            let query = request.query()?;
-            let answer = operations.references(cx, request.workspace_id.0, query)?;
-            encode(&ReferencesResponse::from(&answer))
+            let queries = request.query()?;
+            let workspace = request.workspace_id.0;
+            let mut answers = at_one_revision_together(queries.len(), |i| {
+                operations
+                    .references(cx, workspace, queries[i].clone())
+                    .map_err(WireError::from)
+            })?;
+            if request.positions.is_none() {
+                return encode(&ReferencesResponse::from(&answers[0]));
+            }
+            let each = batch_items(&answers, |answer| answer.value.items.len());
+            let gaps = cut_items(
+                &mut answers,
+                |answer| &mut answer.value.next,
+                |i| format!("position {} of `positions`", i + 1),
+                queries.iter().map(|q| q.path.clone()).collect(),
+            );
+            let value = Page {
+                items: answers
+                    .iter_mut()
+                    .flat_map(|answer| std::mem::take(&mut answer.value.items))
+                    .collect(),
+                next: None,
+            };
+            let mut response = ReferencesResponse::from(&joined(answers, value, gaps));
+            response.each = Some(each);
+            encode(&response)
         }
         METHOD_DIAGNOSTICS => {
             let request: DiagnosticsRequest = parse(params)?;
-            let query = request.query()?;
-            let answer = operations.diagnostics(cx, request.workspace_id.0, query)?;
-            encode(&DiagnosticsResponse::from(&answer))
+            let queries = request.query()?;
+            let workspace = request.workspace_id.0;
+            let mut answers = at_one_revision_together(queries.len(), |i| {
+                operations
+                    .diagnostics(cx, workspace, queries[i].clone())
+                    .map_err(WireError::from)
+            })?;
+            if request.paths.is_none() {
+                return encode(&DiagnosticsResponse::from(&answers[0]));
+            }
+            let each = batch_items(&answers, |answer| answer.value.diagnostics.items.len());
+            let gaps = cut_items(
+                &mut answers,
+                |answer| &mut answer.value.diagnostics.next,
+                |_| "this file".to_owned(),
+                queries.iter().map(|q| q.path.clone()).collect(),
+            );
+            let analyzed = answers[0].value.analyzed.clone();
+            let value = AnsweredDiagnostics {
+                analyzed,
+                diagnostics: Page {
+                    items: answers
+                        .iter_mut()
+                        .flat_map(|answer| std::mem::take(&mut answer.value.diagnostics.items))
+                        .collect(),
+                    next: None,
+                },
+            };
+            let mut response = DiagnosticsResponse::from(&joined(answers, value, gaps));
+            response.analyzed = WireAnalyzed::Files {
+                paths: queries.iter().map(|q| q.path.as_str().to_owned()).collect(),
+            };
+            response.each = Some(each);
+            encode(&response)
         }
         METHOD_GENERATED_TEXT => {
             let request: GeneratedTextRequest = parse(params)?;
@@ -898,4 +957,73 @@ fn joined<T, U>(answers: Vec<Answer<T>>, value: U, extra: Vec<CoverageGap>) -> A
         },
         value,
     }
+}
+
+/// [`at_one_revision`] for calls that wait on a language server: the items run at once, on
+/// threads of this call, so a batch takes about as long as its slowest item while it holds
+/// one turn of its repository's share.
+fn at_one_revision_together<T: Send>(
+    items: usize,
+    each: impl Fn(usize) -> Result<Answer<T>, WireError> + Sync,
+) -> Result<Vec<Answer<T>>, WireError> {
+    for _ in 0..BATCH_ATTEMPTS {
+        let answers = std::thread::scope(|scope| {
+            let running: Vec<_> = (0..items)
+                .map(|i| {
+                    let each = &each;
+                    scope.spawn(move || each(i))
+                })
+                .collect();
+            running
+                .into_iter()
+                .map(|thread| {
+                    thread.join().unwrap_or_else(|_| {
+                        Err(DomainError::Internal("a batch item panicked".into()).into())
+                    })
+                })
+                .collect::<Result<Vec<_>, _>>()
+        })?;
+        if answers.windows(2).all(|w| w[0].revision == w[1].revision) {
+            return Ok(answers);
+        }
+    }
+    Err(DomainError::Busy("the workspace kept changing while the batch was answered".into()).into())
+}
+
+/// Each item's share of a batch's results, and the project it was interpreted in.
+fn batch_items<T>(
+    answers: &[Answer<T>],
+    count: impl Fn(&Answer<T>) -> usize,
+) -> Vec<WireBatchItem> {
+    answers
+        .iter()
+        .map(|answer| WireBatchItem {
+            count: u32::try_from(count(answer)).unwrap_or(u32::MAX),
+            project_id: answer.provenance.project.map(ContextIdStr),
+        })
+        .collect()
+}
+
+/// Drops each item's cursor and names, as a gap, every item that had more than its page.
+fn cut_items<T>(
+    answers: &mut [Answer<T>],
+    next: impl Fn(&mut Answer<T>) -> &mut Option<Cursor>,
+    item: impl Fn(usize) -> String,
+    paths: Vec<WorkspacePath>,
+) -> Vec<CoverageGap> {
+    let mut gaps = Vec::new();
+    for (i, (answer, path)) in answers.iter_mut().zip(paths).enumerate() {
+        if next(answer).take().is_some() {
+            gaps.push(CoverageGap {
+                reason: GapReason::LimitReached,
+                detail: format!(
+                    "{} in {} has more than `limit`; ask for it alone to page through it",
+                    item(i),
+                    path.as_str()
+                ),
+                path: Some(path),
+            });
+        }
+    }
+    gaps
 }

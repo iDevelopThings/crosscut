@@ -589,6 +589,12 @@ fn its_disk_use_is_reported_and_counted_against_the_budget() {
                 store.acquire(&cx, take(&c)).await.err(),
                 Some(DomainError::Busy(_))
             ));
+            // The refusal stands as the tree's failure, so its views read the workspace's
+            // own checkout meanwhile...
+            assert_eq!(
+                store.failed(&take(&c)).as_deref(),
+                Some(crosscut_host::BUDGET_FULL)
+            );
             assert!(
                 fs::read_dir(scratch.join("bases"))
                     .unwrap()
@@ -604,6 +610,8 @@ fn its_disk_use_is_reported_and_counted_against_the_budget() {
             fs::create_dir_all(first_root.join("obj")).unwrap();
             fs::write(first_root.join("obj/out.dat"), vec![7u8; 40_000]).unwrap();
             drop(first);
+            // ...until a release makes room.
+            assert_eq!(store.failed(&take(&c)), None);
             wait_until("the released checkout's measurement", || {
                 store.usage().bytes == (written + linked) * 2 + 40_000
             })

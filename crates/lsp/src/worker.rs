@@ -2174,7 +2174,8 @@ fn retry(
     error: &DomainError,
     attempt: &mut u32,
 ) -> Option<Arc<ViewState>> {
-    if !matches!(error, DomainError::Busy(_) | DomainError::Superseded(_)) || view.is_current(state) {
+    if !matches!(error, DomainError::Busy(_) | DomainError::Superseded(_)) || view.is_current(state)
+    {
         return None;
     }
     *attempt += 1;

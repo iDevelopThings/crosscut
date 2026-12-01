@@ -344,6 +344,32 @@
       }
     },
     {
+      "about": "Several positions in one call: the declaration and a use of the same function, each answered with all its sites, in order.",
+      "call": "semantic.references",
+      "params": {
+        "workspace_id": "$a",
+        "positions": [
+          {"path": "uni/decl.go", "line": 1, "column": 29},
+          {"path": "uni/use.go", "line": 3, "column": 19}
+        ]
+      },
+      "expect": {
+        "coverage": {"complete": true},
+        "each": [{"count": 3}, {"count": 3}]
+      }
+    },
+    {
+      "about": "Several files' diagnostics in one call.",
+      "call": "semantic.diagnostics",
+      "params": {"workspace_id": "$a", "paths": ["app/count.go", "app/uses_mode.go"]},
+      "expect": {
+        "coverage": {"complete": true},
+        "analyzed": {"kind": "files", "paths": ["app/count.go", "app/uses_mode.go"]},
+        "each": [{}, {}],
+        "diagnostics": {"$select": {"severity": {"$in": ["error", "warning"]}}, "$are": []}
+      }
+    },
+    {
       "about": "References, declaration included, asked at the declaration on the line after the byte-order mark.",
       "call": "semantic.references",
       "params": {

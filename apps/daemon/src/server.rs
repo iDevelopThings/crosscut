@@ -39,8 +39,9 @@ use crosscut_protocol::rpc::{
 };
 use crosscut_protocol::{
     BaseCheckoutsUsage, CallScope, Calls, DaemonConfig, DaemonConnections, DaemonLogRequest,
-    DaemonStatus, DaemonUsage, LifetimeUsage, MemoryBudgetUsage, Mode, PROTOCOL_VERSION, Preamble,
-    ErrorData, PreambleReply, UsageTotals, WireChange, WireConnection, WireError, WireGrant, WireRevision,
+    DaemonStatus, DaemonUsage, ErrorData, LifetimeUsage, MemoryBudgetUsage, Mode, PROTOCOL_VERSION,
+    Preamble, PreambleReply, UsageTotals, WireChange, WireConnection, WireError, WireGrant,
+    WireRevision,
 };
 use serde_json::{Value, json};
 use tokio::io::{
@@ -1001,7 +1002,9 @@ impl Calls for ConnectionCalls {
         let cancel_on_drop = token.clone().drop_guard();
         let called = method.to_owned();
         let workspace = match &scope {
-            Some(CallScope::Workspace(id)) => format!(" {}", crosscut_protocol::WorkspaceIdStr::from(*id)),
+            Some(CallScope::Workspace(id)) => {
+                format!(" {}", crosscut_protocol::WorkspaceIdStr::from(*id))
+            }
             _ => String::new(),
         };
         let asked = std::time::Instant::now();
@@ -1035,7 +1038,8 @@ impl Calls for ConnectionCalls {
                 thread = admitted => thread?,
                 () = token.cancelled() => return Err(DomainError::Cancelled.into()),
             };
-            *ran.lock().unwrap_or_else(std::sync::PoisonError::into_inner) =
+            *ran.lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) =
                 Some(std::time::Instant::now());
             let active = (active, running.enter());
             drop(waiting);

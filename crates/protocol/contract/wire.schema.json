@@ -835,8 +835,21 @@
           ]
         },
         "path": {
-          "description": "Forward-slash path relative to the workspace root.",
-          "type": "string"
+          "description": "Forward-slash path relative to the workspace root. Give this or `paths`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "paths": {
+          "description": "Several files at once, up to 16, answered at one revision on one call's turn, with\n`scope` `file` only: `diagnostics` follow file by file, and `each` says how many each\nhas. `limit` is per file, and a file with more says so in `coverage` instead of a\ncursor.",
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
         },
         "scope": {
           "$ref": "#/$defs/WireDiagnosticsScope",
@@ -848,8 +861,7 @@
         }
       },
       "required": [
-        "workspace_id",
-        "path"
+        "workspace_id"
       ],
       "type": "object"
     },
@@ -866,6 +878,16 @@
             "$ref": "#/$defs/WireDiagnostic"
           },
           "type": "array"
+        },
+        "each": {
+          "description": "For `paths`: each file's share of `diagnostics`, in order.",
+          "items": {
+            "$ref": "#/$defs/WireBatchItem"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
         },
         "next_cursor": {
           "description": "Present when there are more: pass it as `cursor` to continue.",
@@ -2850,13 +2872,22 @@
           "description": "Forward-slash path relative to the workspace root.",
           "type": "string"
         },
+        "positions": {
+          "description": "Several positions at once, up to 16, each as the single form takes it, answered at\none revision on one call's turn: `references` follow position by position, and\n`each` says how many each has. `limit` is per position, and a position with more says\nso in `coverage` instead of a cursor: ask for it alone to page through it.",
+          "items": {
+            "$ref": "#/$defs/WireFilePosition"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
         "workspace_id": {
           "$ref": "#/$defs/WorkspaceIdStr"
         }
       },
       "required": [
-        "workspace_id",
-        "path"
+        "workspace_id"
       ],
       "type": "object"
     },
@@ -2865,6 +2896,16 @@
         "coverage": {
           "$ref": "#/$defs/WireCoverage",
           "description": "What the search reached. A project it did not search, such as one using the\nsymbol's project as a built file, is a `not_searched` gap."
+        },
+        "each": {
+          "description": "For `positions`: each position's share of `references`, in order.",
+          "items": {
+            "$ref": "#/$defs/WireBatchItem"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
         },
         "next_cursor": {
           "description": "Present when there are more: pass it as `cursor` to continue.",
@@ -3635,6 +3676,26 @@
             "kind"
           ],
           "type": "object"
+        },
+        {
+          "description": "The files of a `paths` call, in order.",
+          "properties": {
+            "kind": {
+              "const": "files",
+              "type": "string"
+            },
+            "paths": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "kind",
+            "paths"
+          ],
+          "type": "object"
         }
       ]
     },
@@ -4014,6 +4075,30 @@
         "attachment_id",
         "connection_id",
         "client"
+      ],
+      "type": "object"
+    },
+    "WireBatchItem": {
+      "description": "One item of a batched semantic call: how many of the answer's results are its own,\nwhich follow the earlier items' results, and the project it was interpreted in.",
+      "properties": {
+        "count": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "project_id": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ContextIdStr"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "count"
       ],
       "type": "object"
     },
@@ -4704,6 +4789,46 @@
           "type": "string"
         }
       ]
+    },
+    "WireFilePosition": {
+      "description": "A position in a file: by `offset`, or by `line` and optionally `column`, not both.",
+      "properties": {
+        "column": {
+          "description": "The column within `line`, from 1; 1 by default.",
+          "format": "uint32",
+          "minimum": 1,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "line": {
+          "description": "The line, from 1.",
+          "format": "uint32",
+          "minimum": 1,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "offset": {
+          "description": "A byte offset instead of `line`, such as a symbol's `name_range.start`.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "path": {
+          "description": "Forward-slash path relative to the workspace root.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "path"
+      ],
+      "type": "object"
     },
     "WireGap": {
       "properties": {

@@ -1503,12 +1503,13 @@ fn lifecycle_request_fixtures() {
         "semantic_references.request",
         &ReferencesRequest {
             workspace_id: WorkspaceId(WS).into(),
-            at: WireFilePosition {
+            at: Some(WireFilePosition {
                 path: "src/main.toy".into(),
                 line: None,
                 column: None,
                 offset: Some(120),
-            },
+            }),
+            positions: None,
             include_declaration: Some(false),
             page: WirePageRequest {
                 limit: Some(3),
@@ -1520,7 +1521,8 @@ fn lifecycle_request_fixtures() {
         "semantic_diagnostics.request",
         &DiagnosticsRequest {
             workspace_id: WorkspaceId(WS).into(),
-            path: "src/widget.toy".into(),
+            path: Some("src/widget.toy".into()),
+            paths: None,
             scope: WireDiagnosticsScope::Project,
             page: WirePageRequest {
                 limit: None,

@@ -113,8 +113,16 @@ pub struct DefinitionResponse {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct ReferencesRequest {
     pub workspace_id: WorkspaceIdStr,
+    /// The position, by `path` with `line` (and `column`) or `offset`. Give this or
+    /// `positions`.
     #[serde(flatten)]
-    pub at: WireFilePosition,
+    pub at: Option<WireFilePosition>,
+    /// Several positions at once, up to 16, each as the single form takes it, answered at
+    /// one revision on one call's turn: `references` follow position by position, and
+    /// `each` says how many each has. `limit` is per position, and a position with more says
+    /// so in `coverage` instead of a cursor: ask for it alone to page through it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub positions: Option<Vec<WireFilePosition>>,
     /// Whether its declarations are listed too; true by default.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub include_declaration: Option<bool>,
@@ -137,6 +145,18 @@ pub struct ReferencesResponse {
     /// Present when there are more: pass it as `cursor` to continue.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub next_cursor: Option<String>,
+    /// For `positions`: each position's share of `references`, in order.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub each: Option<Vec<WireBatchItem>>,
+}
+
+/// One item of a batched semantic call: how many of the answer's results are its own,
+/// which follow the earlier items' results, and the project it was interpreted in.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct WireBatchItem {
+    pub count: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<ContextIdStr>,
 }
 
 /// What `semantic.diagnostics` analyzes.
@@ -154,8 +174,15 @@ pub enum WireDiagnosticsScope {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct DiagnosticsRequest {
     pub workspace_id: WorkspaceIdStr,
-    /// Forward-slash path relative to the workspace root.
-    pub path: String,
+    /// Forward-slash path relative to the workspace root. Give this or `paths`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    /// Several files at once, up to 16, answered at one revision on one call's turn, with
+    /// `scope` `file` only: `diagnostics` follow file by file, and `each` says how many each
+    /// has. `limit` is per file, and a file with more says so in `coverage` instead of a
+    /// cursor.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub paths: Option<Vec<String>>,
     /// `file` when absent.
     #[serde(default)]
     pub scope: WireDiagnosticsScope,
@@ -172,6 +199,10 @@ pub enum WireAnalyzed {
         path: String,
     },
     Project,
+    /// The files of a `paths` call, in order.
+    Files {
+        paths: Vec<String>,
+    },
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -207,6 +238,9 @@ pub struct DiagnosticsResponse {
     /// Present when there are more: pass it as `cursor` to continue.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub next_cursor: Option<String>,
+    /// For `paths`: each file's share of `diagnostics`, in order.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub each: Option<Vec<WireBatchItem>>,
 }
 
 /// `semantic.generated_text`: a `generated` location's document, at the revision of the
@@ -426,24 +460,69 @@ impl DefinitionRequest {
 
 impl ReferencesRequest {
     /// The domain query, after checking every field.
-    pub fn query(&self) -> Result<ReferencesQuery, WireError> {
-        Ok(ReferencesQuery {
-            path: self.at.path()?,
-            at: self.at.position()?,
-            include_declaration: self.include_declaration.unwrap_or(true),
-            page: self.page.request()?,
-        })
+    pub fn query(&self) -> Result<Vec<ReferencesQuery>, WireError> {
+        let positions: Vec<&WireFilePosition> = match (&self.at, &self.positions) {
+            (Some(at), None) => vec![at],
+            (None, Some(positions)) => {
+                batch_len("positions", positions.len())?;
+                no_cursor(&self.page, "positions")?;
+                positions.iter().collect()
+            }
+            _ => {
+                return Err(WireError::invalid_params(
+                    "give exactly one of a position (path with line or offset) and positions",
+                ));
+            }
+        };
+        positions
+            .into_iter()
+            .map(|at| {
+                Ok(ReferencesQuery {
+                    path: at.path()?,
+                    at: at.position()?,
+                    include_declaration: self.include_declaration.unwrap_or(true),
+                    page: self.page.request()?,
+                })
+            })
+            .collect()
     }
 }
 
 impl DiagnosticsRequest {
     /// The domain query, after checking every field.
-    pub fn query(&self) -> Result<DiagnosticsQuery, WireError> {
-        Ok(DiagnosticsQuery {
-            path: workspace_path("path", &self.path)?,
-            whole_project: self.scope == WireDiagnosticsScope::Project,
-            page: self.page.request()?,
-        })
+    pub fn query(&self) -> Result<Vec<DiagnosticsQuery>, WireError> {
+        let whole_project = self.scope == WireDiagnosticsScope::Project;
+        let paths: Vec<WorkspacePath> = match (&self.path, &self.paths) {
+            (Some(path), None) => vec![workspace_path("path", path)?],
+            (None, Some(paths)) => {
+                batch_len("paths", paths.len())?;
+                no_cursor(&self.page, "paths")?;
+                if whole_project {
+                    return Err(WireError::invalid_params(
+                        "paths takes scope file: a project's diagnostics are one call",
+                    ));
+                }
+                paths
+                    .iter()
+                    .map(|path| workspace_path("paths", path))
+                    .collect::<Result<_, _>>()?
+            }
+            _ => {
+                return Err(WireError::invalid_params(
+                    "give exactly one of path and paths",
+                ));
+            }
+        };
+        paths
+            .into_iter()
+            .map(|path| {
+                Ok(DiagnosticsQuery {
+                    path,
+                    whole_project,
+                    page: self.page.request()?,
+                })
+            })
+            .collect()
     }
 }
 
@@ -558,6 +637,7 @@ impl From<&Answer<Page<AnsweredLocation>>> for ReferencesResponse {
             coverage: coverage(&answer.coverage),
             references: answer.value.items.iter().map(location).collect(),
             next_cursor: next_cursor(&answer.value),
+            each: None,
         }
     }
 }
@@ -593,6 +673,7 @@ impl From<&Answer<AnsweredDiagnostics>> for DiagnosticsResponse {
                 })
                 .collect(),
             next_cursor: next_cursor(&report.diagnostics),
+            each: None,
         }
     }
 }
@@ -667,4 +748,23 @@ impl From<&Answer<String>> for GeneratedTextResponse {
             text: answer.value.clone(),
         }
     }
+}
+
+fn batch_len(field: &str, len: usize) -> Result<(), WireError> {
+    if len == 0 || len > crate::structural::MAX_BATCH {
+        return Err(WireError::invalid_params(format!(
+            "{field} names 1 to {} items",
+            crate::structural::MAX_BATCH
+        )));
+    }
+    Ok(())
+}
+
+fn no_cursor(page: &WirePageRequest, field: &str) -> Result<(), WireError> {
+    if page.cursor.is_some() {
+        return Err(WireError::invalid_params(format!(
+            "cursor pages one answer: give it without `{field}`"
+        )));
+    }
+    Ok(())
 }

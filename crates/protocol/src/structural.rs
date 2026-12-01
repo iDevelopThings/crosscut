@@ -337,7 +337,11 @@ impl FileOutlineRequest {
                     .map(|path| path_param("paths", path))
                     .collect::<Result<_, _>>()?
             }
-            _ => return Err(WireError::invalid_params("give exactly one of path and paths")),
+            _ => {
+                return Err(WireError::invalid_params(
+                    "give exactly one of path and paths",
+                ));
+            }
         };
         Ok((
             paths,
@@ -1128,7 +1132,10 @@ impl SymbolSourceRequest {
             (Some(symbol), None) => Ok(vec![symbol.to_domain("symbol")?]),
             (None, Some(symbols)) => {
                 batch_len("symbols", symbols.len())?;
-                symbols.iter().map(|symbol| symbol.to_domain("symbols")).collect()
+                symbols
+                    .iter()
+                    .map(|symbol| symbol.to_domain("symbols"))
+                    .collect()
             }
             _ => Err(WireError::invalid_params(
                 "give exactly one of symbol and symbols",
