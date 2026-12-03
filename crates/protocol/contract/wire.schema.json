@@ -429,6 +429,13 @@
             "$ref": "#/$defs/WireChangedSymbol"
           },
           "type": "array"
+        },
+        "unsupported": {
+          "description": "Changed files Crosscut has no language for, by extension, most files first, at most 20\nextensions: not indexed and not a gap in `coverage`.",
+          "items": {
+            "$ref": "#/$defs/WireUnsupportedFiles"
+          },
+          "type": "array"
         }
       },
       "required": [
@@ -4930,11 +4937,6 @@
         {
           "const": "not_searched",
           "description": "Reachable by the search but not searched, by the build's own structure.",
-          "type": "string"
-        },
-        {
-          "const": "unsupported_language",
-          "description": "No language plugin owns the file; its symbols and edges are not indexed, so use text\nsearch.",
           "type": "string"
         }
       ]

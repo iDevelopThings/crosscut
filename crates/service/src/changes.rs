@@ -89,7 +89,7 @@ impl Indexer {
                 after,
             });
         }
-        set.gaps.extend(crate::unsupported::gaps(&unsupported));
+        set.unsupported = crate::unsupported::summary(&unsupported);
         Ok(set)
     }
 

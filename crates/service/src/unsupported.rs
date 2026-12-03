@@ -1,16 +1,12 @@
-//! Files no language plugin owns: their symbols and edges are not indexed, so an answer that
-//! lists or measures them is partial, not complete.
+//! Files no language plugin owns: their symbols and edges are not indexed. They are reported
+//! as information beside an answer, by extension, and do not make its coverage partial.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use crosscut_contracts::evidence::{CoverageGap, GapReason};
 use crosscut_contracts::graph::UnsupportedFiles;
 use crosscut_contracts::plugin::LanguagePlugin;
 use crosscut_contracts::source::WorkspacePath;
-
-/// How many unsupported files are named one by one; more are summed up per extension.
-const NAMED: usize = 3;
 
 /// Whether no plugin recognizes `path`.
 pub(crate) fn unowned(plugins: &[Arc<dyn LanguagePlugin>], path: &WorkspacePath) -> bool {
@@ -52,85 +48,19 @@ pub(crate) fn summary(paths: &[WorkspacePath]) -> Vec<UnsupportedFiles> {
     listed
 }
 
-const ADVICE: &str = "its symbols and edges are not indexed; use text search";
-
-/// The gaps for `paths`, none of which a plugin owns: one per file when there are few, else
-/// one per extension with a count (a lone file of its extension is named).
-pub(crate) fn gaps(paths: &[WorkspacePath]) -> Vec<CoverageGap> {
-    let gap = |path: Option<WorkspacePath>, detail: String| CoverageGap {
-        reason: GapReason::UnsupportedLanguage,
-        path,
-        detail,
-    };
-    if paths.len() <= NAMED {
-        return paths
-            .iter()
-            .map(|path| {
-                gap(
-                    Some(path.clone()),
-                    format!("Crosscut has no language for this file: {ADVICE}"),
-                )
-            })
-            .collect();
-    }
-    let mut by_extension: BTreeMap<String, Vec<&WorkspacePath>> = BTreeMap::new();
-    for path in paths {
-        by_extension.entry(extension(path)).or_default().push(path);
-    }
-    by_extension
-        .into_iter()
-        .map(|(extension, files)| match files.as_slice() {
-            [only] => gap(
-                Some((*only).clone()),
-                format!("Crosscut has no language for this file: {ADVICE}"),
-            ),
-            [first, ..] => {
-                let kind = if extension.is_empty() {
-                    "files with no extension".to_owned()
-                } else {
-                    format!("`{extension}` files")
-                };
-                gap(
-                    None,
-                    format!(
-                        "Crosscut has no language for {} {kind} (first: `{}`): {ADVICE}",
-                        files.len(),
-                        first.as_str()
-                    ),
-                )
-            }
-            [] => unreachable!("a group holds a file"),
-        })
-        .collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn paths(names: &[&str]) -> Vec<WorkspacePath> {
-        names
+    #[test]
+    fn files_are_counted_per_extension_most_first() {
+        let paths: Vec<WorkspacePath> = ["a.ps1", "b.PS1", "c.ps1", "d.c", "Makefile"]
             .iter()
             .map(|n| WorkspacePath::new(n).unwrap())
-            .collect()
-    }
-
-    #[test]
-    fn a_few_files_are_named_and_many_are_counted_per_extension() {
-        let few = gaps(&paths(&["a/x.ps1", "b.c"]));
-        assert_eq!(few.len(), 2);
-        assert_eq!(few[0].path, Some(WorkspacePath::new("a/x.ps1").unwrap()));
-        let many = gaps(&paths(&["a.ps1", "b.PS1", "c.ps1", "d.c", "Makefile"]));
-        assert_eq!(many.len(), 3);
-        let ps1 = many.iter().find(|g| g.detail.contains("`.ps1`")).unwrap();
-        assert!(ps1.path.is_none() && ps1.detail.contains("3 `.ps1` files"));
-        assert!(
-            many.iter()
-                .any(|g| g.path.as_ref().is_some_and(|p| p.as_str() == "d.c"))
-        );
-        assert!(
-            many.iter()
-                .all(|g| g.reason == GapReason::UnsupportedLanguage)
-        );
+            .collect();
+        let listed = summary(&paths);
+        assert_eq!(listed.len(), 3);
+        assert_eq!((listed[0].extension.as_str(), listed[0].files), (".ps1", 3));
+        assert_eq!(listed[0].example.as_str(), "a.ps1");
     }
 }

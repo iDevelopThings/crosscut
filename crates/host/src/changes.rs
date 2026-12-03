@@ -39,15 +39,24 @@ fn probe(error: impl std::fmt::Display) -> ChangesError {
     ChangesError::Probe(git_error(error))
 }
 
-/// The object `spec` names, as Git parses it. A name of hex digits longer than an object ID
-/// names nothing, and is refused before the parser sees it: `gix` panics comparing such a
-/// prefix with a stored ID.
+/// The length of the run of hex digits that starts `text`.
+fn hex_run(text: &str) -> usize {
+    text.bytes().take_while(u8::is_ascii_hexdigit).count()
+}
+
+/// The object `spec` names, as Git parses it. A spec that starts with, or names a describe
+/// output ending in `-g`, a run of hex digits longer than an object ID names nothing, and is
+/// refused before the parser sees it: `gix` panics comparing such a prefix with a stored ID.
 fn parse_spec<'r>(
     repository: &'r gix::Repository,
     spec: &str,
 ) -> Result<gix::Id<'r>, ChangesError> {
-    let hex = spec.bytes().all(|b| b.is_ascii_hexdigit());
-    if hex && spec.len() > repository.object_hash().len_in_hex() {
+    let longest = repository.object_hash().len_in_hex();
+    let too_long = hex_run(spec) > longest
+        || spec
+            .match_indices("-g")
+            .any(|(at, g)| hex_run(&spec[at + g.len()..]) > longest);
+    if too_long {
         return Err(ChangesError::UnknownBase(format!(
             "`{spec}` names no commit: it is longer than an object ID"
         )));

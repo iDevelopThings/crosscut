@@ -634,7 +634,7 @@ pub fn dispatch(
             if request.paths.is_none() {
                 return encode(&FileOutlineResponse::from(&answers[0]));
             }
-            for (answer, path) in answers.iter_mut().zip(&paths) {
+            for (answer, (_, path)) in answers.iter_mut().zip(&paths) {
                 if answer.value.next.take().is_some() {
                     gaps.push(CoverageGap {
                         reason: GapReason::LimitReached,
@@ -752,7 +752,7 @@ pub fn dispatch(
                         matched: WireMatched {
                             total: 0,
                             answered: 0,
-                            total_exact: true,
+                            total_exact: false,
                         },
                         error: Some(WireBatchError::from(error)),
                     },
@@ -999,15 +999,19 @@ fn settled<T>(outcomes: Vec<Outcome<T>>) -> Result<Option<Vec<Outcome<T>>>, Wire
         .filter_map(|outcome| outcome.as_ref().ok())
         .map(|answer| answer.revision);
     let first = revisions.next();
-    Ok(revisions.all(|revision| Some(revision) == first).then_some(outcomes))
+    Ok(revisions
+        .all(|revision| Some(revision) == first)
+        .then_some(outcomes))
 }
 
-/// The answered items, each with the entry of `of` it answers; failed items are left out.
-fn successes<T, O>(outcomes: Vec<Outcome<T>>, of: Vec<O>) -> (Vec<Answer<T>>, Vec<O>) {
+/// The answered items, each with the request position and the entry of `of` it answers;
+/// failed items are left out.
+fn successes<T, O>(outcomes: Vec<Outcome<T>>, of: Vec<O>) -> (Vec<Answer<T>>, Vec<(usize, O)>) {
     outcomes
         .into_iter()
         .zip(of)
-        .filter_map(|(outcome, of)| outcome.ok().map(|answer| (answer, of)))
+        .enumerate()
+        .filter_map(|(i, (outcome, of))| outcome.ok().map(|answer| (answer, (i, of))))
         .unzip()
 }
 
@@ -1110,14 +1114,15 @@ fn batch_items<T>(
 }
 
 /// Drops each item's cursor and names, as a gap, every item that had more than its page.
+/// `paths` pairs each answer with its position in the request.
 fn cut_items<T>(
     answers: &mut [Answer<T>],
     next: impl Fn(&mut Answer<T>) -> &mut Option<Cursor>,
     item: impl Fn(usize) -> String,
-    paths: Vec<WorkspacePath>,
+    paths: Vec<(usize, WorkspacePath)>,
 ) -> Vec<CoverageGap> {
     let mut gaps = Vec::new();
-    for (i, (answer, path)) in answers.iter_mut().zip(paths).enumerate() {
+    for (answer, (i, path)) in answers.iter_mut().zip(paths) {
         if next(answer).take().is_some() {
             gaps.push(CoverageGap {
                 reason: GapReason::LimitReached,

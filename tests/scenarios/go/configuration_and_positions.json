@@ -359,6 +359,31 @@
       }
     },
     {
+      "about": "A failed position and cut ones: each limit gap names the position's place in the request, not among the answered.",
+      "write": {"a/notes/readme.slang": "not a source file of any language\n"},
+      "call": "semantic.references",
+      "params": {
+        "workspace_id": "$a",
+        "limit": 1,
+        "positions": [
+          {"path": "notes/readme.slang", "line": 1, "column": 1},
+          {"path": "uni/decl.go", "line": 1, "column": 29},
+          {"path": "uni/use.go", "line": 3, "column": 19}
+        ]
+      },
+      "expect": {
+        "coverage": {
+          "complete": false,
+          "gaps": {"$unordered": [
+            {"reason": "other", "path": "notes/readme.slang"},
+            {"reason": "limit_reached", "path": "uni/decl.go", "detail": {"$contains": "position 2 of `positions`"}},
+            {"reason": "limit_reached", "path": "uni/use.go", "detail": {"$contains": "position 3 of `positions`"}}
+          ]}
+        },
+        "each": [{"error": {"code": "unavailable"}}, {"count": 1}, {"count": 1}]
+      }
+    },
+    {
       "about": "Several files' diagnostics in one call.",
       "call": "semantic.diagnostics",
       "params": {"workspace_id": "$a", "paths": ["app/count.go", "app/uses_mode.go"]},

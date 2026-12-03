@@ -441,6 +441,10 @@ fn a_hex_name_longer_than_an_object_id_names_no_commit() {
             format!("{head}0"),
             format!("{head}00"),
             format!("{head}{head}"),
+            format!("{head}0~1"),
+            format!("{head}0^"),
+            format!("{head}0:a.txt"),
+            format!("v1-3-g{head}0"),
         ] {
             let outcome = reader.changes(
                 &cx(),

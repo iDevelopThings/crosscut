@@ -174,24 +174,24 @@
     {"replace": [{"path": "b/shapes/fresh.go", "replace": "func init() { _ = 1 }\n\n", "with": ""}],
      "call": "graph.change_impact", "params": {"workspace_id": "$b"},
      "expect": {"files": [], "symbols": []}},
-    {"about": "A changed file no language owns is listed without symbols, and the answer is partial with a gap naming it (KI-7144).",
+    {"about": "A changed file no language owns is listed without symbols and named under `unsupported`; the answer stays complete (KI-7144).",
      "write": {"b/scripts/build.ps1": ["Write-Host build\n"]},
      "call": "graph.change_impact", "params": {"workspace_id": "$b"},
      "expect": {
        "files": [{"path": "scripts/build.ps1", "change": "added", "language": null}],
        "symbols": [],
-       "coverage": {"complete": false, "gaps": [
-         {"reason": "unsupported_language", "path": "scripts/build.ps1", "detail": {"$contains": "no language"}}
-       ]}
+       "unsupported": [{"extension": ".ps1", "files": 1, "example": "scripts/build.ps1"}],
+       "coverage": {"complete": true, "gaps": []}
      }},
-    {"about": "Many of them are one gap per extension, with a count.",
+    {"about": "Many of them are counted per extension, most files first.",
      "write": {"b/scripts/a.ps1": ["a\n"], "b/scripts/b.ps1": ["b\n"], "b/scripts/c.c": ["int c;\n"]},
      "call": "graph.change_impact", "params": {"workspace_id": "$b"},
      "expect": {
-       "coverage": {"complete": false, "gaps": {"$unordered": [
-         {"reason": "unsupported_language", "path": null, "detail": {"$contains": "3 `.ps1` files"}},
-         {"reason": "unsupported_language", "path": "scripts/c.c"}
-       ]}}
+       "unsupported": [
+         {"extension": ".ps1", "files": 3, "example": "scripts/a.ps1"},
+         {"extension": ".c", "files": 1, "example": "scripts/c.c"}
+       ],
+       "coverage": {"complete": true, "gaps": []}
      }},
     {"about": "A coverage report stays complete and lists them by extension, most files first.",
      "call": "graph.index_coverage", "params": {"workspace_id": "$b", "under": "scripts"},

@@ -6,7 +6,7 @@ use crosscut_contracts::evidence::{
 use crosscut_contracts::graph::{
     CoverageReport, Direction, Edge, EdgeKind, EdgeTarget, Matched, NeighborQuery, Neighbors,
     RankBasis, RankQuery, RankedSymbol, SiteLocation, Sources, Symbol, SymbolHandle, SymbolKind,
-    SymbolQuery, SymbolRef, TextMatch, TextQuery, TraceQuery, Traces,
+    SymbolQuery, SymbolRef, TextMatch, TextQuery, TraceQuery, Traces, UnsupportedFiles,
 };
 use crosscut_contracts::scope::WorkspaceRevision;
 use crosscut_contracts::source::{ByteRange, CharPosition, CharSpan, WorkspacePath};
@@ -189,9 +189,6 @@ pub enum WireGapReason {
     CheckoutUnwatched,
     /// Reachable by the search but not searched, by the build's own structure.
     NotSearched,
-    /// No language plugin owns the file; its symbols and edges are not indexed, so use text
-    /// search.
-    UnsupportedLanguage,
     Other,
 }
 
@@ -322,6 +319,16 @@ pub struct WireUnsupportedFiles {
     pub files: u64,
     /// The first of them in path order.
     pub example: String,
+}
+
+impl From<&UnsupportedFiles> for WireUnsupportedFiles {
+    fn from(u: &UnsupportedFiles) -> Self {
+        Self {
+            extension: u.extension.clone(),
+            files: u.files,
+            example: u.example.as_str().to_owned(),
+        }
+    }
 }
 
 pub(crate) fn path_param(name: &str, path: &str) -> Result<WorkspacePath, WireError> {
@@ -464,7 +471,6 @@ fn gap(gap: &CoverageGap) -> WireGap {
             GapReason::CheckoutChanged => WireGapReason::CheckoutChanged,
             GapReason::CheckoutUnwatched => WireGapReason::CheckoutUnwatched,
             GapReason::NotSearched => WireGapReason::NotSearched,
-            GapReason::UnsupportedLanguage => WireGapReason::UnsupportedLanguage,
             GapReason::Other => WireGapReason::Other,
         },
         path: gap.path.as_ref().map(|path| path.as_str().to_owned()),
@@ -1064,11 +1070,7 @@ impl From<&Answer<CoverageReport>> for IndexCoverageResponse {
             unsupported: report
                 .unsupported
                 .iter()
-                .map(|u| WireUnsupportedFiles {
-                    extension: u.extension.clone(),
-                    files: u.files,
-                    example: u.example.as_str().to_owned(),
-                })
+                .map(WireUnsupportedFiles::from)
                 .collect(),
             unsupported_scan_cut: report.unsupported_scan_cut,
         }

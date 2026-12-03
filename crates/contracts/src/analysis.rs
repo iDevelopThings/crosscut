@@ -10,7 +10,9 @@ use std::sync::Arc;
 
 use crate::BoxFuture;
 use crate::evidence::{CoverageGap, Page, PageRequest};
-use crate::graph::{Edge, FileFacts, GraphResult, SiteLocation, Symbol, SymbolKind};
+use crate::graph::{
+    Edge, FileFacts, GraphResult, SiteLocation, Symbol, SymbolKind, UnsupportedFiles,
+};
 use crate::plugin::LanguageId;
 use crate::resource::RequestContext;
 use crate::revision::Snapshot;
@@ -58,6 +60,9 @@ pub struct ChangeSet {
     pub files: Vec<ChangedFile>,
     /// What the set could not hold or read, each a gap of the answer.
     pub gaps: Vec<CoverageGap>,
+    /// The changed files no language plugin owns, by extension: not indexed, so they add no
+    /// symbols, and say nothing about the coverage of the rest.
+    pub unsupported: Vec<UnsupportedFiles>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
@@ -113,6 +118,8 @@ pub struct ChangeImpact {
     /// callers are followed once, from where it is first found, so a caller reached from two
     /// changed symbols leads on from the first; a changed symbol is followed as one already.
     pub callers: Vec<ImpactCaller>,
+    /// The changed files no language owns, by extension, most files first; informational.
+    pub unsupported: Vec<UnsupportedFiles>,
 }
 
 /// The symbols a workspace's changes against `base` touch, and their callers to `depth`

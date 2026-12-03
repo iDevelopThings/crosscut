@@ -590,6 +590,11 @@ fn impact_answer() -> Answer<ChangeImpact> {
                     edge: call(EdgeTarget::Unresolved("blit".into()), 0, 44),
                 },
             ],
+            unsupported: vec![UnsupportedFiles {
+                extension: ".lock".into(),
+                files: 1,
+                example: WorkspacePath::new("Cargo.lock").unwrap(),
+            }],
         },
     }
 }

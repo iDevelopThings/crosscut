@@ -292,6 +292,7 @@ impl StoredGraph {
                 files,
                 symbols,
                 callers,
+                unsupported: changes.unsupported,
             },
         )
     }

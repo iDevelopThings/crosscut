@@ -633,6 +633,7 @@ Loaded up front: **no** (Claude Code finds it through tool search)
 | `resolve_with` | array of [`WireResolver`](#wireresolver) | optional | Compiler-backed operations that resolve what this answer matched by name, for the languages a provider serves in this workspace; absent when nothing is inferred or nothing serves it. |
 | `revision` | [`WireWorkspaceRevision`](#wireworkspacerevision) | required | The revision callers and symbols' handles belong to. |
 | `symbols` | array of [`WireChangedSymbol`](#wirechangedsymbol) | required |  |
+| `unsupported` | array of [`WireUnsupportedFiles`](#wireunsupportedfiles) | optional | Changed files Crosscut has no language for, by extension, most files first, at most 20 extensions: not indexed and not a gap in `coverage`. |
 
 #### Example
 
@@ -663,6 +664,8 @@ symbols: 2  (cols: qualified_name kind at change)  by file
   src/widget.toy
     Widget.render method :17-19 modified
     blit method :31-32 removed
+unsupported: 1  (cols: example extension files)
+  Cargo.lock .lock 1
 refs: 2  (cols: ref qualified_name kind at)
   #1 main function src/main.toy:2-4
   #2 Widget.render method src/widget.toy:17-19
@@ -2352,7 +2355,6 @@ One of:
 | `checkout_changed` | The answer may predate a change to the checkout; a retry can help. |
 | `checkout_unwatched` | The checkout is not watched, so its freshness is unknown; `workspace.index` updates it. |
 | `not_searched` | Reachable by the search but not searched, by the build's own structure. |
-| `unsupported_language` | No language plugin owns the file; its symbols and edges are not indexed, so use text search. |
 
 ### WireHover
 

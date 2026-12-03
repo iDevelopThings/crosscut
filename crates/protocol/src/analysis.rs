@@ -14,7 +14,7 @@ use crate::id::{WireWorkspaceRevision, WorkspaceIdStr};
 use crate::resolve::WireResolver;
 use crate::structural::{
     WireCoverage, WireEdge, WireLines, WireProvenance, WireSite, WireSymbol, WireSymbolKind,
-    coverage, encode_cursor, page_request, path_param, provenance,
+    WireUnsupportedFiles, coverage, encode_cursor, page_request, path_param, provenance,
 };
 
 /// Callers' depth when a change impact request names none.
@@ -186,6 +186,10 @@ pub struct ChangeImpactResponse {
     /// Breadth first: every caller at depth 1, then 2, each site once; a calling symbol's own
     /// callers are followed from where it is first found.
     pub callers: Vec<WireImpactCaller>,
+    /// Changed files Crosscut has no language for, by extension, most files first, at most 20
+    /// extensions: not indexed and not a gap in `coverage`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unsupported: Vec<WireUnsupportedFiles>,
     /// Compiler-backed operations that resolve what this answer matched by name, for the
     /// languages a provider serves in this workspace; absent when nothing is inferred or
     /// nothing serves it.
@@ -238,6 +242,11 @@ impl From<&Answer<ChangeImpact>> for ChangeImpactResponse {
                     depth: caller.depth,
                     edge: WireEdge::from(&caller.edge),
                 })
+                .collect(),
+            unsupported: impact
+                .unsupported
+                .iter()
+                .map(WireUnsupportedFiles::from)
                 .collect(),
             resolve_with: Vec::new(),
         }

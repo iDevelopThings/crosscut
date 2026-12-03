@@ -169,5 +169,12 @@
       "path": "src/widget.toy",
       "qualified_name": "blit"
     }
+  ],
+  "unsupported": [
+    {
+      "example": "Cargo.lock",
+      "extension": ".lock",
+      "files": 1
+    }
   ]
 }
