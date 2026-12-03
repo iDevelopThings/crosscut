@@ -159,6 +159,7 @@ sealed partial class Base
                 return new Gap(Gap.OutsideProject, p,
                     "the project did not load" + (why.Count > 0 ? ": " + string.Join("; ", why) : ""));
             })
+            .Concat(Unreferenced(solution, failing, problems))
             .ToImmutableArray();
         solution = Unlocked(solution);
         var host = HostAnalyzers.Load(Path.GetDirectoryName(path)!);
@@ -265,6 +266,35 @@ sealed partial class Base
     static bool IsBeneath(string path, string directory) =>
         path.Equals(directory, Uris.PathComparison)
         || path.StartsWith(directory.TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar, Uris.PathComparison);
+
+    /// The core library's file names: a project referencing none of them has no framework.
+    static readonly string[] CoreLibraries = ["mscorlib.dll", "netstandard.dll", "System.Runtime.dll", "System.Private.CoreLib.dll"];
+
+    /// A gap for each loaded project that references no core library: its design-time build
+    /// failed before resolving references (a target ahead of `ResolveAssemblyReferences` that
+    /// fails, say), so MSBuildWorkspace keeps its sources with no framework, and every
+    /// answer about it would be built on errors such as CS0518. The load failures no project
+    /// path names are the likely cause, so the gap carries them.
+    static IEnumerable<Gap> Unreferenced(Solution solution, HashSet<string> failing, IEnumerable<WorkspaceDiagnostic> problems)
+    {
+        var unattributed = problems
+            .Where(p => p.Kind == WorkspaceDiagnosticKind.Failure && !ProjectPath().IsMatch(p.Message))
+            .Select(p => p.Message)
+            .ToList();
+        foreach (var project in solution.Projects)
+        {
+            if (project.FilePath is null || project.Language != LanguageNames.CSharp || failing.Contains(Uris.Normal(project.FilePath)))
+                continue;
+            var core = project.MetadataReferences.OfType<PortableExecutableReference>()
+                .Any(r => r.FilePath is not null && CoreLibraries.Contains(Path.GetFileName(r.FilePath), StringComparer.OrdinalIgnoreCase));
+            if (core)
+                continue;
+            Log.Write($"{project.Name} loaded without a framework reference");
+            yield return new Gap(Gap.OutsideProject, Uris.Normal(project.FilePath),
+                $"{project.Name} loaded without its framework references, so its design-time build failed and its types do not resolve"
+                + (unattributed.Count > 0 ? ": " + string.Join("; ", unattributed) : ""));
+        }
+    }
 
     [GeneratedRegex(@"'([^']+\.[a-z]{1,3}proj)'", RegexOptions.IgnoreCase)]
     private static partial Regex ProjectPath();

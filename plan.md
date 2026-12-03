@@ -553,6 +553,7 @@ This section is for work that is not a deliverable in [section 5](#5-delivery-or
 
 ### Unscheduled
 
+- [ ] `plugins/csharp` **The dedicated server fails references on an unresolved analyzer.** `roslyn-language-server` answered `semantic.references` with -32603 `Unexpected value 'UnresolvedAnalyzerReference'` on a GameEngine own checkout whose Autofac.CodeGen was unbuilt (2026-12-03), so the call fails rather than answering with a gap. Test: an own-checkout view of a project with an analyzer `ProjectReference` to an unbuilt project answers references with a gap naming the analyzer.
 - [ ] `plugins/csharp` **An own checkout whose built-file references are unbuilt still answers complete (KI-5637, KI-6681).** A restored but unbuilt checkout (a sample's `HintPath` into the engine's output) loads with those references removed, which neither the dedicated server nor `missing_from_checkout` reports. Test: a project naming a missing built file in an own-checkout view answers a gap naming it.
 
 - [ ] `crates/service` **The superseded-file retry has no test.** A semantic call whose file changes on disk after its revision is now computed again on the next settled revision (`routed`, up to three), instead of answering busy; nothing fails if that loop breaks. Test: a Go scenario or service test that edits the file between the snapshot and the server's read, and gets an answer at the newer revision.

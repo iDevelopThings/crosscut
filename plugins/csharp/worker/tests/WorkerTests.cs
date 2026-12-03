@@ -676,14 +676,39 @@ public sealed class WorkerLifetimeTests
             """);
         Directory.CreateDirectory(Path.Combine(root, "broken"));
         File.WriteAllText(Path.Combine(root, "broken", "Broken.csproj"), "<Project><this is not");
+        // unreferenced/ evaluates, but a target ahead of reference resolution fails (Kiln.Tests'
+        // build-tool resolver, KI-5637), so it loads with no framework.
+        var unreferenced = Path.Combine(root, "unreferenced");
+        Directory.CreateDirectory(unreferenced);
+        File.WriteAllText(Path.Combine(unreferenced, "Unreferenced.csproj"), """
+            <Project Sdk="Microsoft.NET.Sdk">
+              <PropertyGroup>
+                <TargetFramework>net8.0</TargetFramework>
+              </PropertyGroup>
+              <Target Name="FailBeforeReferences" BeforeTargets="ResolveAssemblyReferences">
+                <MSBuild Projects="Resolve.proj" Targets="Resolve" />
+              </Target>
+            </Project>
+            """);
+        File.WriteAllText(Path.Combine(unreferenced, "Resolve.proj"), """
+            <Project>
+              <Target Name="Resolve">
+                <Exec Command="exit 1" />
+              </Target>
+            </Project>
+            """);
+        File.WriteAllText(Path.Combine(unreferenced, "Plain.cs"), "class Plain { object o; }\n");
         var solution = Path.Combine(root, "All.slnx");
         File.WriteAllText(solution, """
             <Solution>
               <Project Path="probe/Probe.csproj" />
               <Project Path="broken/Broken.csproj" />
+              <Project Path="unreferenced/Unreferenced.csproj" />
             </Solution>
             """);
         await Task.Run(() => Processes.Run("dotnet", ["restore", Path.Combine(probe, "Probe.csproj")], root),
+            TestContext.Current.CancellationToken);
+        await Task.Run(() => Processes.Run("dotnet", ["restore", Path.Combine(unreferenced, "Unreferenced.csproj")], root),
             TestContext.Current.CancellationToken);
 
         await using var worker = await WorkerProcess.StartAsync();
@@ -700,6 +725,8 @@ public sealed class WorkerLifetimeTests
         var gaps = coverage["params"]!["gaps"]!.AsArray().Select(g => ((string)g!["reason"]!, Path.GetFileName((string)g["path"]!), (string)g["detail"]!)).ToList();
         Assert.Contains(gaps, g => g is ("outside_project", "Broken.csproj", _));
         Assert.Contains(gaps, g => g.Item1 == "outside_project" && g.Item2 == "Probe.csproj" && g.Item3.Contains("Bad.dll"));
+        Assert.Contains(gaps, g => g is ("outside_project", "Unreferenced.csproj", _) && g.Item3.Contains("framework references"));
+        Assert.DoesNotContain(gaps, g => g.Item2 == "Probe.csproj" && g.Item3.Contains("framework references"));
         Assert.DoesNotContain(client.Received, m => (string?)m["method"] == "crosscut/failed");
     }
 
