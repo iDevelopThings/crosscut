@@ -5,9 +5,12 @@
 use crosscut_contracts::settings::{SettingValue, SettingsProblem, unusable_pattern};
 use crosscut_contracts::source::WorkspacePath;
 
-/// The files `solution`, `build` and `restore` may name: a solution, a solution filter or one
-/// project.
+/// The files `solution` may name: a solution, a solution filter or one project.
 pub(crate) const SOLUTION_EXTENSIONS: &[&str] = &[".sln", ".slnx", ".slnf", ".csproj"];
+
+/// The files `build` and `restore` may name: those, or any MSBuild project (`.proj`), since a
+/// prepare step only runs `dotnet build` or `dotnet restore` on it and the view never loads it.
+const PREPARE_EXTENSIONS: &[&str] = &[".sln", ".slnx", ".slnf", ".csproj", ".proj"];
 
 const KEYS: &[&str] = &[
     "solution",
@@ -87,7 +90,7 @@ pub(crate) fn check(table: &SettingValue) -> Vec<SettingsProblem> {
             let Some(text) = value.as_str() else {
                 return Some(format!("is {}, not a string", value.kind()));
             };
-            solution_problem(text)
+            solution_problem(text, SOLUTION_EXTENSIONS)
         }
         _ => {
             let SettingValue::Array(items) = value else {
@@ -99,7 +102,7 @@ pub(crate) fn check(table: &SettingValue) -> Vec<SettingsProblem> {
                     Some(text) if key == "inputs" => unusable_pattern(text).map(str::to_owned),
                     Some(text) if key == "copy" => copy_problem(text),
                     Some(text) if key == "additional_file_extensions" => extension_problem(text),
-                    Some(text) => solution_problem(text),
+                    Some(text) => solution_problem(text, PREPARE_EXTENSIONS),
                 };
                 if let Some(message) = message {
                     problems
@@ -116,16 +119,17 @@ pub(crate) fn check(table: &SettingValue) -> Vec<SettingsProblem> {
     problems
 }
 
-/// Why `text` cannot name a solution or project, or a pattern of them, inside the workspace.
-fn solution_problem(text: &str) -> Option<String> {
+/// Why `text` cannot name a file ending in one of `extensions`, or a pattern of them, inside
+/// the workspace.
+fn solution_problem(text: &str, extensions: &[&str]) -> Option<String> {
     let Ok(path) = WorkspacePath::new(text) else {
         return Some("is not a relative path inside the workspace".into());
     };
     let key = path.comparison_key();
-    (!SOLUTION_EXTENSIONS.iter().any(|ext| key.ends_with(ext))).then(|| {
+    (!extensions.iter().any(|ext| key.ends_with(ext))).then(|| {
         format!(
             "names neither a solution nor a project: {}",
-            SOLUTION_EXTENSIONS.join(", ")
+            extensions.join(", ")
         )
     })
 }

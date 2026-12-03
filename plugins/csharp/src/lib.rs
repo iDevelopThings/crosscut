@@ -253,7 +253,10 @@ mod tests {
             )
         };
         let valid = table(&[
-            ("build", strings(&["GameEngine.slnx", "tools/Tool.csproj"])),
+            (
+                "build",
+                strings(&["GameEngine.slnx", "tools/Tool.csproj", ".lsp/Layout.proj"]),
+            ),
             (
                 "restore",
                 strings(&["samples/*/*.slnx", "samples/**/*.SLN"]),
@@ -272,6 +275,7 @@ mod tests {
         assert_eq!(
             problems(&table(&[
                 ("build", strings(&["../Up.slnx", "README.md"])),
+                ("solution", SettingValue::String(".lsp/Layout.proj".into())),
                 (
                     "restore",
                     SettingValue::Array(vec![SettingValue::Integer(2)])
@@ -291,7 +295,7 @@ mod tests {
                 "additional_file_extensions[1]: is not an extension with its leading dot, such as `.hlsl`",
                 "additional_file_extensions[2]: is not an extension with its leading dot, such as `.hlsl`",
                 "build[0]: is not a relative path inside the workspace",
-                "build[1]: names neither a solution nor a project: .sln, .slnx, .slnf, .csproj",
+                "build[1]: names neither a solution nor a project: .sln, .slnx, .slnf, .csproj, .proj",
                 "copy[0]: is not a relative path inside the workspace",
                 "copy[1]: holds `**`; name each directory, with `*` for any one",
                 "copy[2]: holds `[`; only `*` and `?` match, each within one segment",
@@ -299,6 +303,7 @@ mod tests {
                 "inputs[1]: ends with white space, which gitignore syntax drops",
                 "inputs[2]: is an empty pattern",
                 "restore[0]: is an integer, not a string",
+                "solution: names neither a solution nor a project: .sln, .slnx, .slnf, .csproj",
             ]
         );
         assert_eq!(
