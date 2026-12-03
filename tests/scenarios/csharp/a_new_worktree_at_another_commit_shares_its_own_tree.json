@@ -1,0 +1,42 @@
+{
+  "about": "ADR 0005 §4: a base checkout per tree. A worktree first opened clean at a commit that changed a project input (KI-7362: GameEngine's crosscut.toml and Directory.Build.props) is placed on the base of its own tree, not on its own checkout: its first pass builds that tree's index base instead of taking a sibling's, against which the commit's inputs would count as changed.",
+  "servers": false,
+  "checkouts": {
+    "main": {
+      "repository": [],
+      "files": {
+        "App.slnx": ["<!-- input -->\n"],
+        "src/App/App.csproj": ["<!-- input -->\n"],
+        "Directory.Build.props": ["<!-- input -->\n"],
+        "src/App/Program.cs": ["class Program {}\n"]
+      }
+    },
+    "wt": {
+      "worktree_of": "main",
+      "files": {
+        "Directory.Build.props": ["<!-- input -->\n", "<!-- committed in the worktree -->\n"]
+      }
+    }
+  },
+  "steps": [
+    {"open": "main"},
+    {
+      "about": "Placed, then refused by the test double that starts no server.",
+      "call": "semantic.definition",
+      "params": {"workspace_id": "$main", "path": "src/App/Program.cs", "line": 1, "column": 7},
+      "error": {"code": "unavailable", "reason": {"$contains": "starts no server"}}
+    },
+    {"placement": {"of": "main", "shared": true, "inputs_changed": false}},
+    {
+      "about": "The worktree commits its input change before Crosscut first sees it, so it opens clean at a new commit.",
+      "run": {"in": "wt", "command": ["git", "commit", "-q", "-am", "input change"]}
+    },
+    {"open": "wt"},
+    {
+      "call": "semantic.definition",
+      "params": {"workspace_id": "$wt", "path": "src/App/Program.cs", "line": 1, "column": 7},
+      "error": {"code": "unavailable", "reason": {"$contains": "starts no server"}}
+    },
+    {"placement": {"of": "wt", "shared": true, "inputs_changed": false, "inputs_not_as": ["main"]}}
+  ]
+}

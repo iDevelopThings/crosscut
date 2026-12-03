@@ -1712,7 +1712,11 @@ impl Indexer {
     }
 
     /// The base that leaves the smallest overlay, building one when none leaves it within
-    /// [`BATCH_LIMIT`], and the overlay against it.
+    /// [`BATCH_LIMIT`], and the overlay against it. A workspace's first pass, like one after
+    /// `HEAD` moved, builds its own tree's base first: a sibling's base at another commit may
+    /// leave a small overlay, but one holding project inputs puts every semantic view of the
+    /// workspace on its own checkout (ADR 0005 §3), unbuilt, though a base of its tree would
+    /// serve it.
     #[allow(clippy::too_many_arguments)]
     fn choose_base(
         &self,
@@ -1726,7 +1730,7 @@ impl Indexer {
     ) -> Result<(Option<BaseMapKey>, Vec<FileChange>), DomainError> {
         let views = &self.parts.views;
         let tree = self.tree_key(walk);
-        if head_moved
+        if (head_moved || previous.is_none())
             && let Some(key) = tree
             && self.build_tree_base(cx, record, walk, key, report)?
         {
