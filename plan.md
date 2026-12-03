@@ -554,7 +554,6 @@ This section is for work that is not a deliverable in [section 5](#5-delivery-or
 
 ### Unscheduled
 
-- [ ] `crates/protocol` **One failing item fails a whole batch (KI-8372).** A `paths`/`positions` batch with one unsupported file returns only that error. Test: a batch of a supported and an unsupported file answers the first, with the second's failure in `each` and a gap.
 - [ ] `crates/service` **`graph.change_impact` panics on some commits (KI-8466):** `range end index 21 out of range for slice of length 20`, likely `impact.rs:78`. Test: the reproducing definition shapes in a unit or scenario case.
 - [ ] `crates/service` **Unsupported files read as complete coverage (KI-7144, KI-7772, KI-8374).** `change_impact` and `index_coverage` list `.ps1`/`.c`/`.slang` files with no symbols and say complete. Test: a changed file no language owns gives an `unsupported_language` gap naming it.
 - [ ] `crates/service` **No merge-base mode for `change_impact` (KI-7149).** Comparing against `main` counts main's own later changes. Test: a branch behind main compared with `merge_base` lists only the branch's changes.

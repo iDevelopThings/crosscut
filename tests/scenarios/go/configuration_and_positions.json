@@ -370,6 +370,29 @@
       }
     },
     {
+      "about": "One file no language owns fails alone in a batch: the Go file is answered, the other has its error in `each` and a gap.",
+      "write": {"a/notes/readme.slang": "not a source file of any language\n"},
+      "call": "semantic.diagnostics",
+      "params": {"workspace_id": "$a", "paths": ["uni/use.go", "notes/readme.slang"]},
+      "expect": {
+        "coverage": {
+          "complete": false,
+          "gaps": {"$unordered": [{"reason": "other", "path": "notes/readme.slang"}]}
+        },
+        "analyzed": {"kind": "files", "paths": ["uni/use.go", "notes/readme.slang"]},
+        "each": [
+          {"error": null},
+          {"count": 0, "error": {"code": "unavailable"}}
+        ]
+      }
+    },
+    {
+      "about": "A single file no language owns still fails the call.",
+      "call": "semantic.diagnostics",
+      "params": {"workspace_id": "$a", "path": "notes/readme.slang"},
+      "error": {"code": "unavailable"}
+    },
+    {
       "about": "References, declaration included, asked at the declaration on the line after the byte-order mark.",
       "call": "semantic.references",
       "params": {

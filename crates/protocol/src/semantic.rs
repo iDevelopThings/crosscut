@@ -157,6 +157,27 @@ pub struct WireBatchItem {
     pub count: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project_id: Option<ContextIdStr>,
+    /// Present when this item failed: it contributed no results, and `coverage` has a gap for
+    /// it. The other items are answered.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<WireBatchError>,
+}
+
+/// Why one item of a batched call failed.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct WireBatchError {
+    /// The failure's `data.code`, such as `unavailable`.
+    pub code: String,
+    pub message: String,
+}
+
+impl From<&WireError> for WireBatchError {
+    fn from(error: &WireError) -> Self {
+        Self {
+            code: error.reason(),
+            message: error.message.clone(),
+        }
+    }
 }
 
 /// What `semantic.diagnostics` analyzes.
