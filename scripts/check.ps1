@@ -672,6 +672,7 @@ try {
                 'References_include_declarations_as_asked_and_follow_the_sessions_fork',
                 'References_name_a_project_using_the_searched_one_as_a_built_file_outside_the_checkout_as_not_searched',
                 'A_loaded_projects_analyzer_and_built_file_outside_the_checkout_can_be_rebuilt',
+                'An_edited_generator_project_changes_what_its_consumers_generate_in_that_session_only',
                 'A_project_or_analyzer_that_fails_to_load_is_a_gap_and_fails_nothing',
                 'A_failed_load_sends_crosscut_failed_and_the_worker_exits',
                 'Messages_before_the_load_apply_in_order_and_requests_wait_for_it',

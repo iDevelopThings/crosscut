@@ -954,4 +954,104 @@ public sealed class WorkerLifetimeTests
         });
         Assert.Equal(2, (await Diagnose()).Codes.Count(code => code == "CS0246"));
     }
+
+    static string MarkerGenerator(string marker) => $$"""
+        using Microsoft.CodeAnalysis;
+
+        [Generator(LanguageNames.CSharp)]
+        public sealed class MarkerGenerator : IIncrementalGenerator
+        {
+            public void Initialize(IncrementalGeneratorInitializationContext context) =>
+                context.RegisterPostInitializationOutput(output =>
+                    output.AddSource("Marker.g.cs", "internal static class {{marker}} { }\n"));
+        }
+        """;
+
+    /// KI-8227: a generator project of the solution that a session edits provides its consumers'
+    /// generators as compiled from the session's source, not as built into the base from the
+    /// base's; closing the edit returns the base's.
+    [Fact]
+    public async Task An_edited_generator_project_changes_what_its_consumers_generate_in_that_session_only()
+    {
+        var host = Path.GetDirectoryName(typeof(Microsoft.CodeAnalysis.Compilation).Assembly.Location)!;
+        var solution = await Task.Run(() => Solutions.Prepare(new Dictionary<string, string>
+        {
+            ["gen/Gen.csproj"] = $"""
+                <Project Sdk="Microsoft.NET.Sdk">
+                  <PropertyGroup>
+                    <TargetFramework>net10.0</TargetFramework>
+                  </PropertyGroup>
+                  <ItemGroup>
+                    <Reference Include="Microsoft.CodeAnalysis" HintPath="{Path.Combine(host, "Microsoft.CodeAnalysis.dll")}" />
+                    <Reference Include="Microsoft.CodeAnalysis.CSharp" HintPath="{Path.Combine(host, "Microsoft.CodeAnalysis.CSharp.dll")}" />
+                  </ItemGroup>
+                </Project>
+                """,
+            ["gen/MarkerGenerator.cs"] = MarkerGenerator("Marker1"),
+            ["p/P.csproj"] = """
+                <Project Sdk="Microsoft.NET.Sdk">
+                  <PropertyGroup>
+                    <TargetFramework>net8.0</TargetFramework>
+                  </PropertyGroup>
+                  <ItemGroup>
+                    <Analyzer Include="../gen/bin/Debug/net10.0/Gen.dll" />
+                  </ItemGroup>
+                </Project>
+                """,
+            ["p/Caller.cs"] = "internal static class Caller\n{\n    static object[] M() => [typeof(Marker1), typeof(Marker2)];\n}\n",
+        }, ["gen/Gen.csproj", "p/P.csproj"]));
+        var root = Path.GetDirectoryName(solution)!;
+        string At(string relative) => Path.Combine(root, relative.Replace('/', Path.DirectorySeparatorChar));
+        // What the base build of the generator's source produced.
+        Directory.CreateDirectory(At("gen/bin/Debug/net10.0"));
+        Base.EmitAnalyzers(At("gen/bin/Debug/net10.0/Gen.dll"), MarkerGenerator("Marker1"));
+        await using var worker = await WorkerProcess.StartAsync();
+        await using var edited = await worker.ConnectAsync();
+        await using var other = await worker.ConnectAsync();
+        await edited.InitializeAsync(root, solution);
+        await other.InitializeAsync(root, solution);
+        async Task<(string Message, JsonNode? Coverage)> Diagnose(LspClient client)
+        {
+            var response = await client.RequestAsync("textDocument/diagnostic", new JsonObject
+            {
+                ["textDocument"] = Wire.Document(Wire.FileUri(At("p/Caller.cs"))),
+            }, TestContext.Current.CancellationToken);
+            var item = Assert.Single(response["result"]!["items"]!.AsArray())!;
+            Assert.Equal("CS0246", (string?)item["code"]);
+            return ((string)item["message"]!, WorkerTests.Coverage(client, response));
+        }
+
+        // The base's generator makes Marker1 and not Marker2.
+        Assert.Contains("Marker2", (await Diagnose(edited)).Message);
+        var generator = Wire.FileUri(At("gen/MarkerGenerator.cs"));
+        await edited.NotifyAsync("textDocument/didOpen", new JsonObject
+        {
+            ["textDocument"] = new JsonObject { ["uri"] = generator, ["languageId"] = "csharp", ["version"] = 1, ["text"] = MarkerGenerator("Marker2") },
+        });
+        // Now Marker2 exists and Marker1 does not.
+        var (message, coverage) = await Diagnose(edited);
+        Assert.Contains("Marker1", message);
+        Assert.Null(coverage);
+
+        // Another session, which edited nothing, still sees the base's.
+        Assert.Contains("Marker2", (await Diagnose(other)).Message);
+
+        // A generator that does not compile leaves the base's, and says so.
+        await edited.NotifyAsync("textDocument/didChange", new JsonObject
+        {
+            ["textDocument"] = new JsonObject { ["uri"] = generator, ["version"] = 2 },
+            ["contentChanges"] = new JsonArray(new JsonObject { ["text"] = "this does not compile" }),
+        });
+        (message, coverage) = await Diagnose(edited);
+        Assert.Contains("Marker2", message);
+        var gap = Assert.Single(coverage!["gaps"]!.AsArray())!;
+        Assert.Equal("outside_project", (string?)gap["reason"]);
+        Assert.Contains("does not compile", (string?)gap["detail"]);
+
+        // Closing the edit returns the base's generator.
+        await edited.NotifyAsync("textDocument/didClose", new JsonObject { ["textDocument"] = Wire.Document(generator) });
+        (message, coverage) = await Diagnose(edited);
+        Assert.Contains("Marker2", message);
+        Assert.Null(coverage);
+    }
 }

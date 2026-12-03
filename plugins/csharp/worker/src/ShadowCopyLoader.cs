@@ -46,6 +46,21 @@ sealed class ShadowCopyLoader : IAnalyzerAssemblyLoader
         Directory.CreateDirectory(root);
     }
 
+    /// Writes an analyzer assembly a session compiled to a folder of its own and returns its
+    /// path. The assembly's dependencies are those its original location holds.
+    public string Emitted(string original, byte[] image)
+    {
+        var folder = Path.Combine(root, "emitted-" + Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(image))[..16]);
+        var path = Path.Combine(folder, Path.GetFileName(original));
+        if (!File.Exists(path))
+        {
+            Directory.CreateDirectory(folder);
+            File.WriteAllBytes(path, image);
+        }
+        AddDependencyLocation(original);
+        return path;
+    }
+
     public void AddDependencyLocation(string fullPath) =>
         dependencyFolders.TryAdd(Path.GetDirectoryName(Path.GetFullPath(fullPath))!, 0);
 

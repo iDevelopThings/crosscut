@@ -6,6 +6,7 @@
 
 mod backend;
 mod discovery;
+mod restore;
 pub mod server;
 mod settings;
 pub mod worker;
