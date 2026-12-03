@@ -324,6 +324,25 @@ impl WireError {
         self.data.rpc_code()
     }
 
+    /// The stable snake_case name of the failure: `data.code`.
+    pub fn reason(&self) -> String {
+        match serde_json::to_value(&self.data) {
+            Ok(serde_json::Value::Object(mut fields)) => match fields.remove("code") {
+                Some(serde_json::Value::String(code)) => code,
+                _ => "internal".to_owned(),
+            },
+            _ => "internal".to_owned(),
+        }
+    }
+
+    /// Whether the whole call is stopped, not just the batch item that met it.
+    pub fn stops_the_call(&self) -> bool {
+        matches!(
+            self.data,
+            ErrorData::Cancelled | ErrorData::DeadlineExceeded
+        )
+    }
+
     pub fn unknown_method(method: &str) -> Self {
         Self::new(
             format!("Unknown method {method}."),

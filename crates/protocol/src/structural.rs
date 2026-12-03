@@ -20,6 +20,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 use crate::error::WireError;
 use crate::id::{WireWorkspaceRevision, WorkspaceIdStr};
 use crate::resolve::WireResolver;
+use crate::semantic::WireBatchError;
 
 /// Symbols per page when a request names no limit.
 pub const DEFAULT_SYMBOL_LIMIT: u32 = 100;
@@ -664,6 +665,16 @@ impl From<Matched> for WireMatched {
     }
 }
 
+/// One symbol of a `symbols` call: what it matched, or why it failed. A failed symbol matched
+/// nothing and contributes no answers; `coverage` has a gap for it.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct WireSourceEach {
+    #[serde(flatten)]
+    pub matched: WireMatched,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<WireBatchError>,
+}
+
 /// Sites per page when a neighbors request names no limit.
 pub const DEFAULT_EDGE_LIMIT: u32 = 100;
 
@@ -1108,10 +1119,10 @@ pub struct SymbolSourceResponse {
     pub coverage: WireCoverage,
     /// What `symbol` matched; for `symbols`, the sum.
     pub matched: WireMatched,
-    /// For `symbols`: what each matched, in order. Its first `answered` answers are the
+    /// For `symbols`: what each matched, or why it failed, in order. Its first `answered` answers are the
     /// first symbol's, the next the second's, and so on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub each: Option<Vec<WireMatched>>,
+    pub each: Option<Vec<WireSourceEach>>,
     /// One per definition answered, by qualified name, then path and line; empty when a
     /// name matched none.
     pub answers: Vec<WireSymbolText>,

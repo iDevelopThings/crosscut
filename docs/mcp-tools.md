@@ -873,7 +873,7 @@ Loaded up front: **yes** (`_meta` `anthropic/alwaysLoad`: Claude Code puts its s
 |---|---|---|---|
 | `answers` | array of [`WireSymbolText`](#wiresymboltext) | required | One per definition answered, by qualified name, then path and line; empty when a name matched none. |
 | `coverage` | [`WireCoverage`](#wirecoverage) | required | Incomplete when a declaration did not parse throughout, or when a file changed on disk since the revision so its text is absent; for a name, also when files a lookup may miss are not indexed. |
-| `each` | array of [`WireMatched`](#wirematched) | optional | For `symbols`: what each matched, in order. Its first `answered` answers are the first symbol's, the next the second's, and so on. |
+| `each` | array of [`WireSourceEach`](#wiresourceeach) | optional | For `symbols`: what each matched, or why it failed, in order. Its first `answered` answers are the first symbol's, the next the second's, and so on. |
 | `matched` | [`WireMatched`](#wirematched) | required | What `symbol` matched; for `symbols`, the sum. |
 | `more` | string | optional | When an answer is a long definition's head and members, how to read the rest. |
 | `provenance` | [`WireProvenance`](#wireprovenance) | required |  |
@@ -2089,6 +2089,15 @@ from 0, in file order), say which; without them the call is refused, naming each
 | `path` | string | optional |  |
 | `qualified_name` | string | required |  |
 
+### WireBatchError
+
+Why one item of a batched call failed.
+
+| Name | Type | Required | Description |
+|---|---|---|---|
+| `code` | string | required | The failure's `data.code`, such as `unavailable`. |
+| `message` | string | required |  |
+
 ### WireBatchItem
 
 One item of a batched semantic call: how many of the answer's results are its own,
@@ -2097,6 +2106,7 @@ which follow the earlier items' results, and the project it was interpreted in.
 | Name | Type | Required | Description |
 |---|---|---|---|
 | `count` | integer | required |  |
+| `error` | [`WireBatchError`](#wirebatcherror) | optional | Present when this item failed: it contributed no results, and `coverage` has a gap for it. The other items are answered. |
 | `project_id` | string `^ctx_[0-9a-f]{32}$` | optional | A project context's ID: the project an answer was interpreted in. |
 
 ### WireCall
@@ -2670,6 +2680,18 @@ Where an edge was found.
 | `line` | integer ≥ 1 | required | The line `range` starts on, numbered from 1, so the site can be cited without reading the file. |
 | `path` | string | required | Forward-slash path relative to the workspace root. |
 | `range` | [`WireRange`](#wirerange) | required |  |
+
+### WireSourceEach
+
+One symbol of a `symbols` call: what it matched, or why it failed. A failed symbol matched
+nothing and contributes no answers; `coverage` has a gap for it.
+
+| Name | Type | Required | Description |
+|---|---|---|---|
+| `answered` | integer | required | Answered, at most 8; each `answers` item is one. A coverage gap names the rest. |
+| `error` | [`WireBatchError`](#wirebatcherror) | optional |  |
+| `total` | integer | required | Definitions that matched; at least this many when not `total_exact`. |
+| `total_exact` | boolean | required | Whether `total` counts every match; a name with thousands of definitions is counted only as far as a bounded scan, which coverage then says. |
 
 ### WireSourceMember
 

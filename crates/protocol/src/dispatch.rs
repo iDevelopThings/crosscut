@@ -5,7 +5,7 @@ use std::path::Path;
 use std::pin::Pin;
 
 use crate::id::ContextIdStr;
-use crate::semantic::{WireAnalyzed, WireBatchItem};
+use crate::semantic::{WireAnalyzed, WireBatchError, WireBatchItem};
 use crosscut_contracts::error::DomainError;
 use crosscut_contracts::evidence::{Answer, Coverage, CoverageGap, Cursor, GapReason, Page};
 use crosscut_contracts::graph::{Matched, Sources};
@@ -51,7 +51,8 @@ use crate::structural::{
     FileOutlineRequest, FileOutlineResponse, IndexCoverageRequest, IndexCoverageResponse,
     NeighborsRequest, NeighborsResponse, RankSymbolsRequest, RankSymbolsResponse,
     SearchSymbolsRequest, SearchSymbolsResponse, SearchTextRequest, SearchTextResponse,
-    SymbolSourceRequest, SymbolSourceResponse, TracePathsRequest, TracePathsResponse,
+    SymbolSourceRequest, SymbolSourceResponse, TracePathsRequest, TracePathsResponse, WireMatched,
+    WireSourceEach,
 };
 
 // The wire methods. `connect`, `disconnect` and `maintain` of the lifecycle are deliberately
@@ -623,15 +624,16 @@ pub fn dispatch(
             let request: FileOutlineRequest = parse(params)?;
             let (paths, page) = request.query()?;
             let workspace = request.workspace_id.0;
-            let mut answers = at_one_revision(paths.len(), |i| {
+            let outcomes = at_one_revision(paths.len(), |i| {
                 operations
                     .file_outline(cx, workspace, paths[i].clone(), page.clone())
                     .map_err(WireError::from)
             })?;
+            let mut gaps = failure_gaps(&outcomes, |i| Some(paths[i].clone()));
+            let (mut answers, paths) = successes(outcomes, paths);
             if request.paths.is_none() {
                 return encode(&FileOutlineResponse::from(&answers[0]));
             }
-            let mut gaps = Vec::new();
             for (answer, path) in answers.iter_mut().zip(&paths) {
                 if answer.value.next.take().is_some() {
                     gaps.push(CoverageGap {
@@ -725,28 +727,55 @@ pub fn dispatch(
             let request: SymbolSourceRequest = parse(params)?;
             let symbols = request.query()?;
             let workspace = request.workspace_id.0;
-            let answers = at_one_revision(symbols.len(), |i| {
+            let outcomes = at_one_revision(symbols.len(), |i| {
                 operations
                     .symbol_source(cx, workspace, symbols[i].clone(), request.full)
                     .map_err(WireError::from)
             })?;
+            let mut gaps = failure_gaps(&outcomes, |_| None);
+            let failed = outcomes
+                .iter()
+                .enumerate()
+                .filter(|(_, outcome)| outcome.is_err())
+                .map(|(i, _)| i);
+            for (gap, i) in gaps.iter_mut().zip(failed) {
+                gap.detail = format!("symbol {} of `symbols`: {}", i + 1, gap.detail);
+            }
+            let each: Vec<WireSourceEach> = outcomes
+                .iter()
+                .map(|outcome| match outcome {
+                    Ok(answer) => WireSourceEach {
+                        matched: answer.value.matched.into(),
+                        error: None,
+                    },
+                    Err(error) => WireSourceEach {
+                        matched: WireMatched {
+                            total: 0,
+                            answered: 0,
+                            total_exact: true,
+                        },
+                        error: Some(WireBatchError::from(error)),
+                    },
+                })
+                .collect();
+            let (answers, _) = successes(outcomes, symbols);
             if request.symbols.is_none() {
                 return encode(&SymbolSourceResponse::from(&answers[0]));
             }
-            let each: Vec<Matched> = answers.iter().map(|answer| answer.value.matched).collect();
+            let matched: Vec<Matched> = answers.iter().map(|answer| answer.value.matched).collect();
             let value = Sources {
                 matched: Matched {
-                    total: each.iter().map(|m| m.total).sum(),
-                    answered: each.iter().map(|m| m.answered).sum(),
-                    total_exact: each.iter().all(|m| m.total_exact),
+                    total: matched.iter().map(|m| m.total).sum(),
+                    answered: matched.iter().map(|m| m.answered).sum(),
+                    total_exact: matched.iter().all(|m| m.total_exact),
                 },
                 answers: answers
                     .iter()
                     .flat_map(|answer| answer.value.answers.iter().cloned())
                     .collect(),
             };
-            let mut response = SymbolSourceResponse::from(&joined(answers, value, Vec::new()));
-            response.each = Some(each.into_iter().map(Into::into).collect());
+            let mut response = SymbolSourceResponse::from(&joined(answers, value, gaps));
+            response.each = Some(each);
             encode(&response)
         }
         METHOD_SEARCH_TEXT => {
@@ -771,21 +800,24 @@ pub fn dispatch(
             let request: ReferencesRequest = parse(params)?;
             let queries = request.query()?;
             let workspace = request.workspace_id.0;
-            let mut answers = at_one_revision_together(queries.len(), |i| {
+            let outcomes = at_one_revision_together(queries.len(), |i| {
                 operations
                     .references(cx, workspace, queries[i].clone())
                     .map_err(WireError::from)
             })?;
+            let each = batch_items(&outcomes, |answer| answer.value.items.len());
+            let mut gaps = failure_gaps(&outcomes, |i| Some(queries[i].path.clone()));
+            let (mut answers, paths) =
+                successes(outcomes, queries.iter().map(|q| q.path.clone()).collect());
             if request.positions.is_none() {
                 return encode(&ReferencesResponse::from(&answers[0]));
             }
-            let each = batch_items(&answers, |answer| answer.value.items.len());
-            let gaps = cut_items(
+            gaps.extend(cut_items(
                 &mut answers,
                 |answer| &mut answer.value.next,
                 |i| format!("position {} of `positions`", i + 1),
-                queries.iter().map(|q| q.path.clone()).collect(),
-            );
+                paths,
+            ));
             let value = Page {
                 items: answers
                     .iter_mut()
@@ -801,21 +833,24 @@ pub fn dispatch(
             let request: DiagnosticsRequest = parse(params)?;
             let queries = request.query()?;
             let workspace = request.workspace_id.0;
-            let mut answers = at_one_revision_together(queries.len(), |i| {
+            let outcomes = at_one_revision_together(queries.len(), |i| {
                 operations
                     .diagnostics(cx, workspace, queries[i].clone())
                     .map_err(WireError::from)
             })?;
+            let each = batch_items(&outcomes, |answer| answer.value.diagnostics.items.len());
+            let mut gaps = failure_gaps(&outcomes, |i| Some(queries[i].path.clone()));
+            let (mut answers, paths) =
+                successes(outcomes, queries.iter().map(|q| q.path.clone()).collect());
             if request.paths.is_none() {
                 return encode(&DiagnosticsResponse::from(&answers[0]));
             }
-            let each = batch_items(&answers, |answer| answer.value.diagnostics.items.len());
-            let gaps = cut_items(
+            gaps.extend(cut_items(
                 &mut answers,
                 |answer| &mut answer.value.diagnostics.next,
                 |_| "this file".to_owned(),
-                queries.iter().map(|q| q.path.clone()).collect(),
-            );
+                paths,
+            ));
             let analyzed = answers[0].value.analyzed.clone();
             let value = AnsweredDiagnostics {
                 analyzed,
@@ -923,19 +958,75 @@ pub fn dispatch(
 /// How many times a batch is computed before a workspace that keeps changing refuses it.
 const BATCH_ATTEMPTS: u32 = 2;
 
-/// The answers to `items` calls, all at one revision: computed again when the workspace
-/// moved while they were.
+/// One batch item's outcome: its answer, or the error that failed it.
+type Outcome<T> = Result<Answer<T>, WireError>;
+
+/// The outcomes of `items` calls, the answered ones at one revision: computed again when the
+/// workspace moved while they were. An item that failed is kept as its error, so the others
+/// still answer; when every item failed, the first item's error is the call's. An error that
+/// stops the whole call, such as a cancellation, is the call's at once.
 fn at_one_revision<T>(
     items: usize,
-    mut each: impl FnMut(usize) -> Result<Answer<T>, WireError>,
-) -> Result<Vec<Answer<T>>, WireError> {
+    mut each: impl FnMut(usize) -> Outcome<T>,
+) -> Result<Vec<Outcome<T>>, WireError> {
     for _ in 0..BATCH_ATTEMPTS {
-        let answers = (0..items).map(&mut each).collect::<Result<Vec<_>, _>>()?;
-        if answers.windows(2).all(|w| w[0].revision == w[1].revision) {
-            return Ok(answers);
+        let outcomes = (0..items).map(&mut each).collect();
+        if let Some(settled) = settled(outcomes)? {
+            return Ok(settled);
         }
     }
     Err(DomainError::Busy("the workspace kept changing while the batch was answered".into()).into())
+}
+
+/// `outcomes` when they can be answered: `None` when the answered items are at different
+/// revisions.
+fn settled<T>(outcomes: Vec<Outcome<T>>) -> Result<Option<Vec<Outcome<T>>>, WireError> {
+    if let Some(error) = outcomes
+        .iter()
+        .filter_map(|outcome| outcome.as_ref().err())
+        .find(|error| error.stops_the_call())
+    {
+        return Err(error.clone());
+    }
+    if outcomes.iter().all(Result::is_err) {
+        return Err(outcomes
+            .into_iter()
+            .find_map(Result::err)
+            .expect("a batch has an item"));
+    }
+    let mut revisions = outcomes
+        .iter()
+        .filter_map(|outcome| outcome.as_ref().ok())
+        .map(|answer| answer.revision);
+    let first = revisions.next();
+    Ok(revisions.all(|revision| Some(revision) == first).then_some(outcomes))
+}
+
+/// The answered items, each with the entry of `of` it answers; failed items are left out.
+fn successes<T, O>(outcomes: Vec<Outcome<T>>, of: Vec<O>) -> (Vec<Answer<T>>, Vec<O>) {
+    outcomes
+        .into_iter()
+        .zip(of)
+        .filter_map(|(outcome, of)| outcome.ok().map(|answer| (answer, of)))
+        .unzip()
+}
+
+/// A coverage gap for each failed item, naming its path where it has one.
+fn failure_gaps<T>(
+    outcomes: &[Outcome<T>],
+    path: impl Fn(usize) -> Option<WorkspacePath>,
+) -> Vec<CoverageGap> {
+    outcomes
+        .iter()
+        .enumerate()
+        .filter_map(|(i, outcome)| {
+            outcome.as_ref().err().map(|error| CoverageGap {
+                reason: GapReason::Other,
+                path: path(i),
+                detail: error.message.clone(),
+            })
+        })
+        .collect()
 }
 
 /// One answer of `value` for a batch: the first answer's revision and provenance, and every
@@ -970,10 +1061,10 @@ fn joined<T, U>(answers: Vec<Answer<T>>, value: U, extra: Vec<CoverageGap>) -> A
 /// one turn of its repository's share.
 fn at_one_revision_together<T: Send>(
     items: usize,
-    each: impl Fn(usize) -> Result<Answer<T>, WireError> + Sync,
-) -> Result<Vec<Answer<T>>, WireError> {
+    each: impl Fn(usize) -> Outcome<T> + Sync,
+) -> Result<Vec<Outcome<T>>, WireError> {
     for _ in 0..BATCH_ATTEMPTS {
-        let answers = std::thread::scope(|scope| {
+        let outcomes = std::thread::scope(|scope| {
             let running: Vec<_> = (0..items)
                 .map(|i| {
                     let each = &each;
@@ -987,10 +1078,10 @@ fn at_one_revision_together<T: Send>(
                         Err(DomainError::Internal("a batch item panicked".into()).into())
                     })
                 })
-                .collect::<Result<Vec<_>, _>>()
-        })?;
-        if answers.windows(2).all(|w| w[0].revision == w[1].revision) {
-            return Ok(answers);
+                .collect()
+        });
+        if let Some(settled) = settled(outcomes)? {
+            return Ok(settled);
         }
     }
     Err(DomainError::Busy("the workspace kept changing while the batch was answered".into()).into())
@@ -998,14 +1089,22 @@ fn at_one_revision_together<T: Send>(
 
 /// Each item's share of a batch's results, and the project it was interpreted in.
 fn batch_items<T>(
-    answers: &[Answer<T>],
+    outcomes: &[Outcome<T>],
     count: impl Fn(&Answer<T>) -> usize,
 ) -> Vec<WireBatchItem> {
-    answers
+    outcomes
         .iter()
-        .map(|answer| WireBatchItem {
-            count: u32::try_from(count(answer)).unwrap_or(u32::MAX),
-            project_id: answer.provenance.project.map(ContextIdStr),
+        .map(|outcome| match outcome {
+            Ok(answer) => WireBatchItem {
+                count: u32::try_from(count(answer)).unwrap_or(u32::MAX),
+                project_id: answer.provenance.project.map(ContextIdStr),
+                error: None,
+            },
+            Err(error) => WireBatchItem {
+                count: 0,
+                project_id: None,
+                error: Some(WireBatchError::from(error)),
+            },
         })
         .collect()
 }

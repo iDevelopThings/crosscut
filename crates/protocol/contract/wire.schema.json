@@ -3357,9 +3357,9 @@
           "description": "Incomplete when a declaration did not parse throughout, or when a file changed on\ndisk since the revision so its text is absent; for a name, also when files a lookup\nmay miss are not indexed."
         },
         "each": {
-          "description": "For `symbols`: what each matched, in order. Its first `answered` answers are the\nfirst symbol's, the next the second's, and so on.",
+          "description": "For `symbols`: what each matched, or why it failed, in order. Its first `answered` answers are the\nfirst symbol's, the next the second's, and so on.",
           "items": {
-            "$ref": "#/$defs/WireMatched"
+            "$ref": "#/$defs/WireSourceEach"
           },
           "type": [
             "array",
@@ -4078,6 +4078,23 @@
       ],
       "type": "object"
     },
+    "WireBatchError": {
+      "description": "Why one item of a batched call failed.",
+      "properties": {
+        "code": {
+          "description": "The failure's `data.code`, such as `unavailable`.",
+          "type": "string"
+        },
+        "message": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "code",
+        "message"
+      ],
+      "type": "object"
+    },
     "WireBatchItem": {
       "description": "One item of a batched semantic call: how many of the answer's results are its own,\nwhich follow the earlier items' results, and the project it was interpreted in.",
       "properties": {
@@ -4085,6 +4102,17 @@
           "format": "uint32",
           "minimum": 0,
           "type": "integer"
+        },
+        "error": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/WireBatchError"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Present when this item failed: it contributed no results, and `coverage` has a gap for\nit. The other items are answered."
         },
         "project_id": {
           "anyOf": [
@@ -5916,6 +5944,43 @@
         "path",
         "range",
         "line"
+      ],
+      "type": "object"
+    },
+    "WireSourceEach": {
+      "description": "One symbol of a `symbols` call: what it matched, or why it failed. A failed symbol matched\nnothing and contributes no answers; `coverage` has a gap for it.",
+      "properties": {
+        "answered": {
+          "description": "Answered, at most 8; each `answers` item is one. A coverage gap names the rest.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "error": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/WireBatchError"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "total": {
+          "description": "Definitions that matched; at least this many when not `total_exact`.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "total_exact": {
+          "description": "Whether `total` counts every match; a name with thousands of definitions is counted\nonly as far as a bounded scan, which coverage then says.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "total",
+        "answered",
+        "total_exact"
       ],
       "type": "object"
     },
