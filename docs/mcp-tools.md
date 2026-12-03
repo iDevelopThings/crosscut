@@ -612,7 +612,7 @@ Loaded up front: **no** (Claude Code finds it through tool search)
 | Name | Type | Required | Description |
 |---|---|---|---|
 | `base` | [`WireChangeBase`](#wirechangebase) | optional, default `unstaged` | `unstaged` when absent. |
-| `commit` | string | optional | With `base: commit`, the commit as Git names one: a branch, a tag, an ID, `HEAD~1`. |
+| `commit` | string | optional | With `base: commit` or `merge_base`, the commit as Git names one: a branch, a tag, an ID, `HEAD~1`. |
 | `depth` | integer | optional | How many edges of callers to follow from each changed symbol, 1 to 4; 1 when absent. |
 | `format` | `compact` \| `json` | optional, default `compact` | `compact`: terse lines, a symbol by its `at` and qualified name (which name it to later calls). `json`: the full structured answer, handles included. |
 | `max_callers` | integer | optional | Most callers listed, 1 to 1024; 100 when absent. |
@@ -2160,6 +2160,7 @@ One of:
 | `unstaged` | The working files against Git's index: unstaged edits and untracked files. |
 | `staged` | Git's index against HEAD: what a commit would record. |
 | `commit` | The working files against the tree of `commit`: everything since it, staged or not. |
+| `merge_base` | The working files against the merge base of HEAD and `commit`, as `git diff <commit>...` does: this checkout's own changes, without what `commit` gained since. |
 
 ### WireChangeKind
 

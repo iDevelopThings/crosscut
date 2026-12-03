@@ -461,6 +461,30 @@ fn a_hex_name_longer_than_an_object_id_names_no_commit() {
     });
 }
 
+/// Histories that share no commit have no merge base: the base is refused with its reason.
+#[test]
+fn a_merge_base_of_unrelated_histories_is_an_unknown_base() {
+    for_each_root("source-no-merge-base", |scratch| {
+        let repository = init_repository(&scratch.join("repo"));
+        git(&repository, &["branch", "first"]);
+        git(&repository, &["checkout", "-q", "--orphan", "second"]);
+        git(
+            &repository,
+            &["commit", "-q", "--allow-empty", "-m", "unrelated"],
+        );
+        let outcome = GitSourceReader::new().changes(
+            &cx(),
+            &repository,
+            &ChangeBase::MergeBase("first".into()),
+            &mut |_| ControlFlow::Continue(()),
+        );
+        match outcome {
+            Err(ChangesError::UnknownBase(why)) => assert!(why.contains("no merge base"), "{why}"),
+            other => panic!("{other:?}"),
+        }
+    });
+}
+
 /// Cancelled once the reader has seen `after` checks.
 struct CancelAfter {
     checks: AtomicUsize,

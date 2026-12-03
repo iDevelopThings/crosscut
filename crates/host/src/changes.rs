@@ -86,6 +86,31 @@ pub(crate) fn changes(
                 .map_err(|e| unknown(&e))?;
             Some(tree.id)
         }
+        ChangeBase::MergeBase(spec) => {
+            let unknown = |error: &dyn std::fmt::Display| {
+                ChangesError::UnknownBase(format!("`{spec}` names no commit: {error}"))
+            };
+            let commit = parse_spec(&repository, spec)?
+                .object()
+                .map_err(|e| unknown(&e))?
+                .peel_to_commit()
+                .map_err(|e| unknown(&e))?;
+            let head = repository.head_id().map_err(|error| {
+                ChangesError::UnknownBase(format!("HEAD names no commit: {error}"))
+            })?;
+            let shared = repository
+                .merge_base(head.detach(), commit.id)
+                .map_err(probe)?
+                .ok_or_else(|| {
+                    ChangesError::UnknownBase(format!("HEAD and `{spec}` have no merge base"))
+                })?;
+            let tree = shared
+                .object()
+                .map_err(probe)?
+                .peel_to_tree()
+                .map_err(probe)?;
+            Some(tree.id)
+        }
     };
     let worktree = !matches!(base, ChangeBase::Staged);
     let mut status = repository
@@ -241,7 +266,7 @@ pub(crate) fn changes(
                     },
                 }
             }
-            ChangeBase::Commit(_) => {
+            ChangeBase::Commit(_) | ChangeBase::MergeBase(_) => {
                 // The tree's blob: the comparison with the index names it when they differ;
                 // otherwise the index holds the tree's, if it holds the path at all.
                 let before = match seen.before {

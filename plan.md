@@ -555,7 +555,6 @@ This section is for work that is not a deliverable in [section 5](#5-delivery-or
 ### Unscheduled
 
 - [ ] `crates/protocol` **One failing item fails a whole batch (KI-8372).** A `paths`/`positions` batch with one unsupported file returns only that error. Test: a batch of a supported and an unsupported file answers the first, with the second's failure in `each` and a gap.
-- [ ] `crates/service` **No merge-base mode for `change_impact` (KI-7149).** Comparing against `main` counts main's own later changes. Test: a branch behind main compared with `merge_base` lists only the branch's changes.
 - [ ] `crates/service` **Semantic calls block while a view prepares (KI-7379, KI-7274, KI-8022).** A C# view's first open builds `Kiln.Editor.csproj` (70-180 s on Kiln) and every call waits until the client cancels. Test: a call on a view still opening past the bound answers busy, naming the phase and elapsed time, while the open continues.
 - [ ] `crates/lsp` **A deleted file stays superseded until the checkout is reopened (KI-7519).** Diagnostics after a temporary file is added and deleted keep answering "changed on disk after the revision", and a retry stalls. Test: add, query, delete, query answers at the newer revision.
 - [ ] `plugins/csharp` **Merge worktrees report missing assemblies with complete coverage (KI-5637, KI-6681).** Test: a worktree whose project references differ from its base resolves them, or says it can't.

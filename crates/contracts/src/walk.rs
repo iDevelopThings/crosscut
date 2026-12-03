@@ -312,7 +312,8 @@ pub trait SourceReader: Send + Sync {
     /// Visits each file of the checkout at `checkout` that differs from `base`, in path
     /// order, as `git status` sees it: against the index for [`ChangeBase::Unstaged`] (an
     /// untracked file has no `before`), the index against `HEAD` for [`ChangeBase::Staged`],
-    /// and the working files against the commit's tree for [`ChangeBase::Commit`]. Renames
+    /// the working files against the commit's tree for [`ChangeBase::Commit`], and against
+    /// the tree of its merge base with `HEAD` for [`ChangeBase::MergeBase`]. Renames
     /// are a removal and an addition. Files of submodules and nested repositories are not
     /// visited. The base's bytes, and the index's, are converted by Git's filters as a
     /// checkout writes them, so they compare with a working file's. Checks the request before
