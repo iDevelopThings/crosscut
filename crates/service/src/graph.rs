@@ -22,7 +22,7 @@ use crosscut_contracts::evidence::{
 use crosscut_contracts::graph::{
     CoverageReport, DefinitionFact, GraphProvider, GraphResult, NeighborQuery, Neighbors,
     RankQuery, RankedSymbol, Sources, Symbol, SymbolHandle, SymbolQuery, SymbolRef, TextMatch,
-    TextQuery, TraceQuery, Traces,
+    TextQuery, TraceQuery, Traces, UnsupportedFiles,
 };
 use crosscut_contracts::plugin::{LanguageId, LanguagePlugin};
 use crosscut_contracts::resource::RequestContext;
@@ -327,7 +327,7 @@ impl StoredGraph {
         } else {
             None
         };
-        let report = CoverageReport {
+        let mut report = CoverageReport {
             files: counts.files,
             files_indexed: counts.indexed,
             files_with_parse_errors: counts.with_parse_errors,
@@ -335,28 +335,29 @@ impl StoredGraph {
                 items: found.into_iter().map(gap_of).collect(),
                 next,
             },
+            unsupported: Vec::new(),
+            unsupported_scan_cut: false,
         };
         // The files no language owns are not in the store's gap list, which holds the files
-        // rules apply to. They are the answer's own gaps, found on a report's first page.
-        let coverage = if page.after.is_none() {
-            match self.unsupported_under(cx, snapshot, under)? {
-                gaps if gaps.is_empty() => Coverage::Complete,
-                gaps => Coverage::Partial(gaps),
-            }
+        // rules apply to; they are listed by extension on a report's first page.
+        let (unsupported, unsupported_scan_cut) = if page.after.is_none() {
+            self.unsupported_under(cx, snapshot, under)?
         } else {
-            Coverage::Complete
+            (Vec::new(), false)
         };
-        Ok(self.answer(revision, coverage, report))
+        report.unsupported = unsupported;
+        report.unsupported_scan_cut = unsupported_scan_cut;
+        Ok(self.answer(revision, Coverage::Complete, report))
     }
 
-    /// A gap for the files beneath `under` that no plugin owns, as [`crate::unsupported`]
-    /// sums them up, reading at most [`SCANNED_FILES`] entries of the view.
+    /// The files beneath `under` that no plugin owns, counted by extension, and whether the
+    /// scan stopped at [`SCANNED_FILES`] entries of the view.
     fn unsupported_under(
         &self,
         cx: &RequestContext,
         snapshot: &dyn Snapshot,
         under: Option<&WorkspacePath>,
-    ) -> Result<Vec<CoverageGap>, DomainError> {
+    ) -> Result<(Vec<UnsupportedFiles>, bool), DomainError> {
         let mut unowned = Vec::new();
         let mut after: Option<WorkspacePath> = None;
         let mut scanned = 0usize;
@@ -385,17 +386,7 @@ impl StoredGraph {
                 break;
             }
         }
-        let mut gaps = crate::unsupported::gaps(&unowned);
-        if cut {
-            gaps.push(CoverageGap {
-                reason: GapReason::LimitReached,
-                path: None,
-                detail: format!(
-                    "only the first {scanned} files were checked for files no language owns"
-                ),
-            });
-        }
-        Ok(gaps)
+        Ok((crate::unsupported::summary(&unowned), cut))
     }
 
     /// The files beneath `under` a lookup may have missed: one page of the store's gap list,

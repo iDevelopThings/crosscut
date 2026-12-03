@@ -193,12 +193,12 @@
          {"reason": "unsupported_language", "path": "scripts/c.c"}
        ]}}
      }},
-    {"about": "A coverage report counts them too, under their directory.",
+    {"about": "A coverage report stays complete and lists them by extension, most files first.",
      "call": "graph.index_coverage", "params": {"workspace_id": "$b", "under": "scripts"},
-     "expect": {"coverage": {"complete": false, "gaps": {"$unordered": [
-       {"reason": "unsupported_language", "path": null, "detail": {"$contains": "3 `.ps1` files"}},
-       {"reason": "unsupported_language", "path": "scripts/c.c"}
-     ]}}}},
+     "expect": {"coverage": {"complete": true}, "unsupported": [
+       {"extension": ".ps1", "files": 3, "example": "scripts/a.ps1"},
+       {"extension": ".c", "files": 1, "example": "scripts/c.c"}
+     ]}},
     {"delete": ["b/scripts/build.ps1", "b/scripts/a.ps1", "b/scripts/b.ps1", "b/scripts/c.c"],
      "call": "graph.change_impact", "params": {"workspace_id": "$b"},
      "expect": {"files": [], "coverage": {"complete": true, "gaps": []}}},

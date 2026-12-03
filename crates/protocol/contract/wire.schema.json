@@ -2102,6 +2102,17 @@
         "revision": {
           "$ref": "#/$defs/WireWorkspaceRevision",
           "description": "The revision the report describes."
+        },
+        "unsupported": {
+          "description": "Files Crosscut has no language for: not indexed, use text search. By extension beneath\n`under`, most files first, at most 20 extensions; on a first page only.",
+          "items": {
+            "$ref": "#/$defs/WireUnsupportedFiles"
+          },
+          "type": "array"
+        },
+        "unsupported_scan_cut": {
+          "description": "Present and true when the scan for unsupported files stopped at its bound of 100000\nfiles, so `unsupported` counts only the files before it.",
+          "type": "boolean"
         }
       },
       "required": [
@@ -6255,6 +6266,30 @@
         "from",
         "to",
         "paths"
+      ],
+      "type": "object"
+    },
+    "WireUnsupportedFiles": {
+      "description": "The files of one extension that Crosscut has no language for.",
+      "properties": {
+        "example": {
+          "description": "The first of them in path order.",
+          "type": "string"
+        },
+        "extension": {
+          "description": "The extension with its dot, lower case; empty for files with none.",
+          "type": "string"
+        },
+        "files": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "extension",
+        "files",
+        "example"
       ],
       "type": "object"
     },

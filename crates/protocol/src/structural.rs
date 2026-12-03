@@ -303,6 +303,24 @@ pub struct IndexCoverageResponse {
     /// Present when there are more gaps: pass it as `cursor` to continue.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub next_cursor: Option<String>,
+    /// Files Crosscut has no language for: not indexed, use text search. By extension beneath
+    /// `under`, most files first, at most 20 extensions; on a first page only.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unsupported: Vec<WireUnsupportedFiles>,
+    /// Present and true when the scan for unsupported files stopped at its bound of 100000
+    /// files, so `unsupported` counts only the files before it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unsupported_scan_cut: bool,
+}
+
+/// The files of one extension that Crosscut has no language for.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct WireUnsupportedFiles {
+    /// The extension with its dot, lower case; empty for files with none.
+    pub extension: String,
+    pub files: u64,
+    /// The first of them in path order.
+    pub example: String,
 }
 
 pub(crate) fn path_param(name: &str, path: &str) -> Result<WorkspacePath, WireError> {
@@ -1032,6 +1050,16 @@ impl From<&Answer<CoverageReport>> for IndexCoverageResponse {
             files_with_parse_errors: report.files_with_parse_errors,
             gaps: report.gaps.items.iter().map(gap).collect(),
             next_cursor: report.gaps.next.as_ref().map(encode_cursor),
+            unsupported: report
+                .unsupported
+                .iter()
+                .map(|u| WireUnsupportedFiles {
+                    extension: u.extension.clone(),
+                    files: u.files,
+                    example: u.example.as_str().to_owned(),
+                })
+                .collect(),
+            unsupported_scan_cut: report.unsupported_scan_cut,
         }
     }
 }

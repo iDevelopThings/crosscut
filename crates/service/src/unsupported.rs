@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use crosscut_contracts::evidence::{CoverageGap, GapReason};
+use crosscut_contracts::graph::UnsupportedFiles;
 use crosscut_contracts::plugin::LanguagePlugin;
 use crosscut_contracts::source::WorkspacePath;
 
@@ -23,6 +24,32 @@ fn extension(path: &WorkspacePath) -> String {
         Some(at) if at > 0 => name[at..].to_ascii_lowercase(),
         _ => String::new(),
     }
+}
+
+/// Most extensions a coverage report lists.
+pub(crate) const LISTED_EXTENSIONS: usize = 20;
+
+/// `paths`, in path order, counted by extension: most files first, then by extension, at most
+/// [`LISTED_EXTENSIONS`].
+pub(crate) fn summary(paths: &[WorkspacePath]) -> Vec<UnsupportedFiles> {
+    let mut by_extension: BTreeMap<String, (u64, &WorkspacePath)> = BTreeMap::new();
+    for path in paths {
+        by_extension
+            .entry(extension(path))
+            .and_modify(|(files, _)| *files += 1)
+            .or_insert((1, path));
+    }
+    let mut listed: Vec<UnsupportedFiles> = by_extension
+        .into_iter()
+        .map(|(extension, (files, example))| UnsupportedFiles {
+            extension,
+            files,
+            example: example.clone(),
+        })
+        .collect();
+    listed.sort_by(|a, b| b.files.cmp(&a.files));
+    listed.truncate(LISTED_EXTENSIONS);
+    listed
 }
 
 const ADVICE: &str = "its symbols and edges are not indexed; use text search";

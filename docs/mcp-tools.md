@@ -421,6 +421,8 @@ Loaded up front: **no** (Claude Code finds it through tool search)
 | `next_cursor` | string | optional | Present when there are more gaps: pass it as `cursor` to continue. |
 | `provenance` | [`WireProvenance`](#wireprovenance) | required |  |
 | `revision` | [`WireWorkspaceRevision`](#wireworkspacerevision) | required | The revision the report describes. |
+| `unsupported` | array of [`WireUnsupportedFiles`](#wireunsupportedfiles) | optional | Files Crosscut has no language for: not indexed, use text search. By extension beneath `under`, most files first, at most 20 extensions; on a first page only. |
+| `unsupported_scan_cut` | boolean | optional | Present and true when the scan for unsupported files stopped at its bound of 100000 files, so `unsupported` counts only the files before it. |
 
 #### Example
 
@@ -448,6 +450,8 @@ files_with_parse_errors: 1
 gaps: 2  (cols: at reason detail)
   src/broken.toy parse_error "the parser could not read part of the file"
   src/new.toy backend_loading "the file is not indexed yet"
+unsupported: 1  (cols: example extension files)
+  scripts/build.ps1 .ps1 4
 next_cursor: ws_00000000000000000000000000002222.1763600000000.gaps.0a0b
 ```
 
@@ -2770,6 +2774,16 @@ The paths between one pair of the definitions a trace's ends matched.
 | `from` | [`WireSymbol`](#wiresymbol) | required |  |
 | `paths` | array of [`WirePath`](#wirepath) | required | Shortest first. |
 | `to` | [`WireSymbol`](#wiresymbol) | required |  |
+
+### WireUnsupportedFiles
+
+The files of one extension that Crosscut has no language for.
+
+| Name | Type | Required | Description |
+|---|---|---|---|
+| `example` | string | required | The first of them in path order. |
+| `extension` | string | required | The extension with its dot, lower case; empty for files with none. |
+| `files` | integer | required |  |
 
 ### WireViewCheckout
 

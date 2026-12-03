@@ -29,7 +29,7 @@ use crosscut_contracts::graph::{
     CoverageReport, Direction, Edge, EdgeKind, EdgeTarget, GraphResult, Matched, NeighborQuery,
     Neighbors, RankBasis, RankQuery, RankedSymbol, SiteLocation, SourceMember, Sources,
     StructuralQueries, Symbol, SymbolEdges, SymbolHandle, SymbolKind, SymbolQuery, SymbolRef,
-    SymbolSource, TextMatch, TextQuery, TracePair, TraceQuery, Traces,
+    SymbolSource, TextMatch, TextQuery, TracePair, TraceQuery, Traces, UnsupportedFiles,
 };
 use crosscut_contracts::host::{Preparation, ProbeError};
 use crosscut_contracts::manage::*;
@@ -902,6 +902,12 @@ fn coverage_answer() -> Answer<CoverageReport> {
                     token: "gaps.0a0b".into(),
                 }),
             },
+            unsupported: vec![UnsupportedFiles {
+                extension: ".ps1".into(),
+                files: 4,
+                example: WorkspacePath::new("scripts/build.ps1").unwrap(),
+            }],
+            unsupported_scan_cut: false,
         },
     }
 }
