@@ -554,7 +554,6 @@ This section is for work that is not a deliverable in [section 5](#5-delivery-or
 
 ### Unscheduled
 
-- [ ] `crates/lsp` **A deleted file stays superseded until the checkout is reopened (KI-7519).** Diagnostics after a temporary file is added and deleted keep answering "changed on disk after the revision", and a retry stalls. Test: add, query, delete, query answers at the newer revision.
 - [ ] `plugins/csharp` **Merge worktrees report missing assemblies with complete coverage (KI-5637, KI-6681).** Test: a worktree whose project references differ from its base resolves them, or says it can't.
 - [ ] `plugins/csharp` **A rebuilt analyzer or generator is not reloaded (KI-8227).** Test: rebuilding a generator project in the worktree changes the view's generated output.
 

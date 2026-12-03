@@ -652,9 +652,15 @@ impl Semantic {
             );
             match routed {
                 // A file changed on disk after this revision: the next one, settled again,
-                // holds the change.
+                // holds the change. Where freshness could not be settled (a checkout
+                // nothing watches, or a catch-up that ran out of time) nothing else
+                // indexes the change, and every open or sync of a view that reads the
+                // file would fail again, so the proof of a stale index asks for a pass.
                 Err(DomainError::Superseded(_)) if attempt + 1 < SUPERSEDED_ATTEMPTS => {
                     attempt += 1;
+                    if !current.gaps.is_empty() {
+                        self.parts.indexer.index(cx, record.clone())?;
+                    }
                 }
                 routed => {
                     let (answered, plan) = routed?;

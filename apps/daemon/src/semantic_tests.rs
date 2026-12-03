@@ -22,7 +22,7 @@ use std::time::{Duration, Instant};
 use crosscut_contracts::BoxFuture;
 use crosscut_contracts::capability::{Availability, CapabilitySet, Operation};
 use crosscut_contracts::error::DomainError;
-use crosscut_contracts::evidence::{Coverage, Cursor, Page, PageRequest, ProviderInfo};
+use crosscut_contracts::evidence::{Coverage, Cursor, GapReason, Page, PageRequest, ProviderInfo};
 use crosscut_contracts::graph::StructuralRules;
 use crosscut_contracts::manage::{Management, ViewCheckout, WarmOutcome, WorkerRun, WorkerState};
 use crosscut_contracts::plugin::{LanguageId, LanguagePlugin, WalkExclusion};
@@ -584,6 +584,18 @@ impl World {
         grace: Duration,
         host: impl FnOnce(Arc<dyn ProcessHost>) -> Arc<dyn ProcessHost>,
     ) -> Self {
+        Self::with_watcher(scratch, server, options, grace, host, patient_watcher())
+    }
+
+    /// With the indexer's change watcher as `watcher`.
+    fn with_watcher(
+        scratch: &Scratch,
+        server: Server,
+        options: SemanticOptions,
+        grace: Duration,
+        host: impl FnOnce(Arc<dyn ProcessHost>) -> Arc<dyn ProcessHost>,
+        watcher: Arc<dyn crosscut_contracts::host::ChangeWatcher>,
+    ) -> Self {
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .enable_all()
             .build()
@@ -610,7 +622,7 @@ impl World {
                 symbols: store.clone(),
                 plugins: plugins.clone(),
                 clock: Arc::new(SystemClock),
-                watcher: patient_watcher(),
+                watcher,
             },
             IndexerOptions::default(),
         );
@@ -2197,5 +2209,63 @@ fn a_generated_locations_text_is_readable_at_its_revision_and_expires_after_a_sy
         let again = world.definition(a, "p1/main.toy", 2, 5).unwrap();
         assert!(again.revision.sequence > answer.revision.sequence);
         assert_eq!(text(a, again.revision).unwrap().value, GENERATED);
+    });
+}
+
+/// A watcher that cannot watch any checkout, as one whose barriers timed out three times in
+/// a row is left: nothing counts a change, so only an asked-for pass brings the index up.
+struct Unwatchable;
+
+impl crosscut_contracts::host::ChangeWatcher for Unwatchable {
+    fn watch(
+        &self,
+        _root: &Path,
+        _rules: crosscut_contracts::host::WatchRules,
+        _sink: Arc<dyn crosscut_contracts::host::ChangeSink>,
+    ) -> Result<
+        Box<dyn crosscut_contracts::host::WatchGuard>,
+        crosscut_contracts::host::Unwatched,
+    > {
+        Err(crosscut_contracts::host::Unwatched::Remote)
+    }
+}
+
+/// KI-7519: a file the index lists that is gone from disk, on a checkout whose index nothing
+/// keeps current, answers a call on another file instead of staying busy. The file is a
+/// difference of the worktree from its base, so every open of its view reads it.
+#[test]
+fn a_file_deleted_after_it_was_indexed_leaves_an_unwatched_checkouts_view() {
+    on_one_root("semantic-deleted", |scratch| {
+        let world = World::with_watcher(
+            scratch,
+            shared(8, 4, None),
+            SemanticOptions::default(),
+            BaseCheckoutOptions::default().grace,
+            |fake| fake,
+            Arc::new(Unwatchable),
+        );
+        let main = toy_repository(&scratch.join("repo"));
+        let worktree = scratch.join("wt");
+        add_worktree(&main, &worktree, "wt");
+        let probe = worktree.join("p1").join("probe.toy");
+        std::fs::write(&probe, source(0)).unwrap();
+        // Indexed with the probe, then deleted: the index lists a file that is gone.
+        let workspace = world.open(&worktree);
+        std::fs::remove_file(&probe).unwrap();
+        let answer = world.definition(workspace, "p1/main.toy", 1, 4).unwrap();
+        // Answered from the revision that no longer lists the probe, as partial for the
+        // freshness nothing watches.
+        assert_eq!(answer.value.len(), 1, "{answer:?}");
+        assert_eq!(
+            answer.value[0].file,
+            ResolvedFile::Workspace(path("p1/main.toy"))
+        );
+        assert!(
+            matches!(&answer.coverage, Coverage::Partial(gaps)
+                if gaps.len() == 1 && gaps[0].reason == GapReason::CheckoutUnwatched),
+            "{answer:?}"
+        );
+        let again = world.definition(workspace, "p1/main.toy", 1, 4).unwrap();
+        assert_eq!(again.value, answer.value);
     });
 }
