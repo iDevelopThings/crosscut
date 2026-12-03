@@ -47,7 +47,7 @@ pub(crate) fn summary(paths: &[WorkspacePath]) -> Vec<UnsupportedFiles> {
             example: example.clone(),
         })
         .collect();
-    listed.sort_by(|a, b| b.files.cmp(&a.files));
+    listed.sort_by_key(|entry| std::cmp::Reverse(entry.files));
     listed.truncate(LISTED_EXTENSIONS);
     listed
 }
