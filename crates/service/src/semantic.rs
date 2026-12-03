@@ -49,7 +49,7 @@ use crosscut_contracts::manage::{
 };
 use crosscut_contracts::plugin::{LanguageId, LanguagePlugin};
 use crosscut_contracts::project::{InputFingerprint, ProjectCandidate, SemanticInputs};
-use crosscut_contracts::resource::{ProcessHost, RequestContext, WorkClass};
+use crosscut_contracts::resource::{NeverCancelled, ProcessHost, RequestContext, WorkClass};
 use crosscut_contracts::revision::{FileChange, RevisionDelta, Snapshot, SnapshotError};
 use crosscut_contracts::scope::{ProjectContextId, WorkspaceId, WorkspaceRevision};
 use crosscut_contracts::semantic::{
@@ -95,6 +95,10 @@ pub struct SemanticOptions {
     /// How long a given-up worker stays given up before a call tries it once again. It
     /// doubles with each give-up in a row, up to sixteen times.
     pub retry_given_up: Duration,
+    /// The longest a call waits for a view that is still opening (its base checkout
+    /// preparing, its server loading) before it answers `Busy` saying how far along the open
+    /// is. The open itself continues without the call.
+    pub open_wait: Duration,
 }
 
 impl Default for SemanticOptions {
@@ -104,6 +108,7 @@ impl Default for SemanticOptions {
             restart_backoff: Duration::from_millis(250),
             idle_check: Duration::from_secs(5),
             retry_given_up: Duration::from_secs(30),
+            open_wait: Duration::from_secs(20),
         }
     }
 }
@@ -164,6 +169,10 @@ struct EntryState {
     /// Views being opened, which count against `max_views`. A caller wanting one of them
     /// waits for it rather than opening it a second time.
     opening: HashMap<ViewKey, Opening>,
+    /// Views whose open failed, with the worker generation they were opened on, until a call
+    /// takes the failure up (counting it, backing off, giving up). The open runs on a thread
+    /// of its own, so no call is there to return the error when it ends.
+    open_failures: HashMap<ViewKey, (u64, DomainError)>,
     /// The views a restart is opening again on a new worker, until it installs or gives
     /// up, as status reports them.
     reopening: Vec<(ViewKey, Opening)>,
@@ -231,6 +240,7 @@ struct OpenView {
 type ViewRow = (ViewId, ProjectCandidate, ViewCheckout, Option<String>);
 
 /// The view a call needs, before any worker is involved.
+#[derive(Clone)]
 struct Plan {
     /// What the call asks, which a refusal names.
     operation: Operation,
@@ -1548,12 +1558,14 @@ impl Semantic {
     fn lease<'e>(
         &self,
         cx: &RequestContext,
-        entry: &'e Entry,
+        entry: &'e Arc<Entry>,
         running: &Arc<Running>,
         plan: &Plan,
         snapshot: &Arc<dyn Snapshot>,
     ) -> Result<Option<Lease<'e>>, Failure> {
         let mut state = lock(&entry.state);
+        // When this call began waiting for the view's open, which it gives up at `open_wait`.
+        let mut waiting_since: Option<Instant> = None;
         loop {
             cx.check().map_err(|why| Failure::Plain(why.into()))?;
             if let Some(reason) = &state.failed {
@@ -1567,10 +1579,27 @@ impl Semantic {
                 return Ok(None);
             }
             let wanted = snapshot.revision().sequence;
-            // Another caller is opening this view: use theirs once it is open.
-            if !state.views.contains_key(&plan.key) && state.opening.contains_key(&plan.key) {
-                state = wait(&entry.changed, state);
-                continue;
+            if !state.views.contains_key(&plan.key) {
+                // An open that failed with nobody there to see it: this call takes it up.
+                if let Some((generation, error)) = state.open_failures.remove(&plan.key)
+                    && generation == running.generation
+                {
+                    return Err(Failure::Open(error));
+                }
+                // The view is being opened, by this call a moment ago or by another: wait for
+                // it, but not past `open_wait`.
+                if let Some(opening) = state.opening.get(&plan.key) {
+                    let since = *waiting_since.get_or_insert_with(Instant::now);
+                    if since.elapsed() >= self.options.open_wait {
+                        let (opened_for, base) = (opening.since.elapsed(), opening.base.clone());
+                        drop(state);
+                        return Err(Failure::Plain(DomainError::Busy(self.still_opening(
+                            entry, plan, opened_for, base,
+                        ))));
+                    }
+                    state = wait(&entry.changed, state);
+                    continue;
+                }
             }
             match state.views.get_mut(&plan.key) {
                 Some(view)
@@ -1679,37 +1708,105 @@ impl Semantic {
                         },
                     );
                     drop(state);
-                    let opened = self.open(cx, running, plan, snapshot);
+                    // The open runs on a thread of its own and no call cancels it: a call
+                    // that gives up waiting leaves it going, and the next one finds it open.
+                    let Some(this) = self.this.upgrade() else {
+                        return Err(Failure::Plain(DomainError::Unavailable {
+                            operation: plan.operation,
+                            reason: "the semantic service is shutting down".into(),
+                        }));
+                    };
+                    let background = RequestContext {
+                        deadline: None,
+                        cancel: Arc::new(NeverCancelled),
+                        ..cx.clone()
+                    };
+                    let (opened_on, running, plan, snapshot) = (
+                        entry.clone(),
+                        running.clone(),
+                        plan.clone(),
+                        snapshot.clone(),
+                    );
+                    std::thread::Builder::new()
+                        .name("semantic-open".into())
+                        .spawn(move || {
+                            this.finish_open(&background, &opened_on, &running, &plan, &snapshot);
+                        })
+                        .expect("a thread to open the view on");
                     state = lock(&entry.state);
-                    state.opening.remove(&plan.key);
-                    entry.changed.notify_all();
-                    match opened {
-                        Ok((id, source)) => {
-                            if state.generation != running.generation {
-                                return Ok(None);
-                            }
-                            state.views.insert(
-                                plan.key,
-                                OpenView {
-                                    id,
-                                    generation: running.generation,
-                                    identity: plan.identity.clone(),
-                                    spec: plan.spec.clone(),
-                                    source,
-                                    snapshot: snapshot.clone(),
-                                    busy: 0,
-                                    syncing: false,
-                                    last_used: Instant::now(),
-                                    fallback: plan.fallback.as_ref().map(|gap| gap.detail.clone()),
-                                },
-                            );
-                            self.changed(entry);
-                        }
-                        Err(error) => return Err(Failure::Open(error)),
-                    }
                 }
             }
         }
+    }
+
+    /// Opens the plan's view and records the outcome for the calls waiting on it: the view
+    /// installed, or the failure for the first call that comes to take it up.
+    fn finish_open(
+        &self,
+        cx: &RequestContext,
+        entry: &Entry,
+        running: &Arc<Running>,
+        plan: &Plan,
+        snapshot: &Arc<dyn Snapshot>,
+    ) {
+        let opened = self.open(cx, running, plan, snapshot);
+        let mut state = lock(&entry.state);
+        state.opening.remove(&plan.key);
+        let current = state.generation == running.generation;
+        match opened {
+            Ok((id, source)) if current => {
+                state.views.insert(
+                    plan.key,
+                    OpenView {
+                        id,
+                        generation: running.generation,
+                        identity: plan.identity.clone(),
+                        spec: plan.spec.clone(),
+                        source,
+                        snapshot: snapshot.clone(),
+                        busy: 0,
+                        syncing: false,
+                        last_used: Instant::now(),
+                        fallback: plan.fallback.as_ref().map(|gap| gap.detail.clone()),
+                    },
+                );
+                entry.changed.notify_all();
+                drop(state);
+                self.changed(entry);
+            }
+            Err(error) if current => {
+                state
+                    .open_failures
+                    .insert(plan.key, (running.generation, error));
+                entry.changed.notify_all();
+            }
+            _ => entry.changed.notify_all(),
+        }
+    }
+
+    /// What a call that stopped waiting for a view's open tells its caller: the phase and how
+    /// long it has taken, in the words `workspace.status` uses.
+    fn still_opening(
+        &self,
+        entry: &Entry,
+        plan: &Plan,
+        opened_for: Duration,
+        base: Option<BaseCheckoutRequest>,
+    ) -> String {
+        let phase = match base.and_then(|request| self.parts.bases.preparing(&request)) {
+            Some(preparation) => format!(
+                "preparing the base checkout ({}, {} s)",
+                preparation.activity,
+                preparation.running_for.as_secs()
+            ),
+            None => "opening the view on the server".into(),
+        };
+        format!(
+            "the {} view of {} is still opening: {phase}, {} s so far; retry shortly",
+            entry.plugin.id(),
+            plan.spec.project.display_name,
+            opened_for.as_secs()
+        )
     }
 
     /// Where the view reads, then the view opened on `running`.

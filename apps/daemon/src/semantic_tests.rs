@@ -1375,6 +1375,82 @@ fn status_shows_a_view_being_opened_with_the_base_step_running_then_ready() {
     });
 }
 
+/// A call on a view whose open is held (a base build, KI-7379) does not wait for it past
+/// `open_wait`: it answers busy naming the phase and elapsed time, so do later calls, and the
+/// open goes on without them. Once it finishes a call answers normally, and only one view was
+/// ever opened.
+#[test]
+fn a_call_on_a_view_still_opening_answers_busy_while_the_open_continues() {
+    on_one_root("semantic-open-wait", |scratch| {
+        let options = SemanticOptions {
+            open_wait: Duration::from_millis(300),
+            ..SemanticOptions::default()
+        };
+        let world = World::new(scratch, per_view(), options, false);
+        let release = scratch.join("release");
+        let script = scratch.join("hold.cmd");
+        std::fs::write(
+            &script,
+            format!(
+                ":wait\r\nif exist \"{}\" exit /b 0\r\nping -n 2 127.0.0.1 >nul\r\ngoto wait\r\n",
+                release.display()
+            ),
+        )
+        .unwrap();
+        *world.language.prepare.lock().unwrap() = vec![PrepareStep {
+            label: "toy build".into(),
+            program: "cmd.exe".into(),
+            args: vec!["/c".into(), script.display().to_string()],
+            directory: None,
+            environment: Vec::new(),
+            expected_bytes: 16 << 20,
+            each: None,
+        }];
+        // Releases the held step however the test ends.
+        struct Release<'a>(&'a Path);
+        impl Drop for Release<'_> {
+            fn drop(&mut self) {
+                let _ = std::fs::write(self.0, "");
+            }
+        }
+        let held = Release(&release);
+        let main = toy_repository(&scratch.join("repo"));
+        let workspace = world.open(&main);
+        // Every call answers within the bound; once the build runs, the answer names it.
+        let deadline = Instant::now() + fake::WAIT;
+        loop {
+            let started = Instant::now();
+            let busy = world
+                .definition(workspace, "p1/main.toy", 1, 4)
+                .expect_err("the view is still opening");
+            let DomainError::Busy(reason) = busy else {
+                panic!("expected busy, got {busy:?}");
+            };
+            assert!(started.elapsed() < Duration::from_secs(10), "{reason}");
+            assert!(
+                reason.contains("still opening") && reason.contains("s so far; retry shortly"),
+                "{reason}"
+            );
+            if reason.contains("preparing the base checkout (running `toy build`") {
+                break;
+            }
+            assert!(Instant::now() < deadline, "never named the build: {reason}");
+        }
+        assert_eq!(world.fake.session_count(), 0, "nothing opened yet");
+        drop(held);
+        let deadline = Instant::now() + fake::WAIT;
+        let answer = loop {
+            match world.definition(workspace, "p1/main.toy", 1, 4) {
+                Ok(answer) => break answer,
+                Err(DomainError::Busy(_)) if Instant::now() < deadline => {}
+                Err(error) => panic!("{error:?}"),
+            }
+        };
+        assert_alpha(&answer, workspace, "p1/main.toy", 0);
+        assert_eq!(world.fake.session_count(), 1, "one open served every call");
+    });
+}
+
 /// A worker idle for its `idle_stop` is shut down and its base checkout stays prepared, held
 /// by nothing, past the store's own grace: the grace was raised to the idle stop as the
 /// worker started, so the next call's worker finds it and the store prepares nothing new.
