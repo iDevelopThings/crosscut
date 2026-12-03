@@ -20,6 +20,7 @@ use crosscut_contracts::walk::{ChangesError, GitChange, GitSide};
 
 use crate::indexer::Indexer;
 use crate::semantic::snapshot_error;
+use crate::unsupported::unowned;
 
 /// Most changed files one answer reads.
 pub const MAX_CHANGED_FILES: usize = 256;
@@ -53,6 +54,7 @@ impl Indexer {
         let parts = self.parts();
         let mut set = ChangeSet::default();
         let (changed, _) = self.changed_bytes(cx, snapshot, base, &mut set.gaps, &|_| true)?;
+        let mut unsupported = Vec::new();
         for change in changed {
             cx.check()?;
             let path = change.path;
@@ -78,12 +80,16 @@ impl Indexer {
                 Some(bytes) => Some(self.version(cx, &path, bytes, &mut set.gaps)?),
                 None => None,
             };
+            if unowned(&parts.plugins, &path) {
+                unsupported.push(path.clone());
+            }
             set.files.push(ChangedFile {
                 path,
                 before,
                 after,
             });
         }
+        set.gaps.extend(crate::unsupported::gaps(&unsupported));
         Ok(set)
     }
 

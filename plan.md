@@ -554,9 +554,6 @@ This section is for work that is not a deliverable in [section 5](#5-delivery-or
 
 ### Unscheduled
 
-- [ ] `crates/service` **`graph.change_impact` panics on some commits (KI-8466):** `range end index 21 out of range for slice of length 20`, likely `impact.rs:78`. Test: the reproducing definition shapes in a unit or scenario case.
-- [ ] `crates/service` **Unsupported files read as complete coverage (KI-7144, KI-7772, KI-8374).** `change_impact` and `index_coverage` list `.ps1`/`.c`/`.slang` files with no symbols and say complete. Test: a changed file no language owns gives an `unsupported_language` gap naming it.
-- [ ] `crates/service` **No merge-base mode for `change_impact` (KI-7149).** Comparing against `main` counts main's own later changes. Test: a branch behind main compared with `merge_base` lists only the branch's changes.
 - [ ] `crates/lsp` **A deleted file stays superseded until the checkout is reopened (KI-7519).** Diagnostics after a temporary file is added and deleted keep answering "changed on disk after the revision", and a retry stalls. Test: add, query, delete, query answers at the newer revision.
 - [ ] `plugins/csharp` **Merge worktrees report missing assemblies with complete coverage (KI-5637, KI-6681).** Test: a worktree whose project references differ from its base resolves them, or says it can't.
 - [ ] `plugins/csharp` **A rebuilt analyzer or generator is not reloaded (KI-8227).** Test: rebuilding a generator project in the worktree changes the view's generated output.

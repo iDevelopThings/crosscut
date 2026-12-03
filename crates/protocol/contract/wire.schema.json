@@ -358,7 +358,7 @@
           "description": "`unstaged` when absent."
         },
         "commit": {
-          "description": "With `base: commit`, the commit as Git names one: a branch, a tag, an ID, `HEAD~1`.",
+          "description": "With `base: commit` or `merge_base`, the commit as Git names one: a branch, a tag, an ID, `HEAD~1`.",
           "type": [
             "string",
             "null"
@@ -2102,6 +2102,17 @@
         "revision": {
           "$ref": "#/$defs/WireWorkspaceRevision",
           "description": "The revision the report describes."
+        },
+        "unsupported": {
+          "description": "Files Crosscut has no language for: not indexed, use text search. By extension beneath\n`under`, most files first, at most 20 extensions; on a first page only.",
+          "items": {
+            "$ref": "#/$defs/WireUnsupportedFiles"
+          },
+          "type": "array"
+        },
+        "unsupported_scan_cut": {
+          "description": "Present and true when the scan for unsupported files stopped at its bound of 100000\nfiles, so `unsupported` counts only the files before it.",
+          "type": "boolean"
         }
       },
       "required": [
@@ -4380,6 +4391,11 @@
           "const": "commit",
           "description": "The working files against the tree of `commit`: everything since it, staged or not.",
           "type": "string"
+        },
+        {
+          "const": "merge_base",
+          "description": "The working files against the merge base of HEAD and `commit`, as `git diff\n<commit>...` does: this checkout's own changes, without what `commit` gained since.",
+          "type": "string"
         }
       ]
     },
@@ -4914,6 +4930,11 @@
         {
           "const": "not_searched",
           "description": "Reachable by the search but not searched, by the build's own structure.",
+          "type": "string"
+        },
+        {
+          "const": "unsupported_language",
+          "description": "No language plugin owns the file; its symbols and edges are not indexed, so use text\nsearch.",
           "type": "string"
         }
       ]
@@ -6310,6 +6331,30 @@
         "from",
         "to",
         "paths"
+      ],
+      "type": "object"
+    },
+    "WireUnsupportedFiles": {
+      "description": "The files of one extension that Crosscut has no language for.",
+      "properties": {
+        "example": {
+          "description": "The first of them in path order.",
+          "type": "string"
+        },
+        "extension": {
+          "description": "The extension with its dot, lower case; empty for files with none.",
+          "type": "string"
+        },
+        "files": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "extension",
+        "files",
+        "example"
       ],
       "type": "object"
     },

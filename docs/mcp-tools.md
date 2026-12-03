@@ -421,6 +421,8 @@ Loaded up front: **no** (Claude Code finds it through tool search)
 | `next_cursor` | string | optional | Present when there are more gaps: pass it as `cursor` to continue. |
 | `provenance` | [`WireProvenance`](#wireprovenance) | required |  |
 | `revision` | [`WireWorkspaceRevision`](#wireworkspacerevision) | required | The revision the report describes. |
+| `unsupported` | array of [`WireUnsupportedFiles`](#wireunsupportedfiles) | optional | Files Crosscut has no language for: not indexed, use text search. By extension beneath `under`, most files first, at most 20 extensions; on a first page only. |
+| `unsupported_scan_cut` | boolean | optional | Present and true when the scan for unsupported files stopped at its bound of 100000 files, so `unsupported` counts only the files before it. |
 
 #### Example
 
@@ -448,6 +450,8 @@ files_with_parse_errors: 1
 gaps: 2  (cols: at reason detail)
   src/broken.toy parse_error "the parser could not read part of the file"
   src/new.toy backend_loading "the file is not indexed yet"
+unsupported: 1  (cols: example extension files)
+  scripts/build.ps1 .ps1 4
 next_cursor: ws_00000000000000000000000000002222.1763600000000.gaps.0a0b
 ```
 
@@ -612,7 +616,7 @@ Loaded up front: **no** (Claude Code finds it through tool search)
 | Name | Type | Required | Description |
 |---|---|---|---|
 | `base` | [`WireChangeBase`](#wirechangebase) | optional, default `unstaged` | `unstaged` when absent. |
-| `commit` | string | optional | With `base: commit`, the commit as Git names one: a branch, a tag, an ID, `HEAD~1`. |
+| `commit` | string | optional | With `base: commit` or `merge_base`, the commit as Git names one: a branch, a tag, an ID, `HEAD~1`. |
 | `depth` | integer | optional | How many edges of callers to follow from each changed symbol, 1 to 4; 1 when absent. |
 | `format` | `compact` \| `json` | optional, default `compact` | `compact`: terse lines, a symbol by its `at` and qualified name (which name it to later calls). `json`: the full structured answer, handles included. |
 | `max_callers` | integer | optional | Most callers listed, 1 to 1024; 100 when absent. |
@@ -2170,6 +2174,7 @@ One of:
 | `unstaged` | The working files against Git's index: unstaged edits and untracked files. |
 | `staged` | Git's index against HEAD: what a commit would record. |
 | `commit` | The working files against the tree of `commit`: everything since it, staged or not. |
+| `merge_base` | The working files against the merge base of HEAD and `commit`, as `git diff <commit>...` does: this checkout's own changes, without what `commit` gained since. |
 
 ### WireChangeKind
 
@@ -2347,6 +2352,7 @@ One of:
 | `checkout_changed` | The answer may predate a change to the checkout; a retry can help. |
 | `checkout_unwatched` | The checkout is not watched, so its freshness is unknown; `workspace.index` updates it. |
 | `not_searched` | Reachable by the search but not searched, by the build's own structure. |
+| `unsupported_language` | No language plugin owns the file; its symbols and edges are not indexed, so use text search. |
 
 ### WireHover
 
@@ -2790,6 +2796,16 @@ The paths between one pair of the definitions a trace's ends matched.
 | `from` | [`WireSymbol`](#wiresymbol) | required |  |
 | `paths` | array of [`WirePath`](#wirepath) | required | Shortest first. |
 | `to` | [`WireSymbol`](#wiresymbol) | required |  |
+
+### WireUnsupportedFiles
+
+The files of one extension that Crosscut has no language for.
+
+| Name | Type | Required | Description |
+|---|---|---|---|
+| `example` | string | required | The first of them in path order. |
+| `extension` | string | required | The extension with its dot, lower case; empty for files with none. |
+| `files` | integer | required |  |
 
 ### WireViewCheckout
 

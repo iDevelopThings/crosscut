@@ -694,6 +694,21 @@ pub struct CoverageReport {
     pub files_with_parse_errors: u64,
     /// The files beneath `under` that rules apply to but a lookup may miss, in path order.
     pub gaps: Page<CoverageGap>,
+    /// Files beneath `under` that no language plugin owns, by extension, most files first:
+    /// not indexed, so text search is the way to them.
+    pub unsupported: Vec<UnsupportedFiles>,
+    /// Whether the scan for them stopped at its bound, so the counts are lower bounds.
+    pub unsupported_scan_cut: bool,
+}
+
+/// The files of one extension that no language plugin owns.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct UnsupportedFiles {
+    /// The extension with its dot, lower case; empty for files with none.
+    pub extension: String,
+    pub files: u64,
+    /// The first of them in path order.
+    pub example: WorkspacePath,
 }
 
 pub type GraphResult<T> = Result<Answer<T>, DomainError>;

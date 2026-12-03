@@ -213,7 +213,7 @@ impl StoredGraph {
         let view = View::new(self, cx, snapshot.revision());
         let mut gaps = Gaps::default();
         for gap in changes.gaps {
-            gaps.push(gap.reason, gap.detail);
+            gaps.push_gap(gap);
         }
         let mut files = Vec::new();
         let mut symbols: Vec<ChangedSymbol> = Vec::new();

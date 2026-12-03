@@ -45,6 +45,8 @@ pub enum GapReason {
     /// not: a project that uses the searched one as a built file, not a project reference
     /// (ADR 0005 §8).
     NotSearched,
+    /// No language plugin owns the file, so its symbols and edges are not indexed.
+    UnsupportedLanguage,
     Other,
 }
 

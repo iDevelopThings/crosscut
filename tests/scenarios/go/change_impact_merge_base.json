@@ -1,0 +1,40 @@
+{
+  "about": "Change impact against the merge base of HEAD and a commit, as git diff <commit>... measures: a branch behind main lists only its own change, where base commit also counts what main gained since.",
+  "servers": false,
+  "checkouts": {
+    "a": {"repository": ["go-module/baseline"]}
+  },
+  "steps": [
+    {"about": "topic changes Area; main, meanwhile, changes Scale.",
+     "run": {"in": "a", "command": ["git", "branch", "-M", "main"]}},
+    {"run": {"in": "a", "command": ["git", "checkout", "-q", "-b", "topic"]}},
+    {"replace": [{"path": "a/shapes/shapes.go", "replace": "return s.Side * s.Side }", "with": "return s.Side * s.Side * 1 }"}]},
+    {"run": {"in": "a", "command": ["git", "-c", "user.name=Crosscut test", "-c", "user.email=test@localhost", "-c", "commit.gpgSign=false", "commit", "-q", "-a", "-m", "topic"]}},
+    {"run": {"in": "a", "command": ["git", "checkout", "-q", "main"]}},
+    {"replace": [{"path": "a/shapes/shapes.go", "replace": "return s.Area() * k }", "with": "return s.Area() * k * 2 }"}]},
+    {"run": {"in": "a", "command": ["git", "-c", "user.name=Crosscut test", "-c", "user.email=test@localhost", "-c", "commit.gpgSign=false", "commit", "-q", "-a", "-m", "main moves on"]}},
+    {"run": {"in": "a", "command": ["git", "checkout", "-q", "topic"]}},
+    {"open": "a"},
+    {"about": "Against main itself, both sides' changes show: topic's Area and the Scale main gained.",
+     "call": "graph.change_impact", "params": {"workspace_id": "$a", "base": "commit", "commit": "main"},
+     "expect": {
+       "files": [{"path": "shapes/shapes.go", "change": "modified"}],
+       "symbols": {"$unordered": [
+         {"change": "modified", "qualified_name": "Square.Area"},
+         {"change": "modified", "qualified_name": "Scale"}
+       ]}
+     }},
+    {"about": "Against the merge base, only topic's own change.",
+     "call": "graph.change_impact", "params": {"workspace_id": "$a", "base": "merge_base", "commit": "main"},
+     "expect": {
+       "files": [{"path": "shapes/shapes.go", "change": "modified"}],
+       "symbols": [{"change": "modified", "qualified_name": "Square.Area"}],
+       "coverage": {"complete": true}
+     }},
+    {"about": "merge_base takes a commit like commit does.",
+     "call": "graph.change_impact", "params": {"workspace_id": "$a", "base": "merge_base"},
+     "error": {"code": "invalid_argument"}},
+    {"call": "graph.change_impact", "params": {"workspace_id": "$a", "base": "merge_base", "commit": "nope"},
+     "error": {"code": "invalid_argument"}}
+  ]
+}

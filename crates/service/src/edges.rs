@@ -416,6 +416,13 @@ impl Gaps {
         }
     }
 
+    /// A gap another part measured, whole: its file stays named.
+    pub(crate) fn push_gap(&mut self, gap: CoverageGap) {
+        if !self.other.contains(&gap) {
+            self.other.push(gap);
+        }
+    }
+
     /// Another operation's gaps beside these, each detail after `label` when there is one.
     pub(crate) fn extend(&mut self, label: Option<&str>, other: Gaps) {
         for mut gap in other.into_gaps() {

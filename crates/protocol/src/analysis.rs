@@ -58,6 +58,9 @@ pub enum WireChangeBase {
     Staged,
     /// The working files against the tree of `commit`: everything since it, staged or not.
     Commit,
+    /// The working files against the merge base of HEAD and `commit`, as `git diff
+    /// <commit>...` does: this checkout's own changes, without what `commit` gained since.
+    MergeBase,
 }
 
 /// `graph.change_impact`
@@ -67,7 +70,7 @@ pub struct ChangeImpactRequest {
     /// `unstaged` when absent.
     #[serde(default)]
     pub base: WireChangeBase,
-    /// With `base: commit`, the commit as Git names one: a branch, a tag, an ID, `HEAD~1`.
+    /// With `base: commit` or `merge_base`, the commit as Git names one: a branch, a tag, an ID, `HEAD~1`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub commit: Option<String>,
     /// How many edges of callers to follow from each changed symbol, 1 to 4; 1 when absent.
@@ -85,12 +88,18 @@ impl ChangeImpactRequest {
             (WireChangeBase::Commit, Some(commit)) if !commit.is_empty() => {
                 ChangeBase::Commit(commit.clone())
             }
+            (WireChangeBase::MergeBase, Some(commit)) if !commit.is_empty() => {
+                ChangeBase::MergeBase(commit.clone())
+            }
             (WireChangeBase::Commit, _) => {
                 return Err(WireError::invalid_params("base commit needs a commit"));
             }
+            (WireChangeBase::MergeBase, _) => {
+                return Err(WireError::invalid_params("base merge_base needs a commit"));
+            }
             (_, Some(_)) => {
                 return Err(WireError::invalid_params(
-                    "commit is only given with base commit",
+                    "commit is only given with base commit or merge_base",
                 ));
             }
             (WireChangeBase::Unstaged, None) => ChangeBase::Unstaged,

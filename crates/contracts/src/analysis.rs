@@ -27,6 +27,10 @@ pub enum ChangeBase {
     /// The working files against the tree of a commit, named as Git names one (a branch, a
     /// tag, a commit ID, `HEAD~2`): every change since, staged or not, untracked included.
     Commit(String),
+    /// The working files against the merge base of `HEAD` and a commit, named as for
+    /// [`ChangeBase::Commit`], as `git diff <commit>...` measures: this checkout's own
+    /// changes, without what the commit gained since the two parted.
+    MergeBase(String),
 }
 
 /// One version of a changed file: its bytes as the checkout writes them, and what its

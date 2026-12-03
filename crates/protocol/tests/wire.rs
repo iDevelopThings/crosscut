@@ -29,7 +29,7 @@ use crosscut_contracts::graph::{
     CoverageReport, Direction, Edge, EdgeKind, EdgeTarget, GraphResult, Matched, NeighborQuery,
     Neighbors, RankBasis, RankQuery, RankedSymbol, SiteLocation, SourceMember, Sources,
     StructuralQueries, Symbol, SymbolEdges, SymbolHandle, SymbolKind, SymbolQuery, SymbolRef,
-    SymbolSource, TextMatch, TextQuery, TracePair, TraceQuery, Traces,
+    SymbolSource, TextMatch, TextQuery, TracePair, TraceQuery, Traces, UnsupportedFiles,
 };
 use crosscut_contracts::host::{Preparation, ProbeError};
 use crosscut_contracts::manage::*;
@@ -902,6 +902,12 @@ fn coverage_answer() -> Answer<CoverageReport> {
                     token: "gaps.0a0b".into(),
                 }),
             },
+            unsupported: vec![UnsupportedFiles {
+                extension: ".ps1".into(),
+                files: 4,
+                example: WorkspacePath::new("scripts/build.ps1").unwrap(),
+            }],
+            unsupported_scan_cut: false,
         },
     }
 }
@@ -4425,7 +4431,14 @@ fn dispatch_runs_each_graph_analysis_with_every_parameter_and_its_defaults() {
         json!({"workspace_id": workspace, "base": "staged"}),
     )
     .unwrap();
+    call(
+        METHOD_CHANGE_IMPACT,
+        json!({"workspace_id": workspace, "base": "merge_base", "commit": "main"}),
+    )
+    .unwrap();
     for wrong in [
+        json!({"workspace_id": workspace, "base": "merge_base"}),
+        json!({"workspace_id": workspace, "base": "merge_base", "commit": ""}),
         json!({"workspace_id": workspace, "base": "commit"}),
         json!({"workspace_id": workspace, "base": "commit", "commit": ""}),
         json!({"workspace_id": workspace, "commit": "main"}),
@@ -4460,6 +4473,11 @@ fn dispatch_runs_each_graph_analysis_with_every_parameter_and_its_defaults() {
             ),
             impact(
                 ChangeBase::Staged,
+                DEFAULT_IMPACT_DEPTH,
+                DEFAULT_IMPACT_CALLERS
+            ),
+            impact(
+                ChangeBase::MergeBase("main".into()),
                 DEFAULT_IMPACT_DEPTH,
                 DEFAULT_IMPACT_CALLERS
             ),
