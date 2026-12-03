@@ -188,6 +188,9 @@ pub enum WireGapReason {
     CheckoutUnwatched,
     /// Reachable by the search but not searched, by the build's own structure.
     NotSearched,
+    /// No language plugin owns the file; its symbols and edges are not indexed, so use text
+    /// search.
+    UnsupportedLanguage,
     Other,
 }
 
@@ -442,6 +445,7 @@ fn gap(gap: &CoverageGap) -> WireGap {
             GapReason::CheckoutChanged => WireGapReason::CheckoutChanged,
             GapReason::CheckoutUnwatched => WireGapReason::CheckoutUnwatched,
             GapReason::NotSearched => WireGapReason::NotSearched,
+            GapReason::UnsupportedLanguage => WireGapReason::UnsupportedLanguage,
             GapReason::Other => WireGapReason::Other,
         },
         path: gap.path.as_ref().map(|path| path.as_str().to_owned()),

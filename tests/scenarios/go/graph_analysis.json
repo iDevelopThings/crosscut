@@ -174,6 +174,34 @@
     {"replace": [{"path": "b/shapes/fresh.go", "replace": "func init() { _ = 1 }\n\n", "with": ""}],
      "call": "graph.change_impact", "params": {"workspace_id": "$b"},
      "expect": {"files": [], "symbols": []}},
+    {"about": "A changed file no language owns is listed without symbols, and the answer is partial with a gap naming it (KI-7144).",
+     "write": {"b/scripts/build.ps1": ["Write-Host build\n"]},
+     "call": "graph.change_impact", "params": {"workspace_id": "$b"},
+     "expect": {
+       "files": [{"path": "scripts/build.ps1", "change": "added", "language": null}],
+       "symbols": [],
+       "coverage": {"complete": false, "gaps": [
+         {"reason": "unsupported_language", "path": "scripts/build.ps1", "detail": {"$contains": "no language"}}
+       ]}
+     }},
+    {"about": "Many of them are one gap per extension, with a count.",
+     "write": {"b/scripts/a.ps1": ["a\n"], "b/scripts/b.ps1": ["b\n"], "b/scripts/c.c": ["int c;\n"]},
+     "call": "graph.change_impact", "params": {"workspace_id": "$b"},
+     "expect": {
+       "coverage": {"complete": false, "gaps": {"$unordered": [
+         {"reason": "unsupported_language", "path": null, "detail": {"$contains": "3 `.ps1` files"}},
+         {"reason": "unsupported_language", "path": "scripts/c.c"}
+       ]}}
+     }},
+    {"about": "A coverage report counts them too, under their directory.",
+     "call": "graph.index_coverage", "params": {"workspace_id": "$b", "under": "scripts"},
+     "expect": {"coverage": {"complete": false, "gaps": {"$unordered": [
+       {"reason": "unsupported_language", "path": null, "detail": {"$contains": "3 `.ps1` files"}},
+       {"reason": "unsupported_language", "path": "scripts/c.c"}
+     ]}}}},
+    {"delete": ["b/scripts/build.ps1", "b/scripts/a.ps1", "b/scripts/b.ps1", "b/scripts/c.c"],
+     "call": "graph.change_impact", "params": {"workspace_id": "$b"},
+     "expect": {"files": [], "coverage": {"complete": true, "gaps": []}}},
     {"about": "git mv, with rename tracking off: the old path removed and the new one added, staged; nothing unstaged.",
      "run": {"in": "b", "command": ["git", "mv", "shapes/shapes.go", "shapes/moved.go"]},
      "call": "graph.change_impact", "params": {"workspace_id": "$b", "base": "staged"},

@@ -2337,6 +2337,7 @@ One of:
 | `checkout_changed` | The answer may predate a change to the checkout; a retry can help. |
 | `checkout_unwatched` | The checkout is not watched, so its freshness is unknown; `workspace.index` updates it. |
 | `not_searched` | Reachable by the search but not searched, by the build's own structure. |
+| `unsupported_language` | No language plugin owns the file; its symbols and edges are not indexed, so use text search. |
 
 ### WireHover
 

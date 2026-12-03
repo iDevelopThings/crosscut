@@ -4887,6 +4887,11 @@
           "const": "not_searched",
           "description": "Reachable by the search but not searched, by the build's own structure.",
           "type": "string"
+        },
+        {
+          "const": "unsupported_language",
+          "description": "No language plugin owns the file; its symbols and edges are not indexed, so use text\nsearch.",
+          "type": "string"
         }
       ]
     },

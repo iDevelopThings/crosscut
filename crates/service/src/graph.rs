@@ -38,6 +38,9 @@ use crate::analysis::Models;
 /// Most files an answer lists as gaps. More are summed up in one gap that says so.
 pub const LISTED_GAPS: u32 = 16;
 
+/// Most entries a coverage report reads to find the files no language owns.
+const SCANNED_FILES: usize = 100_000;
+
 /// The first word of an outline's cursor token, a coverage report's and a neighbors call's. A
 /// search token is bare hex, so no operation's cursor is ever read as another's.
 const OUTLINE_TOKEN: &str = "outline.";
@@ -82,6 +85,8 @@ pub struct StoredGraph {
     /// [`StructuralRules::references_any_language`]: crosscut_contracts::graph::StructuralRules::references_any_language
     pub(crate) any_language: HashSet<LanguageId>,
     pub(crate) languages: Vec<LanguageId>,
+    /// Every plugin, to tell a file no language owns from one with no rules.
+    plugins: Vec<Arc<dyn LanguagePlugin>>,
     /// How much one page of a graph read may read.
     pub(crate) limits: ReadLimits,
 }
@@ -135,6 +140,7 @@ impl StoredGraph {
             method_sets,
             any_language,
             languages,
+            plugins: plugins.to_vec(),
             limits: ReadLimits::default(),
         }
     }
@@ -330,7 +336,66 @@ impl StoredGraph {
                 next,
             },
         };
-        Ok(self.answer(revision, Coverage::Complete, report))
+        // The files no language owns are not in the store's gap list, which holds the files
+        // rules apply to. They are the answer's own gaps, found on a report's first page.
+        let coverage = if page.after.is_none() {
+            match self.unsupported_under(cx, snapshot, under)? {
+                gaps if gaps.is_empty() => Coverage::Complete,
+                gaps => Coverage::Partial(gaps),
+            }
+        } else {
+            Coverage::Complete
+        };
+        Ok(self.answer(revision, coverage, report))
+    }
+
+    /// A gap for the files beneath `under` that no plugin owns, as [`crate::unsupported`]
+    /// sums them up, reading at most [`SCANNED_FILES`] entries of the view.
+    fn unsupported_under(
+        &self,
+        cx: &RequestContext,
+        snapshot: &dyn Snapshot,
+        under: Option<&WorkspacePath>,
+    ) -> Result<Vec<CoverageGap>, DomainError> {
+        let mut unowned = Vec::new();
+        let mut after: Option<WorkspacePath> = None;
+        let mut scanned = 0usize;
+        let mut cut = false;
+        loop {
+            cx.check()?;
+            let page = snapshot
+                .entries(cx, under, after.as_ref(), PAGE_LIMIT)
+                .map_err(crate::semantic::snapshot_error)?;
+            let Some(last) = page.last() else { break };
+            after = Some(last.path.clone());
+            scanned += page.len();
+            let full = page.len() == PAGE_LIMIT as usize;
+            for entry in page {
+                if entry.extraction.is_none()
+                    && crate::unsupported::unowned(&self.plugins, &entry.path)
+                {
+                    unowned.push(entry.path);
+                }
+            }
+            if !full {
+                break;
+            }
+            if scanned >= SCANNED_FILES {
+                cut = true;
+                break;
+            }
+        }
+        let mut gaps = crate::unsupported::gaps(&unowned);
+        if cut {
+            gaps.push(CoverageGap {
+                reason: GapReason::LimitReached,
+                path: None,
+                detail: format!(
+                    "only the first {scanned} files were checked for files no language owns"
+                ),
+            });
+        }
+        Ok(gaps)
     }
 
     /// The files beneath `under` a lookup may have missed: one page of the store's gap list,

@@ -19,4 +19,5 @@ pub mod registry;
 pub mod semantic;
 mod slots;
 pub mod snapshot;
+mod unsupported;
 pub mod watches;
