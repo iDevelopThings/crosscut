@@ -46,19 +46,87 @@ sealed class ShadowCopyLoader : IAnalyzerAssemblyLoader
         Directory.CreateDirectory(root);
     }
 
+    // The images sessions compiled: what each folder holds and how many references to it are
+    // alive. Held only while a session still loads the image.
+    const string EmittedPrefix = "emitted-";
+    readonly object emittedGate = new();
+    readonly Dictionary<string, (string Folder, int References)> emittedByContent = new();
+    readonly Dictionary<string, string> emittedContent = new(Uris.PathComparer);
+    int emittedFolders;
+
     /// Writes an analyzer assembly a session compiled to a folder of its own and returns its
-    /// path. The assembly's dependencies are those its original location holds.
+    /// path. The assembly's dependencies are those its original location holds. Each call is
+    /// paired with a <see cref="Release" /> of the path; the same image shares one folder.
     public string Emitted(string original, byte[] image)
     {
-        var folder = Path.Combine(root, "emitted-" + Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(image))[..16]);
-        var path = Path.Combine(folder, Path.GetFileName(original));
-        if (!File.Exists(path))
+        var name = Path.GetFileName(original);
+        var content = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(image)) + "|" + name;
+        string folder;
+        lock (emittedGate)
         {
-            Directory.CreateDirectory(folder);
-            File.WriteAllBytes(path, image);
+            if (emittedByContent.TryGetValue(content, out var held))
+            {
+                folder = held.Folder;
+                emittedByContent[content] = (folder, held.References + 1);
+            }
+            else
+            {
+                folder = Path.Combine(root, EmittedPrefix + (++emittedFolders));
+                Directory.CreateDirectory(folder);
+                File.WriteAllBytes(Path.Combine(folder, name), image);
+                emittedByContent[content] = (folder, 1);
+                emittedContent[folder] = content;
+            }
         }
         AddDependencyLocation(original);
-        return path;
+        return Path.Combine(folder, name);
+    }
+
+    /// Ends one use of an image <see cref="Emitted" /> returned. When no use is left its
+    /// load context is unloaded and its folders deleted, once the runtime lets go of the files.
+    public void Release(string path)
+    {
+        var folder = Path.GetDirectoryName(path)!;
+        lock (emittedGate)
+        {
+            if (!emittedContent.TryGetValue(folder, out var content))
+                return;
+            var held = emittedByContent[content];
+            if (held.References > 1)
+            {
+                emittedByContent[content] = (folder, held.References - 1);
+                return;
+            }
+            emittedByContent.Remove(content);
+            emittedContent.Remove(folder);
+        }
+        var gone = new List<string> { folder };
+        if (contexts.TryRemove(folder, out var context))
+        {
+            gone.Add(context.Copies);
+            context.Unload();
+        }
+        _ = Task.Run(async () =>
+        {
+            // The files stay locked until the collected context is finalized.
+            for (var attempt = 0; attempt < 40 && gone.Any(Directory.Exists); attempt++)
+            {
+                GC.Collect();
+                GC.WaitForPendingFinalizers();
+                foreach (var directory in gone)
+                {
+                    try
+                    {
+                        Directory.Delete(directory, recursive: true);
+                    }
+                    catch (Exception)
+                    {
+                        // Held for a moment longer, or already gone.
+                    }
+                }
+                await Task.Delay(250).ConfigureAwait(false);
+            }
+        });
     }
 
     public void AddDependencyLocation(string fullPath) =>
@@ -67,8 +135,15 @@ sealed class ShadowCopyLoader : IAnalyzerAssemblyLoader
     public Assembly LoadFromPath(string fullPath) =>
         ContextOf(Path.GetDirectoryName(Path.GetFullPath(fullPath))!).LoadCopy(fullPath);
 
-    Context ContextOf(string folder) => contexts.GetOrAdd(folder,
-        f => new Context(this, f, Path.Combine(root, Interlocked.Increment(ref folders).ToString())));
+    // A session's emitted image unloads when its last use ends; the base's analyzers stay
+    // for the life of the worker.
+    Context ContextOf(string folder)
+    {
+        var emitted = Path.GetFileName(folder).StartsWith(EmittedPrefix, StringComparison.Ordinal)
+            && Uris.PathComparer.Equals(Path.GetDirectoryName(folder), root);
+        return contexts.GetOrAdd(folder, f => new Context(this, f,
+            Path.Combine(root, (emitted ? "emitted-copy-" : "") + Interlocked.Increment(ref folders)), emitted));
+    }
 
     /// A dependency of an analyzer in `asking`, found in another folder a reference named.
     Assembly? FromDependencyFolders(string asking, AssemblyName name)
@@ -91,9 +166,12 @@ sealed class ShadowCopyLoader : IAnalyzerAssemblyLoader
         .OfType<string>()
         .ToHashSet(StringComparer.OrdinalIgnoreCase);
 
-    sealed class Context(ShadowCopyLoader loader, string folder, string copies) : AssemblyLoadContext($"analyzers in {folder}")
+    sealed class Context(ShadowCopyLoader loader, string folder, string copies, bool collectible)
+        : AssemblyLoadContext($"analyzers in {folder}", collectible)
     {
         readonly object gate = new();
+
+        public string Copies => copies;
 
         public Assembly LoadCopy(string path)
         {

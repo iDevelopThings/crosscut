@@ -86,6 +86,14 @@ use crate::watches::{Checkout, Taken, Watches};
 /// The longest a call waits for its barrier and catch-up together (ADR 0006 §4).
 pub const FRESHNESS_BOUND: Duration = Duration::from_secs(2);
 
+/// `cx` with its deadline no later than [`FRESHNESS_BOUND`] from now.
+fn bounded(cx: &RequestContext) -> RequestContext {
+    let bound = std::time::Instant::now() + FRESHNESS_BOUND;
+    let mut bounded = cx.clone();
+    bounded.deadline = Some(cx.deadline.map_or(bound, |deadline| deadline.min(bound)));
+    bounded
+}
+
 /// What a whole walk tells the watch: its rules, and the repository state files it read.
 type FullWalk = (WatchRules, Vec<StateFile>);
 
@@ -467,9 +475,7 @@ impl Indexer {
         cx: &RequestContext,
         record: WorkspaceRecord,
     ) -> Result<Current, DomainError> {
-        let bound = std::time::Instant::now() + FRESHNESS_BOUND;
-        let mut bounded = cx.clone();
-        bounded.deadline = Some(cx.deadline.map_or(bound, |deadline| deadline.min(bound)));
+        let bounded = bounded(cx);
         let mut gaps = Vec::new();
         match self.watches.get(record.id) {
             None => gaps.push(unwatched_gap(&Unwatched::NotOpen, &record.root)),
@@ -709,6 +715,24 @@ impl Indexer {
     ) -> Result<IndexReport, DomainError> {
         let waiters = self.join(workspace, true, true);
         self.wait(cx, &waiters)
+    }
+
+    /// [`index`](Self::index), waiting at most [`FRESHNESS_BOUND`] within the call's own
+    /// deadline: `Ok(false)` when the pass was still running then, which goes on in the
+    /// background. A call cancelled meanwhile fails as cancelled.
+    pub fn index_within_bound(
+        self: &Arc<Self>,
+        cx: &RequestContext,
+        workspace: WorkspaceRecord,
+    ) -> Result<bool, DomainError> {
+        match self.index(&bounded(cx), workspace) {
+            Ok(_) => Ok(true),
+            Err(DomainError::Cancelled | DomainError::DeadlineExceeded) => {
+                cx.check()?;
+                Ok(false)
+            }
+            Err(error) => Err(error),
+        }
     }
 
     /// Waits for a pass of `workspace`: the one running, else the one waiting to run, else a

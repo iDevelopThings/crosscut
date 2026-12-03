@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Collections.Immutable;
 using System.Net.Sockets;
 using Microsoft.CodeAnalysis;
@@ -89,6 +90,11 @@ sealed class Session : IDisposable
         if (Interlocked.Exchange(ref disposed, 1) != 0)
             return;
         server?.Dispose();
+        // The chain holds the last fork, and with it the last compiled image.
+        lock (gate)
+            tail = null;
+        foreach (var generator in compiled.Keys.ToArray())
+            Forget(generator);
         client.Dispose();
         // Last: cancelling can run the end of RunAsync, which reports the session ended.
         ended.Cancel();
@@ -463,7 +469,24 @@ sealed class Session : IDisposable
     // The generator projects the session has compiled, by project: the project version the
     // image is of and its reference per consumer's original, or none when it did not compile.
     // Read and written only by steps of the chain.
-    readonly Dictionary<ProjectId, (VersionStamp Version, Dictionary<string, AnalyzerFileReference>? References, Gap? Failure)> compiled = new();
+    readonly ConcurrentDictionary<ProjectId, (VersionStamp Version, Dictionary<string, AnalyzerFileReference>? References, Gap? Failure)> compiled = new();
+    Base? emittedFrom;
+
+    // An image the session no longer uses: its loaded copy is released, and unloads with the
+    // last session that holds it.
+    void Forget(ProjectId generator)
+    {
+        if (compiled.TryRemove(generator, out var old))
+            Release(old.References);
+    }
+
+    void Release(Dictionary<string, AnalyzerFileReference>? references)
+    {
+        if (references is null || emittedFrom is not { } loaded)
+            return;
+        foreach (var reference in references.Values)
+            loaded.ReleaseEmitted(reference);
+    }
 
     /// A generator project the session edited provides its consumers' generators and
     /// analyzers as compiled from the session's source, not as built into the base from the
@@ -472,6 +495,7 @@ sealed class Session : IDisposable
     async Task<Fork> RefreshGenerators(Fork fork)
     {
         var solution = fork.Solution;
+        emittedFrom = fork.Base;
         var changes = solution.GetChanges(fork.Base.Solution);
         var edited = changes.GetProjectChanges()
             .Where(c => c.GetAddedDocuments().Any() || c.GetRemovedDocuments().Any()
@@ -483,7 +507,7 @@ sealed class Session : IDisposable
         {
             if (!edited.Contains(generatorId) || solution.GetProject(generatorId) is not { } generator)
             {
-                compiled.Remove(generatorId);
+                Forget(generatorId);
                 continue;
             }
             var version = await generator.GetDependentVersionAsync().ConfigureAwait(false);
@@ -520,7 +544,9 @@ sealed class Session : IDisposable
                 failure = new Gap(Gap.OutsideProject, path,
                     $"{generator.Name} could not be compiled in this session, so the generators and analyzers built from it run as built into the base: {error.Message}");
             }
+            compiled.TryGetValue(generatorId, out var superseded);
             compiled[generatorId] = (version, failure is null ? references : null, failure);
+            Release(superseded.References);
             if (failure is not null)
                 gaps.Add(failure);
         }

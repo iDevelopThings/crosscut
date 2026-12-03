@@ -1053,5 +1053,60 @@ public sealed class WorkerLifetimeTests
         (message, coverage) = await Diagnose(edited);
         Assert.Contains("Marker2", message);
         Assert.Null(coverage);
+
+        // Each compiled image is a folder of the worker's temporary folder while a session loads it.
+        string[] Emitted() => Directory.GetDirectories(Path.Combine(Path.GetTempPath(), "crosscut-analyzers"), $"{worker.Id}-*")
+            .SelectMany(d => Directory.GetDirectories(d, "emitted-*")).ToArray();
+        async Task NoneLeft()
+        {
+            var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(30);
+            while (Emitted().Length > 0 && DateTime.UtcNow < deadline)
+                await Task.Delay(100, TestContext.Current.CancellationToken);
+            Assert.True(Emitted().Length == 0, string.Join(", ", Emitted()));
+        }
+        // Ending the editing session drops what it loaded, but Roslyn's generator cache keeps the
+        // image it last ran for the consumer until the consumer next runs other generators.
+        await edited.DisposeAsync();
+
+        // Many edits keep only the latest image, and closing the session drops it.
+        await using (var churn = await worker.ConnectAsync())
+        {
+            await churn.InitializeAsync(root, solution);
+            await churn.NotifyAsync("textDocument/didOpen", new JsonObject
+            {
+                ["textDocument"] = new JsonObject { ["uri"] = generator, ["languageId"] = "csharp", ["version"] = 1, ["text"] = MarkerGenerator("Marker3") },
+            });
+            for (var edit = 2; edit < 8; edit++)
+            {
+                await churn.NotifyAsync("textDocument/didChange", new JsonObject
+                {
+                    ["textDocument"] = new JsonObject { ["uri"] = generator, ["version"] = edit },
+                    ["contentChanges"] = new JsonArray(new JsonObject { ["text"] = MarkerGenerator("Marker" + (edit + 2)) }),
+                });
+                await churn.RequestAsync("textDocument/diagnostic", new JsonObject
+                {
+                    ["textDocument"] = Wire.Document(Wire.FileUri(At("p/Caller.cs"))),
+                }, TestContext.Current.CancellationToken);
+            }
+            // Six edits left at most the image in use and one being replaced.
+            Assert.InRange(Emitted().Count(d => !d.Contains("copy")), 1, 2);
+        }
+        // The session's close and the next compilation of the consumer without it (a session
+        // that edited nothing) leave no image, whatever the number of edits.
+        await other.NotifyAsync("textDocument/didOpen", new JsonObject
+        {
+            ["textDocument"] = new JsonObject
+            {
+                ["uri"] = Wire.FileUri(At("p/Caller.cs")),
+                ["languageId"] = "csharp",
+                ["version"] = 1,
+                ["text"] = "internal static class Caller\n{\n    static object[] M() => [typeof(Marker1), typeof(Marker2)];\n}\n// edited\n",
+            },
+        });
+        await other.RequestAsync("textDocument/diagnostic", new JsonObject
+        {
+            ["textDocument"] = Wire.Document(Wire.FileUri(At("p/Caller.cs"))),
+        }, TestContext.Current.CancellationToken);
+        await NoneLeft();
     }
 }

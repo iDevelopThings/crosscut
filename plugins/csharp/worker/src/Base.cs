@@ -79,6 +79,15 @@ sealed partial class Base
     public static AnalyzerFileReference EmittedReference(AnalyzerFileReference original, byte[] image) =>
         new(ShadowCopies.Emitted(original.FullPath, image), ShadowCopies);
 
+    /// Ends a session's use of an image <see cref="EmittedReference" /> loaded: the analyzers
+    /// cached for references to it go, and its load context unloads with its last use.
+    public void ReleaseEmitted(AnalyzerFileReference reference)
+    {
+        foreach (var key in analyzers.Keys.Where(k => k.Item2.Contains(reference.FullPath, StringComparison.OrdinalIgnoreCase)))
+            analyzers.TryRemove(key, out _);
+        ShadowCopies.Release(reference.FullPath);
+    }
+
     /// The projects referencing each assembly file name as a built file, with its path.
     public ILookup<string, (ProjectId Project, string Path)> BuiltFiles { get; }
 

@@ -656,10 +656,15 @@ impl Semantic {
                 // nothing watches, or a catch-up that ran out of time) nothing else
                 // indexes the change, and every open or sync of a view that reads the
                 // file would fail again, so the proof of a stale index asks for a pass.
-                Err(DomainError::Superseded(_)) if attempt + 1 < SUPERSEDED_ATTEMPTS => {
+                Err(DomainError::Superseded(detail)) if attempt + 1 < SUPERSEDED_ATTEMPTS => {
                     attempt += 1;
-                    if !current.gaps.is_empty() {
-                        self.parts.indexer.index(cx, record.clone())?;
+                    // Waits no longer than catch-up does; a pass still running goes on in
+                    // the background, so the next call finds it done, and this one answers
+                    // as it did before.
+                    if !current.gaps.is_empty()
+                        && !self.parts.indexer.index_within_bound(cx, record.clone())?
+                    {
+                        return Err(DomainError::Superseded(detail));
                     }
                 }
                 routed => {
@@ -1599,9 +1604,9 @@ impl Semantic {
                     if since.elapsed() >= self.options.open_wait {
                         let (opened_for, base) = (opening.since.elapsed(), opening.base.clone());
                         drop(state);
-                        return Err(Failure::Plain(DomainError::Busy(self.still_opening(
-                            entry, plan, opened_for, base,
-                        ))));
+                        return Err(Failure::Plain(DomainError::Busy(
+                            self.still_opening(entry, plan, opened_for, base),
+                        )));
                     }
                     state = wait(&entry.changed, state);
                     continue;

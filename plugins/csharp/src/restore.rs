@@ -8,8 +8,11 @@
 //! is the one NuGet leaves on disk: `obj/project.assets.json` beside the project, written by
 //! each restore.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::time::SystemTime;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, Instant, SystemTime};
 
 use crosscut_contracts::evidence::{CoverageGap, GapReason};
 use crosscut_contracts::source::WorkspacePath;
@@ -25,16 +28,82 @@ const RESTORE_INPUTS: &[&str] = &[
 /// Projects a gap names before "and N more".
 const NAMED: usize = 5;
 
+/// How often a cached answer re-stats the files it read.
+const RECHECK_EVERY: Duration = Duration::from_secs(2);
+
+/// What one check read: each file's modification time, or `None` when it was absent.
+type Reads = BTreeMap<PathBuf, Option<SystemTime>>;
+
+struct Entry {
+    gaps: Vec<CoverageGap>,
+    read: Reads,
+    checked: Instant,
+}
+
+/// Results per checkout and anchor. A result holds until a file it read changes, found by
+/// stat-ing only those files, at most once per `recheck_every`; the solution is parsed and
+/// every project's restore inputs walked again only then.
+struct Cache {
+    entries: Mutex<BTreeMap<(PathBuf, String), Entry>>,
+    recheck_every: Duration,
+    computed: AtomicUsize,
+}
+
+impl Cache {
+    const fn new(recheck_every: Duration) -> Self {
+        Self {
+            entries: Mutex::new(BTreeMap::new()),
+            recheck_every,
+            computed: AtomicUsize::new(0),
+        }
+    }
+
+    fn unrestored(&self, root: &Path, anchor: &WorkspacePath) -> Vec<CoverageGap> {
+        let key = (root.to_path_buf(), anchor.as_str().to_owned());
+        let mut entries = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(entry) = entries.get_mut(&key) {
+            if entry.checked.elapsed() < self.recheck_every {
+                return entry.gaps.clone();
+            }
+            if entry
+                .read
+                .iter()
+                .all(|(path, seen)| modified(path) == *seen)
+            {
+                entry.checked = Instant::now();
+                return entry.gaps.clone();
+            }
+        }
+        self.computed.fetch_add(1, Ordering::Relaxed);
+        let mut read = Reads::new();
+        let gaps = compute(root, anchor, &mut read);
+        entries.insert(
+            key,
+            Entry {
+                gaps: gaps.clone(),
+                read,
+                checked: Instant::now(),
+            },
+        );
+        gaps
+    }
+}
+
+static CACHE: Cache = Cache::new(RECHECK_EVERY);
+
 /// One gap naming the view's projects whose restore is missing or older than what it
 /// resolves, or none when every project is restored.
 pub(crate) fn unrestored(view: &ViewContext<'_>) -> Vec<CoverageGap> {
     let Some(anchor) = &view.spec.project.anchor else {
         return Vec::new();
     };
-    let root = view.paths.server_root();
-    let mut stale: Vec<WorkspacePath> = projects_of(root, anchor)
+    CACHE.unrestored(view.paths.server_root(), anchor)
+}
+
+fn compute(root: &Path, anchor: &WorkspacePath, read: &mut Reads) -> Vec<CoverageGap> {
+    let mut stale: Vec<WorkspacePath> = projects_of(root, anchor, read)
         .into_iter()
-        .filter(|project| needs_restore(root, project))
+        .filter(|project| needs_restore(root, project, read))
         .collect();
     stale.sort_by(|a, b| a.as_str().cmp(b.as_str()));
     let Some(first) = stale.first().cloned() else {
@@ -62,21 +131,28 @@ pub(crate) fn unrestored(view: &ViewContext<'_>) -> Vec<CoverageGap> {
 
 /// Whether the project's `obj/project.assets.json` is missing or older than the project file
 /// or a restore input of its directory or any above it.
-fn needs_restore(root: &Path, project: &WorkspacePath) -> bool {
+fn needs_restore(root: &Path, project: &WorkspacePath, read: &mut Reads) -> bool {
     let file = path_of(root, project);
     let directory = file.parent().unwrap_or(root);
-    let Some(restored) = modified(&directory.join("obj").join("project.assets.json")) else {
+    let Some(restored) = stat(read, directory.join("obj").join("project.assets.json")) else {
         return true;
     };
-    let mut newest = modified(&file);
+    let mut newest = stat(read, file.clone());
     let mut above = Some(directory);
     while let Some(dir) = above {
         for name in RESTORE_INPUTS {
-            newest = newest.max(modified(&dir.join(name)));
+            newest = newest.max(stat(read, dir.join(name)));
         }
         above = if dir == root { None } else { dir.parent() };
     }
     newest.is_some_and(|newest| newest > restored)
+}
+
+/// The modification time of `path`, recorded among what the check read.
+fn stat(read: &mut Reads, path: PathBuf) -> Option<SystemTime> {
+    let time = modified(&path);
+    read.insert(path, time);
+    time
 }
 
 fn modified(path: &Path) -> Option<SystemTime> {
@@ -95,11 +171,12 @@ fn directory_of(path: &WorkspacePath) -> &str {
 
 /// The project files an anchor loads, relative to the root: a solution's `.csproj` entries,
 /// or the project file itself. An entry outside the root or of another kind is left out.
-fn projects_of(root: &Path, anchor: &WorkspacePath) -> Vec<WorkspacePath> {
+fn projects_of(root: &Path, anchor: &WorkspacePath, read: &mut Reads) -> Vec<WorkspacePath> {
     let key = anchor.comparison_key();
     if key.ends_with(".csproj") {
         return vec![anchor.clone()];
     }
+    stat(read, path_of(root, anchor));
     let Ok(text) = std::fs::read_to_string(path_of(root, anchor)) else {
         return Vec::new();
     };
@@ -172,12 +249,7 @@ fn relative(directory: &str, entry: &str) -> Option<WorkspacePath> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crosscut_contracts::project::{InputFingerprint, ProjectCandidate};
-    use crosscut_contracts::scope::{ProjectContextId, RepositoryId, WorkspaceId};
-    use crosscut_contracts::semantic::{PathMap, ViewSpec};
-    use crosscut_contracts::settings::SettingValue;
     use std::fs;
-    use std::time::Duration;
 
     fn scratch(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!(
@@ -207,28 +279,44 @@ mod tests {
             .unwrap();
     }
 
+    /// A cache that re-stats on every call, so a test sees each change at once.
     fn gaps(root: &Path, anchor: &str) -> Vec<CoverageGap> {
-        let spec = ViewSpec {
-            repository: RepositoryId(1),
-            workspace: WorkspaceId(1),
-            root: root.to_path_buf(),
-            project_id: ProjectContextId(1),
-            project: ProjectCandidate {
-                source_files: None,
-                key: anchor.into(),
-                kind_label: "solution".into(),
-                display_name: "All".into(),
-                anchor: Some(WorkspacePath::new(anchor).unwrap()),
-            },
-            inputs: InputFingerprint([0; 32]),
-            settings: SettingValue::empty_table(),
-            base: None,
-        };
-        let paths = PathMap::new(root.to_path_buf());
-        unrestored(&ViewContext {
-            spec: &spec,
-            paths: &paths,
-        })
+        thread_local!(static CACHE: Cache = const { Cache::new(Duration::ZERO) });
+        CACHE.with(|cache| cache.unrestored(root, &WorkspacePath::new(anchor).unwrap()))
+    }
+
+    /// A second answer reads no solution or project again; a restore (a changed
+    /// `project.assets.json`) is found by the stat of that one file.
+    #[test]
+    fn an_unchanged_checkout_is_not_read_again_and_a_changed_restore_is() {
+        let root = scratch("cache");
+        write(
+            &root,
+            "All.slnx",
+            "<Solution><Project Path=\"A/A.csproj\" /></Solution>",
+        );
+        write(&root, "A/A.csproj", "<Project />");
+        write(&root, "A/obj/project.assets.json", "{}");
+        set_age(&root, "A/A.csproj", 100);
+        set_age(&root, "A/obj/project.assets.json", 50);
+        let cache = Cache::new(Duration::ZERO);
+        let anchor = WorkspacePath::new("All.slnx").unwrap();
+        assert!(cache.unrestored(&root, &anchor).is_empty());
+        assert!(cache.unrestored(&root, &anchor).is_empty());
+        assert_eq!(cache.computed.load(Ordering::Relaxed), 1);
+        set_age(&root, "A/A.csproj", 10);
+        assert_eq!(cache.unrestored(&root, &anchor).len(), 1);
+        assert_eq!(cache.computed.load(Ordering::Relaxed), 2);
+        set_age(&root, "A/obj/project.assets.json", 0);
+        assert!(cache.unrestored(&root, &anchor).is_empty());
+        assert_eq!(cache.computed.load(Ordering::Relaxed), 3);
+        // Within the recheck interval nothing is stat-ed at all.
+        let slow = Cache::new(Duration::from_secs(3600));
+        assert!(slow.unrestored(&root, &anchor).is_empty());
+        set_age(&root, "A/A.csproj", 0);
+        set_age(&root, "A/obj/project.assets.json", 100);
+        assert!(slow.unrestored(&root, &anchor).is_empty());
+        fs::remove_dir_all(root).ok();
     }
 
     /// A merge worktree adds a project and a package: its restore is missing for one project
