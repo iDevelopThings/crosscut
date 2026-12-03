@@ -39,6 +39,24 @@ fn probe(error: impl std::fmt::Display) -> ChangesError {
     ChangesError::Probe(git_error(error))
 }
 
+/// The object `spec` names, as Git parses it. A name of hex digits longer than an object ID
+/// names nothing, and is refused before the parser sees it: `gix` panics comparing such a
+/// prefix with a stored ID.
+fn parse_spec<'r>(
+    repository: &'r gix::Repository,
+    spec: &str,
+) -> Result<gix::Id<'r>, ChangesError> {
+    let hex = spec.bytes().all(|b| b.is_ascii_hexdigit());
+    if hex && spec.len() > repository.object_hash().len_in_hex() {
+        return Err(ChangesError::UnknownBase(format!(
+            "`{spec}` names no commit: it is longer than an object ID"
+        )));
+    }
+    repository
+        .rev_parse_single(spec.as_bytes().as_bstr())
+        .map_err(|error| ChangesError::UnknownBase(format!("`{spec}` names no commit: {error}")))
+}
+
 pub(crate) fn changes(
     cx: &RequestContext,
     checkout: &Path,
@@ -60,9 +78,7 @@ pub(crate) fn changes(
             let unknown = |error: &dyn std::fmt::Display| {
                 ChangesError::UnknownBase(format!("`{spec}` names no commit: {error}"))
             };
-            let id = repository
-                .rev_parse_single(spec.as_bytes().as_bstr())
-                .map_err(|e| unknown(&e))?;
+            let id = parse_spec(&repository, spec)?;
             let tree = id
                 .object()
                 .map_err(|e| unknown(&e))?
@@ -265,9 +281,7 @@ pub(crate) fn at_commit(
     let unknown = |error: &dyn std::fmt::Display| {
         ChangesError::UnknownBase(format!("`{spec}` names no commit: {error}"))
     };
-    let commit = repository
-        .rev_parse_single(spec.as_bytes().as_bstr())
-        .map_err(|e| unknown(&e))?
+    let commit = parse_spec(&repository, spec)?
         .object()
         .map_err(|e| unknown(&e))?
         .peel_to_commit()

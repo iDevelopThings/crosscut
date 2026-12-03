@@ -14,6 +14,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use crosscut_contracts::analysis::ChangeBase;
 use crosscut_contracts::capability::CapabilitySet;
 use crosscut_contracts::graph::StructuralRules;
 use crosscut_contracts::host::ProbeError;
@@ -25,7 +26,7 @@ use crosscut_contracts::semantic::SemanticBackend;
 use crosscut_contracts::settings::{SettingValue, SettingsProblem, WalkSettings};
 use crosscut_contracts::source::{ContentId, WorkspacePath};
 use crosscut_contracts::walk::{
-    Selection, SourceReader, TreeEvent, TreeWalker, WalkEvent, WalkGapReason,
+    ChangesError, Selection, SourceReader, TreeEvent, TreeWalker, WalkEvent, WalkGapReason,
 };
 use crosscut_host::{CheckoutWalker, GitSourceReader};
 use git_scratch::{
@@ -423,6 +424,40 @@ fn a_tree_that_does_not_exist_is_an_error() {
             &mut |_| ControlFlow::Continue(()),
         );
         assert!(matches!(outcome, Err(ProbeError::Git(_))), "{outcome:?}");
+    });
+}
+
+/// A hex name longer than an object ID that starts with a real commit's ID made Git's prefix
+/// lookup panic (KI-8466); it names no commit.
+#[test]
+fn a_hex_name_longer_than_an_object_id_names_no_commit() {
+    for_each_root("source-long-hex", |scratch| {
+        let repository = init_repository(&scratch.join("repo"));
+        // The lookup compares the name with the pack index's IDs.
+        git(&repository, &["repack", "-q", "-a", "-d"]);
+        let head = git(&repository, &["rev-parse", "HEAD"]).trim().to_owned();
+        let reader = GitSourceReader::new();
+        for spec in [
+            format!("{head}0"),
+            format!("{head}00"),
+            format!("{head}{head}"),
+        ] {
+            let outcome = reader.changes(
+                &cx(),
+                &repository,
+                &ChangeBase::Commit(spec.clone()),
+                &mut |_| ControlFlow::Continue(()),
+            );
+            assert!(
+                matches!(outcome, Err(ChangesError::UnknownBase(_))),
+                "{spec}: {outcome:?}"
+            );
+            let outcome = reader.at_commit(&cx(), &repository, &spec, &[]);
+            assert!(
+                matches!(outcome, Err(ChangesError::UnknownBase(_))),
+                "{spec}: {outcome:?}"
+            );
+        }
     });
 }
 
