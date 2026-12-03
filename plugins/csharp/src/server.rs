@@ -9,6 +9,7 @@
 
 use std::time::Duration;
 
+use crosscut_contracts::evidence::CoverageGap;
 use crosscut_contracts::plugin::LanguageId;
 use crosscut_contracts::semantic::WorkerPolicy;
 use crosscut_contracts::source::{PositionEncoding, WorkspacePath};
@@ -109,6 +110,12 @@ impl LspServer for RoslynLanguageServer {
 
     fn diagnostics(&self) -> Diagnostics {
         Diagnostics::Pull
+    }
+
+    /// A checkout nobody restored loads with its packages missing and answers errors in the
+    /// files that use them (ADR 0005 §2).
+    fn missing_from_checkout(&self, view: &ViewContext<'_>) -> Vec<CoverageGap> {
+        crate::restore::unrestored(view)
     }
 
     fn deleted_file(&self) -> DeletedFile {

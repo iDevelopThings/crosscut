@@ -542,7 +542,6 @@ This section is for work that is not a deliverable in [section 5](#5-delivery-or
 
 ### Milestone 4
 
-- [ ] C# plugin **A dedicated `roslyn-language-server` on an unrestored own checkout answers diagnostics complete and empty,** where ADR 0005 §2 promises a gap. Test: that answer carries a gap naming the project.
 - [ ] `crates/lsp` **The dedicated Roslyn server's diagnostics list each diagnostic twice.** On a C# view moved to its own checkout, `semantic.diagnostics` answers the same code, location and message twice; the earlier test deduplicated what it compared and hid it. Likely the same cause as a pulled report repeating its coverage per registered identifier. Test: the `known_bug` step of `tests/scenarios/csharp/configuration_and_positions.json`, whose marker is removed with the fix.
 - [ ] `crates/lsp` **A gopls refusal ("no identifier found") reaches the client as `unavailable: the language server stopped`.** Test: a definition on no identifier is `invalid_argument` or empty.
 - [ ] TypeScript plugin **Own-checkout edits reach tsserver only through its watchers.** typescript-language-server 4.4.0 ignores client watch events, so an edit to an unopened file can race the answer. Test: an edit followed at once by diagnostics on its importer, repeated, never answers from the old bytes.
@@ -555,8 +554,7 @@ This section is for work that is not a deliverable in [section 5](#5-delivery-or
 ### Unscheduled
 
 - [ ] `crates/lsp` **A deleted file stays superseded until the checkout is reopened (KI-7519).** Diagnostics after a temporary file is added and deleted keep answering "changed on disk after the revision", and a retry stalls. Test: add, query, delete, query answers at the newer revision.
-- [ ] `plugins/csharp` **Merge worktrees report missing assemblies with complete coverage (KI-5637, KI-6681).** Test: a worktree whose project references differ from its base resolves them, or says it can't.
-- [ ] `plugins/csharp` **A rebuilt analyzer or generator is not reloaded (KI-8227).** Test: rebuilding a generator project in the worktree changes the view's generated output.
+- [ ] `plugins/csharp` **An own checkout whose built-file references are unbuilt still answers complete (KI-5637, KI-6681).** A restored but unbuilt checkout (a sample's `HintPath` into the engine's output) loads with those references removed, which neither the dedicated server nor `missing_from_checkout` reports. Test: a project naming a missing built file in an own-checkout view answers a gap naming it.
 
 - [ ] `crates/service` **The superseded-file retry has no test.** A semantic call whose file changes on disk after its revision is now computed again on the next settled revision (`routed`, up to three), instead of answering busy; nothing fails if that loop breaks. Test: a Go scenario or service test that edits the file between the snapshot and the server's read, and gets an answer at the newer revision.
 - [ ] `apps/daemon` **Which limit answers Kiln's C# busy is not yet known.** Each busy now names its limit in its `detail` and in `daemon.log` (`<method> was busy: <reason>`). Read the log after the next Codex run on Kiln and fix the limit it names.

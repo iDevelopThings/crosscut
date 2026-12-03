@@ -1,6 +1,7 @@
 using System.Collections.Immutable;
 using System.Net.Sockets;
 using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.Diagnostics;
 using Microsoft.CodeAnalysis.Text;
 using Microsoft.Extensions.Logging;
 using Newtonsoft.Json.Linq;
@@ -19,7 +20,10 @@ namespace Crosscut.CSharp.Worker;
 /// A session's view of the base: the base solution with the session's overlay applied.
 /// `Skipped` holds a gap for each change the session sent that could not be applied: every
 /// later answer reports them, since none reflects those changes.
-sealed record Fork(Base Base, Solution Solution, ImmutableHashSet<string> Outside, ImmutableList<Gap> Skipped);
+///
+/// `Rebuilt` holds a gap for each generator project the session edited whose source does not
+/// compile: its consumers then run the generators built into the base.
+sealed record Fork(Base Base, Solution Solution, ImmutableHashSet<string> Outside, ImmutableList<Gap> Skipped, ImmutableList<Gap> Rebuilt);
 
 /// One connection: a language-server session holding a fork of the base (ADR 0005 §6).
 ///
@@ -284,7 +288,7 @@ sealed class Session : IDisposable
     static async Task<Fork> Start(Task<Base> load)
     {
         var loaded = await load.ConfigureAwait(false);
-        return new Fork(loaded, loaded.Solution, ImmutableHashSet.Create<string>(Uris.PathComparer), []);
+        return new Fork(loaded, loaded.Solution, ImmutableHashSet.Create<string>(Uris.PathComparer), [], []);
     }
 
     /// After `initialized`, once OmniSharp has sent the dynamic registrations: reports
@@ -351,6 +355,7 @@ sealed class Session : IDisposable
             var current = await fork.ConfigureAwait(false);
             var result = await answer(current, gaps, cancel).ConfigureAwait(false);
             gaps.AddRange(current.Skipped);
+            gaps.AddRange(current.Rebuilt);
             if (gaps.Count > 0 && id is not null)
             {
                 server!.SendNotification("$/crosscut/coverage", new JObject
@@ -450,6 +455,93 @@ sealed class Session : IDisposable
     // overlay: its open text, its deletion, or the base.
 
     async Task<Fork> Reconcile(Fork fork, string path)
+    {
+        var next = await ReconcileDocuments(fork, path).ConfigureAwait(false);
+        return fork.Base.Providers.IsEmpty ? next : await RefreshGenerators(next).ConfigureAwait(false);
+    }
+
+    // The generator projects the session has compiled, by project: the project version the
+    // image is of and its reference per consumer's original, or none when it did not compile.
+    // Read and written only by steps of the chain.
+    readonly Dictionary<ProjectId, (VersionStamp Version, Dictionary<string, AnalyzerFileReference>? References, Gap? Failure)> compiled = new();
+
+    /// A generator project the session edited provides its consumers' generators and
+    /// analyzers as compiled from the session's source, not as built into the base from the
+    /// base's: the consumers in the fork load the image the fork's own compilation emits
+    /// (ADR 0005 §6).
+    async Task<Fork> RefreshGenerators(Fork fork)
+    {
+        var solution = fork.Solution;
+        var changes = solution.GetChanges(fork.Base.Solution);
+        var edited = changes.GetProjectChanges()
+            .Where(c => c.GetAddedDocuments().Any() || c.GetRemovedDocuments().Any()
+                || c.GetChangedDocuments(onlyGetDocumentsWithTextChanges: true).Any())
+            .Select(c => c.ProjectId)
+            .ToHashSet();
+        var gaps = ImmutableList.CreateBuilder<Gap>();
+        foreach (var generatorId in fork.Base.Providers.Select(p => p.Generator).Distinct())
+        {
+            if (!edited.Contains(generatorId) || solution.GetProject(generatorId) is not { } generator)
+            {
+                compiled.Remove(generatorId);
+                continue;
+            }
+            var version = await generator.GetDependentVersionAsync().ConfigureAwait(false);
+            if (compiled.TryGetValue(generatorId, out var known) && known.Version == version)
+            {
+                if (known.Failure is not null)
+                    gaps.Add(known.Failure);
+                continue;
+            }
+            var path = generator.FilePath is null ? null : Uris.Normal(generator.FilePath);
+            var references = new Dictionary<string, AnalyzerFileReference>(Uris.PathComparer);
+            Gap? failure = null;
+            try
+            {
+                var compilation = await generator.GetCompilationAsync().ConfigureAwait(false)
+                    ?? throw new InvalidOperationException("the project has no compilation");
+                using var image = new MemoryStream();
+                var result = compilation.Emit(image);
+                Log.Write($"session {Number}: compiled {generator.Name} for its consumers: {(result.Success ? "ok" : "failed")}");
+                if (result.Success)
+                {
+                    foreach (var link in fork.Base.Providers.Where(p => p.Generator == generatorId))
+                        references[link.Reference.FullPath] = Base.EmittedReference(link.Reference, image.ToArray());
+                }
+                else
+                {
+                    var first = result.Diagnostics.FirstOrDefault(d => d.Severity == Microsoft.CodeAnalysis.DiagnosticSeverity.Error);
+                    failure = new Gap(Gap.OutsideProject, path,
+                        $"{generator.Name} does not compile in this session, so the generators and analyzers built from it run as built into the base: {first}");
+                }
+            }
+            catch (Exception error)
+            {
+                failure = new Gap(Gap.OutsideProject, path,
+                    $"{generator.Name} could not be compiled in this session, so the generators and analyzers built from it run as built into the base: {error.Message}");
+            }
+            compiled[generatorId] = (version, failure is null ? references : null, failure);
+            if (failure is not null)
+                gaps.Add(failure);
+        }
+        // Each consumer takes its base references, with those of an edited generator replaced.
+        foreach (var consumerId in fork.Base.Providers.Select(p => p.Consumer).Distinct())
+        {
+            var original = fork.Base.Solution.GetProject(consumerId)!;
+            var wanted = original.AnalyzerReferences
+                .Select(r => r is AnalyzerFileReference file && fork.Base.Providers.FirstOrDefault(p => p.Consumer == consumerId && p.Reference == file) is { } link
+                    && compiled.TryGetValue(link.Generator, out var image) && image.References?.TryGetValue(file.FullPath, out var emitted) == true
+                    ? emitted
+                    : r)
+                .ToList();
+            var current = solution.GetProject(consumerId)!.AnalyzerReferences;
+            if (!current.SequenceEqual(wanted))
+                solution = solution.WithProjectAnalyzerReferences(consumerId, wanted);
+        }
+        return fork with { Solution = solution, Rebuilt = gaps.ToImmutable() };
+    }
+
+    async Task<Fork> ReconcileDocuments(Fork fork, string path)
     {
         var baseSolution = fork.Base.Solution;
         var solution = fork.Solution;

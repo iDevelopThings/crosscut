@@ -20,6 +20,9 @@ sealed record Gap(string Reason, string? Path, string Detail)
     public const string Other = "other";
 }
 
+/// `Consumer` loads `Reference`, which is the build output of the loaded project `Generator`.
+sealed record AnalyzerProvider(ProjectId Generator, ProjectId Consumer, AnalyzerFileReference Reference);
+
 sealed class BaseLoadException(string message) : Exception(message);
 
 /// The analyzers a project's diagnostics run, and what failed to load among them.
@@ -32,7 +35,7 @@ sealed partial class Base
 {
     // The workspace owns the solution's services and its BuildHost; it lives as long as the base.
     readonly MSBuildWorkspace workspace;
-    readonly ConcurrentDictionary<ProjectId, Lazy<ProjectAnalyzers>> analyzers = new();
+    readonly ConcurrentDictionary<(ProjectId, string), Lazy<ProjectAnalyzers>> analyzers = new();
     readonly HostAnalyzers host;
 
     Base(MSBuildWorkspace workspace, Solution solution, ImmutableArray<Gap> failedProjects, HostAnalyzers host)
@@ -45,6 +48,17 @@ sealed partial class Base
             .Where(p => p.FilePath is not null)
             .Select(p => (Path.GetDirectoryName(Uris.Normal(p.FilePath!))!, p.Id))
             .ToImmutableArray();
+        var outputs = solution.Projects
+            .Where(p => p.OutputFilePath is not null)
+            .GroupBy(p => Uris.Normal(p.OutputFilePath!), Uris.PathComparer)
+            .Where(g => g.Count() == 1)
+            .ToDictionary(g => g.Key, g => g.Single().Id, Uris.PathComparer);
+        Providers = solution.Projects
+            .SelectMany(consumer => consumer.AnalyzerReferences.OfType<AnalyzerFileReference>()
+                .Select(r => (Reference: r, Generator: outputs.TryGetValue(Uris.Normal(r.FullPath), out var id) ? id : null))
+                .Where(r => r.Generator is not null && r.Generator != consumer.Id)
+                .Select(r => new AnalyzerProvider(r.Generator!, consumer.Id, r.Reference)))
+            .ToImmutableArray();
         // Metadata references never change in a fork: projects never change.
         BuiltFiles = solution.Projects
             .Where(p => p.FilePath is not null)
@@ -55,6 +69,15 @@ sealed partial class Base
     }
 
     public Solution Solution { get; }
+
+    /// Each analyzer or generator file a project loads that is another loaded project's
+    /// build output (a generator project referenced with `OutputItemType="Analyzer"`).
+    public ImmutableArray<AnalyzerProvider> Providers { get; }
+
+    /// Loads the analyzer image a session compiled from a generator project's source, in
+    /// place of the one built into the base from the base's source.
+    public static AnalyzerFileReference EmittedReference(AnalyzerFileReference original, byte[] image) =>
+        new(ShadowCopies.Emitted(original.FullPath, image), ShadowCopies);
 
     /// The projects referencing each assembly file name as a built file, with its path.
     public ILookup<string, (ProjectId Project, string Path)> BuiltFiles { get; }
@@ -141,14 +164,17 @@ sealed partial class Base
             Log.Write($"linking built-file references failed, so none are linked: {error.Message}");
         }
         Log.Write($"loaded {solution.ProjectIds.Count} projects in {clock.Elapsed.TotalSeconds:F1} s; {failed.Length} failed; {linked} built-file references linked to their projects");
-        return new Base(workspace, solution, failed, host);
+        var loadedBase = new Base(workspace, solution, failed, host);
+        foreach (var link in loadedBase.Providers)
+            Log.Write($"{solution.GetProject(link.Consumer)!.Name} loads {link.Reference.FullPath}, the build output of {solution.GetProject(link.Generator)!.Name}");
+        return loadedBase;
     }
 
     /// Loads project analyzers and generators from shadow copies, so the files stay free for
     /// a build to overwrite while the worker runs: a game project's generator in the engine's
     /// build output, for one. Loaded from its path, an assembly stays locked until the process
     /// exits.
-    static readonly IAnalyzerAssemblyLoader ShadowCopies = new ShadowCopyLoader();
+    static readonly ShadowCopyLoader ShadowCopies = new();
 
     /// The solution with each project's analyzer files loaded through <see cref="ShadowCopies" />.
     static Solution Unlocked(Solution solution)
@@ -284,10 +310,12 @@ sealed partial class Base
 
     /// The analyzers a project's diagnostics run: the compiler's own (so the project's
     /// suppressors reach compiler diagnostics, as in the build), the project's analyzers, and
-    /// the SDK's code-style analyzers the project does not reference itself. Analyzer
-    /// references never change in a fork, so the answer is kept per project.
+    /// the SDK's code-style analyzers the project does not reference itself. Kept per project
+    /// and set of analyzer references: a fork changes them only for a rebuilt generator
+    /// project (<see cref="Providers" />).
     public ProjectAnalyzers Analyzers(Project project) =>
-        analyzers.GetOrAdd(project.Id, _ => new Lazy<ProjectAnalyzers>(() => Compute(project))).Value;
+        analyzers.GetOrAdd((project.Id, string.Join('|', project.AnalyzerReferences.Select(r => r.FullPath ?? r.Display))),
+            _ => new Lazy<ProjectAnalyzers>(() => Compute(project))).Value;
 
     ProjectAnalyzers Compute(Project project)
     {
