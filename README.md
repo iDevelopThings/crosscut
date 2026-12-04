@@ -2,6 +2,14 @@
 
 Crosscut is a local code-intelligence service for coding agents, **for Windows only**. One per-user daemon serves independent repositories and their Git worktrees, and every call names the checkout it is about. Agents reach it over MCP; applications can use the [direct TypeScript client](clients/typescript/README.md).
 
+It is built to keep many worktrees cheap. Instead of indexing and loading each one from scratch, Crosscut shares a **base** between worktrees and lays each worktree's differences, unstaged edits included, over it as an **overlay**:
+
+- The syntax index stores a base once, plus what each worktree changes.
+- C# uses a custom Roslyn worker that forks one loaded solution per worktree, and Go runs one `gopls` with a session per worktree. In measurements on two real repositories, a further worktree cost 83–249 MiB for C# (against about 0.7 GiB for another Roslyn server) and about 80 MiB for Go.
+- TypeScript still runs one language server per worktree, and a C# worktree whose project setup differs from every base gets a server of its own.
+
+It answers two kinds of question:
+
 - **Structure** (Tree-sitter): symbol and text search, file outlines, callers and callees, change impact and architecture views, including unstaged and untracked files.
 - **Compiler-backed answers** (language servers): definition, references, implementations, hover, call hierarchy, diagnostics and rename.
 
