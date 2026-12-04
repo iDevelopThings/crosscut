@@ -2,6 +2,7 @@
   "name": "@crosscut/client",
   "version": "0.1.0",
   "private": true,
+  "license": "MIT",
   "description": "Direct Bun client for the Crosscut daemon's named pipe.",
   "type": "module",
   "exports": {

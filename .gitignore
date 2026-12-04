@@ -4,6 +4,9 @@
 **/bin/Release/
 **/obj/
 /clients/typescript/node_modules/
+# The C# worker built with a platform set (a Visual Studio prompt) adds a platform directory.
+**/bin/x64/
+**/bin/arm64/
 
 # Session scratch clones and logs (AGENTS.md)
 .scratch/

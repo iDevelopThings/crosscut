@@ -427,7 +427,7 @@ pub fn scope_of(method: &str, params: &Value) -> Option<CallScope> {
             .ok()
             .map(|request| CallScope::Root(request.root)),
         // A status reports what the workspace is doing, so it never waits behind the
-        // repository's own long calls (KI #6360: ten C# references held every thread).
+        // repository's own long calls (KI #6360: ten compiler-backed references held every thread).
         METHOD_STATUS => StatusRequest::deserialize(params)
             .ok()
             .map(|_| CallScope::Management),

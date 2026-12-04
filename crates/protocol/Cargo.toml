@@ -3,6 +3,7 @@ name = "crosscut-protocol"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
+license.workspace = true
 description = "Wire contract: preamble, string IDs, lifecycle messages, typed errors and dispatch"
 
 [dependencies]

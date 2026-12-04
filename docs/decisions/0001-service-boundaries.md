@@ -6,7 +6,7 @@
 
 | Location | Owns |
 |---|---|
-| `src/` in the root `crosscut` package | CLI, stdio bridge startup and daemon discovery. |
+| `src/` in the root `crosscut` package | CLI, stdio bridge startup, daemon discovery and the agent hook ([ADR 0008](0008-agent-hooks.md)). |
 | `apps/daemon/` (`crosscutd`) | One per-user instance, the named-pipe listener, process lifetime and construction of concrete adapters. |
 | `crates/contracts/` | Domain identities, snapshot-scoped values and the interfaces the service consumes for storage, extraction and semantic providers. |
 | `crates/protocol/` | Versioned wire requests, responses, errors, framing and mapping to domain values. Publish protocol fixtures here when introducing wire operations. |

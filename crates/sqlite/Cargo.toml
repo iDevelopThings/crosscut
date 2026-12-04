@@ -3,6 +3,7 @@ name = "crosscut-sqlite"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
+license.workspace = true
 
 [dependencies]
 crosscut-contracts = { path = "../contracts" }

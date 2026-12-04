@@ -3,6 +3,7 @@ name = "crosscut-mcp"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
+license.workspace = true
 description = "MCP tools over the protocol's operations, served by rmcp"
 
 [dependencies]

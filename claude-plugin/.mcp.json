@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "crosscut": {
+      "command": "${LOCALAPPDATA}/Crosscut/bin/crosscut.exe",
+      "args": ["mcp"]
+    }
+  }
+}

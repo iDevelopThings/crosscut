@@ -2222,10 +2222,8 @@ impl crosscut_contracts::host::ChangeWatcher for Unwatchable {
         _root: &Path,
         _rules: crosscut_contracts::host::WatchRules,
         _sink: Arc<dyn crosscut_contracts::host::ChangeSink>,
-    ) -> Result<
-        Box<dyn crosscut_contracts::host::WatchGuard>,
-        crosscut_contracts::host::Unwatched,
-    > {
+    ) -> Result<Box<dyn crosscut_contracts::host::WatchGuard>, crosscut_contracts::host::Unwatched>
+    {
         Err(crosscut_contracts::host::Unwatched::Remote)
     }
 }

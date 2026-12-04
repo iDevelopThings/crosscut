@@ -17,6 +17,12 @@ try {
     # Gate these contracts even when the test runner exits successfully after a skip.
     # Required names are fully qualified within their test binary and unique in the workspace.
     $required = [System.Collections.Generic.Dictionary[string, int]]::new([StringComparer]::Ordinal)
+    # The agent hook (ADR 0008).
+    $required.Add('hook::command::tests::only_whole_prints_of_files_are_found', 0)
+    $required.Add('hook::command::tests::searches_give_their_pattern_targets_and_filters', 0)
+    $required.Add('hook::tests::a_read_of_most_of_a_file_is_whole_unless_asked_by_its_length', 0)
+    $required.Add('hook::tests::only_words_that_look_like_names_are_looked_up', 0)
+    $required.Add('hook::tests::a_filter_for_other_files_leaves_the_search_alone', 0)
     # Scaffold contracts.
     $required.Add('workspace_respects_architecture_boundaries', 0)
     $required.Add('core_crates_do_not_name_a_language', 0)
@@ -710,6 +716,17 @@ try {
                         "$cli CLI previews and applies a C# and a Go rename through the real Crosscut bridge, and its next search sees each new name")) {
                     if (@($passed -ceq $case).Count -ne 1) { throw "Missing passing harness case: $case" }
                 }
+            }
+            foreach ($case in @(
+                    'hook denies a whole read of a long code file with its outline, in its own worktree',
+                    'hook says how many definitions a cut outline leaves out',
+                    'hook lets through what is not an unchanged code file of a checkout',
+                    'hook denies a search for a known symbol with its definitions',
+                    'hook lets other searches through',
+                    'hook denies a command printing a whole code file, not a part of it',
+                    'hook lets every call through when no daemon runs, and starts none',
+                    'claude CLI''s Read is denied with the outline by the plugin''s hook')) {
+                if (@($passed -ceq $case).Count -ne 1) { throw "Missing passing harness case: $case" }
             }
         }
         finally {

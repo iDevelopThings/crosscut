@@ -10,10 +10,15 @@ type Options = {
     model: {url: string};
     script: string;
     serverName: string;
-    server: McpServer;
+    /** Absent when a plugin brings the server. */
+    server?: McpServer;
     tools: string[];
     /** Existing disposable checkout for a product scenario. Defaults to an empty temporary directory. */
     cwd?: string;
+    /** Claude only: a plugin directory loaded for the session, the built-in tools it may use,
+     * variables for the CLI, and its `LOCALAPPDATA`. The caller owns that directory, since a
+     * daemon started from beneath it outlives the session. */
+    plugin?: {dir: string; builtIns: string[]; env: Record<string, string>; localAppData: string};
 };
 
 function childEnvironment(home: string, modelUrl: string): Record<string, string> {
@@ -48,16 +53,23 @@ export async function runSession(options: Options): Promise<string> {
             await mkdir(dir, {recursive: true});
         }
         if (!options.cwd) await mkdir(cwd);
+        const plugin = options.plugin;
+        Object.assign(env, plugin?.env);
+        if (plugin) env.LOCALAPPDATA = plugin.localAppData;
         const prompt = `Run the local test scenario fake-script:${script}`;
         const finalFile = join(home, "final.txt");
         let args: string[];
         if (provider === "claude") {
             const config = join(home, "mcp.json");
-            await writeFile(config, JSON.stringify({mcpServers: {[serverName]: server}}));
-            args = ["--print", "--bare", "--model", "sonnet", "--no-session-persistence", "--strict-mcp-config",
-                "--mcp-config", config, "--permission-mode", "dontAsk", "--allowedTools", ...options.tools.map(name => `mcp__${serverName}__${name}`),
-                "--tools", "", "--", prompt];
+            await writeFile(config, JSON.stringify({mcpServers: server ? {[serverName]: server} : {}}));
+            // `--bare` runs no hooks, a plugin's included; the private configuration directory
+            // already keeps the user's own out.
+            args = ["--print", ...(plugin ? [] : ["--bare"]), "--model", "sonnet", "--no-session-persistence",
+                ...(server ? ["--strict-mcp-config", "--mcp-config", config] : []), "--permission-mode", "dontAsk", "--allowedTools", ...options.tools.map(name => `mcp__${serverName}__${name}`),
+                ...(plugin?.builtIns ?? []), ...(plugin ? ["--plugin-dir", plugin.dir] : []),
+                "--tools", plugin?.builtIns.join(",") ?? "", "--", prompt];
         } else {
+            if (!server) throw new Error("The Codex fixture needs a server");
             const config = [
                 'approval_policy = "never"', 'web_search = "disabled"',
                 '[analytics]', 'enabled = false', '[features]', 'plugins = false',

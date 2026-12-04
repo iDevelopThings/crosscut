@@ -5,9 +5,11 @@
 //! until the host ends; when the daemon goes away it reconnects and replays the host's
 //! handshake and workspace opens (ADR 0002, section 2). `crosscut daemon start` (which also
 //! replaces a daemon of another build) and `crosscut daemon stop` manage the daemon of the
-//! current state directory (`CROSSCUT_HOME`, or the per-user default).
+//! current state directory (`CROSSCUT_HOME`, or the per-user default). `crosscut hook` is
+//! the Claude Code `PreToolUse` hook (ADR 0008).
 
 mod connect;
+mod hook;
 mod peer;
 mod relay;
 
@@ -21,7 +23,8 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
 
 use connect::{Failure, Reach};
 
-const USAGE: &str = "usage: crosscut mcp | crosscut daemon start | crosscut daemon stop";
+const USAGE: &str =
+    "usage: crosscut mcp | crosscut daemon start | crosscut daemon stop | crosscut hook";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -38,6 +41,10 @@ fn main() -> ExitCode {
             ["mcp"] => bridge().await,
             ["daemon", "start"] => start().await,
             ["daemon", "stop"] => stop().await,
+            ["hook"] => {
+                hook::run().await;
+                Ok(())
+            }
             _ => Err(USAGE.to_owned()),
         }
     });

@@ -1,12 +1,33 @@
 # Crosscut
 
-Crosscut is a planned Windows code-intelligence service for coding agents. One per-user daemon serves independent repositories and their Git worktrees. MCP clients and a direct TypeScript client address the checkout explicitly. The intended workflows are structural exploration, compiler-backed navigation, diagnostics and rename.
+Crosscut is a local code-intelligence service for coding agents, **for Windows only**. One per-user daemon serves independent repositories and their Git worktrees, and every call names the checkout it is about. Agents reach it over MCP; applications can use the [direct TypeScript client](clients/typescript/README.md).
 
-## Start here
+- **Structure** (Tree-sitter): symbol and text search, file outlines, callers and callees, change impact and architecture views, including unstaged and untracked files.
+- **Compiler-backed answers** (language servers): definition, references, implementations, hover, call hierarchy, diagnostics and rename.
 
-- Read [AGENTS.md](AGENTS.md) for contribution rules and [the implementation plan](plan.md) for current status and the next assignment. Claude Code loads the shared rules through [CLAUDE.md](CLAUDE.md).
-- The [MCP tool reference](docs/mcp-tools.md) lists every tool a model sees, with its parameters, output and errors. It is generated from the catalog; rerun `CROSSCUT_BLESS=1 cargo test -p crosscut-mcp --test tools_doc` after changing a tool.
-- Use [ADR 0001](docs/decisions/0001-service-boundaries.md) to find the owner of a change. Use the [overload fixture](tests/fixtures/overload/README.md) to understand the first isolation failure the service must detect.
+C#, TypeScript/TSX and Go have both; Markdown is indexed too. The [MCP tool reference](docs/mcp-tools.md) lists every tool.
+
+It is a personal project: expect changes, and see [the implementation plan](plan.md) for what is shipped and what is not proven.
+
+## Requirements
+
+Windows is required; Crosscut does not build or run on macOS or Linux.
+
+To build and install:
+
+- Stable Rust for Windows MSVC, with the Visual Studio C++ build tools
+- PowerShell 7
+- Git on `PATH` (also needed at run time)
+- .NET 10 SDK, for the C# worker. Without `dotnet` the install goes ahead and leaves the worker out.
+
+For compiler-backed answers, install what your languages need and put it on `PATH`:
+
+| Language | Needs |
+|---|---|
+| C# | The .NET SDK and the bundled worker. A checkout whose project inputs match no prepared base is served by `roslyn-language-server`, so install that too. |
+| Go | `go` and `gopls` (`go install golang.org/x/tools/gopls@latest`) |
+| TypeScript before 7 | `typescript-language-server` (`npm install -g typescript-language-server`), and `typescript` installed in the checkout |
+| TypeScript 7 and later | Only the `typescript` package installed in the checkout |
 
 ## Install
 
@@ -20,16 +41,67 @@ It builds the release bundle (`crosscut.exe`, `crosscutd.exe` and, when `dotnet`
 
 Point every MCP configuration at the installed bridge, `%LOCALAPPDATA%\Crosscut\bin\crosscut.exe mcp`, and give the direct TypeScript client that `crosscut.exe`. Install as often as you like with sessions open: the next session's bridge, or the direct client's next connection, stops the daemon started from the replaced file and starts the new one, and open sessions reconnect to it with their workspaces still open; a call running at that moment is answered `cancelled` and can be repeated.
 
-## Check the scaffold
+## Connect an agent
 
-From the checkout root in PowerShell 7 on Windows, run:
+Register the installed bridge as a stdio MCP server, for Claude Code:
+
+```powershell
+claude mcp add --scope user crosscut -- "$env:LOCALAPPDATA\Crosscut\bin\crosscut.exe" mcp
+```
+
+or for Codex:
+
+```powershell
+codex mcp add crosscut -- "$env:LOCALAPPDATA\Crosscut\bin\crosscut.exe" mcp
+```
+
+The daemon starts when a client first connects and exits after 15 idle minutes. It keeps its state in `%LOCALAPPDATA%\crosscut`, or `CROSSCUT_HOME` if set. A project can adjust indexing and language servers with a `crosscut.toml` ([ADR 0004](docs/decisions/0004-project-configuration.md)).
+
+### The Claude Code plugin
+
+Agents tend to keep reading whole files and grepping unless something steers them. The plugin in [claude-plugin](claude-plugin) does: it registers the MCP server, adds a short skill, and runs `crosscut hook`, which answers a whole read of a long code file with its outline, and a search for a known symbol with its definitions ([ADR 0008](docs/decisions/0008-agent-hooks.md)). It fails open: without a running daemon every call goes through. Use it instead of `claude mcp add`, after installing Crosscut. From the checkout root:
+
+```powershell
+claude plugin marketplace add .\
+```
+
+```powershell
+claude plugin install crosscut@crosscut
+```
+
+It needs Git Bash, which Git for Windows installs.
+
+### Let your agent set it up
+
+Paste this to Claude Code from a clone of this repository:
+
+```text
+Set up Crosscut from this checkout. Read README.md first.
+1. Check the requirements. Ask me which languages I need, and ask before installing anything.
+2. Run .\scripts\install.ps1 in PowerShell 7.
+3. Add the plugin as README.md's "The Claude Code plugin" section says. If a crosscut MCP
+   server is already registered by hand, ask whether to remove it.
+4. Tell me to restart the session. Then check by opening this checkout and searching a symbol.
+```
+
+## Contributing
+
+Read [AGENTS.md](AGENTS.md) for the contribution rules (Claude Code loads them through [CLAUDE.md](CLAUDE.md)), and [ADR 0001](docs/decisions/0001-service-boundaries.md) to find the owner of a change.
+
+From the checkout root in PowerShell 7:
 
 ```powershell
 .\scripts\check.ps1
 ```
 
-Install stable Rust for Windows MSVC with the C++ build tools, rustfmt and Clippy. The check formats in check mode, lints all workspace targets and runs the tests. It also verifies that the architecture and workspace-revision tests each ran and passed once. The Cargo workspace uses edition 2024. The C# oracle has its own .NET prerequisite and instructions in the fixture guide.
+It checks formatting, lints, builds and tests the workspace and the C# worker, and fails if a required test is missing or ignored. Besides the build requirements above it needs rustfmt, Clippy, `go`, `gopls`, `typescript-language-server` and [Bun](https://bun.sh). `-Harness` adds the [scripted Claude and Codex harness](tests/fake-model/README.md), which needs those CLIs, and the TypeScript client's tests.
 
-The two binaries are entry-point scaffolds. Running them prints the implementation status and exits unsuccessfully. No harness registration or background service is needed to contribute to the scaffold.
+After changing a tool, regenerate the tool reference:
 
-For Claude/Codex CLI integration work, run `.\scripts\check.ps1 -Harness`. The [scripted model harness](tests/fake-model/README.md) drives both installed CLIs through a local MCP fixture without live model calls.
+```powershell
+$env:CROSSCUT_BLESS=1; cargo test -p crosscut-mcp --test tools_doc; Remove-Item Env:CROSSCUT_BLESS
+```
+
+## License
+
+[MIT](LICENSE). The patched grammars in [third_party](third_party) keep their own licenses.

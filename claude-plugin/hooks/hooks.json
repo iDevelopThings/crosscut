@@ -1,0 +1,17 @@
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Read|Grep|Bash|PowerShell",
+        "hooks": [
+          {
+            "type": "command",
+            "shell": "bash",
+            "command": "\"$LOCALAPPDATA/Crosscut/bin/crosscut.exe\" hook",
+            "timeout": 15
+          }
+        ]
+      }
+    ]
+  }
+}

@@ -1,0 +1,12 @@
+{
+  "name": "crosscut",
+  "description": "Crosscut's plugin for Claude Code",
+  "owner": { "name": "iDevelopThings" },
+  "plugins": [
+    {
+      "name": "crosscut",
+      "source": "./claude-plugin",
+      "description": "Crosscut's MCP tools, a skill for using them, and gates on whole-file reads and symbol searches"
+    }
+  ]
+}
