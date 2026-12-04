@@ -3,5 +3,6 @@
   "version": "0.1.0",
   "description": "Crosscut's MCP tools, a skill for using them, and gates on whole-file reads and symbol searches",
   "author": { "name": "iDevelopThings" },
-  "license": "MIT"
+  "license": "MIT",
+  "repository": "https://github.com/iDevelopThings/crosscut"
 }

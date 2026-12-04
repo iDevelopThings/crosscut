@@ -11,7 +11,7 @@
     },
     "crates": {
       "type": "stdio",
-      "command": "C:\\Users\\Sam8t\\.cargo\\bin\\crates-mcp.exe",
+      "command": "crates-mcp",
       "args": [],
       "env": {}
     }

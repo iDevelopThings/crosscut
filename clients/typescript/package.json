@@ -3,6 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "license": "MIT",
+  "repository": "https://github.com/iDevelopThings/crosscut",
   "description": "Direct Bun client for the Crosscut daemon's named pipe.",
   "type": "module",
   "exports": {

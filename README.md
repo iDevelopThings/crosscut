@@ -31,6 +31,12 @@ For compiler-backed answers, install what your languages need and put it on `PAT
 
 ## Install
 
+Clone the repository:
+
+```powershell
+git clone https://github.com/iDevelopThings/crosscut.git
+```
+
 Run Crosscut from an install directory, never from `target\`: Windows will not let `cargo build` replace an executable that is running, and a daemon or bridge runs for as long as a session does. From the checkout root in PowerShell 7:
 
 ```powershell
