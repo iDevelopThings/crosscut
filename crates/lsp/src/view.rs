@@ -457,14 +457,16 @@ impl View {
             .map_err(|error| match error {
                 CallError::Interrupted(why) => why.into(),
                 // A position or a rename the server refuses, such as a new name that is not an
-                // identifier, or a position with nothing to rename, hover or call. Servers
+                // identifier, or a position with nothing to resolve, rename or call. Servers
                 // differ: one answers such a position with nothing, another with an error, in
                 // code 0 or -32602. A failure inside the server, a method it lacks or a
                 // dropped request is not a refusal.
                 CallError::Server(refused)
                     if matches!(
                         operation,
-                        Operation::PrepareRename
+                        Operation::Definition
+                            | Operation::References
+                            | Operation::PrepareRename
                             | Operation::Hover
                             | Operation::Implementations
                             | Operation::CallHierarchy
@@ -473,6 +475,11 @@ impl View {
                 {
                     DomainError::InvalidArgument(refused.message)
                 }
+                // The server answered, so neither its state nor its log explains this.
+                CallError::Server(_) => DomainError::Unavailable {
+                    operation,
+                    reason: describe(&error),
+                },
                 other => DomainError::Unavailable {
                     operation,
                     reason: self.proc.describe(&describe(&other)),

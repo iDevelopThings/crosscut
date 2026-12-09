@@ -103,17 +103,17 @@ pub(crate) struct Proc {
 
 impl Proc {
     pub(crate) fn describe(&self, reason: &str) -> String {
-        let code = self.process.try_exit_code().map_or_else(
-            || "still running".to_owned(),
-            |code| format!("exit code {code}"),
+        let state = self.process.try_exit_code().map_or_else(
+            || "failed (still running)".to_owned(),
+            |code| format!("stopped (exit code {code})"),
         );
         let tail = self.stderr.lock().unwrap();
         let (a, b) = tail.as_slices();
         let text = String::from_utf8_lossy(&[a, b].concat()).trim().to_owned();
         if text.is_empty() {
-            format!("the language server stopped ({code}): {reason}")
+            format!("the language server {state}: {reason}")
         } else {
-            format!("the language server stopped ({code}): {reason}; stderr: {text}")
+            format!("the language server {state}: {reason}; stderr: {text}")
         }
     }
 

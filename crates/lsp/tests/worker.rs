@@ -1642,6 +1642,41 @@ async fn a_server_that_exits_stops_the_worker_with_its_exit_code_and_stderr() {
     assert!(refused.is_err());
 }
 
+/// A position the server refuses is the caller's mistake. A failure inside the server is not,
+/// and as the server answered it, it is not reported as stopped.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refused_position_is_invalid_argument_and_a_server_error_is_not_a_stop() {
+    let root = TempDir::new("refused");
+    files(&root, &[("a.toy", "a")]);
+    let fake = Fake::new(|_, method, _| match method {
+        "textDocument/definition" => Reply::Error(0, "no identifier found".into()),
+        "textDocument/references" => Reply::Error(-32603, "panic".into()),
+        _ => Reply::Error(-32601, "unscripted".into()),
+    });
+    let rig = rig(&fake, Toy::per_view());
+    let view = open_own(
+        &rig,
+        &root,
+        FakeSnapshot::new(1, &root.0, &[("a.toy", "a")]),
+        None,
+    )
+    .await;
+    match rig.worker.definition(&cx(), view, at("a.toy", 0)).await {
+        Err(DomainError::InvalidArgument(why)) => assert_eq!(why, "no identifier found"),
+        other => panic!("{:?}", other.map(|_| ())),
+    }
+    match rig
+        .worker
+        .references(&cx(), view, at("a.toy", 0), true, all())
+        .await
+    {
+        Err(DomainError::Unavailable { reason, .. }) => {
+            assert_eq!(reason, "the server answered -32603: panic")
+        }
+        other => panic!("{:?}", other.map(|_| ())),
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_rename_becomes_file_operations_bound_to_the_revisions_content() {
     let root = TempDir::new("rename");

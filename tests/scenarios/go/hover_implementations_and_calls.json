@@ -650,6 +650,22 @@
           "$contains": "identifier not found"
         }
       }
+    },
+    {
+      "about": "The same for references, which gopls words differently. The server is alive and the position is what is wrong.",
+      "call": "semantic.references",
+      "params": {
+        "workspace_id": "$a",
+        "path": "shapes/shape.go",
+        "line": 2,
+        "column": 1
+      },
+      "error": {
+        "code": "invalid_argument",
+        "detail": {
+          "$contains": "no identifier found"
+        }
+      }
     }
   ]
 }
