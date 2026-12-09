@@ -38,6 +38,19 @@
           "\n",
           "func mode() int { return 1 }\n"
         ],
+        "app/kinds.go": [
+          "package main\n",
+          "\n",
+          "type Kind int\n",
+          "\n",
+          "const (\n",
+          "\tKindVoid Kind = iota\n",
+          "\tKindString\n",
+          ")\n",
+          "\n",
+          "var _ = KindString\n",
+          "type Pair struct{ A, B int }\n"
+        ],
         "app/uses_mode.go": [
           "package main\n",
           "\n",
@@ -416,6 +429,64 @@
       "call": "semantic.diagnostics",
       "params": {"workspace_id": "$a", "path": "notes/readme.slang"},
       "error": {"code": "unavailable"}
+    },
+    {
+      "about": "A position by line alone is the symbol named on that line, not its first column: on an indented constant, the constant.",
+      "call": "semantic.references",
+      "params": {
+        "workspace_id": "$a",
+        "positions": [{"path": "app/kinds.go", "line": 7}]
+      },
+      "expect": {
+        "coverage": {"complete": true},
+        "each": [{"count": 2}],
+        "references": {"$unordered": [
+          {"path": "app/kinds.go", "lines": {"first": 7}},
+          {"path": "app/kinds.go", "lines": {"first": 10}}
+        ]}
+      }
+    },
+    {
+      "about": "A line that declares a symbol and uses others names the declared one: KindVoid, not its type Kind.",
+      "call": "semantic.definition",
+      "params": {"workspace_id": "$a", "path": "app/kinds.go", "line": 6},
+      "expect": {
+        "definitions": [{"path": "app/kinds.go", "lines": {"first": 6}}]
+      }
+    },
+    {
+      "about": "A one-line type with fields names the type: its fields are part of it, not rivals to it.",
+      "call": "semantic.hover",
+      "params": {"workspace_id": "$a", "path": "app/kinds.go", "line": 11},
+      "expect": {
+        "hover": {"signature": {"$contains": "type Pair struct"}}
+      }
+    },
+    {
+      "about": "A line that declares nothing (`_` is no name) and calls one function names the call.",
+      "call": "semantic.definition",
+      "params": {"workspace_id": "$a", "path": "app/uses_mode.go", "line": 3},
+      "expect": {
+        "definitions": [{"path": "app/mode_default.go", "lines": {"first": 5}}]
+      }
+    },
+    {
+      "about": "A line that uses two symbols and declares none is ambiguous: a refusal naming each with its column, not a guess.",
+      "call": "semantic.definition",
+      "params": {"workspace_id": "$a", "path": "uni/use.go", "line": 3},
+      "error": {
+        "code": "invalid_argument",
+        "detail": {"$contains": "Target at column 19, Target at column 40"}
+      }
+    },
+    {
+      "about": "A line that names no symbol is refused too.",
+      "call": "semantic.references",
+      "params": {"workspace_id": "$a", "path": "app/kinds.go", "line": 2},
+      "error": {
+        "code": "invalid_argument",
+        "detail": {"$contains": "line 2 of app/kinds.go names no symbol"}
+      }
     },
     {
       "about": "References, declaration included, asked at the declaration on the line after the byte-order mark.",

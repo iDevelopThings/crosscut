@@ -29,7 +29,7 @@ const GRAMMAR_CRATE: &str = "tree-sitter-go";
 const GRAMMAR_VERSION: &str = "0.25.0+crosscut.1";
 const TAGS_QUERY: &str = include_str!("../queries/tags.scm");
 /// Bump when `queries/tags.scm` changes.
-const RULES_VERSION: u32 = 2;
+const RULES_VERSION: u32 = 3;
 const EXTENSIONS: &[&str] = &[".go"];
 /// Vendored modules: Go source, but not this module's, and other tools may read it.
 const OWN_FILES: &[&str] = &["vendor"];

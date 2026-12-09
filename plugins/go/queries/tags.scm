@@ -19,10 +19,14 @@
 (type_alias name: (type_identifier) @name) @definition.type
 
 (field_declaration name: (field_identifier) @name) @definition.field
-(source_file (const_declaration (const_spec name: (identifier) @name) @definition.constant))
-(source_file (var_declaration (var_spec name: (identifier) @name) @definition.variable))
+; The blank identifier `_` declares nothing.
+(source_file (const_declaration (const_spec name: (identifier) @name) @definition.constant)
+  (#not-eq? @name "_"))
+(source_file (var_declaration (var_spec name: (identifier) @name) @definition.variable)
+  (#not-eq? @name "_"))
 ; `var ( ... )` groups its specs in a list; `const ( ... )` does not.
-(source_file (var_declaration (var_spec_list (var_spec name: (identifier) @name) @definition.variable)))
+(source_file (var_declaration (var_spec_list (var_spec name: (identifier) @name) @definition.variable))
+  (#not-eq? @name "_"))
 
 ; A method belongs to its receiver's type, which is declared outside it.
 (method_declaration

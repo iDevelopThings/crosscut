@@ -4808,7 +4808,7 @@ fn dispatch_runs_a_definition_by_line_or_by_offset() {
     for (params, at) in [
         (
             json!({"workspace_id": workspace, "path": "src/main.toy", "line": 1}),
-            QueryPosition::Line { line: 0, column: 0 },
+            QueryPosition::Named { line: 0 },
         ),
         (
             json!({"workspace_id": workspace, "path": "src/main.toy", "offset": 17}),

@@ -31,7 +31,8 @@ pub struct WireFilePosition {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(range(min = 1))]
     pub line: Option<u32>,
-    /// The column within `line`, from 1; 1 by default.
+    /// The column within `line`, from 1. Without it, the symbol named on the line: the one it
+    /// declares, or else the one it uses; a line naming several or none is refused.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(range(min = 1))]
     pub column: Option<u32>,
@@ -448,18 +449,14 @@ fn position(
 ) -> Result<QueryPosition, WireError> {
     match (offset, line, column) {
         (Some(offset), None, None) => Ok(QueryPosition::Offset(offset)),
-        (None, Some(line), column) => {
-            let column = column.unwrap_or(1);
-            if line == 0 || column == 0 {
-                return Err(WireError::invalid_params(
-                    "line and column are numbered from 1",
-                ));
-            }
-            Ok(QueryPosition::Line {
-                line: line - 1,
-                column: column - 1,
-            })
-        }
+        (None, Some(0), _) | (None, Some(_), Some(0)) => Err(WireError::invalid_params(
+            "line and column are numbered from 1",
+        )),
+        (None, Some(line), None) => Ok(QueryPosition::Named { line: line - 1 }),
+        (None, Some(line), Some(column)) => Ok(QueryPosition::Line {
+            line: line - 1,
+            column: column - 1,
+        }),
         (Some(_), _, _) => Err(WireError::invalid_params(
             "name the position by offset or by line, not both",
         )),

@@ -1046,7 +1046,7 @@ Loaded up front: **no** (Claude Code finds it through tool search)
 
 | Name | Type | Required | Description |
 |---|---|---|---|
-| `column` | integer ≥ 1 | optional | The column within `line`, from 1; 1 by default. |
+| `column` | integer ≥ 1 | optional | The column within `line`, from 1. Without it, the symbol named on the line: the one it declares, or else the one it uses; a line naming several or none is refused. |
 | `format` | `compact` \| `json` | optional, default `compact` | `compact`: terse lines, a symbol by its `at` and qualified name (which name it to later calls). `json`: the full structured answer, handles included. |
 | `line` | integer ≥ 1 | optional | The line, from 1. |
 | `offset` | integer | optional | A byte offset instead of `line`, such as a symbol's `name_range.start`. |
@@ -1102,7 +1102,7 @@ Loaded up front: **yes** (`_meta` `anthropic/alwaysLoad`: Claude Code puts its s
 
 | Name | Type | Required | Description |
 |---|---|---|---|
-| `column` | integer ≥ 1 | optional | The column within `line`, from 1; 1 by default. |
+| `column` | integer ≥ 1 | optional | The column within `line`, from 1. Without it, the symbol named on the line: the one it declares, or else the one it uses; a line naming several or none is refused. |
 | `cursor` | string | optional | The previous page's `next_cursor`. |
 | `format` | `compact` \| `json` | optional, default `compact` | `compact`: terse lines, a symbol by its `at` and qualified name (which name it to later calls). `json`: the full structured answer, handles included. |
 | `include_declaration` | boolean | optional | Whether its declarations are listed too; true by default. |
@@ -1280,7 +1280,7 @@ Loaded up front: **no** (Claude Code finds it through tool search)
 
 | Name | Type | Required | Description |
 |---|---|---|---|
-| `column` | integer ≥ 1 | optional | The column within `line`, from 1; 1 by default. |
+| `column` | integer ≥ 1 | optional | The column within `line`, from 1. Without it, the symbol named on the line: the one it declares, or else the one it uses; a line naming several or none is refused. |
 | `format` | `compact` \| `json` | optional, default `compact` | `compact`: terse lines, a symbol by its `at` and qualified name (which name it to later calls). `json`: the full structured answer, handles included. |
 | `line` | integer ≥ 1 | optional | The line, from 1. |
 | `offset` | integer | optional | A byte offset instead of `line`, such as a symbol's `name_range.start`. |
@@ -1334,7 +1334,7 @@ Loaded up front: **no** (Claude Code finds it through tool search)
 
 | Name | Type | Required | Description |
 |---|---|---|---|
-| `column` | integer ≥ 1 | optional | The column within `line`, from 1; 1 by default. |
+| `column` | integer ≥ 1 | optional | The column within `line`, from 1. Without it, the symbol named on the line: the one it declares, or else the one it uses; a line naming several or none is refused. |
 | `cursor` | string | optional | The previous page's `next_cursor`. |
 | `format` | `compact` \| `json` | optional, default `compact` | `compact`: terse lines, a symbol by its `at` and qualified name (which name it to later calls). `json`: the full structured answer, handles included. |
 | `limit` | integer | optional | Page size, 1 to 1024; 100 by default. |
@@ -1395,7 +1395,7 @@ Loaded up front: **no** (Claude Code finds it through tool search)
 
 | Name | Type | Required | Description |
 |---|---|---|---|
-| `column` | integer ≥ 1 | optional | The column within `line`, from 1; 1 by default. |
+| `column` | integer ≥ 1 | optional | The column within `line`, from 1. Without it, the symbol named on the line: the one it declares, or else the one it uses; a line naming several or none is refused. |
 | `cursor` | string | optional | The previous page's `next_cursor`. |
 | `direction` | [`WireCallDirection`](#wirecalldirection) | required |  |
 | `format` | `compact` \| `json` | optional, default `compact` | `compact`: terse lines, a symbol by its `at` and qualified name (which name it to later calls). `json`: the full structured answer, handles included. |
@@ -1461,7 +1461,7 @@ Loaded up front: **no** (Claude Code finds it through tool search)
 
 | Name | Type | Required | Description |
 |---|---|---|---|
-| `column` | integer ≥ 1 | optional | The column within `line`, from 1; 1 by default. |
+| `column` | integer ≥ 1 | optional | The column within `line`, from 1. Without it, the symbol named on the line: the one it declares, or else the one it uses; a line naming several or none is refused. |
 | `format` | `compact` \| `json` | optional, default `compact` | `compact`: terse lines, a symbol by its `at` and qualified name (which name it to later calls). `json`: the full structured answer, handles included. |
 | `line` | integer ≥ 1 | optional | The line, from 1. |
 | `new_name` | string | required | The symbol's new name. |
@@ -2327,7 +2327,7 @@ A position in a file: by `offset`, or by `line` and optionally `column`, not bot
 
 | Name | Type | Required | Description |
 |---|---|---|---|
-| `column` | integer ≥ 1 | optional | The column within `line`, from 1; 1 by default. |
+| `column` | integer ≥ 1 | optional | The column within `line`, from 1. Without it, the symbol named on the line: the one it declares, or else the one it uses; a line naming several or none is refused. |
 | `line` | integer ≥ 1 | optional | The line, from 1. |
 | `offset` | integer | optional | A byte offset instead of `line`, such as a symbol's `name_range.start`. |
 | `path` | string | required | Forward-slash path relative to the workspace root. |

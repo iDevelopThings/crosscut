@@ -42,6 +42,7 @@ use crosscut_contracts::capability::{Availability, Operation};
 use crosscut_contracts::edit::{FileOperation, RenameQuery};
 use crosscut_contracts::error::DomainError;
 use crosscut_contracts::evidence::{Answer, Coverage, CoverageGap, GapReason, Page, PageRequest};
+use crosscut_contracts::graph::EdgeKind;
 use crosscut_contracts::host::{BaseCheckoutRequest, BaseCheckouts};
 use crosscut_contracts::manage::{
     Change, ChangeSink, MAX_WARMED, Notifier, ViewCheckout, ViewState, WarmOutcome, WarmReport,
@@ -62,6 +63,7 @@ use crosscut_contracts::semantic::{
 };
 use crosscut_contracts::settings::{SettingValue, SettingsReader};
 use crosscut_contracts::source::{CharPosition, LineIndex, SourcePosition, WorkspacePath};
+use crosscut_contracts::store::SymbolIndex;
 use crosscut_contracts::store::{BaseMapKey, PAGE_LIMIT, WorkspaceRecord};
 use crosscut_contracts::workspace::{SemanticViewStatus, ViewPhase};
 
@@ -638,7 +640,10 @@ impl Semantic {
             let current = self.parts.indexer.current(cx, record.clone())?;
             let snapshot: Arc<dyn Snapshot> = Arc::new(current.snapshot);
             let at = at
-                .map(|at| position(cx, snapshot.as_ref(), path, at))
+                .map(|at| {
+                    let symbols = self.parts.indexer.parts().symbols.as_ref();
+                    position(cx, snapshot.as_ref(), symbols, path, at)
+                })
                 .transpose()?;
             let plan = self.plan(cx, &plugin, operation, record.clone(), &snapshot, path)?;
             let routed = self.on_plan(
@@ -2462,6 +2467,7 @@ fn changed_path(change: &FileChange) -> &WorkspacePath {
 fn position(
     cx: &RequestContext,
     snapshot: &dyn Snapshot,
+    symbols: &dyn SymbolIndex,
     path: &WorkspacePath,
     at: &QueryPosition,
 ) -> Result<SourcePosition, DomainError> {
@@ -2494,11 +2500,88 @@ fn position(
                     path.as_str()
                 ))
             })?,
+        QueryPosition::Named { line } => named(cx, snapshot, symbols, path, &bytes, line)?,
     };
     Ok(SourcePosition {
         path: path.clone(),
         offset,
     })
+}
+
+/// The start of the symbol named on `line`, from the file's structural facts at the
+/// revision: the one definition the line declares (one inside another declared on the same
+/// line, such as a field of a one-line type, counts as part of it), or else the one
+/// reference on it. A line naming several, or none, is refused with what is on it.
+fn named(
+    cx: &RequestContext,
+    snapshot: &dyn Snapshot,
+    symbols: &dyn SymbolIndex,
+    path: &WorkspacePath,
+    bytes: &[u8],
+    line: u32,
+) -> Result<u32, DomainError> {
+    let lines = LineIndex::of_bytes(bytes)
+        .ok_or_else(|| DomainError::InvalidArgument("the file is too large".into()))?;
+    let place = format!("line {} of {}", line + 1, path.as_str());
+    if lines
+        .char_offset(bytes, CharPosition { line, column: 0 })
+        .is_none()
+    {
+        return Err(DomainError::InvalidArgument(format!(
+            "line {} is past the end of {}",
+            line + 1,
+            path.as_str()
+        )));
+    }
+    let facts = match symbols.file_facts(cx, snapshot.revision(), path)? {
+        Some((_, Some(facts))) => facts,
+        _ => {
+            return Err(DomainError::InvalidArgument(format!(
+                "{place} has no indexed symbols to choose from; give a column"
+            )));
+        }
+    };
+    let on_line = |at: Option<u32>| {
+        at.and_then(|at| facts.definitions.get(at as usize))
+            .is_some_and(|d| d.name_line == line)
+    };
+    let mut named: Vec<(&str, u32)> = facts
+        .definitions
+        .iter()
+        .filter(|d| d.name_line == line && !on_line(d.container))
+        .map(|d| (d.name.as_str(), d.name_range.start))
+        .collect();
+    if named.is_empty() {
+        named = facts
+            .references
+            .iter()
+            // A `Contains` reference names the container of a definition, which is on the
+            // line already when there is one.
+            .filter(|r| r.line == line && r.kind != EdgeKind::Contains)
+            .map(|r| (r.name.as_str(), r.range.start))
+            .collect();
+        named.sort_by_key(|&(_, start)| start);
+        named.dedup_by_key(|&mut (_, start)| start);
+    }
+    match named.as_slice() {
+        [(_, start)] => Ok(*start),
+        [] => Err(DomainError::InvalidArgument(format!(
+            "{place} names no symbol; give a column"
+        ))),
+        several => {
+            let listed: Vec<String> = several
+                .iter()
+                .map(|&(name, start)| match lines.char_position(bytes, start) {
+                    Some(at) => format!("{name} at column {}", at.column + 1),
+                    None => name.to_owned(),
+                })
+                .collect();
+            Err(DomainError::InvalidArgument(format!(
+                "{place} names more than one symbol: {}; give a column",
+                listed.join(", ")
+            )))
+        }
+    }
 }
 
 pub(crate) fn snapshot_error(error: SnapshotError) -> DomainError {

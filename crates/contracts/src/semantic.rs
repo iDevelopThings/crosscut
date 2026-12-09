@@ -574,6 +574,9 @@ pub enum QueryPosition {
     /// A zero-based line and column as [`CharPosition`](crate::source::CharPosition) counts
     /// them. A column past the end of the line is its end.
     Line { line: u32, column: u32 },
+    /// The symbol named on a zero-based line, for a caller that knows the line but not the
+    /// column: the one definition the line declares, or else the one reference on it.
+    Named { line: u32 },
 }
 
 /// The definition of the symbol at a position.
