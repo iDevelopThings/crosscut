@@ -370,6 +370,7 @@ fn symbol(path: &str, containers: &[&str], name: &str, kind: SymbolKind, at: u32
             first: at / 10,
             last: at / 10 + 2,
         },
+        signature: Default::default(),
     }
 }
 

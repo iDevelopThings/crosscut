@@ -1,0 +1,13 @@
+def Other("test") Actors tick once a frame at 3:12 lines 3-8 in -
+def Other("test") twice at 7:14 lines 7-7 in Actors tick once a frame
+def Other("test") Spawns at 10:17 lines 10-15 in -
+def Function main at 17:5 lines 17-17 in - takes 2 of int
+ref Imports macros.h at 1:11 in -
+ref References type AActor at 5:5 in Actors tick once a frame
+ref Calls Tick at 6:11 in Actors tick once a frame giving 1 through AActor
+ref Calls Tick at 7:30 in twice giving 1 through AActor
+ref References member TEST at 10:1 in Spawns bare
+ref References type ActorTest at 10:6 in Spawns
+ref Calls Spawn at 12:5 in Spawns giving 0 bare
+ref References member closed at 13:13 in Spawns bare
+ref Calls Spawn at 14:20 in Spawns giving 0 bare

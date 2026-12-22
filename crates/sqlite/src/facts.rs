@@ -357,6 +357,7 @@ mod tests {
                 name_line: 0,
                 body_lines: crosscut_contracts::source::LineSpan { first: 0, last: 0 },
                 container: None,
+                signature: Default::default(),
             }],
             references: Vec::new(),
             error_ranges: vec![range, range],

@@ -52,6 +52,7 @@ fn facts(defs: &[&str], refs: &[&str]) -> FileFacts {
                         last: i * 10 + 9,
                     },
                     container: None,
+                    signature: Default::default(),
                 }
             })
             .collect(),
@@ -65,6 +66,7 @@ fn facts(defs: &[&str], refs: &[&str]) -> FileFacts {
                 line: i as u32,
                 enclosing: (!defs.is_empty()).then_some(0),
                 reach: Reach::Any,
+                site: Default::default(),
             })
             .collect(),
         error_ranges: Vec::new(),

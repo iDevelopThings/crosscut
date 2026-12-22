@@ -55,6 +55,7 @@ fn facts(
                     last: i * 3 + 2,
                 },
                 container: i.checked_sub(1),
+                signature: Default::default(),
             })
             .collect(),
         references: (0..)
@@ -66,6 +67,7 @@ fn facts(
                 line: 100 + i,
                 enclosing: *enclosing,
                 reach: Reach::Any,
+                site: Default::default(),
             })
             .collect(),
         error_ranges: (0..errors).map(|i| range(5000 + i as u32)).collect(),

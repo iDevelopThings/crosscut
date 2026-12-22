@@ -15,6 +15,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use crosscut_contracts::graph::{
     ExtractError, ExtractInput, ExtractionProfile, FactExtractor, FileFacts, ProfileChoice, Reach,
+    Signature, SiteFacts, Through,
 };
 use crosscut_contracts::plugin::LanguagePlugin;
 use crosscut_contracts::resource::{CancelSignal, Interruption, RequestContext};
@@ -115,6 +116,44 @@ pub(crate) fn position(bytes: &[u8], at: u32) -> String {
     format!("{row}:{column}")
 }
 
+/// What a definition's text says beyond its name and place; nothing for the default.
+pub(crate) fn signature(signature: &Signature) -> String {
+    let mut out = String::new();
+    if signature.declares {
+        out.push_str(" declares");
+    }
+    if let Some(arity) = signature.parameters {
+        match arity.most {
+            Some(most) if most == arity.least => write!(out, " takes {most}"),
+            Some(most) => write!(out, " takes {}-{most}", arity.least),
+            None => write!(out, " takes {}+", arity.least),
+        }
+        .unwrap();
+    }
+    if let Some(name) = &signature.of_type {
+        write!(out, " of {name}").unwrap();
+    }
+    out
+}
+
+/// What a reference's surroundings say of what it means; nothing for the default.
+fn site(site: &SiteFacts) -> String {
+    let mut out = String::new();
+    if let Some(given) = site.arguments {
+        write!(out, " giving {given}").unwrap();
+    }
+    match &site.through {
+        Through::Unknown => {}
+        Through::Bare => out.push_str(" bare"),
+        Through::Own => out.push_str(" through its own"),
+        Through::Untyped => out.push_str(" through a value"),
+        Through::Named(name) => write!(out, " through {name}").unwrap(),
+        Through::Given(name) => write!(out, " through what {name} gives").unwrap(),
+        Through::Value(name) => write!(out, " through value {name:?}").unwrap(),
+    }
+    out
+}
+
 /// The facts as text, checking that every name is the text at its range and on its line.
 /// A definition shows the lines its body spans, numbered from 1, and the definition holding
 /// it, which may name it from outside its body (`FileFacts::containers`).
@@ -146,13 +185,14 @@ fn render(bytes: &[u8], facts: &FileFacts) -> String {
         assert!(lines.first <= definition.name_line && definition.name_line <= lines.last);
         writeln!(
             out,
-            "def {:?} {} at {} lines {}-{} in {}",
+            "def {:?} {} at {} lines {}-{} in {}{}",
             definition.kind,
             definition.name,
             at,
             lines.first + 1,
             lines.last + 1,
-            holders.last().map_or("-", String::as_str)
+            holders.last().map_or("-", String::as_str),
+            signature(&definition.signature)
         )
         .unwrap();
     }
@@ -171,15 +211,17 @@ fn render(bytes: &[u8], facts: &FileFacts) -> String {
         );
         writeln!(
             out,
-            "ref {:?}{} {} at {} in {}",
+            "ref {:?}{} {} at {} in {}{}",
             reference.kind,
             match reference.reach {
                 Reach::Any => "",
                 Reach::Member => " member",
+                Reach::Type => " type",
             },
             reference.name,
             at,
-            name_of(reference.enclosing)
+            name_of(reference.enclosing),
+            site(&reference.site)
         )
         .unwrap();
     }

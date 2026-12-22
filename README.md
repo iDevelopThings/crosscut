@@ -13,7 +13,7 @@ It answers two kinds of question:
 - **Structure** (Tree-sitter): symbol and text search, file outlines, callers and callees, change impact and architecture views, including unstaged and untracked files.
 - **Compiler-backed answers** (language servers): definition, references, implementations, hover, call hierarchy, diagnostics and rename.
 
-C#, TypeScript/TSX and Go have both; Markdown is indexed too. The [MCP tool reference](docs/mcp-tools.md) lists every tool.
+C#, TypeScript/TSX and Go have both; C++ (with modules) and C have structure only, and Markdown is indexed too. The [MCP tool reference](docs/mcp-tools.md) lists every tool.
 
 It is a personal project: expect changes, and see [the implementation plan](plan.md) for what is shipped and what is not proven.
 

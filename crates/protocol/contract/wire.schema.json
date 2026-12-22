@@ -6066,6 +6066,10 @@
           "$ref": "#/$defs/WireLines",
           "description": "The lines the whole definition spans, numbered from 1."
         },
+        "declaration": {
+          "description": "Present and true when it only declares what is defined elsewhere, such as a function\nin a header. An operation given it answers for the definition where the workspace has\none.",
+          "type": "boolean"
+        },
         "handle": {
           "description": "Opaque: names this symbol to graph.neighbors, graph.trace_paths and\ngraph.symbol_source, at this revision and, while the same file still defines it under\nthe same qualified name, at later ones. Its `path` and `line`, or its `qualified_name`,\nname it too, at the latest revision.",
           "type": "string"

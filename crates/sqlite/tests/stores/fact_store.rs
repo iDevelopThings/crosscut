@@ -45,6 +45,7 @@ fn facts(tag: &str, definitions: usize, references: usize) -> FileFacts {
                 name_line: 1,
                 body_lines: crosscut_contracts::source::LineSpan { first: 0, last: 6 },
                 container: n.checked_sub(1).map(|p| u32::try_from(p).unwrap()),
+                signature: Default::default(),
             })
             .collect(),
         references: (0..references)
@@ -55,6 +56,7 @@ fn facts(tag: &str, definitions: usize, references: usize) -> FileFacts {
                 line: 2,
                 enclosing: (definitions > 0).then_some(0),
                 reach: Reach::Any,
+                site: Default::default(),
             })
             .collect(),
         error_ranges: Vec::new(),

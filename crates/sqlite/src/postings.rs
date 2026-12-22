@@ -20,9 +20,12 @@ use crosscut_contracts::source::{ByteRange, LineSpan};
 use crosscut_contracts::store::{
     IndexCursor, IndexProgress, IndexTarget, PAGE_LIMIT, POSTING_ROW_BATCH, StoreError, StoreResult,
 };
+use rusqlite::types::FromSqlError;
 use rusqlite::{Connection, Transaction};
 
 use crate::codec::{Code, Containers, Hash32, SymbolCode};
+use crate::error::Undecodable;
+use crate::fact_body::{decode_signature, decode_site, encode_signature, encode_site};
 use crate::facts::{fact_body, fact_meta};
 use crate::rows::{self, Columns, Record, Shape, execute, insert, query_many, select};
 use crate::schema::state;
@@ -35,6 +38,18 @@ use crate::views::{overlay_of, usable_base};
 /// character, `fold(a + b) == fold(a) + fold(b)`.
 pub(crate) fn fold(name: &str) -> String {
     name.chars().flat_map(char::to_lowercase).collect()
+}
+
+/// A posting's encoded facts, `NULL` being the default.
+fn posted<T: Default>(
+    stored: Option<Vec<u8>>,
+    decode: fn(&[u8]) -> StoreResult<T>,
+) -> rusqlite::Result<T> {
+    stored.map_or(Ok(T::default()), |bytes| {
+        decode(&bytes).map_err(|error| {
+            FromSqlError::Other(Box::new(Undecodable(format!("{error:?}")))).into()
+        })
+    })
 }
 
 impl Shape for DefinitionFact {
@@ -50,6 +65,7 @@ impl Shape for DefinitionFact {
         "body_first_line",
         "body_last_line",
         "container",
+        "signature",
     ];
 
     fn decode(c: &mut Columns<'_, '_>) -> rusqlite::Result<Self> {
@@ -70,6 +86,7 @@ impl Shape for DefinitionFact {
                 last: c.next()?,
             },
             container: c.next()?,
+            signature: posted(c.next()?, decode_signature)?,
         })
     }
 }
@@ -84,6 +101,7 @@ impl Shape for ReferenceFact {
         "line",
         "enclosing",
         "reach",
+        "site",
     ];
 
     fn decode(c: &mut Columns<'_, '_>) -> rusqlite::Result<Self> {
@@ -97,6 +115,7 @@ impl Shape for ReferenceFact {
             line: c.next()?,
             enclosing: c.next()?,
             reach: c.next::<Code<Reach>>()?.0,
+            site: posted(c.next()?, decode_site)?,
         })
     }
 }
@@ -127,6 +146,7 @@ impl Shape for DefPosting {
         "body_first_line",
         "body_last_line",
         "container",
+        "signature",
         "containers",
     ];
 
@@ -161,6 +181,7 @@ impl Record for DefPosting {
         u32,
         u32,
         Option<u32>,
+        Option<Vec<u8>>,
         &'a Containers,
     );
 
@@ -181,6 +202,7 @@ impl Record for DefPosting {
             d.body_lines.first,
             d.body_lines.last,
             d.container,
+            encode_signature(&d.signature),
             &self.containers,
         )
     }
@@ -207,6 +229,7 @@ impl Shape for RefPosting {
         "line",
         "enclosing",
         "reach",
+        "site",
     ];
 
     fn decode(c: &mut Columns<'_, '_>) -> rusqlite::Result<Self> {
@@ -226,6 +249,7 @@ impl Shape for RefPosting {
                 line: c.next()?,
                 enclosing: c.next()?,
                 reach: c.next::<Code<Reach>>()?.0,
+                site: posted(c.next()?, decode_site)?,
             },
         })
     }
@@ -245,6 +269,7 @@ impl Record for RefPosting {
         u32,
         Option<u32>,
         Code<Reach>,
+        Option<Vec<u8>>,
     );
 
     fn values(&self) -> Self::Values<'_> {
@@ -260,6 +285,7 @@ impl Record for RefPosting {
             r.line,
             r.enclosing,
             Code(r.reach),
+            encode_site(&r.site),
         )
     }
 }

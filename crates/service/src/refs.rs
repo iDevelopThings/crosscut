@@ -17,6 +17,7 @@ use crosscut_contracts::graph::{MATCHES_ANSWERED, Matched, Symbol, SymbolHandle,
 use crosscut_contracts::source::WorkspacePath;
 use crosscut_contracts::store::{HitCursor, NameMatch, PAGE_LIMIT};
 
+use crate::candidates::fold;
 use crate::edges::{Gaps, Located, View};
 use crate::graph::symbol_of_hit;
 
@@ -49,12 +50,36 @@ pub(crate) fn cite(symbol: &Symbol) -> String {
 
 impl View<'_> {
     /// The definitions `reference` names at this revision, at most [`MATCHES_ANSWERED`] of
-    /// them, with a gap in `gaps` for those left out.
+    /// them, with a gap in `gaps` for those left out. One that only declares stands for what
+    /// defines it ([`View::defining`]), so either names the one symbol.
     pub(crate) fn resolve(
         &self,
         reference: &SymbolRef,
         gaps: &mut Gaps,
     ) -> Result<Resolved, DomainError> {
+        let mut resolved = self.matches(reference, gaps)?;
+        if !resolved
+            .located
+            .iter()
+            .any(|at| at.symbol.signature.declares)
+        {
+            return Ok(resolved);
+        }
+        let mut located: Vec<Located> = Vec::new();
+        for at in resolved.located {
+            let at = self.defining(at)?;
+            if located.iter().any(|l| l.symbol.handle == at.symbol.handle) {
+                resolved.matched.total -= 1;
+                resolved.matched.answered -= 1;
+            } else {
+                located.push(at);
+            }
+        }
+        resolved.located = located;
+        Ok(resolved)
+    }
+
+    fn matches(&self, reference: &SymbolRef, gaps: &mut Gaps) -> Result<Resolved, DomainError> {
         match reference {
             SymbolRef::Handle(handle) => Ok(Resolved {
                 matched: Matched::ONE,
@@ -192,7 +217,8 @@ impl View<'_> {
                 }
             }
         }
-        let mut matches = if exact.is_empty() { ending } else { exact };
+        let matches = if exact.is_empty() { ending } else { exact };
+        let mut matches: Vec<Symbol> = fold(matches).into_iter().map(|f| f.symbol).collect();
         matches.sort_by(|a, b| {
             (&a.handle.qualified_name, &a.handle.path, a.name_line).cmp(&(
                 &b.handle.qualified_name,
@@ -307,6 +333,7 @@ mod tests {
                             last: at,
                         },
                         container: None,
+                        signature: Default::default(),
                     },
                     containers: vec![format!("T{}", at + 1)],
                 })

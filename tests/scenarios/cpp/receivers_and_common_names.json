@@ -1,0 +1,423 @@
+{
+  "about": "What a C++ call is made through, when no declaration at the site writes its type (ADR 0002 §4): the return type of the function called for it, chained or kept in an `auto`; a member's type; a type's other name. A type parameter, or a value nothing says the type of, keeps every member as a candidate. A name more types define than a lookup of many names reads is narrowed all the same, and its declaration still leads to its definition.",
+  "checkouts": {
+    "a": {
+      "repository": [],
+      "files": {
+        "lib.h": [
+          "#pragma once\n",
+          "class Lid { public: void Close(); };\n",
+          "class Door { public: void Close(); };\n",
+          "class House {\n",
+          "public:\n",
+          "    Door& Front();\n",
+          "    std::shared_ptr<Lid> Bin;\n",
+          "};\n",
+          "using Home = House;\n",
+          "class Fan { public: void Spin(int speed); };\n",
+          "class Top { public: void Spin(); };\n"
+        ],
+        "use.cpp": [
+          "#include \"lib.h\"\n",
+          "void Lid::Close() {}\n",
+          "void Door::Close() {}\n",
+          "void Chained(House& house) { house.Front().Close(); }\n",
+          "void Kept(House& house) { auto& door = house.Front(); door.Close(); }\n",
+          "void Held(Home home) { home.Bin->Close(); }\n",
+          "template <typename T> void Any(T& thing) { thing.Close(); }\n",
+          "void Shadowed(House& door) { Door door2; { Lid door; door.Close(); } }\n",
+          "void Wrong(Fan& fan) { fan.Spin(); }\n"
+        ],
+        "many.cppm": [
+          "export module Many;\n",
+          "struct R0 { void Go(); };\n",
+          "struct R1 { void Go(); };\n",
+          "struct R2 { void Go(); };\n",
+          "struct R3 { void Go(); };\n",
+          "struct R4 { void Go(); };\n",
+          "struct R5 { void Go(); };\n",
+          "struct R6 { void Go(); };\n",
+          "struct R7 { void Go(); };\n",
+          "struct R8 { void Go(); };\n",
+          "struct R9 { void Go(); };\n",
+          "struct R10 { void Go(); };\n",
+          "struct R11 { void Go(); };\n",
+          "struct R12 { void Go(); };\n",
+          "struct R13 { void Go(); };\n",
+          "struct R14 { void Go(); };\n",
+          "struct R15 { void Go(); };\n",
+          "struct R16 { void Go(); };\n",
+          "struct R17 { void Go(); };\n",
+          "struct R18 { void Go(); };\n",
+          "struct R19 { void Go(); };\n",
+          "struct R20 { void Go(); };\n",
+          "struct R21 { void Go(); };\n",
+          "struct R22 { void Go(); };\n",
+          "struct R23 { void Go(); };\n",
+          "struct R24 { void Go(); };\n",
+          "struct R25 { void Go(); };\n",
+          "struct R26 { void Go(); };\n",
+          "struct R27 { void Go(); };\n",
+          "struct R28 { void Go(); };\n",
+          "struct R29 { void Go(); };\n",
+          "struct R30 { void Go(); };\n",
+          "struct R31 { void Go(); };\n",
+          "struct R32 { void Go(); };\n",
+          "struct R33 { void Go(); };\n",
+          "struct R34 { void Go(); };\n",
+          "struct R35 { void Go(); };\n",
+          "struct R36 { void Go(); };\n",
+          "struct R37 { void Go(); };\n",
+          "struct R38 { void Go(); };\n",
+          "struct R39 { void Go(); };\n"
+        ],
+        "many.cpp": [
+          "module Many;\n",
+          "void R0::Go() {}\n",
+          "void R1::Go() {}\n",
+          "void R2::Go() {}\n",
+          "void R3::Go() {}\n",
+          "void R4::Go() {}\n",
+          "void R5::Go() {}\n",
+          "void R6::Go() {}\n",
+          "void R7::Go() {}\n",
+          "void R8::Go() {}\n",
+          "void R9::Go() {}\n",
+          "void R10::Go() {}\n",
+          "void R11::Go() {}\n",
+          "void R12::Go() {}\n",
+          "void R13::Go() {}\n",
+          "void R14::Go() {}\n",
+          "void R15::Go() {}\n",
+          "void R16::Go() {}\n",
+          "void R17::Go() {}\n",
+          "void R18::Go() {}\n",
+          "void R19::Go() {}\n",
+          "void R20::Go() {}\n",
+          "void R21::Go() {}\n",
+          "void R22::Go() {}\n",
+          "void R23::Go() {}\n",
+          "void R24::Go() {}\n",
+          "void R25::Go() {}\n",
+          "void R26::Go() {}\n",
+          "void R27::Go() {}\n",
+          "void R28::Go() {}\n",
+          "void R29::Go() {}\n",
+          "void R30::Go() {}\n",
+          "void R31::Go() {}\n",
+          "void R32::Go() {}\n",
+          "void R33::Go() {}\n",
+          "void R34::Go() {}\n",
+          "void R35::Go() {}\n",
+          "void R36::Go() {}\n",
+          "void R37::Go() {}\n",
+          "void R38::Go() {}\n",
+          "void R39::Go() {}\n",
+          "void Drive(R38& r) { r.Go(); }\n"
+        ]
+      }
+    }
+  },
+  "steps": [
+    {
+      "open": "a"
+    },
+    {
+      "about": "House::Front returns a Door, so its Close is Door's.",
+      "call": "graph.neighbors",
+      "params": {
+        "workspace_id": "$a",
+        "symbol": {
+          "name": "Chained"
+        },
+        "direction": "outgoing",
+        "kinds": [
+          "calls"
+        ]
+      },
+      "expect": {
+        "answers": [
+          {
+            "edges": {
+              "$unordered": [
+                {
+                  "name": "Front",
+                  "candidates": 1
+                },
+                {
+                  "candidates": 1,
+                  "to": {
+                    "qualified_name": "Door.Close",
+                    "path": "use.cpp",
+                    "line": 3
+                  }
+                }
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "about": "The same through `auto&`.",
+      "call": "graph.neighbors",
+      "params": {
+        "workspace_id": "$a",
+        "symbol": {
+          "name": "Kept"
+        },
+        "direction": "outgoing",
+        "kinds": [
+          "calls"
+        ]
+      },
+      "expect": {
+        "answers": [
+          {
+            "edges": {
+              "$unordered": [
+                {
+                  "name": "Front",
+                  "candidates": 1
+                },
+                {
+                  "candidates": 1,
+                  "to": {
+                    "qualified_name": "Door.Close",
+                    "path": "use.cpp",
+                    "line": 3
+                  }
+                }
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "about": "`home` is a House by another name, whose Bin holds a Lid.",
+      "call": "graph.neighbors",
+      "params": {
+        "workspace_id": "$a",
+        "symbol": {
+          "name": "Held"
+        },
+        "direction": "outgoing",
+        "kinds": [
+          "calls"
+        ]
+      },
+      "expect": {
+        "answers": [
+          {
+            "edges": [
+              {
+                "candidates": 1,
+                "to": {
+                  "qualified_name": "Lid.Close",
+                  "path": "use.cpp",
+                  "line": 2
+                }
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "about": "A type parameter says nothing: both members stand.",
+      "call": "graph.neighbors",
+      "params": {
+        "workspace_id": "$a",
+        "symbol": {
+          "name": "Any"
+        },
+        "direction": "outgoing",
+        "kinds": [
+          "calls"
+        ]
+      },
+      "expect": {
+        "answers": [
+          {
+            "edges": {
+              "$unordered": [
+                {
+                  "candidates": 2,
+                  "to": {
+                    "qualified_name": "Lid.Close",
+                    "path": "use.cpp",
+                    "line": 2
+                  }
+                },
+                {
+                  "candidates": 2,
+                  "to": {
+                    "qualified_name": "Door.Close",
+                    "path": "use.cpp",
+                    "line": 3
+                  }
+                }
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "about": "The declaration nearest before the call is the one it means.",
+      "call": "graph.neighbors",
+      "params": {
+        "workspace_id": "$a",
+        "symbol": {
+          "name": "Shadowed"
+        },
+        "direction": "outgoing",
+        "kinds": [
+          "calls"
+        ]
+      },
+      "expect": {
+        "answers": [
+          {
+            "edges": [
+              {
+                "candidates": 1,
+                "to": {
+                  "qualified_name": "Lid.Close",
+                  "path": "use.cpp",
+                  "line": 2
+                }
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "about": "`Go` has 80 definitions, and the call has one candidate.",
+      "call": "graph.neighbors",
+      "params": {
+        "workspace_id": "$a",
+        "symbol": {
+          "name": "Drive"
+        },
+        "direction": "outgoing",
+        "kinds": [
+          "calls"
+        ]
+      },
+      "expect": {
+        "answers": [
+          {
+            "edges": [
+              {
+                "candidates": 1,
+                "to": {
+                  "qualified_name": "R38.Go",
+                  "path": "many.cpp",
+                  "line": 40
+                }
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "about": "Its declaration leads to the one definition and its one caller.",
+      "call": "graph.neighbors",
+      "params": {
+        "workspace_id": "$a",
+        "symbol": {
+          "path": "many.cppm",
+          "line": 40,
+          "name": "Go"
+        },
+        "direction": "incoming",
+        "kinds": [
+          "calls"
+        ]
+      },
+      "expect": {
+        "matched": {
+          "total": 1
+        },
+        "answers": [
+          {
+            "symbol": {
+              "qualified_name": "R38.Go",
+              "path": "many.cpp",
+              "line": 40
+            },
+            "edges": [
+              {
+                "candidates": 1,
+                "from": {
+                  "qualified_name": "Drive"
+                }
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "about": "Another type's Go has no callers, and says so without a gap.",
+      "call": "graph.neighbors",
+      "params": {
+        "workspace_id": "$a",
+        "symbol": {
+          "name": "R7.Go"
+        },
+        "direction": "incoming",
+        "kinds": [
+          "calls"
+        ]
+      },
+      "expect": {
+        "coverage": {
+          "complete": true
+        },
+        "matched": {
+          "total": 1
+        },
+        "answers": [
+          {
+            "edges": []
+          }
+        ]
+      }
+    },
+    {
+      "about": "The type is looked in before the arguments are counted: a call that fits only another type's overload is still this type's.",
+      "call": "graph.neighbors",
+      "params": {
+        "workspace_id": "$a",
+        "symbol": {
+          "name": "Wrong"
+        },
+        "direction": "outgoing",
+        "kinds": [
+          "calls"
+        ]
+      },
+      "expect": {
+        "answers": [
+          {
+            "edges": [
+              {
+                "candidates": 1,
+                "to": {
+                  "qualified_name": "Fan.Spin",
+                  "path": "lib.h",
+                  "line": 10
+                }
+              }
+            ]
+          }
+        ]
+      }
+    }
+  ]
+}

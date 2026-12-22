@@ -118,6 +118,10 @@ const METHOD_LIKE: u8 = 4;
 const HOLDER: u8 = 8;
 /// Of a kind whose bare-name uses its language's rules do not capture.
 const UNSEEN_KIND: u8 = 16;
+/// It only declares ([`Signature::declares`]).
+///
+/// [`Signature::declares`]: crosscut_contracts::graph::Signature::declares
+const DECLARES: u8 = 32;
 
 /// One definition. 12 bytes.
 #[derive(Clone, Copy, Debug)]
@@ -159,6 +163,8 @@ struct FileModel {
 #[derive(Clone, Debug, Default, PartialEq)]
 struct NameStats {
     definitions: u32,
+    /// Those of `definitions` that only declare.
+    declarations: u32,
     members: u32,
     interface_members: u32,
     references: u32,
@@ -185,7 +191,7 @@ fn bump(list: &mut Vec<(Option<u32>, u32)>, package: Option<u32>, add: bool) {
 impl NameStats {
     fn defined(&self, reach: Reach) -> u32 {
         match reach {
-            Reach::Any => self.definitions,
+            Reach::Any | Reach::Type => self.definitions,
             Reach::Member => self.members,
         }
     }
@@ -193,7 +199,7 @@ impl NameStats {
     /// The one package defining the name for `reach`, when exactly one does.
     fn package(&self, reach: Reach) -> Option<u32> {
         let list = match reach {
-            Reach::Any => &self.packages,
+            Reach::Any | Reach::Type => &self.packages,
             Reach::Member => &self.member_packages,
         };
         match list.as_slice() {
@@ -296,6 +302,7 @@ pub(crate) struct Model {
 
 const NO_STATS: &NameStats = &NameStats {
     definitions: 0,
+    declarations: 0,
     members: 0,
     interface_members: 0,
     references: 0,
@@ -321,6 +328,8 @@ struct Counts {
     dispatched: bool,
     holder: bool,
     unseen: bool,
+    /// It only declares what a definition of the name can define, which is listed instead.
+    declaration: bool,
 }
 
 impl Model {
@@ -424,14 +433,16 @@ impl Model {
         let stats = self.stats(def.name);
         let member = def.flags & MEMBER != 0;
         let mut fan_in = stats.references;
-        let mut sole_in = if stats.definitions == 1 {
+        // One definition and its declaration are one symbol.
+        let paired = stats.definitions == 2 && stats.declarations == 1;
+        let mut sole_in = if stats.definitions == 1 || paired {
             stats.references
         } else {
             0
         };
         if member {
             fan_in += stats.member_references;
-            if stats.members == 1 {
+            if stats.members == 1 || (paired && stats.members == 2) {
                 sole_in += stats.member_references;
             }
         }
@@ -451,6 +462,7 @@ impl Model {
                 && stats.interface_members > 0,
             holder: def.flags & HOLDER != 0,
             unseen: def.flags & UNSEEN_KIND != 0,
+            declaration: def.flags & DECLARES != 0 && stats.definitions > stats.declarations,
         }
     }
 
@@ -526,6 +538,9 @@ impl StoredGraph {
                 }
                 if matches!(definition.kind, SymbolKind::Method | SymbolKind::Property) {
                     flags |= METHOD_LIKE;
+                }
+                if definition.signature.declares {
+                    flags |= DECLARES;
                 }
                 if matches!(definition.kind, SymbolKind::Namespace | SymbolKind::Module) {
                     flags |= HOLDER;
@@ -646,6 +661,9 @@ fn contribute(stats: &mut dyn StatsMut, package: Option<u32>, read: &Read, add: 
     for def in &read.defs {
         let s = stats.stats_of(def.name);
         step(&mut s.definitions);
+        if def.flags & DECLARES != 0 {
+            step(&mut s.declarations);
+        }
         bump(&mut s.packages, package, add);
         if def.flags & MEMBER != 0 {
             step(&mut s.members);
@@ -658,7 +676,7 @@ fn contribute(stats: &mut dyn StatsMut, package: Option<u32>, read: &Read, add: 
     for (name, reach, _, _, _) in &read.sites {
         let s = stats.stats_of(*name);
         match reach {
-            Reach::Any => step(&mut s.references),
+            Reach::Any | Reach::Type => step(&mut s.references),
             Reach::Member => step(&mut s.member_references),
         }
     }
@@ -1483,7 +1501,10 @@ impl StoredGraph {
             let first = if at == start.0 { start.1 } else { 0 };
             for index in first..file.defs.len() {
                 let counts = model.counts(item, index);
-                if counts.fan_in != 0 || !model.kind_admitted(&counts, &query.kinds) {
+                if counts.fan_in != 0
+                    || counts.declaration
+                    || !model.kind_admitted(&counts, &query.kinds)
+                {
                     continue;
                 }
                 let entry = counts.entry != 0;
@@ -1757,7 +1778,7 @@ fn top(model: &Model, limit: usize, order: FanOrder, keep: impl Fn(&Counts) -> b
         for index in 0..item.file.defs.len() {
             let counts = model.counts(item, index);
             let value = score(&counts);
-            if value == 0 || !keep(&counts) {
+            if value == 0 || counts.declaration || !keep(&counts) {
                 continue;
             }
             heap.push((Reverse(value), at, index));

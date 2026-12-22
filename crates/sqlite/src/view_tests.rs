@@ -55,6 +55,7 @@ fn facts(defs: u32, refs: u32, name: impl Fn(u32) -> String) -> FileFacts {
                 name_line: i,
                 body_lines: crosscut_contracts::source::LineSpan { first: i, last: i },
                 container: None,
+                signature: Default::default(),
             })
             .collect(),
         references: (0..refs)
@@ -65,6 +66,7 @@ fn facts(defs: u32, refs: u32, name: impl Fn(u32) -> String) -> FileFacts {
                 line: i,
                 enclosing: None,
                 reach: Reach::Any,
+                site: Default::default(),
             })
             .collect(),
         error_ranges: Vec::new(),

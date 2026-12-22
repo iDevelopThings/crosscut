@@ -499,10 +499,10 @@ fn populate_and_analyze(tx: &Connection) {
          WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 20000)
          INSERT INTO defs
          SELECT 1 + i % 44, 'n' || (i % 500), 1 + i % 10000, i, 'N' || (i % 500), 'function',
-                1, 2, 0, 9, 0, 0, 1, NULL, '' FROM n;
+                1, 2, 0, 9, 0, 0, 1, NULL, '', NULL FROM n;
          WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 20000)
          INSERT INTO refs
-         SELECT 1 + i % 44, 'N' || (i % 500), 1 + i % 10000, i, 'calls', 3, 4, 0, NULL, 'any' FROM n;
+         SELECT 1 + i % 44, 'N' || (i % 500), 1 + i % 10000, i, 'calls', 3, 4, 0, NULL, 'any', NULL FROM n;
          WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 4000)
          INSERT INTO stats
          SELECT CAST(printf('w%015d', 1 + i % 40) AS BLOB), 'p/' || i,
@@ -908,4 +908,68 @@ fn reopening_a_current_database_runs_no_migration_and_keeps_its_version() {
         })
         .unwrap();
     assert_eq!(version, i64::from(schema_version()));
+}
+
+/// A state directory of schema version 1 is carried forward: its registry rows, its fact
+/// bodies of version 4 and its postings read as they were, saying nothing of what version 2
+/// added.
+#[test]
+fn a_version_1_database_keeps_its_rows_and_postings_through_version_2() {
+    use crosscut_contracts::graph::{DefinitionFact, ReferenceFact, Signature, SiteFacts};
+
+    let scratch = Scratch::new("from-version-1");
+    let path = scratch.file("registry.db");
+    // One definition `Go` (a function) and one call of `x` inside it.
+    let body: &[u8] = &[
+        4, 1, 2, b'G', b'o', 4, 5, 2, 0, 20, 0, 0, 1, 0, 1, 1, b'x', 0, 9, 1, 0, 1, 0, 0,
+    ];
+    {
+        let mut conn = Connection::open(&path).unwrap();
+        crate::migrate::migrate(&mut conn, &crate::schema()[..1]).unwrap();
+        conn.execute_batch(
+            "INSERT INTO profiles VALUES (1, 'toy', 'toy', '1', 1, 5);
+             INSERT INTO maps (id, base_key, conversion, state, created_at)
+                 VALUES (1, zeroblob(32), zeroblob(32), 1, 0);
+             INSERT INTO defs VALUES
+                 (1, 'go', 1, 0, 'Go', 'function', 5, 7, 0, 20, 0, 0, 1, NULL, '');
+             INSERT INTO refs VALUES (1, 'x', 1, 0, 'calls', 9, 10, 0, 0, 'any');",
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO facts VALUES (1, zeroblob(32), 1, 0, 2, 0, ?1)",
+            [body],
+        )
+        .unwrap();
+    }
+    let store = SqliteStore::open(&path).unwrap();
+    let (definitions, references, facts) = store
+        .db
+        .read(&cx(), |c| {
+            Ok((
+                crate::rows::query_many::<DefinitionFact>(
+                    c,
+                    &crate::rows::select::<DefinitionFact>(""),
+                    [],
+                )?,
+                crate::rows::query_many::<ReferenceFact>(
+                    c,
+                    &crate::rows::select::<ReferenceFact>(""),
+                    [],
+                )?,
+                crate::facts::fact_body(c, 1)?.unwrap(),
+            ))
+        })
+        .unwrap();
+    assert_eq!(definitions, facts.definitions);
+    assert_eq!(references, facts.references);
+    assert_eq!(definitions[0].name, "Go");
+    assert_eq!(definitions[0].signature, Signature::default());
+    assert_eq!(references[0].site, SiteFacts::default());
+    let version: i64 = store
+        .db
+        .read(&cx(), |c| {
+            c.query_row("PRAGMA user_version", [], |r| r.get(0)).store()
+        })
+        .unwrap();
+    assert_eq!(version, 2);
 }

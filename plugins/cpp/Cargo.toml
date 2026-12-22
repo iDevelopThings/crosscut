@@ -1,0 +1,15 @@
+[package]
+name = "crosscut-lang-cpp"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+crosscut-contracts = { path = "../../crates/contracts" }
+# Upstream main at c0092228 with Crosscut's patches; see third_party/tree-sitter-cpp/PATCHES.md.
+tree-sitter-cpp = { path = "../../third_party/tree-sitter-cpp" }
+
+[dev-dependencies]
+blake3 = "1.8.7"
+regex = "1"

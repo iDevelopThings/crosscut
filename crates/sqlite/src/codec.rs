@@ -275,7 +275,11 @@ impl TextCode for EdgeKind {
 }
 
 impl TextCode for Reach {
-    const CODES: &'static [(Self, &'static str)] = &[(Self::Any, "any"), (Self::Member, "member")];
+    const CODES: &'static [(Self, &'static str)] = &[
+        (Self::Any, "any"),
+        (Self::Member, "member"),
+        (Self::Type, "type"),
+    ];
 }
 
 /// Every symbol kind but `Other`, which [`symbol_kind_from_code`] searches.
@@ -459,7 +463,7 @@ mod tests {
         assert_codes_round_trip::<EdgeKind>(&conn);
         assert_eq!(EdgeKind::CODES.len(), 6, "every edge kind has a code");
         assert_codes_round_trip::<Reach>(&conn);
-        assert_eq!(Reach::CODES.len(), 2, "every reach has a code");
+        assert_eq!(Reach::CODES.len(), 3, "every reach has a code");
     }
 
     #[test]

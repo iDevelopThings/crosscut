@@ -360,6 +360,10 @@ impl StoredGraph {
                 Some(symbol) => {
                     visited.insert((symbol.handle.path.clone(), symbol.handle.name_range));
                     if let Some(at) = view.located(symbol)? {
+                        // The callers of what a changed declaration declares name both.
+                        let at = view.defining(at)?;
+                        let own = &at.symbol.handle;
+                        visited.insert((own.path.clone(), own.name_range));
                         queue.push_back((at, of as u32, 1));
                     }
                 }
@@ -446,7 +450,7 @@ impl StoredGraph {
         removed: &ChangedSymbol,
         gaps: &mut Gaps,
     ) -> Result<Vec<Edge>, DomainError> {
-        let own = view.candidates_of(&removed.name, &removed.language, gaps)?;
+        let own = view.named_one(&removed.name, &removed.language)?;
         // The candidates of a site in another language that names any, once asked.
         let mut every = None;
         let mut edges = Vec::new();
@@ -468,10 +472,12 @@ impl StoredGraph {
                 {
                     continue;
                 }
-                let from = match (reference.enclosing, view.file(&hit.path)?) {
-                    (Some(index), Some(file)) => Some(view.symbol(&hit.path, &file, index)),
-                    _ => None,
+                let Some(file) = view.file(&hit.path)? else {
+                    continue;
                 };
+                let from = reference
+                    .enclosing
+                    .map(|index| view.symbol(&hit.path, &file, index));
                 let site = SiteLocation {
                     path: hit.path.clone(),
                     range: reference.range,
@@ -482,15 +488,10 @@ impl StoredGraph {
                 } else {
                     match &mut every {
                         Some(every) => every,
-                        slot => {
-                            slot.insert(view.candidates_of(&removed.name, &hit.language, gaps)?)
-                        }
+                        slot => slot.insert(view.named_one(&removed.name, &hit.language)?),
                     }
                 };
-                let named: Vec<_> = candidates
-                    .iter()
-                    .filter(|c| reference.reach.admits(&c.kind, &c.containers))
-                    .collect();
+                let named = view.candidates_at(&hit.path, &file, reference, candidates, gaps)?;
                 if named.is_empty() {
                     edges.push(Edge {
                         from,
@@ -504,7 +505,7 @@ impl StoredGraph {
                     for candidate in &named {
                         edges.push(Edge {
                             from: from.clone(),
-                            to: EdgeTarget::Symbol((*candidate).clone()),
+                            to: EdgeTarget::Symbol(candidate.clone()),
                             kind: reference.kind,
                             confidence: Confidence::Inferred,
                             candidates: named.len() as u32,

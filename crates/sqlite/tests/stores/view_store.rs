@@ -44,6 +44,7 @@ pub(crate) fn defs(name: &str, n: usize) -> FileFacts {
                 name_line: 0,
                 body_lines: crosscut_contracts::source::LineSpan { first: 0, last: 0 },
                 container: None,
+                signature: Default::default(),
             })
             .collect(),
         references: Vec::new(),

@@ -45,6 +45,7 @@ use crosscut_contracts::source::{ContentId, WorkspacePath};
 use crosscut_contracts::store::{BATCH_LIMIT, HitCursor, PAGE_LIMIT, ReferenceHit, SymbolIndex};
 
 use crate::analysis::directory;
+use crate::candidates::{EXAMINED, Lineage, Meant, Named, fold};
 use crate::graph::{EDGES_TOKEN, StoredGraph, foreign_cursor, symbol_of_hit, token_of};
 use crate::refs::{Resolved, cite};
 
@@ -514,6 +515,10 @@ pub(crate) struct View<'a> {
     pub(crate) cx: &'a RequestContext,
     pub(crate) revision: WorkspaceRevision,
     files: RefCell<HashMap<WorkspacePath, Option<Rc<File>>>>,
+    /// The definitions of names with very many ([`View::all_named`]), once asked.
+    pub(crate) common: RefCell<HashMap<(LanguageId, String), Rc<Named>>>,
+    /// Each type's name and its bases' ([`View::lineage`]), once asked.
+    pub(crate) lineages: RefCell<HashMap<(LanguageId, String), Rc<Lineage>>>,
 }
 
 /// What an outgoing call follows beyond the stored references of the definition.
@@ -600,6 +605,8 @@ impl<'a> View<'a> {
             cx,
             revision,
             files: RefCell::new(HashMap::new()),
+            lineages: RefCell::new(HashMap::new()),
+            common: RefCell::new(HashMap::new()),
         }
     }
 
@@ -640,6 +647,7 @@ impl<'a> View<'a> {
             body: definition.body_range,
             name_line: definition.name_line,
             body_lines: definition.body_lines,
+            signature: Box::new(definition.signature.clone()),
         }
     }
 
@@ -734,6 +742,54 @@ impl<'a> View<'a> {
             }
         }
         Ok(found)
+    }
+
+    /// The definitions of each name a reference in a file of `language` can name, as many as a
+    /// site's are narrowed from ([`View::meant`]), declarations folded.
+    pub(crate) fn named_each(
+        &self,
+        names: Vec<String>,
+        language: &LanguageId,
+    ) -> Result<HashMap<String, Named>, DomainError> {
+        let mut found = HashMap::new();
+        for chunk in names.chunks(BATCH_LIMIT / (EXAMINED as usize + 1)) {
+            let lists =
+                self.symbols
+                    .definitions_named(self.cx, self.revision, chunk, EXAMINED + 1)?;
+            for (name, hits) in chunk.iter().zip(lists) {
+                let cut = hits.len() > EXAMINED as usize;
+                let symbols = hits
+                    .into_iter()
+                    .filter(|hit| self.names(language, &hit.language))
+                    .take(EXAMINED as usize)
+                    .map(|hit| symbol_of_hit(self.revision, hit))
+                    .collect();
+                let symbols = fold(symbols);
+                found.insert(name.clone(), Named { symbols, cut });
+            }
+        }
+        Ok(found)
+    }
+
+    /// What `reference`, in `file` at `path`, means of `named`, at most [`CANDIDATES`]. More,
+    /// or more definitions than were examined, add a gap.
+    pub(crate) fn candidates_at(
+        &self,
+        path: &WorkspacePath,
+        file: &File,
+        reference: &ReferenceFact,
+        named: &Named,
+        gaps: &mut Gaps,
+    ) -> Result<Vec<Symbol>, DomainError> {
+        let Meant {
+            symbols: mut meant,
+            cut,
+        } = self.meant(path, file, reference, named)?;
+        if cut || meant.len() > CANDIDATES as usize {
+            gaps.crowded(&reference.name);
+        }
+        meant.truncate(CANDIDATES as usize);
+        Ok(meant)
     }
 
     /// The candidates of one name.
@@ -855,7 +911,13 @@ impl<'a> View<'a> {
             let (Some(index), Some(file)) = (hit.reference.enclosing, self.file(&hit.path)?) else {
                 continue;
             };
+            // Of `A::B::f` only `B` holds `f`, and what `at` declares in its body is there.
             let member = self.symbol(&hit.path, &file, index);
+            if file.facts.owner_of(index) != Some(at.symbol.name.as_str())
+                || self.declares(at, &member)
+            {
+                continue;
+            }
             let site = SiteLocation {
                 path: hit.path.clone(),
                 range: member.handle.name_range,
@@ -911,6 +973,13 @@ impl<'a> View<'a> {
             ));
         }
         Ok(edges)
+    }
+
+    /// Whether type `at` declares, in its body, the member `member` defines outside it.
+    fn declares(&self, at: &Located, member: &Symbol) -> bool {
+        self.members_named(at, &member.name)
+            .into_iter()
+            .any(|(_, own)| own.signature.declares && fold(vec![own, member.clone()]).len() == 1)
     }
 
     /// The members of `of`, in its file, named `name`.
@@ -1141,8 +1210,17 @@ impl<'a> View<'a> {
         {
             return Ok(Vec::new());
         }
-        let holders: Vec<Located> = match me.container {
-            Some(container) => {
+        let holders: Vec<Located> = match (at.file.facts.owner_of(at.index), me.container) {
+            (Some(owner), _) => {
+                let (types, _) =
+                    self.holders(owner, &at.symbol.handle.path, &at.file.language, gaps)?;
+                let mut found = Vec::new();
+                for symbol in &types {
+                    found.extend(self.located(symbol)?);
+                }
+                found
+            }
+            (None, Some(container)) => {
                 let symbol = self.symbol(&at.symbol.handle.path, &at.file, container);
                 vec![Located {
                     file: at.file.clone(),
@@ -1150,18 +1228,7 @@ impl<'a> View<'a> {
                     symbol,
                 }]
             }
-            None => match at.file.facts.owner_of(at.index) {
-                None => Vec::new(),
-                Some(owner) => {
-                    let (types, _) =
-                        self.holders(owner, &at.symbol.handle.path, &at.file.language, gaps)?;
-                    let mut found = Vec::new();
-                    for symbol in &types {
-                        found.extend(self.located(symbol)?);
-                    }
-                    found
-                }
-            },
+            (None, None) => Vec::new(),
         };
         let site = SiteLocation {
             path: at.symbol.handle.path.clone(),
@@ -1289,7 +1356,7 @@ impl<'a> View<'a> {
                 }
             }
         }
-        let candidates = self.candidates(names, &at.file.language, gaps)?;
+        let named = self.named_each(names, &at.file.language)?;
         let path = &at.symbol.handle.path;
         let mut edges = Vec::new();
         for site in page {
@@ -1317,10 +1384,14 @@ impl<'a> View<'a> {
                         range: reference.range,
                         line: reference.line,
                     };
-                    let found: Vec<&Symbol> = candidates[&reference.name]
-                        .iter()
-                        .filter(|symbol| reference.reach.admits(&symbol.kind, &symbol.containers))
-                        .collect();
+                    let found = self.candidates_at(
+                        path,
+                        &at.file,
+                        reference,
+                        &named[&reference.name],
+                        gaps,
+                    )?;
+                    let found: Vec<&Symbol> = found.iter().collect();
                     if let (Follow::Trace { goal }, Reach::Member) = (follow, reference.reach) {
                         let count = found.len() as u32;
                         if let Some(goal) = found.into_iter().find(|s| s.handle == goal.handle) {
@@ -1340,7 +1411,7 @@ impl<'a> View<'a> {
                         continue;
                     }
                     if found.is_empty() {
-                        if reference.reach == Reach::Any {
+                        if reference.reach != Reach::Member {
                             edges.push(Edge {
                                 from: Some(at.symbol.clone()),
                                 to: EdgeTarget::Unresolved(reference.name.clone()),
@@ -1561,16 +1632,7 @@ impl<'a> View<'a> {
                 range: me.name_range,
                 line: me.name_line,
             };
-            if let Some(container) = me.container {
-                edges.push(Edge {
-                    from: Some(self.symbol(path, &at.file, container)),
-                    to: EdgeTarget::Symbol(at.symbol.clone()),
-                    kind: EdgeKind::Contains,
-                    confidence: Confidence::Resolved,
-                    candidates: 1,
-                    site,
-                });
-            } else if let Some(owner) = at.file.facts.owner_of(at.index) {
+            if let Some(owner) = at.file.facts.owner_of(at.index) {
                 let (types, confidence) = self.holders(owner, path, &at.file.language, gaps)?;
                 let count = types.len() as u32;
                 for holder in types {
@@ -1583,6 +1645,15 @@ impl<'a> View<'a> {
                         site: site.clone(),
                     });
                 }
+            } else if let Some(container) = me.container {
+                edges.push(Edge {
+                    from: Some(self.symbol(path, &at.file, container)),
+                    to: EdgeTarget::Symbol(at.symbol.clone()),
+                    kind: EdgeKind::Contains,
+                    confidence: Confidence::Resolved,
+                    candidates: 1,
+                    site,
+                });
             }
         }
         if after.is_none() && wanted(EdgeKind::Implements) {
@@ -1627,7 +1698,7 @@ impl<'a> View<'a> {
             room as u32,
         )?;
         // The candidates a referrer's site has, by whether its language names any.
-        let mut candidates: [Option<Vec<Symbol>>; 2] = [None, None];
+        let mut candidates: [Option<Named>; 2] = [None, None];
         let admitted = |reach: Reach| reach.admits(&at.symbol.kind, &at.symbol.containers);
         for hit in page.hits {
             let reference = &hit.reference;
@@ -1648,20 +1719,36 @@ impl<'a> View<'a> {
             if !wanted(kind) {
                 continue;
             }
-            let from = match (reference.enclosing, self.file(&hit.path)?) {
-                (Some(index), Some(file)) => Some(self.symbol(&hit.path, &file, index)),
-                _ => None,
-            };
+            let file = self.file(&hit.path)?;
             let any = self.any_language.contains(&hit.language);
             let named = match &mut candidates[any as usize] {
                 Some(named) => named,
-                slot => slot.insert(self.candidates_of(&at.symbol.name, &hit.language, gaps)?),
+                slot => {
+                    let mut named = self.named_one(&at.symbol.name, &hit.language)?;
+                    named.include(&at.symbol);
+                    slot.insert(named)
+                }
             };
-            let count = named
-                .iter()
-                .filter(|symbol| reference.reach.admits(&symbol.kind, &symbol.containers))
-                .count()
-                .max(1) as u32;
+            let count = match &file {
+                None => 1,
+                Some(file) => {
+                    let Meant {
+                        symbols: meant,
+                        cut,
+                    } = self.meant(&hit.path, file, reference, named)?;
+                    if !meant.iter().any(|s| s.handle == at.symbol.handle) {
+                        continue;
+                    }
+                    if cut || meant.len() > CANDIDATES as usize {
+                        gaps.crowded(&at.symbol.name);
+                    }
+                    (meant.len() as u32).min(CANDIDATES)
+                }
+            };
+            let from = match (reference.enclosing, &file) {
+                (Some(index), Some(file)) => Some(self.symbol(&hit.path, file, index)),
+                _ => None,
+            };
             edges.push(Edge {
                 from,
                 to: EdgeTarget::Symbol(at.symbol.clone()),

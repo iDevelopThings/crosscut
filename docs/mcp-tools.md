@@ -2729,6 +2729,7 @@ character.
 |---|---|---|---|
 | `body` | [`WireRange`](#wirerange) | required | The whole definition, in bytes. |
 | `body_lines` | [`WireLines`](#wirelines) | required | The lines the whole definition spans, numbered from 1. |
+| `declaration` | boolean | optional | Present and true when it only declares what is defined elsewhere, such as a function in a header. An operation given it answers for the definition where the workspace has one. |
 | `handle` | string | required | Opaque: names this symbol to graph.neighbors, graph.trace_paths and graph.symbol_source, at this revision and, while the same file still defines it under the same qualified name, at later ones. Its `path` and `line`, or its `qualified_name`, name it too, at the latest revision. |
 | `kind` | [`WireSymbolKind`](#wiresymbolkind) | required |  |
 | `language` | string | required | Opaque identifier of the language whose rules found it. |

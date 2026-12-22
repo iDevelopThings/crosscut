@@ -1,0 +1,170 @@
+{
+  "about": "A C++ member declared in a module interface or header and defined in another file is one symbol (ADR 0002 §4): callers, traces and source asked of either place answer for the definition, once. A call's candidates are the overload its argument count fits, in the class its receiver was declared with, or a base of it; a call through a type the workspace does not define names nothing here. A bare call means the class's own member, then the nearest namespace's function.",
+  "checkouts": {
+    "a": {
+      "repository": [],
+      "files": {
+        "ui/box.cppm": [
+          "export module Ui:Box;\n",
+          "import std;\n",
+          "export namespace ui {\n",
+          "class Shape {\n",
+          "public:\n",
+          "    void Move(int by);\n",
+          "};\n",
+          "class Lid {\n",
+          "public:\n",
+          "    void Close();\n",
+          "    int size() const { return 1; }\n",
+          "};\n",
+          "class Box : public Shape {\n",
+          "public:\n",
+          "    void Fill(int color, float alpha = 1.0f);\n",
+          "    void Fill();\n",
+          "    void Close();\n",
+          "    void Draw();\n",
+          "private:\n",
+          "    std::unique_ptr<Lid> Lid_;\n",
+          "    std::vector<int> Sides_;\n",
+          "};\n",
+          "}\n"
+        ],
+        "ui/box.cpp": [
+          "module Ui;\n",
+          "import :Box;\n",
+          "namespace ui {\n",
+          "void Shape::Move(int by) {}\n",
+          "void Lid::Close() {}\n",
+          "void Box::Fill(int color, float alpha) {}\n",
+          "void Box::Fill() {}\n",
+          "void Box::Close() {}\n",
+          "void Box::Draw() {\n",
+          "    Fill(1);\n",
+          "    Fill();\n",
+          "    Lid_->Close();\n",
+          "    Sides_.size();\n",
+          "    Move(2);\n",
+          "    Close();\n",
+          "}\n",
+          "}\n"
+        ],
+        "app/main.cpp": [
+          "import Ui;\n",
+          "static void Close() {}\n",
+          "void Use(ui::Box& box, ui::Lid* lid) {\n",
+          "    box.Fill(3, 0.5f);\n",
+          "    box.Close();\n",
+          "    lid->Close();\n",
+          "    Close();\n",
+          "    auto unknown = Find();\n",
+          "    unknown->Close();\n",
+          "}\n",
+          "int main() { return 0; }\n"
+        ]
+      }
+    }
+  },
+  "steps": [
+    {"open": "a"},
+    {
+      "about": "Both places are found by search, the interface's marked as a declaration.",
+      "call": "graph.search_symbols",
+      "params": {"workspace_id": "$a", "name": "Draw", "match": "exact"},
+      "expect": {
+        "symbols": {"$unordered": [
+          {"qualified_name": "ui.Box.Draw", "path": "ui/box.cppm", "declaration": true},
+          {"qualified_name": "ui.Box.Draw", "path": "ui/box.cpp", "declaration": null}
+        ]}
+      }
+    },
+    {
+      "about": "Each call in Draw has one candidate, its definition: the overload that takes the arguments (one by its default, which only the declaration states), the member of the type Lid_ was declared with, the base's member, the class's own Close over the free one. Sides_.size() is std::vector's, not Lid's.",
+      "call": "graph.neighbors",
+      "params": {"workspace_id": "$a", "symbol": {"name": "ui.Box.Draw"}, "direction": "outgoing", "kinds": ["calls"]},
+      "expect": {
+        "matched": {"total": 1, "answered": 1, "total_exact": true},
+        "answers": [{
+          "symbol": {"path": "ui/box.cpp", "line": 9},
+          "edges": {"$unordered": [
+            {"candidates": 1, "to": {"qualified_name": "ui.Box.Fill", "path": "ui/box.cpp", "line": 6}, "site": {"line": 10}},
+            {"candidates": 1, "to": {"qualified_name": "ui.Box.Fill", "path": "ui/box.cpp", "line": 7}, "site": {"line": 11}},
+            {"candidates": 1, "to": {"qualified_name": "ui.Lid.Close", "path": "ui/box.cpp", "line": 5}, "site": {"line": 12}},
+            {"candidates": 0, "name": "size", "to": null, "site": {"line": 13}},
+            {"candidates": 1, "to": {"qualified_name": "ui.Shape.Move", "path": "ui/box.cpp", "line": 4}, "site": {"line": 14}},
+            {"candidates": 1, "to": {"qualified_name": "ui.Box.Close", "path": "ui/box.cpp", "line": 8}, "site": {"line": 15}}
+          ]}
+        }]
+      }
+    },
+    {
+      "about": "Asked of the line in the interface, the callers are the definition's: not the other Close's, and the call through a value of unknown type is one of the members'.",
+      "call": "graph.neighbors",
+      "params": {"workspace_id": "$a", "symbol": {"path": "ui/box.cppm", "line": 10}, "direction": "incoming", "kinds": ["calls"]},
+      "expect": {
+        "matched": {"total": 1, "answered": 1, "total_exact": true},
+        "answers": [{
+          "symbol": {"qualified_name": "ui.Lid.Close", "path": "ui/box.cpp", "line": 5},
+          "edges": {"$unordered": [
+            {"candidates": 1, "from": {"qualified_name": "ui.Box.Draw"}, "site": {"path": "ui/box.cpp", "line": 12}},
+            {"candidates": 1, "from": {"qualified_name": "Use"}, "site": {"path": "app/main.cpp", "line": 6}},
+            {"candidates": 2, "from": {"qualified_name": "Use"}, "site": {"path": "app/main.cpp", "line": 9}}
+          ]}
+        }]
+      }
+    },
+    {
+      "about": "A bare call outside every class means the file's own function.",
+      "call": "graph.neighbors",
+      "params": {"workspace_id": "$a", "symbol": {"path": "app/main.cpp", "line": 2}, "direction": "incoming", "kinds": ["calls"]},
+      "expect": {
+        "answers": [{"edges": [{"candidates": 1, "from": {"qualified_name": "Use"}, "site": {"line": 7}}]}]
+      }
+    },
+    {
+      "about": "The declaration's source is the definition's body.",
+      "call": "graph.symbol_source",
+      "params": {"workspace_id": "$a", "symbol": {"path": "ui/box.cppm", "line": 6}},
+      "expect": {"answers": [{"symbol": {"path": "ui/box.cpp", "line": 4}, "text": "void Shape::Move(int by) {}"}]}
+    },
+    {
+      "about": "A trace goes from the app through the definition to what it calls.",
+      "call": "graph.trace_paths",
+      "params": {"workspace_id": "$a", "from": {"name": "Use"}, "to": {"path": "ui/box.cppm", "line": 17}},
+      "expect": {"answers": [{"paths": [{"edges": [{"to": {"qualified_name": "ui.Box.Close", "path": "ui/box.cpp"}}]}]}]}
+    },
+    {
+      "about": "A class holds each member once, as it declares it.",
+      "call": "graph.neighbors",
+      "params": {"workspace_id": "$a", "symbol": {"name": "ui.Lid"}, "direction": "outgoing", "kinds": ["contains"]},
+      "expect": {"answers": [{"edges": [
+        {"to": {"qualified_name": "ui.Lid.Close", "path": "ui/box.cppm"}},
+        {"to": {"qualified_name": "ui.Lid.size", "path": "ui/box.cppm"}}
+      ]}]}
+    },
+    {
+      "about": "What nothing calls is listed once, as its definition; what is only declared twice over is not dead.",
+      "call": "graph.unreferenced",
+      "params": {"workspace_id": "$a", "kinds": ["method", "function"]},
+      "expect": {"symbols": {"$unordered": [
+        {"qualified_name": "ui.Box.Draw", "path": "ui/box.cpp"},
+        {"qualified_name": "Use", "path": "app/main.cpp"}
+      ]}}
+    },
+    {
+      "about": "An unstaged edit gives the overload another parameter: the call that no longer fits it goes to no other class's, and a new definition is found from the declaration at once.",
+      "replace": [
+        {"path": "a/ui/box.cpp", "replace": "void Lid::Close() {}\n", "with": "\n\n"},
+        {"path": "a/ui/box.cppm", "replace": "    void Close();\n    int size", "with": "    void Close() {}\n    int size"}
+      ],
+      "call": "graph.neighbors",
+      "params": {"workspace_id": "$a", "symbol": {"name": "ui.Lid.Close"}, "direction": "incoming", "kinds": ["calls"]},
+      "expect": {
+        "matched": {"total": 1, "answered": 1},
+        "answers": [{"symbol": {"path": "ui/box.cppm", "line": 10}, "edges": {"$select": {"candidates": 1}, "$are": [
+          {"from": {"qualified_name": "ui.Box.Draw"}},
+          {"from": {"qualified_name": "Use"}}
+        ]}}]
+      }
+    }
+  ]
+}

@@ -119,6 +119,7 @@ impl Shape for DefRow {
         "x.body_first_line",
         "x.body_last_line",
         "x.container",
+        "x.signature",
         "x.containers",
     ];
 
@@ -161,6 +162,7 @@ impl Shape for RefRow {
         "x.line",
         "x.enclosing",
         "x.reach",
+        "x.site",
     ];
 
     fn decode(c: &mut Columns<'_, '_>) -> rusqlite::Result<Self> {

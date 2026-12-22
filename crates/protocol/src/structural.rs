@@ -171,6 +171,11 @@ pub struct WireSymbol {
     pub name_range: WireRange,
     /// The whole definition, in bytes.
     pub body: WireRange,
+    /// Present and true when it only declares what is defined elsewhere, such as a function
+    /// in a header. An operation given it answers for the definition where the workspace has
+    /// one.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub declaration: bool,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -518,6 +523,7 @@ impl From<&Symbol> for WireSymbol {
             },
             name_range: range(symbol.handle.name_range),
             body: range(symbol.body),
+            declaration: symbol.signature.declares,
         }
     }
 }

@@ -4,6 +4,7 @@
 
 mod analysis;
 mod anchors;
+mod candidates;
 pub mod changes;
 mod edges;
 pub mod edit;

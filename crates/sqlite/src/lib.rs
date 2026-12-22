@@ -57,8 +57,8 @@ static VERSION_1: LazyLock<String> = LazyLock::new(|| {
 });
 
 /// Migration steps in order; step `n` produces schema version `n`.
-fn schema() -> [&'static str; 1] {
-    [VERSION_1.as_str()]
+fn schema() -> [&'static str; 2] {
+    [VERSION_1.as_str(), schema::VERSION_2]
 }
 
 /// Every store interface this crate implements, over one database file.

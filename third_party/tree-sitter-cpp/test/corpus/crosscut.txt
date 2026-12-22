@@ -1,0 +1,239 @@
+================================================================================
+A macro that opens a named block
+================================================================================
+
+TEST_CASE("Adds two", "[math]") {
+  Add(1, 2);
+}
+
+--------------------------------------------------------------------------------
+
+(translation_unit
+  (macro_block
+    (identifier)
+    (argument_list
+      (string_literal
+        (string_content))
+      (string_literal
+        (string_content)))
+    (compound_statement
+      (expression_statement
+        (call_expression
+          (identifier)
+          (argument_list
+            (number_literal)
+            (number_literal)))))))
+
+================================================================================
+A braced default argument
+================================================================================
+
+void Begin(Callback done = {});
+
+--------------------------------------------------------------------------------
+
+(translation_unit
+  (declaration
+    (primitive_type)
+    (function_declarator
+      (identifier)
+      (parameter_list
+        (optional_parameter_declaration
+          (type_identifier)
+          (identifier)
+          (initializer_list))))))
+
+================================================================================
+Attributes and specifiers before friend
+================================================================================
+
+struct A {
+  [[nodiscard]] friend constexpr bool operator==(const A& a, const A& b) { return true; }
+  inline friend A Make() { return {}; }
+};
+
+--------------------------------------------------------------------------------
+
+(translation_unit
+  (struct_specifier
+    (type_identifier)
+    (field_declaration_list
+      (friend_declaration
+        (attribute_declaration
+          (attribute
+            (identifier)))
+        (function_definition
+          (type_qualifier)
+          (primitive_type)
+          (function_declarator
+            (operator_name)
+            (parameter_list
+              (parameter_declaration
+                (type_qualifier)
+                (type_identifier)
+                (reference_declarator
+                  (identifier)))
+              (parameter_declaration
+                (type_qualifier)
+                (type_identifier)
+                (reference_declarator
+                  (identifier)))))
+          (compound_statement
+            (return_statement
+              (true)))))
+      (friend_declaration
+        (storage_class_specifier)
+        (function_definition
+          (type_identifier)
+          (function_declarator
+            (identifier)
+            (parameter_list))
+          (compound_statement
+            (return_statement
+              (initializer_list))))))))
+
+================================================================================
+if consteval
+================================================================================
+
+int f() {
+  if consteval {
+    return 1;
+  } else {
+    return 2;
+  }
+}
+
+--------------------------------------------------------------------------------
+
+(translation_unit
+  (function_definition
+    (primitive_type)
+    (function_declarator
+      (identifier)
+      (parameter_list))
+    (compound_statement
+      (if_statement
+        (compound_statement
+          (return_statement
+            (number_literal)))
+        (else_clause
+          (compound_statement
+            (return_statement
+              (number_literal))))))))
+
+================================================================================
+Pointer to member access
+================================================================================
+
+int g() { return (this->*closed)() + (a.*b)(1); }
+
+--------------------------------------------------------------------------------
+
+(translation_unit
+  (function_definition
+    (primitive_type)
+    (function_declarator
+      (identifier)
+      (parameter_list))
+    (compound_statement
+      (return_statement
+        (binary_expression
+          (call_expression
+            (parenthesized_expression
+              (binary_expression
+                (this)
+                (identifier)))
+            (argument_list))
+          (call_expression
+            (parenthesized_expression
+              (binary_expression
+                (identifier)
+                (identifier)))
+            (argument_list
+              (number_literal))))))))
+
+================================================================================
+A section of a test
+================================================================================
+
+TEST_CASE("Adds") {
+  SECTION("two") { Add(1, 2); }
+}
+
+--------------------------------------------------------------------------------
+
+(translation_unit
+  (macro_block
+    name: (identifier)
+    arguments: (argument_list
+      (string_literal
+        (string_content)))
+    body: (compound_statement
+      (macro_block
+        name: (identifier)
+        arguments: (argument_list
+          (string_literal
+            (string_content)))
+        body: (compound_statement
+          (expression_statement
+            (call_expression
+              function: (identifier)
+              arguments: (argument_list
+                (number_literal)
+                (number_literal)))))))))
+
+================================================================================
+Members defaulted outside their class
+================================================================================
+
+Box::~Box() = default;
+
+--------------------------------------------------------------------------------
+
+(translation_unit
+  (function_definition
+    declarator: (function_declarator
+      declarator: (qualified_identifier
+        scope: (namespace_identifier)
+        name: (destructor_name
+          (identifier)))
+      parameters: (parameter_list))
+    (default_method_clause)))
+
+================================================================================
+Pointers to members
+================================================================================
+
+struct G { T S::* M; };
+template <class R> struct F<R (C::*)(A)> {};
+
+--------------------------------------------------------------------------------
+
+(translation_unit
+  (struct_specifier
+    (type_identifier)
+    (field_declaration_list
+      (field_declaration
+        (type_identifier)
+        (member_pointer_declarator
+          (namespace_identifier)
+          (field_identifier)))))
+  (template_declaration
+    (template_parameter_list
+      (type_parameter_declaration
+        (type_identifier)))
+    (struct_specifier
+      (template_type
+        (type_identifier)
+        (template_argument_list
+          (type_descriptor
+            (type_identifier)
+            (abstract_function_declarator
+              (abstract_parenthesized_declarator
+                (abstract_member_pointer_declarator
+                  (namespace_identifier)))
+              (parameter_list
+                (parameter_declaration
+                  (type_identifier)))))))
+      (field_declaration_list))))

@@ -22,6 +22,7 @@ use std::time::{Duration, Instant};
 use crosscut_contracts::plugin::LanguagePlugin;
 use crosscut_contracts::semantic::{CheckoutChoice, Placement, ViewSpec};
 use crosscut_contracts::settings::SettingValue;
+use crosscut_lang_cpp::CppPlugin;
 use crosscut_lang_csharp::CSharpPlugin;
 use crosscut_lang_go::GoPlugin;
 use crosscut_lang_markdown::MarkdownPlugin;
@@ -894,6 +895,16 @@ fn markdown_scenarios() {
                 state,
                 servers,
             )
+        });
+    });
+}
+
+/// C++ has no language server, so its daemon holds the plugin alone.
+#[test]
+fn cpp_scenarios() {
+    on_one_root("scenarios-cpp", |scratch| {
+        play_all("cpp", scratch, |state, servers| {
+            with_primary(Arc::new(CppPlugin), state, servers)
         });
     });
 }

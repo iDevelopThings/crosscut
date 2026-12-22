@@ -245,3 +245,13 @@ CREATE TABLE stats (
     PRIMARY KEY (workspace, path)
 ) STRICT, WITHOUT ROWID;
 ";
+
+/// Version 2: what a definition's and a reference's own text says of which definition a name
+/// means ([`Signature`](crosscut_contracts::graph::Signature) and
+/// [`SiteFacts`](crosscut_contracts::graph::SiteFacts), encoded as in a fact body). `NULL`, as
+/// every row of version 1 has, is the default: nothing said, which is what the rules that
+/// wrote those rows capture.
+pub(crate) const VERSION_2: &str = "
+ALTER TABLE defs ADD COLUMN signature BLOB;
+ALTER TABLE refs ADD COLUMN site BLOB;
+";

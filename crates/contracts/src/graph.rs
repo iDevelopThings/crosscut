@@ -43,9 +43,28 @@ pub struct StructuralRules {
     ///     of the method's own name.
     ///   - `contains` names the definition that holds the enclosing one although it is
     ///     declared outside that definition's body, such as a method declared beside its
-    ///     receiver's type. The enclosing definition's qualified name then starts with it.
+    ///     receiver's type. The enclosing definition's qualified name then has it before its
+    ///     own name, after what its body is inside. Several, as in `A::B::f`, are outermost
+    ///     first, and the last is what holds the definition.
+    ///   - `type` is a `references` one of [`Reach::Type`].
+    /// - `@declaration.<kind>` is a `@definition.<kind>` that only says the thing exists,
+    ///   which another definition defines ([`Signature::declares`]).
     /// - `@name` once in the same match: the name of the definition or reference, whose
     ///   text is its name and whose range is its site.
+    /// - `@parameters` on a definition's parameter list and `@arguments` on a call's argument
+    ///   list, whose named children are counted as [`StructuralRules::parameters`] says.
+    /// - `@type` on the declared type of a definition ([`Signature::of_type`]) or, beside
+    ///   `@binding`, of a name that is no definition, such as a local. `@binding` is on the
+    ///   whole declaration, whose `@name` has that type wherever the innermost definition
+    ///   holding it reaches. The type is the last name in it.
+    /// - `@opaque`, beside `@name` only: a name that stands for a type nobody can look up, such
+    ///   as a type parameter. A binding to it says nothing.
+    /// - What a reference is reached through ([`Through`]): `@scope` on the name written
+    ///   before it (`Widget` in `Widget::Make()`), `@receiver` on the value before it (`w` in
+    ///   `w.Draw()`), `@own` on a receiver that is the enclosing type's own value (`this`),
+    ///   `@given` on the name of the member or function whose value or result it is (`Lid` in
+    ///   `box.Lid().Close()`), and `@bare` on the reference itself when nothing is before it.
+    ///   Beside `@binding`, `@given` says what the name was set to where no type is written.
     /// - A capture whose name starts with `_` is free for the query's own predicates.
     ///
     /// One name defines one thing: of definitions at the same name, the one whose pattern
@@ -65,10 +84,19 @@ pub struct StructuralRules {
     ///   starts, inside the definition's node, and ends where that node ends. For a
     ///   declaration that holds the rest of its parent though the grammar ends it early,
     ///   such as a namespace declared for the rest of a file: what precedes it stays outside.
+    /// - `(#not-in! "<kind>" ...)`: the match is dropped where the definition or reference is
+    ///   directly in a node of one of these kinds, such as a declaration in a block, which
+    ///   is a local.
     ///
     /// Any other capture name or predicate makes the rules unusable, so a mistake is reported
     /// rather than ignored.
     pub tags_query: String,
+    /// How `@parameters` and `@arguments` count.
+    pub parameters: ParameterRules,
+    /// Regexes whose first group's text the parser does not see: it is read as spaces, so every
+    /// offset stays. For text a preprocessor removes that the grammar cannot place, such as a
+    /// macro between `class` and its name.
+    pub blanked: Vec<String>,
     /// Further grammars for parts of the file this grammar leaves unparsed, such as the inline
     /// text of a block grammar. Their facts join this grammar's, nested by range.
     pub injections: Vec<Injection>,
@@ -93,6 +121,19 @@ pub struct Injection {
     pub node: String,
     pub grammar: GrammarEntry,
     pub tags_query: String,
+}
+
+/// Which children of a parameter or argument list are not one required parameter each, by the
+/// grammar's node names. Every other named child is one.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct ParameterRules {
+    /// A parameter a call may leave out.
+    pub optional: Vec<String>,
+    /// Any number of parameters or arguments, so a call's count is unknown and a
+    /// definition's has no upper bound. Matched by the text of unnamed nodes also (`...`).
+    pub any_number: Vec<String>,
+    /// Texts of a whole list that say it is empty, such as `(void)`.
+    pub empty: Vec<String>,
 }
 
 #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
@@ -202,6 +243,34 @@ pub struct DefinitionFact {
     /// Index of the enclosing definition in the same file, which comes before this one, so
     /// a chain of containers always ends.
     pub container: Option<u32>,
+    pub signature: Signature,
+}
+
+/// What a definition's own text says that tells it apart from others of its name.
+#[derive(Clone, Debug, Default, Eq, Hash, PartialEq)]
+pub struct Signature {
+    /// It only declares: another definition of the same qualified name and parameters, usually
+    /// in another file, defines it. The two are one symbol, and edges lead to the one that
+    /// defines it where the view has it.
+    pub declares: bool,
+    /// How many arguments a call may give it, where its rules capture that.
+    pub parameters: Option<Arity>,
+    /// The last name of the type a value of it has: a field's type, or what a function returns.
+    pub of_type: Option<String>,
+}
+
+/// How many arguments a callable takes.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub struct Arity {
+    pub least: u32,
+    /// `None`: any number.
+    pub most: Option<u32>,
+}
+
+impl Arity {
+    pub fn admits(self, arguments: u32) -> bool {
+        self.least <= arguments && self.most.is_none_or(|most| arguments <= most)
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -215,6 +284,39 @@ pub struct ReferenceFact {
     /// Index of the definition the reference occurs in.
     pub enclosing: Option<u32>,
     pub reach: Reach,
+    pub site: SiteFacts,
+}
+
+/// What the text around a reference says about which definition of its name it means. The
+/// default says nothing, and every candidate stands.
+#[derive(Clone, Debug, Default, Eq, Hash, PartialEq)]
+pub struct SiteFacts {
+    /// How many arguments the call gives, where known.
+    pub arguments: Option<u32>,
+    pub through: Through,
+}
+
+/// What a reference is reached through.
+#[derive(Clone, Debug, Default, Eq, Hash, PartialEq)]
+pub enum Through {
+    /// Not known, or its rules do not capture it.
+    #[default]
+    Unknown,
+    /// Nothing: the name stands alone, so it is found from the scopes the site is in.
+    Bare,
+    /// The type the site is a member of, as through `this`.
+    Own,
+    /// The type or namespace of this name: written before it, or the declared type of the
+    /// value before it.
+    Named(String),
+    /// A value of this name that its file does not declare, such as a field of the enclosing
+    /// type declared in another file.
+    Value(String),
+    /// A value whose type its declaration does not say, so only that it is a member.
+    Untyped,
+    /// What the member or function of this name gives, whatever holds it: `Lid` in
+    /// `box.Lid().Close()`, or what a value was declared with and not by its type.
+    Given(String),
 }
 
 /// What a reference's name can name.
@@ -228,6 +330,8 @@ pub enum Reach {
     /// One that matches none gives no edge, since it is a member of something outside the
     /// view or a local of the same spelling.
     Member,
+    /// A type, by its name where only a type can stand. One that matches none is unresolved.
+    Type,
 }
 
 impl Reach {
@@ -246,6 +350,7 @@ impl Reach {
                             | SymbolKind::Constant
                     )
             }
+            Reach::Type => matches!(kind, SymbolKind::Type | SymbolKind::Interface),
         }
     }
 }
@@ -261,46 +366,42 @@ pub struct FileFacts {
 
 impl FileFacts {
     /// Each definition's containers, outermost first: its container's and then its container,
-    /// following `container` outward. A definition with no container but a
-    /// [`EdgeKind::Contains`] reference inside it is held by the definition that reference
-    /// names, so its one container is that name. One pass over the record.
+    /// following `container` outward, then the names its [`EdgeKind::Contains`] references
+    /// give, which hold it from outside its body. One pass over the record.
     pub fn containers(&self) -> Vec<Vec<String>> {
-        let mut owners: Vec<Option<&str>> = vec![None; self.definitions.len()];
+        let mut owners: Vec<Vec<&str>> = vec![Vec::new(); self.definitions.len()];
         for reference in &self.references {
             if reference.kind == EdgeKind::Contains
                 && let Some(owner) = reference
                     .enclosing
                     .and_then(|at| owners.get_mut(at as usize))
             {
-                owner.get_or_insert(reference.name.as_str());
+                owner.push(reference.name.as_str());
             }
         }
         let mut built: Vec<Vec<String>> = Vec::with_capacity(self.definitions.len());
         for (at, definition) in self.definitions.iter().enumerate() {
-            let chain = match definition.container.map(|c| c as usize) {
+            let mut chain = match definition.container.map(|c| c as usize) {
                 // A container comes before what it holds, so its chain is built.
                 Some(container) if container < at => {
                     let mut names = built[container].clone();
                     names.push(self.definitions[container].name.clone());
                     names
                 }
-                _ => owners[at]
-                    .map(|owner| vec![owner.to_owned()])
-                    .unwrap_or_default(),
+                _ => Vec::new(),
             };
+            chain.extend(owners[at].iter().map(|&owner| owner.to_owned()));
             built.push(chain);
         }
         built
     }
 
     /// The name of the definition holding definition `index` from outside its body, if any:
-    /// the first [`EdgeKind::Contains`] reference inside it.
+    /// the last [`EdgeKind::Contains`] reference inside it.
     pub fn owner_of(&self, index: u32) -> Option<&str> {
-        if self.definitions.get(index as usize)?.container.is_some() {
-            return None;
-        }
         self.references
             .iter()
+            .rev()
             .find(|r| r.kind == EdgeKind::Contains && r.enclosing == Some(index))
             .map(|r| r.name.as_str())
     }
@@ -391,6 +492,7 @@ pub struct Symbol {
     pub name_line: u32,
     /// The lines of `body`.
     pub body_lines: LineSpan,
+    pub signature: Box<Signature>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]

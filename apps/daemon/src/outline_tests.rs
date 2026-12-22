@@ -18,7 +18,7 @@ use crosscut_contracts::store::NameMatch;
 use crate::indexing_tests::git_scratch::{add_worktree, git, on_one_root};
 use crate::indexing_tests::{cx, path};
 use crate::search_tests::Harness;
-use crate::structural_tests::{position, root};
+use crate::structural_tests::{position, root, signature};
 
 /// A structural fixture, as the checkout holds it.
 struct Source {
@@ -104,13 +104,14 @@ fn render(bytes: &[u8], symbols: &[Symbol]) -> Vec<String> {
                 symbol.name.as_bytes()
             );
             format!(
-                "def {:?} {} at {} lines {}-{} in {}",
+                "def {:?} {} at {} lines {}-{} in {}{}",
                 symbol.kind,
                 symbol.name,
                 position(bytes, range.start),
                 symbol.body_lines.first + 1,
                 symbol.body_lines.last + 1,
-                symbol.containers.last().map_or("-", String::as_str)
+                symbol.containers.last().map_or("-", String::as_str),
+                signature(&symbol.signature)
             )
         })
         .collect()

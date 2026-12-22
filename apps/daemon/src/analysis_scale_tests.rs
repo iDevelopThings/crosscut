@@ -87,6 +87,7 @@ fn facts(rng: &mut Rng) -> FileFacts {
                     last: i * 5 + 4,
                 },
                 container: None,
+                signature: Default::default(),
             })
             .collect(),
         references: (0..REFS)
@@ -97,6 +98,7 @@ fn facts(rng: &mut Rng) -> FileFacts {
                 line: i,
                 enclosing: Some(i % DEFS),
                 reach: Reach::Any,
+                site: Default::default(),
             })
             .collect(),
         error_ranges: Vec::new(),

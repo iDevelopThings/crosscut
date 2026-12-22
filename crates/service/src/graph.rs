@@ -455,6 +455,7 @@ pub(crate) fn symbol_of_fact(
         body: definition.body_range,
         name_line: definition.name_line,
         body_lines: definition.body_lines,
+        signature: Box::new(definition.signature.clone()),
     }
 }
 

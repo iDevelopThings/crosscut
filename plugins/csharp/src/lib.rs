@@ -15,7 +15,7 @@ use std::path::PathBuf;
 
 use crosscut_contracts::analysis::{ArchitectureRules, EntryPointRule};
 use crosscut_contracts::capability::{Availability, CapabilitySet, Operation};
-use crosscut_contracts::graph::{GrammarEntry, StructuralRules, SymbolKind};
+use crosscut_contracts::graph::{GrammarEntry, ParameterRules, StructuralRules, SymbolKind};
 use crosscut_contracts::plugin::{LanguageId, LanguagePlugin, WalkExclusion};
 use crosscut_contracts::project::ProjectDiscovery;
 use crosscut_contracts::semantic::SemanticBackend;
@@ -102,6 +102,8 @@ impl LanguagePlugin for CSharpPlugin {
             grammar: GrammarEntry(tree_sitter_c_sharp::LANGUAGE.into_raw()),
             grammar_version: GRAMMAR_VERSION.to_owned(),
             tags_query: TAGS_QUERY.to_owned(),
+            parameters: ParameterRules::default(),
+            blanked: Vec::new(),
             rules_version: RULES_VERSION,
             injections: Vec::new(),
             implements_by_method_set: false,

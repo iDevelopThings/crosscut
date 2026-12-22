@@ -2,10 +2,14 @@
 //!
 //! ```text
 //! body       = version:u8  count definition*  count reference*  count range*
-//! definition = string symbol-kind range range varint lines option
+//! definition = string symbol-kind range range varint lines option signature
 //!                                         (name, kind, name, body, name line, body lines, container)
-//! reference  = string edge-kind range varint option reach
+//! reference  = string edge-kind range varint option reach site
 //!                                         (name, kind, range, line, enclosing, reach)
+//! signature  = varint flags, then what they say is there: varint least, varint most, string type
+//!                                         (1 declares, 2 least, 4 most, 8 type)
+//! site       = varint flags, then what they say is there: varint arguments, string through
+//!                                         (1 arguments, then the through code times 2)
 //! range      = varint start  varint length                   (end = start + length)
 //! lines      = varint first  varint count                    (last = first + count)
 //! option     = varint 0 for None, n + 1 for Some(n)
@@ -20,21 +24,29 @@
 //! `u32::MAX`, is rejected. Decoding rejects every malformed input as
 //! [`StoreError::Corrupt`] and never panics, and never reserves memory from a count before
 //! checking that the remaining bytes can hold that many elements. The codes are part of the
-//! format: a change to them, or to the layout, is a new version.
+//! format: a change to them, or to the layout, is a new version. Version 4 has no signatures
+//! and sites, which are then their defaults: what its rules gave.
+//!
+//! The `signature` and `site` columns of a posting hold the same encodings, or `NULL` for a
+//! default.
 
 use crosscut_contracts::graph::{
-    DefinitionFact, EdgeKind, FileFacts, Reach, ReferenceFact, SymbolKind,
+    Arity, DefinitionFact, EdgeKind, FileFacts, Reach, ReferenceFact, Signature, SiteFacts,
+    SymbolKind, Through,
 };
 use crosscut_contracts::source::{ByteRange, LineSpan};
 use crosscut_contracts::store::{FACT_ROW_LIMIT, StoreError, StoreResult};
 
-/// The layout this build writes and the only one it reads.
-pub(crate) const VERSION: u8 = 4;
+/// The layout this build writes.
+pub(crate) const VERSION: u8 = 5;
+
+/// The oldest layout it reads: the first a release wrote.
+const OLDEST: u8 = 4;
 
 /// Code of [`SymbolKind::Other`]; the built-in kinds are 0 to 9.
 const OTHER: u64 = 10;
 
-/// Fewest bytes each element can occupy, which bounds how many a body of a given length can
+/// Fewest bytes each element can occupy in any version read, which bounds how many a body of a given length can
 /// hold: a definition is an empty name, a kind, two ranges, a line, lines and an option.
 const MIN_DEFINITION: usize = 1 + 1 + 2 + 2 + 1 + 2 + 1;
 /// An empty name, a kind, a range, a line, an option and a reach.
@@ -90,6 +102,7 @@ pub(crate) fn encode(facts: &FileFacts) -> StoreResult<Vec<u8>> {
         out.varint(u64::from(definition.name_line));
         out.lines(definition.body_lines)?;
         out.option(definition.container);
+        out.signature(&definition.signature);
     }
     out.count(facts.references.len());
     for reference in &facts.references {
@@ -99,6 +112,7 @@ pub(crate) fn encode(facts: &FileFacts) -> StoreResult<Vec<u8>> {
         out.varint(u64::from(reference.line));
         out.option(reference.enclosing);
         out.varint(reach_code(reference.reach));
+        out.site(&reference.site);
     }
     out.count(facts.error_ranges.len());
     for range in &facts.error_ranges {
@@ -157,7 +171,7 @@ fn misplaced(definitions: &[DefinitionFact], references: &[ReferenceFact]) -> Op
 pub(crate) fn decode(bytes: &[u8]) -> StoreResult<FileFacts> {
     let mut input = Reader { bytes, at: 0 };
     let version = input.byte()?;
-    if version != VERSION {
+    if !(OLDEST..=VERSION).contains(&version) {
         return Err(corrupt(format!("unknown fact body version {version}")));
     }
     let count = input.count(MIN_DEFINITION)?;
@@ -179,6 +193,11 @@ pub(crate) fn decode(bytes: &[u8]) -> StoreResult<FileFacts> {
             name_line: input.u32()?,
             body_lines: input.lines()?,
             container: input.option()?,
+            signature: if version == OLDEST {
+                Signature::default()
+            } else {
+                input.signature()?
+            },
         });
     }
     let count = input.count(MIN_REFERENCE)?;
@@ -197,6 +216,11 @@ pub(crate) fn decode(bytes: &[u8]) -> StoreResult<FileFacts> {
             line: input.u32()?,
             enclosing: input.option()?,
             reach: reach(input.varint()?)?,
+            site: if version == OLDEST {
+                SiteFacts::default()
+            } else {
+                input.site()?
+            },
         });
     }
     let count = input.count(MIN_RANGE)?;
@@ -261,6 +285,7 @@ fn reach_code(reach: Reach) -> u64 {
     match reach {
         Reach::Any => 0,
         Reach::Member => 1,
+        Reach::Type => 2,
     }
 }
 
@@ -268,8 +293,45 @@ fn reach(code: u64) -> StoreResult<Reach> {
     Ok(match code {
         0 => Reach::Any,
         1 => Reach::Member,
+        2 => Reach::Type,
         other => return Err(corrupt(format!("unknown reach code {other}"))),
     })
+}
+
+/// The stored form of a posting's signature: `None` for the default.
+pub(crate) fn encode_signature(signature: &Signature) -> Option<Vec<u8>> {
+    (*signature != Signature::default()).then(|| {
+        let mut out = Writer(Vec::new());
+        out.signature(signature);
+        out.0
+    })
+}
+
+/// The stored form of a posting's site: `None` for the default.
+pub(crate) fn encode_site(site: &SiteFacts) -> Option<Vec<u8>> {
+    (*site != SiteFacts::default()).then(|| {
+        let mut out = Writer(Vec::new());
+        out.site(site);
+        out.0
+    })
+}
+
+/// Reads what [`encode_signature`] or [`encode_site`] wrote with `read`.
+fn whole<T>(bytes: &[u8], read: fn(&mut Reader<'_>) -> StoreResult<T>) -> StoreResult<T> {
+    let mut input = Reader { bytes, at: 0 };
+    let value = read(&mut input)?;
+    if input.at != bytes.len() {
+        return Err(corrupt("trailing bytes after a posting's facts".into()));
+    }
+    Ok(value)
+}
+
+pub(crate) fn decode_signature(bytes: &[u8]) -> StoreResult<Signature> {
+    whole(bytes, |input| input.signature())
+}
+
+pub(crate) fn decode_site(bytes: &[u8]) -> StoreResult<SiteFacts> {
+    whole(bytes, |input| input.site())
 }
 
 struct Writer(Vec<u8>);
@@ -323,6 +385,44 @@ impl Writer {
 
     fn option(&mut self, value: Option<u32>) {
         self.varint(value.map_or(0, |n| u64::from(n) + 1));
+    }
+
+    fn signature(&mut self, signature: &Signature) {
+        let most = signature.parameters.and_then(|arity| arity.most);
+        self.varint(
+            u64::from(signature.declares)
+                | u64::from(signature.parameters.is_some()) << 1
+                | u64::from(most.is_some()) << 2
+                | u64::from(signature.of_type.is_some()) << 3,
+        );
+        if let Some(arity) = signature.parameters {
+            self.varint(u64::from(arity.least));
+        }
+        if let Some(most) = most {
+            self.varint(u64::from(most));
+        }
+        if let Some(name) = &signature.of_type {
+            self.string(name);
+        }
+    }
+
+    fn site(&mut self, site: &SiteFacts) {
+        let (code, name) = match &site.through {
+            Through::Unknown => (0, None),
+            Through::Bare => (1, None),
+            Through::Own => (2, None),
+            Through::Named(name) => (3, Some(name)),
+            Through::Value(name) => (4, Some(name)),
+            Through::Untyped => (5, None),
+            Through::Given(name) => (6, Some(name)),
+        };
+        self.varint(u64::from(site.arguments.is_some()) | code << 1);
+        if let Some(arguments) = site.arguments {
+            self.varint(u64::from(arguments));
+        }
+        if let Some(name) = name {
+            self.string(name);
+        }
     }
 }
 
@@ -420,6 +520,56 @@ impl Reader<'_> {
                 .map_err(|_| corrupt(format!("an index of {} does not fit 32 bits", n - 1))),
         }
     }
+
+    fn signature(&mut self) -> StoreResult<Signature> {
+        let flags = self.varint()?;
+        if flags > 15 || flags & 6 == 4 {
+            return Err(corrupt(format!("unknown signature flags {flags}")));
+        }
+        let parameters = if flags & 2 == 0 {
+            None
+        } else {
+            Some(Arity {
+                least: self.u32()?,
+                most: if flags & 4 == 0 {
+                    None
+                } else {
+                    Some(self.u32()?)
+                },
+            })
+        };
+        Ok(Signature {
+            declares: flags & 1 != 0,
+            parameters,
+            of_type: if flags & 8 == 0 {
+                None
+            } else {
+                Some(self.string()?)
+            },
+        })
+    }
+
+    fn site(&mut self) -> StoreResult<SiteFacts> {
+        let flags = self.varint()?;
+        let arguments = if flags & 1 == 0 {
+            None
+        } else {
+            Some(self.u32()?)
+        };
+        Ok(SiteFacts {
+            arguments,
+            through: match flags >> 1 {
+                0 => Through::Unknown,
+                1 => Through::Bare,
+                2 => Through::Own,
+                3 => Through::Named(self.string()?),
+                4 => Through::Value(self.string()?),
+                5 => Through::Untyped,
+                6 => Through::Given(self.string()?),
+                other => return Err(corrupt(format!("unknown through code {other}"))),
+            },
+        })
+    }
 }
 
 #[cfg(test)]
@@ -439,6 +589,7 @@ mod tests {
             name_line: 1,
             body_lines: LineSpan { first: 0, last: 3 },
             container,
+            signature: Signature::default(),
         }
     }
 
@@ -450,6 +601,7 @@ mod tests {
             line: 1,
             enclosing,
             reach: Reach::Any,
+            site: SiteFacts::default(),
         }
     }
 
@@ -510,6 +662,78 @@ mod tests {
     }
 
     #[test]
+    fn every_signature_and_site_round_trips_in_a_body_and_in_a_posting() {
+        let mut facts = FileFacts::default();
+        for declares in [false, true] {
+            for parameters in [
+                None,
+                Some(Arity {
+                    least: 0,
+                    most: Some(0),
+                }),
+                Some(Arity {
+                    least: 2,
+                    most: None,
+                }),
+                Some(Arity {
+                    least: 1,
+                    most: Some(u32::MAX),
+                }),
+            ] {
+                for of_type in [None, Some("Größe".to_owned())] {
+                    let signature = Signature {
+                        declares,
+                        parameters,
+                        of_type,
+                    };
+                    let stored = encode_signature(&signature);
+                    assert_eq!(stored.is_none(), signature == Signature::default());
+                    if let Some(stored) = stored {
+                        assert_eq!(decode_signature(&stored).unwrap(), signature);
+                    }
+                    let mut own = definition("d", SymbolKind::Method, None);
+                    own.signature = signature;
+                    facts.definitions.push(own);
+                }
+            }
+        }
+        for arguments in [None, Some(0), Some(u32::MAX)] {
+            for through in [
+                Through::Unknown,
+                Through::Bare,
+                Through::Own,
+                Through::Untyped,
+                Through::Named("Box".into()),
+                Through::Value("lid_".into()),
+                Through::Given("Lid".into()),
+            ] {
+                let site = SiteFacts { arguments, through };
+                let stored = encode_site(&site);
+                assert_eq!(stored.is_none(), site == SiteFacts::default());
+                if let Some(stored) = stored {
+                    assert_eq!(decode_site(&stored).unwrap(), site);
+                }
+                let mut own = reference("r", EdgeKind::Calls, None);
+                own.site = site;
+                facts.references.push(own);
+            }
+        }
+        round_trip(&facts);
+        for bad in [&[16][..], &[4, 1], &[2], &[0, 0]] {
+            assert!(
+                matches!(decode_signature(bad), Err(StoreError::Corrupt(_))),
+                "{bad:?}"
+            );
+        }
+        for bad in [&[14][..], &[6], &[0, 0]] {
+            assert!(
+                matches!(decode_site(bad), Err(StoreError::Corrupt(_))),
+                "{bad:?}"
+            );
+        }
+    }
+
+    #[test]
     fn extreme_ranges_round_trip() {
         let facts = FileFacts {
             definitions: vec![DefinitionFact {
@@ -523,6 +747,7 @@ mod tests {
                     last: u32::MAX,
                 },
                 container: None,
+                signature: Signature::default(),
             }],
             references: vec![ReferenceFact {
                 name: "y".into(),
@@ -531,6 +756,7 @@ mod tests {
                 line: u32::MAX,
                 enclosing: Some(0),
                 reach: Reach::Member,
+                site: SiteFacts::default(),
             }],
             error_ranges: vec![range(u32::MAX, u32::MAX), range(0, u32::MAX)],
         };
@@ -619,7 +845,8 @@ mod tests {
         bytes.extend_from_slice(name);
         bytes.extend_from_slice(kind_bytes);
         bytes.extend_from_slice(&[0, 1, 0, 1, 0, 0, 0, 0]);
-        bytes.extend_from_slice(&[0, 0]);
+        // No container, no signature, no references, no error ranges.
+        bytes.extend_from_slice(&[0, 0, 0]);
         bytes
     }
 
@@ -636,11 +863,11 @@ mod tests {
             let mut w = Writer(vec![VERSION]);
             w.count(definitions);
             for _ in 0..definitions {
-                w.0.extend_from_slice(&[0, 4, 0, 0, 0, 0, 0, 0, 0, 0]);
+                w.0.extend_from_slice(&[0, 4, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
             }
             w.count(references);
             for _ in 0..references {
-                w.0.extend_from_slice(&[0, 0, 0, 0, 0, 0, 0]);
+                w.0.extend_from_slice(&[0, 0, 0, 0, 0, 0, 0, 0]);
             }
             w.count(0);
             w.0

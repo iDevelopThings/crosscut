@@ -16,6 +16,7 @@ mod heap;
 mod recover;
 mod rules;
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
 use std::ops::ControlFlow;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -293,6 +294,11 @@ impl FactExtractor for TreeSitterExtractor {
             return Err(ExtractError::TooLarge);
         }
         cx.check().map_err(ExtractError::Interrupted)?;
+        let bytes = blanked(&dialect.compiled.blanked, input.bytes);
+        let input = ExtractInput {
+            bytes: &bytes,
+            ..input
+        };
 
         let old = input
             .previous
@@ -358,6 +364,26 @@ impl FactExtractor for TreeSitterExtractor {
         }
         Ok(facts)
     }
+}
+
+/// `bytes` with what the first group of each of `patterns` matches read as spaces, every offset
+/// and line staying where it was.
+fn blanked<'a>(patterns: &[regex::bytes::Regex], bytes: &'a [u8]) -> Cow<'a, [u8]> {
+    let mut text = Cow::Borrowed(bytes);
+    for pattern in patterns {
+        let found: Vec<_> = pattern
+            .captures_iter(&text)
+            .filter_map(|groups| groups.get(1).map(|group| group.range()))
+            .collect();
+        for range in found {
+            for byte in &mut text.to_mut()[range] {
+                if *byte != b'\n' && *byte != b'\r' {
+                    *byte = b' ';
+                }
+            }
+        }
+    }
+    text
 }
 
 fn add_nanos(counter: &AtomicU64, elapsed: Duration) {

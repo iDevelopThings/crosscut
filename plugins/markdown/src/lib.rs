@@ -9,7 +9,9 @@
 
 use crosscut_contracts::analysis::ArchitectureRules;
 use crosscut_contracts::capability::CapabilitySet;
-use crosscut_contracts::graph::{GrammarEntry, Injection, StructuralRules, SymbolKind};
+use crosscut_contracts::graph::{
+    GrammarEntry, Injection, ParameterRules, StructuralRules, SymbolKind,
+};
 use crosscut_contracts::plugin::{LanguageId, LanguagePlugin, WalkExclusion};
 use crosscut_contracts::project::ProjectDiscovery;
 use crosscut_contracts::semantic::SemanticBackend;
@@ -72,6 +74,8 @@ impl LanguagePlugin for MarkdownPlugin {
                     tags_query: INLINE_QUERY.to_owned(),
                 })
                 .collect(),
+            parameters: ParameterRules::default(),
+            blanked: Vec::new(),
             rules_version: RULES_VERSION,
             implements_by_method_set: false,
             references_any_language: true,
