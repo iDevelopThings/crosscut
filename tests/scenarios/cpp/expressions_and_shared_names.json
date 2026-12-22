@@ -83,7 +83,9 @@
     "fwd/f37.h": "class Actor;\n",
     "fwd/f38.h": "class Actor;\n",
     "fwd/f39.h": "class Actor;\n",
-    "size.cpp": "struct Lid { int size(); };\nint Lid::size() { return 1; }\nint Count(Lid& lid, std::vector<int>& v) { return lid.size() + v.size(); }\n"
+    "size.cpp": "struct Lid { int size(); };\nint Lid::size() { return 1; }\nint Count(Lid& lid, std::vector<int>& v) { return lid.size() + v.size(); }\n",
+    "fmt.cpp": "namespace std { template <> struct formatter<int> { int format(int value, int context) const; }; }\nint Print(int x) { return std::format(x, 1); }\n",
+    "move.cpp": "struct Mover { void Go(); };\nvoid Mover::Go() { ; }\n"
    }
   }
  },
@@ -723,6 +725,51 @@
    }
   },
   {
+   "about": "`std::format` is not a member of a type the workspace puts in `std`.",
+   "call": "graph.neighbors",
+   "params": {
+    "workspace_id": "$a",
+    "symbol": {
+     "name": "Print"
+    },
+    "direction": "outgoing",
+    "kinds": [
+     "calls"
+    ]
+   },
+   "expect": {
+    "answers": [
+     {
+      "edges": [
+       {
+        "name": "format",
+        "candidates": 0
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "call": "anchor.create",
+   "params": {
+    "workspace_id": "$a",
+    "target": {
+     "kind": "symbol",
+     "qualified_name": "Mover.Go",
+     "language": "cpp"
+    }
+   },
+   "expect": {
+    "anchor": {
+     "path": "move.cpp"
+    }
+   },
+   "capture": {
+    "go": "/anchor"
+   }
+  },
+  {
    "about": "Changing only the declaration reaches the definition's callers. Removing a member lists the sites that meant it, not those of a type outside the workspace.",
    "replace": [
     {
@@ -784,6 +831,30 @@
       }
      ]
     }
+   }
+  },
+  {
+   "about": "An anchor whose definition moved to another file and changed there is found there, not ambiguous with the declaration.",
+   "write": {
+    "a/move.cpp": "struct Mover { void Go(); };\n",
+    "a/moved.cpp": "void Mover::Go() { ; ; }\n"
+   },
+   "call": "anchor.resolve",
+   "params": {
+    "workspace_id": "$a",
+    "anchors": [
+     "$go"
+    ]
+   },
+   "expect": {
+    "anchors": [
+     {
+      "status": "changed",
+      "location": {
+       "path": "moved.cpp"
+      }
+     }
+    ]
    }
   }
  ]

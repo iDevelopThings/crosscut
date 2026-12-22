@@ -775,7 +775,14 @@ impl<'a> View<'a> {
                     .map(|hit| symbol_of_hit(self.revision, hit))
                     .collect();
                 let symbols = fold(symbols);
-                found.insert(name.clone(), Named { symbols, cut });
+                found.insert(
+                    name.clone(),
+                    Named {
+                        symbols,
+                        cut,
+                        ..Named::default()
+                    },
+                );
             }
         }
         Ok(found)

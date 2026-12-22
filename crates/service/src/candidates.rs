@@ -44,6 +44,8 @@ pub(crate) struct Named {
     pub(crate) symbols: Vec<Folded>,
     /// The name has more than [`EXAMINED`] definitions, and the rest are not here.
     pub(crate) cut: bool,
+    /// One a site is asked about ([`Named::include`]), whichever list it is narrowed from.
+    pub(crate) included: Option<Folded>,
 }
 
 #[derive(Clone)]
@@ -54,18 +56,13 @@ pub(crate) struct Folded {
 }
 
 impl Named {
-    /// Adds `symbol` where a cut list lacks it, so a site can be asked whether it means it.
+    /// Has every site narrowed from this list asked whether it means `symbol`, which the list
+    /// may lack, being cut or `symbol` being gone.
     pub(crate) fn include(&mut self, symbol: &Symbol) {
-        if !self
-            .symbols
-            .iter()
-            .any(|f| f.symbol.handle == symbol.handle)
-        {
-            self.symbols.push(Folded {
-                symbol: Rc::new(symbol.clone()),
-                declared: true,
-            });
-        }
+        self.included = Some(Folded {
+            symbol: Rc::new(symbol.clone()),
+            declared: true,
+        });
     }
 }
 
@@ -228,6 +225,7 @@ impl View<'_> {
         let named = Rc::new(Named {
             symbols: fold(symbols),
             cut: page.next.is_some(),
+            included: None,
         });
         self.known.borrow_mut().insert(key, named.clone());
         Ok(named)
@@ -250,9 +248,17 @@ impl View<'_> {
         } else {
             None
         };
+        let included = named.included.as_ref();
         let named = every.as_deref().unwrap_or(named);
         let cut = named.cut;
         let mut symbols = named.symbols.clone();
+        if let Some(asked) = included
+            && !symbols
+                .iter()
+                .any(|f| f.symbol.handle == asked.symbol.handle)
+        {
+            symbols.push(asked.clone());
+        }
         symbols.retain(|folded| {
             let symbol = &folded.symbol;
             reference.reach.admits(&symbol.kind, &symbol.containers)
@@ -334,15 +340,23 @@ impl View<'_> {
                 return Ok(members);
             }
         }
-        // A namespace also gives what an inline one inside it holds.
+        // A namespace also gives what an inline one inside it holds, but no type's members.
+        let mut inside = Vec::new();
         if self.is_namespace(name, language)? {
-            return Ok(symbols
-                .iter()
-                .filter(|f| f.symbol.containers.iter().any(|holder| holder == name))
-                .cloned()
-                .collect());
+            'symbols: for folded in symbols {
+                let holders = &folded.symbol.containers;
+                let Some(at) = holders.iter().rposition(|holder| holder == name) else {
+                    continue;
+                };
+                for holder in &holders[at + 1..] {
+                    if !self.is_namespace(holder, language)? {
+                        continue 'symbols;
+                    }
+                }
+                inside.push(folded.clone());
+            }
         }
-        Ok(Vec::new())
+        Ok(inside)
     }
 
     /// Whether the view has a namespace called `name` and no type.
@@ -476,11 +490,16 @@ impl View<'_> {
                         Some(holder) => self.members_of(&holder, &file.language, &named.symbols)?,
                     }
                 };
-                // A type of the name is what a call of it makes.
-                let mut types = givers.iter().map(|folded| match folded.symbol.kind {
-                    SymbolKind::Type => Some(&folded.symbol.name),
-                    _ => folded.symbol.signature.of_type.as_ref(),
-                });
+                // A type of the name is what a call of it makes, as its constructors do.
+                let constructs = |f: &&Folded| f.symbol.containers.last() != Some(&f.symbol.name);
+                let mut types =
+                    givers
+                        .iter()
+                        .filter(constructs)
+                        .map(|folded| match folded.symbol.kind {
+                            SymbolKind::Type => Some(&folded.symbol.name),
+                            _ => folded.symbol.signature.of_type.as_ref(),
+                        });
                 let first = types.next().flatten();
                 first.filter(|_| types.all(|other| other == first)).cloned()
             }
@@ -506,10 +525,10 @@ impl View<'_> {
                 let symbol = &folded.symbol;
                 if symbol.kind == SymbolKind::Namespace {
                     // Another name for a namespace says which.
-                    for name in &symbol.signature.of_type {
-                        if seen.insert(name.clone()) {
-                            names.push(name.clone());
-                        }
+                    if let Some(name) = &symbol.signature.of_type
+                        && seen.insert(name.clone())
+                    {
+                        names.push(name.clone());
                     }
                 }
                 if !matches!(symbol.kind, SymbolKind::Type | SymbolKind::Interface) {
@@ -590,7 +609,7 @@ mod tests {
             .map(|f| {
                 let arity = f.symbol.signature.parameters.unwrap();
                 (
-                    f.symbol.handle.qualified_name,
+                    f.symbol.handle.qualified_name.clone(),
                     f.symbol.signature.declares,
                     arity.least,
                     arity.most,

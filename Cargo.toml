@@ -41,3 +41,8 @@ edition = "2024"
 publish = false
 license = "MIT"
 repository = "https://github.com/iDevelopThings/crosscut"
+
+# Compiling a grammar's query and parsing are C, several times slower unoptimized, and every
+# daemon a test starts does both.
+[profile.dev.package.tree-sitter]
+opt-level = 3

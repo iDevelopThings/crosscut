@@ -25,6 +25,7 @@ use std::time::{Duration, Instant};
 
 use crosscut_contracts::graph::{
     ExtractError, ExtractInput, ExtractionProfile, FactExtractor, FileFacts, ProfileChoice,
+    StructuralRules,
 };
 use crosscut_contracts::plugin::{LanguageId, LanguagePlugin};
 use crosscut_contracts::resource::RequestContext;
@@ -89,30 +90,48 @@ impl TreeSitterExtractor {
         let mut dialects = Vec::new();
         let mut by_profile = HashMap::new();
         let mut by_extension = HashMap::new();
-        for plugin in plugins {
-            let language = plugin.id();
-            for rules in plugin.structural_rules() {
-                let chosen = rules::compile(&rules).map(|compiled| {
-                    let profile = ExtractionProfile {
-                        language: language.clone(),
-                        dialect: rules.dialect.clone(),
-                        grammar_version: rules.grammar_version.clone(),
-                        rules_version: rules.rules_version,
-                        extractor_version: EXTRACTOR_VERSION,
-                    };
-                    by_profile.insert(profile.clone(), dialects.len());
-                    dialects.push(Dialect { profile, compiled });
-                    dialects.len() - 1
-                });
-                let chosen = chosen.map_err(|reason| {
-                    format!("the {} rules of {language}: {reason}", rules.dialect)
-                });
-                for extension in &rules.extensions {
-                    // The first dialect to claim an extension keeps it.
-                    by_extension
-                        .entry((language.clone(), extension.to_lowercase()))
-                        .or_insert_with(|| chosen.clone());
-                }
+        // Side by side, since a large grammar's query takes most of a second.
+        let all: Vec<(LanguageId, StructuralRules)> = plugins
+            .iter()
+            .flat_map(|plugin| {
+                let rules = plugin.structural_rules().into_iter();
+                rules.map(move |rules| (plugin.id(), rules))
+            })
+            .collect();
+        let compiled: Vec<Result<Compiled, String>> = std::thread::scope(|scope| {
+            let running: Vec<_> = all
+                .iter()
+                .map(|(_, rules)| scope.spawn(|| rules::compile(rules)))
+                .collect();
+            running
+                .into_iter()
+                .map(|thread| {
+                    thread
+                        .join()
+                        .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+                })
+                .collect()
+        });
+        for ((language, rules), compiled) in all.into_iter().zip(compiled) {
+            let chosen = compiled.map(|compiled| {
+                let profile = ExtractionProfile {
+                    language: language.clone(),
+                    dialect: rules.dialect.clone(),
+                    grammar_version: rules.grammar_version.clone(),
+                    rules_version: rules.rules_version,
+                    extractor_version: EXTRACTOR_VERSION,
+                };
+                by_profile.insert(profile.clone(), dialects.len());
+                dialects.push(Dialect { profile, compiled });
+                dialects.len() - 1
+            });
+            let chosen = chosen
+                .map_err(|reason| format!("the {} rules of {language}: {reason}", rules.dialect));
+            for extension in &rules.extensions {
+                // The first dialect to claim an extension keeps it.
+                by_extension
+                    .entry((language.clone(), extension.to_lowercase()))
+                    .or_insert_with(|| chosen.clone());
             }
         }
         Self {

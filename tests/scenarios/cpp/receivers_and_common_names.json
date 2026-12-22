@@ -418,6 +418,45 @@
           }
         ]
       }
+    },
+    {
+      "about": "Removing one of eighty definitions of a name still lists the site that meant it.",
+      "replace": [
+        {
+          "path": "a/many.cpp",
+          "replace": "void R38::Go() {}\n",
+          "with": "\n"
+        },
+        {
+          "path": "a/many.cppm",
+          "replace": "struct R38 { void Go(); };",
+          "with": "struct R38 { };"
+        }
+      ],
+      "call": "graph.change_impact",
+      "params": {
+        "workspace_id": "$a"
+      },
+      "expect": {
+        "callers": {
+          "$select": {
+            "edge": {
+              "name": "Go"
+            }
+          },
+          "$are": [
+            {
+              "depth": 1,
+              "edge": {
+                "candidates": 0,
+                "from": {
+                  "qualified_name": "Drive"
+                }
+              }
+            }
+          ]
+        }
+      }
     }
   ]
 }

@@ -1368,21 +1368,22 @@ impl<'a> Call<'a> {
             [] => {}
             several => return Ok(many(several)),
         }
-        let at_ordinal = in_file.get(ordinal as usize).or(if in_file.len() == 1 {
-            in_file.first()
-        } else {
-            None
-        });
-        if let Some(at) = at_ordinal {
-            return Ok(AnchorStatus::Changed(symbol_location(&found[*at])));
+        // Its text is nowhere now. What only declares a definition here is no place it may be.
+        let symbols = fold(found.clone());
+        let stands = |at: &usize| symbols.iter().any(|f| f.symbol.handle == found[*at].handle);
+        let places: Vec<usize> = (0..found.len()).filter(stands).collect();
+        let at_ordinal = in_file.get(ordinal as usize).copied().filter(stands);
+        let in_file: Vec<usize> = in_file.into_iter().filter(stands).collect();
+        match (at_ordinal, in_file.as_slice()) {
+            (Some(at), _) => return Ok(AnchorStatus::Changed(symbol_location(&found[at]))),
+            (None, [one]) => return Ok(AnchorStatus::Changed(symbol_location(&found[*one]))),
+            (None, []) => {}
+            (None, several) => return Ok(many(several)),
         }
-        if !in_file.is_empty() {
-            return Ok(many(&in_file));
-        }
-        Ok(match found.len() {
-            0 => AnchorStatus::Gone,
-            1 => AnchorStatus::Changed(symbol_location(&found[0])),
-            _ => many(&(0..found.len()).collect::<Vec<_>>()),
+        Ok(match places.as_slice() {
+            [] => AnchorStatus::Gone,
+            [one] => AnchorStatus::Changed(symbol_location(&found[*one])),
+            several => many(several),
         })
     }
 }

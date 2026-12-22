@@ -30,7 +30,7 @@ use crosscut_contracts::revision::Snapshot;
 use crosscut_contracts::source::{ByteRange, WorkspacePath};
 use crosscut_contracts::store::{HitCursor, PAGE_LIMIT};
 
-use crate::candidates::Named;
+use crate::candidates::{Meant, Named};
 use crate::edges::{CANDIDATES, Gaps, Located, View, answer};
 use crate::graph::StoredGraph;
 use crate::lines::{Lines, changed_lines};
@@ -521,13 +521,16 @@ impl StoredGraph {
                         slot => slot.insert(candidates_in(&hit.language)?),
                     }
                 };
-                let mut named = view.meant(&hit.path, &file, reference, candidates)?.symbols;
+                let Meant {
+                    symbols: mut named,
+                    cut,
+                } = view.meant(&hit.path, &file, reference, candidates)?;
                 let all = named.len();
                 named.retain(|symbol| symbol.handle != gone.handle);
                 if named.len() == all {
                     continue;
                 }
-                if named.len() > CANDIDATES as usize {
+                if cut || named.len() > CANDIDATES as usize {
                     gaps.crowded(&removed.name);
                     named.truncate(CANDIDATES as usize);
                 }
