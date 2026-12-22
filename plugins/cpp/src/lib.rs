@@ -116,6 +116,7 @@ fn parameters() -> ParameterRules {
             names: owned(&["identifier"]),
             scopes: owned(&["namespace_identifier", "::"]),
             references: owned(&["*", "&", "&&", "["]),
+            pointers: owned(&["*", "["]),
             by_value: owned(&["const"]),
             qualifiers: owned(&["type_qualifier", "ref_qualifier"]),
             overriding: owned(&["virtual", "virtual_specifier"]),

@@ -89,6 +89,48 @@
      "struct Pod { float x; };\n",
      "namespace wire { struct Pod { int y; }; }\n",
      "void Spawn() { auto a = Pod{1.0f}; auto b = wire::Pod{1}; auto c = new Pod(); }\n"
+    ],
+    "pointers.cpp": [
+     "struct Text { Text(const char* t); };\n",
+     "void Say(int value);\n",
+     "void Say(const Text& text);\n",
+     "void Read(void* to);\n",
+     "void Read(float& to);\n",
+     "template <typename T> void Free(T* what);\n",
+     "void Free(double what);\n",
+     "void Wide(const char* text);\n",
+     "void Wide(const wchar_t* text);\n",
+     "void Pointed(const char* name, float f, float* p) {\n",
+     "    Say(name);\n",
+     "    Read(&f);\n",
+     "    Read(*p);\n",
+     "    Read(f);\n",
+     "    auto q = &f;\n",
+     "    Read(q);\n",
+     "    Free(1);\n",
+     "    Free(p);\n",
+     "    Wide(L\"x\");\n",
+     "    Wide(\"x\");\n",
+     "}\n"
+    ],
+    "made.h": [
+     "namespace shop { namespace in { class Item { public: Item(); Item(int a); Item(int a, int b); }; } }\n"
+    ],
+    "made.cpp": [
+     "#include \"made.h\"\n",
+     "using namespace shop::in;\n",
+     "Item::Item() {}\n",
+     "Item::Item(int a) {}\n",
+     "Item::Item(int a, int b) {}\n",
+     "void Shelf() {\n",
+     "    Item a;\n",
+     "    Item b{1};\n",
+     "    Item c{1, 2};\n",
+     "    auto d = new shop::in::Item();\n",
+     "    auto e = new Item;\n",
+     "    auto f = new shop::in::Item;\n",
+     "    Item* none;\n",
+     "}\n"
     ]
    }
   }
@@ -911,6 +953,244 @@
          "candidates": 1,
          "to": {
           "path": "kinds.cpp",
+          "line": 3
+         }
+        }
+       ]
+      }
+     }
+    ]
+   }
+  },
+  {
+   "about": "A pointer is not the value it points to: none that takes the value is preferred for it, nor a `T*` for a number, and a wide literal is not a `char`'s.",
+   "call": "graph.neighbors",
+   "params": {
+    "workspace_id": "$a",
+    "symbol": {
+     "name": "Pointed"
+    },
+    "direction": "outgoing",
+    "kinds": [
+     "calls"
+    ]
+   },
+   "expect": {
+    "answers": [
+     {
+      "edges": {
+       "$unordered": [
+        {
+         "candidates": 2,
+         "site": {
+          "line": 11
+         },
+         "to": {
+          "path": "pointers.cpp",
+          "line": 2
+         }
+        },
+        {
+         "candidates": 2,
+         "site": {
+          "line": 11
+         },
+         "to": {
+          "path": "pointers.cpp",
+          "line": 3
+         }
+        },
+        {
+         "candidates": 2,
+         "site": {
+          "line": 12
+         },
+         "to": {
+          "path": "pointers.cpp",
+          "line": 4
+         }
+        },
+        {
+         "candidates": 2,
+         "site": {
+          "line": 12
+         },
+         "to": {
+          "path": "pointers.cpp",
+          "line": 5
+         }
+        },
+        {
+         "candidates": 1,
+         "site": {
+          "line": 13
+         },
+         "to": {
+          "path": "pointers.cpp",
+          "line": 5
+         }
+        },
+        {
+         "candidates": 1,
+         "site": {
+          "line": 14
+         },
+         "to": {
+          "path": "pointers.cpp",
+          "line": 5
+         }
+        },
+        {
+         "candidates": 2,
+         "site": {
+          "line": 16
+         },
+         "to": {
+          "path": "pointers.cpp",
+          "line": 4
+         }
+        },
+        {
+         "candidates": 2,
+         "site": {
+          "line": 16
+         },
+         "to": {
+          "path": "pointers.cpp",
+          "line": 5
+         }
+        },
+        {
+         "candidates": 1,
+         "site": {
+          "line": 17
+         },
+         "to": {
+          "path": "pointers.cpp",
+          "line": 7
+         }
+        },
+        {
+         "candidates": 1,
+         "site": {
+          "line": 18
+         },
+         "to": {
+          "path": "pointers.cpp",
+          "line": 6
+         }
+        },
+        {
+         "candidates": 2,
+         "site": {
+          "line": 19
+         },
+         "to": {
+          "path": "pointers.cpp",
+          "line": 8
+         }
+        },
+        {
+         "candidates": 2,
+         "site": {
+          "line": 19
+         },
+         "to": {
+          "path": "pointers.cpp",
+          "line": 9
+         }
+        },
+        {
+         "candidates": 1,
+         "site": {
+          "line": 20
+         },
+         "to": {
+          "path": "pointers.cpp",
+          "line": 8
+         }
+        }
+       ]
+      }
+     }
+    ]
+   }
+  },
+  {
+   "about": "Every way of making a value leads to its constructor, defined under a `using`; a pointer makes none.",
+   "call": "graph.neighbors",
+   "params": {
+    "workspace_id": "$a",
+    "symbol": {
+     "name": "Shelf"
+    },
+    "direction": "outgoing",
+    "kinds": [
+     "calls"
+    ]
+   },
+   "expect": {
+    "answers": [
+     {
+      "edges": {
+       "$unordered": [
+        {
+         "candidates": 1,
+         "site": {
+          "line": 7
+         },
+         "to": {
+          "path": "made.cpp",
+          "line": 3
+         }
+        },
+        {
+         "candidates": 1,
+         "site": {
+          "line": 8
+         },
+         "to": {
+          "path": "made.cpp",
+          "line": 4
+         }
+        },
+        {
+         "candidates": 1,
+         "site": {
+          "line": 9
+         },
+         "to": {
+          "path": "made.cpp",
+          "line": 5
+         }
+        },
+        {
+         "candidates": 1,
+         "site": {
+          "line": 10
+         },
+         "to": {
+          "path": "made.cpp",
+          "line": 3
+         }
+        },
+        {
+         "candidates": 1,
+         "site": {
+          "line": 11
+         },
+         "to": {
+          "path": "made.cpp",
+          "line": 3
+         }
+        },
+        {
+         "candidates": 1,
+         "site": {
+          "line": 12
+         },
+         "to": {
+          "path": "made.cpp",
           "line": 3
          }
         }

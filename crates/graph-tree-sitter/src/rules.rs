@@ -35,6 +35,8 @@ pub(crate) enum Detail {
     Receiver,
     Given,
     Set,
+    Address,
+    Pointee,
     Own,
     Bare,
 }
@@ -221,6 +223,8 @@ fn role(capture: &str) -> Option<Role> {
         "receiver" => Some(Detail::Receiver),
         "given" => Some(Detail::Given),
         "set" => Some(Detail::Set),
+        "address" => Some(Detail::Address),
+        "pointee" => Some(Detail::Pointee),
         "own" => Some(Detail::Own),
         "bare" => Some(Detail::Bare),
         _ => None,

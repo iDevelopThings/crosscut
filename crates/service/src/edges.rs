@@ -1357,6 +1357,7 @@ impl<'a> View<'a> {
                     }
                 }
             }
+            self.crowded_overrides(&at.symbol, gaps)?;
             for base in self.overridden(&at.symbol, false)? {
                 let site = SiteLocation {
                     path: at.symbol.handle.path.clone(),
@@ -1694,6 +1695,7 @@ impl<'a> View<'a> {
         }
         if after.is_none() && wanted(EdgeKind::Implements) {
             let mut found = self.implementations(at, gaps)?;
+            self.crowded_overrides(&at.symbol, gaps)?;
             for own in self.overridden(&at.symbol, true)? {
                 let site = SiteLocation {
                     path: own.handle.path.clone(),

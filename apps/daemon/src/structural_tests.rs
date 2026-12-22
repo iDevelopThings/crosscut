@@ -178,6 +178,14 @@ fn through(of: &Through) -> String {
             out.push_str(" gives");
             out.push_str(&through(of));
         }
+        Through::Pointer(of) => {
+            out.push_str(" pointer");
+            out.push_str(&through(of));
+        }
+        Through::Pointee(of) => {
+            out.push_str(" pointee");
+            out.push_str(&through(of));
+        }
         Through::Value(name) => write!(out, " through value {name:?}").unwrap(),
     }
     out

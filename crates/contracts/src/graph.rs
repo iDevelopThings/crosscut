@@ -71,6 +71,8 @@ pub struct StructuralRules {
     ///   `(#type! "<name>")` for the type a literal has. It needs no `@name`. A `@receiver`, an
     ///   argument and a `@set` are looked up among these, and through their own receivers in
     ///   turn, so one pattern for a call describes a chain of any length.
+    /// - `@address` and `@pointee` in place of `@receiver` beside `@value`: the expression it is
+    ///   the address of, or that points to it.
     /// - `@set` beside `@binding`: the expression the name is set to where no type is written.
     /// - A capture whose name starts with `_` is free for the query's own predicates.
     ///
@@ -165,6 +167,8 @@ pub struct TypedParameters {
     /// Texts that take a parameter by reference, and the ones that say nothing of one taken
     /// by value.
     pub references: Vec<String>,
+    /// Texts between a type and a name, or right after either, that make it a pointer.
+    pub pointers: Vec<String>,
     pub by_value: Vec<String>,
     /// Nodes beside the parameter list that tell overloads apart, such as a trailing `const`.
     pub qualifiers: Vec<String>,
@@ -294,6 +298,8 @@ pub struct Signature {
     pub parameters: Option<Arity>,
     /// The last name of the type a value of it has: a field's type, or what a function returns.
     pub of_type: Option<String>,
+    /// That value is a pointer to one.
+    pub points: bool,
     /// What each parameter takes, where its rules read that ([`ParameterRules::typed`]).
     pub types: Option<Vec<ParameterType>>,
     /// What stands beside the parameters and tells overloads apart, such as `const`.
@@ -310,6 +316,8 @@ pub struct Signature {
 pub struct ParameterType {
     /// As written, but for its own name, its default, spacing, scopes and what says nothing.
     pub text: String,
+    /// It takes a pointer to one.
+    pub points: bool,
     /// The type's last name; `None` for one nobody can look up, such as a type parameter.
     pub name: Option<String>,
 }
@@ -388,6 +396,10 @@ pub enum Through {
     /// not by its type. The number is how many arguments it was called with, where it was, as
     /// `box.Id()` and `box.Id(7)` give different things.
     Given(String, Option<u32>, Box<Through>),
+    /// A pointer to the other, and what the other points to. Only an argument is one: a member
+    /// is looked for in what a pointer points to.
+    Pointer(Box<Through>),
+    Pointee(Box<Through>),
 }
 
 /// What a reference's name can name.

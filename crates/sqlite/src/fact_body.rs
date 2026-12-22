@@ -9,8 +9,9 @@
 //! signature  = varint flags, then what they say is there: varint least, varint most, string type
 //!                                         (1 declares, 2 least, 4 most, 8 type, 16 overriding,
 //!                                         32 qualifiers, 64 parameter types: a count, then
-//!                                         each one's text and name, empty for none,
-//!                                         128 gives the object it is called on)
+//!                                         each one's text, name (empty for none) and 1 for a
+//!                                         pointer,
+//!                                         128 gives the object it is called on, 256 a pointer)
 //! site       = varint flags, then what they say is there: varint arguments, string through
 //!                                         (1 arguments, then the through code times 2, 16
 //!                                         argument types: a count, then each a code and its own);
@@ -298,6 +299,8 @@ fn through_code(through: &Through) -> u64 {
         Through::Untyped => 5,
         Through::Given(_, None, _) => 6,
         Through::Given(_, Some(_), _) => 7,
+        Through::Pointer(_) => 8,
+        Through::Pointee(_) => 9,
     }
 }
 
@@ -417,7 +420,8 @@ impl Writer {
                 | u64::from(signature.overriding) << 4
                 | u64::from(!signature.qualifiers.is_empty()) << 5
                 | u64::from(signature.types.is_some()) << 6
-                | u64::from(signature.gives_object) << 7,
+                | u64::from(signature.gives_object) << 7
+                | u64::from(signature.points) << 8,
         );
         if let Some(arity) = signature.parameters {
             self.varint(u64::from(arity.least));
@@ -436,6 +440,7 @@ impl Writer {
             for each in types {
                 self.string(&each.text);
                 self.string(each.name.as_deref().unwrap_or_default());
+                self.varint(u64::from(each.points));
             }
         }
     }
@@ -469,6 +474,10 @@ impl Writer {
                 if let Some(count) = arguments {
                     self.varint(u64::from(*count));
                 }
+                self.varint(through_code(of));
+                self.through(of);
+            }
+            Through::Pointer(of) | Through::Pointee(of) => {
                 self.varint(through_code(of));
                 self.through(of);
             }
@@ -573,7 +582,7 @@ impl Reader<'_> {
 
     fn signature(&mut self) -> StoreResult<Signature> {
         let flags = self.varint()?;
-        if flags > 255 || flags & 6 == 4 {
+        if flags > 511 || flags & 6 == 4 {
             return Err(corrupt(format!("unknown signature flags {flags}")));
         }
         let parameters = if flags & 2 == 0 {
@@ -598,6 +607,7 @@ impl Reader<'_> {
             },
             overriding: flags & 16 != 0,
             gives_object: flags & 128 != 0,
+            points: flags & 256 != 0,
             qualifiers: if flags & 32 == 0 {
                 String::new()
             } else {
@@ -606,12 +616,17 @@ impl Reader<'_> {
             types: if flags & 64 == 0 {
                 None
             } else {
-                let count = self.count(2)?;
+                let count = self.count(3)?;
                 let mut types = Vec::with_capacity(count);
                 for _ in 0..count {
                     let text = self.string()?;
                     let name = Some(self.string()?).filter(|name| !name.is_empty());
-                    types.push(ParameterType { text, name });
+                    let points = match self.varint()? {
+                        0 => false,
+                        1 => true,
+                        other => return Err(corrupt(format!("unknown pointer code {other}"))),
+                    };
+                    types.push(ParameterType { text, points, name });
                 }
                 Some(types)
             },
@@ -663,6 +678,15 @@ impl Reader<'_> {
                 };
                 let of = self.varint()?;
                 Through::Given(name, arguments, Box::new(self.through(of)?))
+            }
+            8 | 9 => {
+                let of = self.varint()?;
+                let of = Box::new(self.through(of)?);
+                if code == 8 {
+                    Through::Pointer(of)
+                } else {
+                    Through::Pointee(of)
+                }
             }
             other => return Err(corrupt(format!("unknown through code {other}"))),
         })
@@ -742,6 +766,31 @@ mod tests {
     }
 
     #[test]
+    fn a_version_5_body_still_reads() {
+        let mut declared = definition("Draw", SymbolKind::Method, None);
+        declared.signature = Signature {
+            declares: true,
+            of_type: Some("Box".into()),
+            ..Signature::default()
+        };
+        let mut call = reference("Close", EdgeKind::Calls, Some(0));
+        call.site = SiteFacts {
+            arguments: Some(2),
+            through: Through::Given("Lid".into(), None, Box::new(Through::Named("Box".into()))),
+            types: Vec::new(),
+        };
+        let facts = FileFacts {
+            definitions: vec![declared],
+            references: vec![call],
+            ..FileFacts::default()
+        };
+        // Nothing here has a flag or code later than version 5, which it was written as.
+        let mut body = encode(&facts).unwrap();
+        body[0] = 5;
+        assert_eq!(decode(&body).unwrap(), facts);
+    }
+
+    #[test]
     fn empty_facts_round_trip_in_four_bytes() {
         let empty = FileFacts::default();
         assert_eq!(encode(&empty).unwrap(), [VERSION, 0, 0, 0]);
@@ -785,6 +834,7 @@ mod tests {
                             vec![
                                 ParameterType {
                                     text: "const Box &".into(),
+                                    points: true,
                                     name: Some("Box".into()),
                                 },
                                 ParameterType::default(),
@@ -797,6 +847,7 @@ mod tests {
                         },
                         overriding: declares,
                         gives_object: declares,
+                        points: declares,
                         of_type,
                     };
                     let stored = encode_signature(&signature);
@@ -831,8 +882,15 @@ mod tests {
             ] {
                 let site = SiteFacts {
                     arguments,
-                    types: arguments
-                        .map_or(Vec::new(), |_| vec![Through::Unknown, through.clone()]),
+                    types: arguments.map_or(Vec::new(), |_| {
+                        let to = || Box::new(through.clone());
+                        vec![
+                            Through::Unknown,
+                            through.clone(),
+                            Through::Pointer(to()),
+                            Through::Pointee(to()),
+                        ]
+                    }),
                     through,
                 };
                 let stored = encode_site(&site);
@@ -846,7 +904,7 @@ mod tests {
             }
         }
         round_trip(&facts);
-        for bad in [&[0x80, 2][..], &[4, 1], &[2], &[0, 0]] {
+        for bad in [&[0x80, 4][..], &[4, 1], &[2], &[0, 0]] {
             assert!(
                 matches!(decode_signature(bad), Err(StoreError::Corrupt(_))),
                 "{bad:?}"

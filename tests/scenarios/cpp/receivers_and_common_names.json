@@ -265,7 +265,7 @@
       }
     },
     {
-      "about": "The declaration nearest before the call is the one it means.",
+      "about": "The declaration nearest before the call is the one it means. Declaring each value makes one.",
       "call": "graph.neighbors",
       "params": {
         "workspace_id": "$a",
@@ -280,16 +280,30 @@
       "expect": {
         "answers": [
           {
-            "edges": [
-              {
-                "candidates": 1,
-                "to": {
-                  "qualified_name": "Lid.Close",
-                  "path": "use.cpp",
-                  "line": 2
+            "edges": {
+              "$unordered": [
+                {
+                  "candidates": 1,
+                  "to": {
+                    "qualified_name": "Door"
+                  }
+                },
+                {
+                  "candidates": 1,
+                  "to": {
+                    "qualified_name": "Lid"
+                  }
+                },
+                {
+                  "candidates": 1,
+                  "to": {
+                    "qualified_name": "Lid.Close",
+                    "path": "use.cpp",
+                    "line": 2
+                  }
                 }
-              }
-            ]
+              ]
+            }
           }
         ]
       }

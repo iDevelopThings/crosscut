@@ -138,7 +138,11 @@ fn constructs(own: &Symbol, made: &Symbol) -> bool {
         && own.kind == SymbolKind::Method
         && own.language == made.language
         && matches!(made.kind, SymbolKind::Type | SymbolKind::Interface)
-        && own.containers.split_last() == Some((&made.name, made.containers.as_slice()))
+        && own.containers.split_last().is_some_and(|(last, holders)| {
+            // One defined under a `using` says less of where it is.
+            let of = made.containers.as_slice();
+            *last == made.name && (of.ends_with(holders) || holders.ends_with(of))
+        })
 }
 
 /// Whether two definitions of one name take the same, as their texts say it.
@@ -412,12 +416,14 @@ impl View<'_> {
         // An overload goes when another takes every argument as well and one better.
         let mut ranks: Vec<Vec<u8>> = vec![Vec::new(); symbols.len()];
         for (at, through) in reference.site.types.iter().enumerate() {
-            let is = self.type_of(path, file, reference, through)?;
+            let is = self.told(path, file, reference, through)?;
             for (folded, ranks) in symbols.iter().zip(&mut ranks) {
                 let types = &folded.symbol.signature.types;
                 let takes = types.as_ref().and_then(|types| types.get(at));
                 ranks.push(match (&is, takes) {
-                    (Some(is), Some(takes)) => self.taken_as(is, takes, &file.language)?,
+                    (Some((is, points)), Some(takes)) => {
+                        self.taken_as(is, *points, takes, &file.language)?
+                    }
                     _ => 0,
                 });
             }
@@ -439,14 +445,18 @@ impl View<'_> {
     fn taken_as(
         &self,
         is: &str,
+        points: bool,
         takes: &ParameterType,
         language: &LanguageId,
     ) -> Result<u8, DomainError> {
         let Some(name) = &takes.name else {
-            return Ok(3);
+            // A type parameter is a pointer too, unless only pointers fit it.
+            return Ok(if takes.points && !points { 0 } else { 3 });
         };
-        let written = takes.text.strip_suffix(is);
-        if name == is || written.is_some_and(|before| before.is_empty() || before.ends_with(' ')) {
+        if takes.points != points {
+            return Ok(0);
+        }
+        if name == is {
             return Ok(4);
         }
         let another = |of: &str, name: &str| -> Result<bool, DomainError> {
@@ -466,9 +476,7 @@ impl View<'_> {
             let names = self.alike.get(language);
             names.is_some_and(|names| names.contains(name))
         };
-        // One passed as itself, not through a pointer to it.
-        let itself = takes.text.ends_with(name.as_str());
-        Ok(u8::from(itself && alike(is) && alike(name)))
+        Ok(u8::from(!points && alike(is) && alike(name)))
     }
 
     /// Whether `own` overrides `base`: takes the same, in a type below, where either says it
@@ -516,6 +524,21 @@ impl View<'_> {
         }
         let at = self.whole(at)?;
         self.overrides(&at, found)
+    }
+
+    /// Says so where a name has more definitions than are looked at for what overrides `at`.
+    pub(crate) fn crowded_overrides(
+        &self,
+        at: &Symbol,
+        gaps: &mut crate::edges::Gaps,
+    ) -> Result<(), DomainError> {
+        if callable(&at.kind)
+            && at.signature.parameters.is_some()
+            && self.known(&at.name, &at.language)?.cut
+        {
+            gaps.crowded(&at.name);
+        }
+        Ok(())
     }
 
     /// The members `at` overrides, or with `below` those that override it.
@@ -678,7 +701,7 @@ impl View<'_> {
         file: &File,
         reference: &ReferenceFact,
         value: &str,
-    ) -> Result<Option<String>, DomainError> {
+    ) -> Result<Option<(String, bool)>, DomainError> {
         let around = self.types_around(file, reference);
         if around.is_empty() {
             return Ok(None);
@@ -687,7 +710,11 @@ impl View<'_> {
         for name in around {
             let members = self.members_of(&name, &file.language, &named.symbols)?;
             if let Some(found) = members.first() {
-                return Ok(found.symbol.signature.of_type.clone());
+                let signature = &found.symbol.signature;
+                return Ok(signature
+                    .of_type
+                    .clone()
+                    .map(|name| (name, signature.points)));
             }
         }
         Ok(None)
@@ -701,22 +728,48 @@ impl View<'_> {
         reference: &ReferenceFact,
         through: &Through,
     ) -> Result<Option<String>, DomainError> {
+        let told = self.told(path, file, reference, through)?;
+        Ok(told.map(|(name, _)| name))
+    }
+
+    /// The name of the type of what `through` is, and whether it is a pointer to one.
+    fn told(
+        &self,
+        path: &WorkspacePath,
+        file: &File,
+        reference: &ReferenceFact,
+        through: &Through,
+    ) -> Result<Option<(String, bool)>, DomainError> {
         Ok(match through {
             Through::Unknown | Through::Untyped | Through::Bare => None,
-            Through::Own => self.types_around(file, reference).into_iter().next(),
-            Through::Named(name) => Some(name.clone()),
+            Through::Own => {
+                let around = self.types_around(file, reference).into_iter().next();
+                around.map(|name| (name, true))
+            }
+            Through::Named(name) => Some((name.clone(), false)),
+            Through::Pointer(of) => {
+                let of = self.type_of(path, file, reference, of)?;
+                of.map(|name| (name, true))
+            }
+            Through::Pointee(of) => {
+                let of = self.type_of(path, file, reference, of)?;
+                of.map(|name| (name, false))
+            }
             Through::Value(value) => self.type_of_value(file, reference, value)?,
             Through::Given(name, arguments, of) => {
                 let named = self.known(name, &file.language)?;
+                let mut holder = None;
                 let mut givers = if **of == Through::Bare {
                     let symbols = named.symbols.clone();
                     self.unqualified(path, file, reference, symbols, named.cut)?
                 } else {
                     // Which of the name's definitions gives it is known only by its holder.
-                    match self.type_of(path, file, reference, of)? {
-                        None => return Ok(None),
-                        Some(holder) => self.members_of(&holder, &file.language, &named.symbols)?,
-                    }
+                    let Some(name) = self.type_of(path, file, reference, of)? else {
+                        return Ok(None);
+                    };
+                    let members = self.members_of(&name, &file.language, &named.symbols)?;
+                    holder = Some(name);
+                    members
                 };
                 // `Id()` reads what `Id(7)` sets, and they give different things.
                 let fits = |f: &Folded| match (arguments, f.symbol.signature.parameters) {
@@ -727,7 +780,7 @@ impl View<'_> {
                     givers.retain(fits);
                 }
                 if !givers.is_empty() && givers.iter().all(|f| f.symbol.signature.gives_object) {
-                    return self.type_of(path, file, reference, of);
+                    return Ok(holder.map(|name| (name, false)));
                 }
                 // A type of the name is what a call of it makes, as its constructors do.
                 let constructs = |f: &&Folded| f.symbol.containers.last() != Some(&f.symbol.name);
@@ -736,11 +789,16 @@ impl View<'_> {
                         .iter()
                         .filter(constructs)
                         .map(|folded| match folded.symbol.kind {
-                            SymbolKind::Type => Some(&folded.symbol.name),
-                            _ => folded.symbol.signature.of_type.as_ref(),
+                            SymbolKind::Type => Some((&folded.symbol.name, false)),
+                            _ => {
+                                let signature = &folded.symbol.signature;
+                                let of = signature.of_type.as_ref();
+                                of.map(|name| (name, signature.points))
+                            }
                         });
                 let first = types.next().flatten();
-                first.filter(|_| types.all(|other| other == first)).cloned()
+                let one = first.filter(|_| types.all(|other| other == first));
+                one.map(|(name, points)| (name.clone(), points))
             }
         })
     }

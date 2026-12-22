@@ -15,7 +15,7 @@ ref References type shared_ptr at 5:41 in Helper
 ref References type Lid at 5:52 in Helper
 ref Calls Fill at 7:9 in Helper giving 1 through Box with [ through int]
 ref Calls Close at 8:10 in Helper giving 0 through Lid
-ref Calls Log at 9:5 in Helper giving 1 bare with [ through char *]
+ref Calls Log at 9:5 in Helper giving 1 bare with [ pointer through char]
 ref Contains Box at 12:1 in Box
 ref References member Width_ at 12:35 in Box through its own
 ref References member Lid_ at 12:50 in Box through its own

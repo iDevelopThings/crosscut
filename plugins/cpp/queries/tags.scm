@@ -561,30 +561,40 @@
   ])
   arguments: (argument_list) @arguments) @reference.calls
 
-; Making a value: `Widget w(1);`, `Widget{1}`, `new Widget(1)`, `std::make_unique<Widget>(1)`.
+; Making a value: `Widget w(1);`, `Widget w{1};`, `Widget{1}`, `new Widget(1)`,
+; `std::make_unique<Widget>(1)`. Where nothing is given, a node with no children stands for the
+; empty list.
 (declaration type: [
     (type_identifier) @name @bare
     (template_type name: (type_identifier) @name @bare)
     (qualified_identifier scope: (namespace_identifier) @scope name: (type_identifier) @name)
     (qualified_identifier scope: (namespace_identifier) @scope
       name: (template_type name: (type_identifier) @name))
-  ] declarator: (init_declarator declarator: (identifier) value: (argument_list) @arguments))
-  @reference.makes
-; A block's `Widget w(name);` reads like a function's declaration.
+    (qualified_identifier name: (qualified_identifier scope: (namespace_identifier) @scope
+      name: (type_identifier) @name))
+  ] declarator: (init_declarator declarator: (identifier)
+    value: [(argument_list) (initializer_list)] @arguments)) @reference.makes
+; In a block, `Widget w;`, and `Widget w(name);` that reads like a function's declaration.
 (compound_statement (declaration type: [
     (type_identifier) @name @bare
     (template_type name: (type_identifier) @name @bare)
     (qualified_identifier scope: (namespace_identifier) @scope name: (type_identifier) @name)
     (qualified_identifier scope: (namespace_identifier) @scope
       name: (template_type name: (type_identifier) @name))
-  ] declarator: (function_declarator declarator: (identifier) parameters: (parameter_list) @arguments))
-  @reference.makes)
+    (qualified_identifier name: (qualified_identifier scope: (namespace_identifier) @scope
+      name: (type_identifier) @name))
+  ] declarator: [
+    (identifier) @arguments
+    (function_declarator declarator: (identifier) parameters: (parameter_list) @arguments)
+  ]) @reference.makes)
 (compound_literal_expression type: [
     (type_identifier) @name @bare
     (template_type name: (type_identifier) @name @bare)
     (qualified_identifier scope: (namespace_identifier) @scope name: (type_identifier) @name)
     (qualified_identifier scope: (namespace_identifier) @scope
       name: (template_type name: (type_identifier) @name))
+    (qualified_identifier name: (qualified_identifier scope: (namespace_identifier) @scope
+      name: (type_identifier) @name))
   ] value: (initializer_list) @arguments) @reference.makes
 (new_expression type: [
     (type_identifier) @name @bare
@@ -592,14 +602,32 @@
     (qualified_identifier scope: (namespace_identifier) @scope name: (type_identifier) @name)
     (qualified_identifier scope: (namespace_identifier) @scope
       name: (template_type name: (type_identifier) @name))
+    (qualified_identifier name: (qualified_identifier scope: (namespace_identifier) @scope
+      name: (type_identifier) @name))
   ] arguments: (_) @arguments) @reference.makes
+(new_expression "new" @arguments type: [
+    (type_identifier) @name @bare
+    (template_type name: (type_identifier) @name @bare)
+    (qualified_identifier scope: (namespace_identifier) @scope name: (type_identifier) @name)
+    (qualified_identifier scope: (namespace_identifier) @scope
+      name: (template_type name: (type_identifier) @name))
+    (qualified_identifier name: (qualified_identifier scope: (namespace_identifier) @scope
+      name: (type_identifier) @name))
+  ] !arguments) @reference.makes
 ((call_expression function: [
     (template_function name: (identifier) @_make
-      arguments: (template_argument_list . (type_descriptor type: (type_identifier) @name @bare)))
+      arguments: (template_argument_list . (type_descriptor type: [
+        (type_identifier) @name @bare
+        (qualified_identifier scope: (namespace_identifier) @scope name: (type_identifier) @name)
+        (qualified_identifier name: (qualified_identifier scope: (namespace_identifier) @scope
+          name: (type_identifier) @name))
+      ])))
     (qualified_identifier name: (template_function name: (identifier) @_make
       arguments: (template_argument_list . (type_descriptor type: [
         (type_identifier) @name @bare
         (qualified_identifier scope: (namespace_identifier) @scope name: (type_identifier) @name)
+        (qualified_identifier name: (qualified_identifier scope: (namespace_identifier) @scope
+          name: (type_identifier) @name))
       ]))))
   ] arguments: (argument_list) @arguments) @reference.makes
   (#any-of? @_make "make_unique" "make_shared" "MakeShared" "MakeUnique"))
@@ -608,7 +636,8 @@
 
 ((this) @value @own)
 (parenthesized_expression (_) @receiver) @value
-(pointer_expression argument: (_) @receiver) @value
+(pointer_expression operator: "&" argument: (_) @address) @value
+(pointer_expression operator: "*" argument: (_) @pointee) @value
 (call_expression function: [
   (identifier) @given @bare
   (template_function name: (identifier) @given @bare)
@@ -646,8 +675,10 @@
 ((number_literal) @value (#match? @value "^[^xX]*[.eE][^xX]*[fF]$") (#type! "float"))
 ((number_literal) @value (#match? @value "^[^xX]*[.eE][^xXfF]*$") (#type! "double"))
 ([(true) (false)] @value (#type! "bool"))
-((char_literal) @value (#type! "char"))
-([(string_literal) (raw_string_literal) (concatenated_string)] @value (#type! "char *"))
+; A wide one is of another type.
+((char_literal) @value (#match? @value "^'") (#type! "char"))
+([(string_literal) (raw_string_literal) (concatenated_string)] @value
+  (#match? @value "^R?\"") (#type! "char *"))
 
 ; ---- Other uses ----
 

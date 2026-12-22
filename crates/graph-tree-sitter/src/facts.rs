@@ -185,6 +185,45 @@ struct Value {
     through: Through,
     given: Option<(String, Option<u32>)>,
     of: Option<ByteRange>,
+    points: Points,
+}
+
+/// How a value stands to the expression it is of.
+#[derive(Clone, Copy, Default)]
+enum Points {
+    #[default]
+    Itself,
+    Address,
+    Pointee,
+}
+
+/// `through` as what a member is looked for in, which a pointer to it is as well.
+fn pointed(through: Through) -> Through {
+    match through {
+        Through::Pointer(of) | Through::Pointee(of) => pointed(*of),
+        other => other,
+    }
+}
+
+/// Whether what is declared between its type `of` and its `name` is a pointer.
+fn points(of: Node<'_>, name: Node<'_>, rules: &Compiled, bytes: &[u8]) -> bool {
+    let Some(typed) = &rules.parameters.typed else {
+        return false;
+    };
+    let text = |range: std::ops::Range<usize>| String::from_utf8_lossy(&bytes[range]).into_owned();
+    let follows = |node: Node<'_>| {
+        let to = bytes.len().min(node.end_byte() + 16);
+        let after = text(node.end_byte()..to);
+        let after = after.trim_start();
+        typed.pointers.iter().any(|mark| after.starts_with(mark))
+    };
+    if of.end_byte() > name.start_byte() {
+        return follows(of);
+    }
+    // Of `int *a, b`, what is written for this name.
+    let between = text(of.end_byte()..name.start_byte());
+    let own = between.rsplit(',').next().unwrap_or_default();
+    typed.pointers.iter().any(|mark| own.contains(mark)) || follows(name)
 }
 
 /// Most steps of a chain of calls and members followed from its end.
@@ -208,8 +247,15 @@ impl Collected {
             Some(of) => self.value(of, bytes, steps + 1),
             None => value.through.clone(),
         };
+        let of = match value.points {
+            Points::Itself => of,
+            Points::Address => Through::Pointer(Box::new(of)),
+            Points::Pointee => Through::Pointee(Box::new(of)),
+        };
         match &value.given {
-            Some((name, arguments)) => Through::Given(name.clone(), *arguments, Box::new(of)),
+            Some((name, arguments)) => {
+                Through::Given(name.clone(), *arguments, Box::new(pointed(of)))
+            }
             None => of,
         }
     }
@@ -219,7 +265,7 @@ impl Collected {
         let mut references = std::mem::take(&mut self.references);
         for reference in &mut references {
             if let Some(receiver) = self.receivers.get(&reference.range) {
-                reference.site.through = self.value(*receiver, bytes, 0);
+                reference.site.through = pointed(self.value(*receiver, bytes, 0));
             }
             if reference.kind != EdgeKind::Calls {
                 continue;
@@ -366,6 +412,7 @@ fn beside(
             words.retain(|word| !one(&typed.by_value, word));
         }
         types.push(ParameterType {
+            points: words.iter().any(|word| one(&typed.pointers, word)),
             text: words.join(" "),
             name: parameter
                 .child_by_field_name(&typed.type_field)
@@ -500,6 +547,11 @@ fn collect(
         };
         let words = |node: Node<'_>| String::from_utf8_lossy(&bytes[node.byte_range()]);
         let of_type = detail(Detail::Type).and_then(|node| type_name(&words(node), &rules.holders));
+        let is_pointer = detail(Detail::Type).is_some_and(|of| points(of, name, rules, bytes));
+        let declared = |name: String| match is_pointer {
+            true => Through::Pointer(Box::new(Through::Named(name))),
+            false => Through::Named(name),
+        };
         let through = if let Some(scope) = detail(Detail::Scope) {
             type_name(&words(scope), &rules.holders).map_or(Through::Unknown, Through::Named)
         } else if detail(Detail::Own).is_some() {
@@ -510,6 +562,8 @@ fn collect(
             Through::Unknown
         };
         let receiver = detail(Detail::Receiver).map(range).transpose()?;
+        let address = detail(Detail::Address).map(range).transpose()?;
+        let pointee = detail(Detail::Pointee).map(range).transpose()?;
         match role {
             Role::Binding => {
                 if let Some(set) = detail(Detail::Set) {
@@ -520,16 +574,25 @@ fn collect(
                     name: text,
                     name_range,
                     range: range(node)?,
-                    says: of_type.map_or(Through::Untyped, Through::Named),
+                    says: of_type.map_or(Through::Untyped, declared),
                 });
             }
             Role::Opaque => {
                 all.opaque.insert(text);
             }
             Role::Value => {
+                // A literal's type may be written as a pointer.
+                let literal = rules.typed[found.pattern_index].as_deref().map(|own| {
+                    let marks = rules.parameters.typed.iter().flat_map(|t| &t.pointers);
+                    let to = marks
+                        .filter_map(|mark| own.strip_suffix(mark.as_str()))
+                        .next();
+                    (to.unwrap_or(own).trim_end().to_owned(), to.is_some())
+                });
+                let literal_points = literal.as_ref().is_some_and(|(_, points)| *points);
                 let value = Value {
-                    through: match &rules.typed[found.pattern_index] {
-                        Some(name) => Through::Named(name.clone()),
+                    through: match literal {
+                        Some((name, _)) => Through::Named(name),
                         None => through,
                     },
                     given: detail(Detail::Given).map(|given| {
@@ -538,7 +601,13 @@ fn collect(
                             list.and_then(|list| count(list, &rules.parameters, bytes).most);
                         (words(given).into_owned(), count)
                     }),
-                    of: receiver,
+                    of: receiver.or(address).or(pointee),
+                    points: match (address, pointee) {
+                        (Some(_), _) => Points::Address,
+                        (_, Some(_)) => Points::Pointee,
+                        _ if literal_points => Points::Address,
+                        _ => Points::Itself,
+                    },
                 };
                 // Of two patterns, the one that names a type.
                 let named = matches!(value.through, Through::Named(_)) && value.given.is_none();
@@ -566,7 +635,7 @@ fn collect(
                         name: text.clone(),
                         name_range,
                         range: body_range,
-                        says: Through::Named(name),
+                        says: declared(name),
                     });
                 }
                 all.definitions.push((
@@ -583,11 +652,13 @@ fn collect(
                             None => Signature {
                                 declares,
                                 of_type,
+                                points: is_pointer,
                                 ..Signature::default()
                             },
                             Some(list) => Signature {
                                 declares,
                                 of_type,
+                                points: is_pointer,
                                 parameters: Some(count(list, &rules.parameters, bytes)),
                                 ..beside(node, list, detail(Detail::Type), rules, bytes)
                             },
@@ -700,9 +771,16 @@ fn settle<'b>(
             ),
         },
         Through::Given(name, arguments, of) => {
-            let of = settle(*of, scope, at, find, opaque, followed);
+            let of = pointed(settle(*of, scope, at, find, opaque, followed));
             Through::Given(name, arguments, Box::new(of))
         }
+        Through::Pointer(of) => {
+            Through::Pointer(Box::new(settle(*of, scope, at, find, opaque, followed)))
+        }
+        Through::Pointee(of) => match settle(*of, scope, at, find, opaque, followed) {
+            Through::Pointer(of) => *of,
+            of => Through::Pointee(Box::new(of)),
+        },
         Through::Named(name) if opaque.contains(&name) => Through::Untyped,
         other => other,
     }
@@ -779,7 +857,8 @@ fn name_receivers(
         let at = reference.range.start;
         if !bare_member(reference) {
             let through = std::mem::take(&mut reference.site.through);
-            reference.site.through = settle(through, reference.enclosing, at, &find, opaque, 0);
+            let through = settle(through, reference.enclosing, at, &find, opaque, 0);
+            reference.site.through = pointed(through);
             for is in &mut reference.site.types {
                 let own = std::mem::take(is);
                 *is = settle(own, reference.enclosing, at, &find, opaque, 0);
