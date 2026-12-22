@@ -6,7 +6,7 @@ def Constant Top at 13:19 lines 13-13 in Side
 def Constant Bottom at 13:24 lines 13-13 in Side
 def Type Base at 15:8 lines 15-18 in solid
 def Method ~Base at 16:13 lines 16-16 in Base takes 0
-def Method Draw at 17:18 lines 17-17 in Base declares takes 0 of void
+def Method Draw at 17:18 lines 17-17 in Base takes 0 of void
 def Type Box at 20:7 lines 20-36 in solid
 def Method Box at 22:5 lines 22-22 in Box declares takes 0
 def Method Box at 23:14 lines 23-23 in Box declares takes 1-2

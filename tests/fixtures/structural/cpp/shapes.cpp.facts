@@ -31,7 +31,7 @@ ref Calls make_unique at 22:23 in Draw giving 1 through std
 ref References type Box at 22:35 in Draw
 ref Calls Fill at 23:12 in Draw giving 2 through Box
 ref Calls Find at 24:20 in Draw giving 0 bare
-ref Calls Fill at 25:14 in Draw giving 1 through what Find gives
+ref Calls Fill at 25:14 in Draw giving 1 through what Find gives bare
 ref References type Box at 26:5 in Draw
 ref Calls Fill at 27:11 in Draw giving 1 through Box
 ref References type Lid at 28:16 in Draw

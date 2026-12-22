@@ -25,7 +25,7 @@ use crosscut_contracts::source::WorkspacePath;
 const GRAMMAR_CRATE: &str = "tree-sitter-cpp";
 const GRAMMAR_VERSION: &str = "0.23.4+crosscut.1";
 const TAGS_QUERY: &str = include_str!("../queries/tags.scm");
-/// Bump when `queries/tags.scm`, [`BLANKED`] or [`parameters`] changes.
+/// Bump when `queries/tags.scm`, [`BLANKED`], [`HOLDERS`] or [`parameters`] changes.
 const RULES_VERSION: u32 = 1;
 /// Sources, headers (C's too, which the C++ grammar reads) and module units.
 const EXTENSIONS: &[&str] = &[
@@ -41,6 +41,22 @@ const BLANKED: &[&str] = &[
     r"(?m)^[ \t]*(?:[^#\s][^\n]*?[^\w\n])?([A-Z][A-Z0-9_]*_(?:API|EXPORT|ABI)|FORCEINLINE|FORCENOINLINE)\b[ \t]+[A-Za-z_~]",
     // Reflection and registration macros alone on their line, which take no semicolon.
     r"(?m)^[ \t]*((?:UCLASS|USTRUCT|UENUM|UINTERFACE|UFUNCTION|UPROPERTY|UDELEGATE|GENERATED_BODY|GENERATED_UCLASS_BODY|GENERATED_USTRUCT_BODY|Q_GADGET|Q_ENUM|CATCH_REGISTER_LISTENER|CATCH_REGISTER_REPORTER)\([^\n]*\)|Q_OBJECT)[ \t]*;?[ \t]*\r?$",
+];
+
+/// What holds one value and is used as it: `std::unique_ptr<Widget>` is a `Widget`.
+const HOLDERS: &[&str] = &[
+    "shared_ptr",
+    "unique_ptr",
+    "weak_ptr",
+    "optional",
+    "reference_wrapper",
+    "TSharedPtr",
+    "TSharedRef",
+    "TWeakPtr",
+    "TUniquePtr",
+    "TObjectPtr",
+    "TWeakObjectPtr",
+    "TSubclassOf",
 ];
 
 /// Registered by the daemon.
@@ -92,6 +108,7 @@ impl LanguagePlugin for CppPlugin {
             tags_query: TAGS_QUERY.to_owned(),
             parameters: parameters(),
             blanked: owned(BLANKED),
+            holders: owned(HOLDERS),
             injections: Vec::new(),
             rules_version: RULES_VERSION,
             implements_by_method_set: false,

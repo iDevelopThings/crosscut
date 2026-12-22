@@ -38,6 +38,9 @@
       (nested_namespace_specifier . (namespace_identifier) @name
         [(namespace_identifier) (nested_namespace_specifier)])))) @reference.contains
 
+(namespace_alias_definition name: (namespace_identifier) @name
+  [(namespace_identifier) (nested_namespace_specifier)] @type .) @definition.namespace
+
 ; ---- Types ----
 
 (class_specifier
@@ -204,6 +207,12 @@
   ]) @declaration.method))
 (field_declaration_list
   (declaration declarator: (function_declarator declarator: (destructor_name) @name parameters: (parameter_list) @parameters)) @declaration.method)
+; `= 0` declares nothing that is defined elsewhere, as a rule.
+(field_declaration type: (_)? @type declarator: [
+    (function_declarator declarator: [(field_identifier) (destructor_name) (operator_name)] @name parameters: (parameter_list) @parameters)
+    (pointer_declarator declarator: (function_declarator declarator: [(field_identifier) (operator_name)] @name parameters: (parameter_list) @parameters))
+    (reference_declarator (function_declarator declarator: [(field_identifier) (operator_name)] @name parameters: (parameter_list) @parameters))
+  ] default_value: (number_literal)) @definition.method
 (field_declaration type: (_)? @type declarator: [
     (function_declarator declarator: [(field_identifier) (destructor_name) (operator_name)] @name parameters: (parameter_list) @parameters)
     (pointer_declarator declarator: (function_declarator declarator: [(field_identifier) (destructor_name) (operator_name)] @name parameters: (parameter_list) @parameters))
@@ -402,28 +411,10 @@
     (pointer_declarator declarator: (pointer_declarator declarator: (function_declarator declarator: [(identifier) (operator_name)] @name parameters: (parameter_list) @parameters)))
     (reference_declarator (function_declarator declarator: [(identifier) (operator_name)] @name parameters: (parameter_list) @parameters))
   ]) @declaration.function
-  (#not-in! "compound_statement" "case_statement" "init_statement"))
+  (#not-in! "compound_statement" "case_statement" "init_statement" "for_statement"))
 
 ; ---- Values ----
 
-; What holds one value and is used as it, `std::unique_ptr<Widget>`, has the type it holds.
-((field_declaration type: [
-    (template_type name: (type_identifier) @_holder
-      arguments: (template_argument_list . (type_descriptor type: (_) @type)))
-    (qualified_identifier
-      name: (template_type name: (type_identifier) @_holder
-        arguments: (template_argument_list . (type_descriptor type: (_) @type))))
-  ]
-  declarator: [
-    (field_identifier) @name
-    (pointer_declarator declarator: (field_identifier) @name)
-    (pointer_declarator declarator: (pointer_declarator declarator: (field_identifier) @name))
-    (reference_declarator (field_identifier) @name)
-    (array_declarator declarator: (field_identifier) @name)
-    (member_pointer_declarator (field_identifier) @name)
-  ]) @definition.field
-  (#any-of? @_holder "shared_ptr" "unique_ptr" "weak_ptr" "optional" "reference_wrapper"
-    "TSharedPtr" "TSharedRef" "TWeakPtr" "TUniquePtr" "TObjectPtr" "TWeakObjectPtr"))
 (field_declaration type: (_) @type declarator: [
     (field_identifier) @name
     (pointer_declarator declarator: (field_identifier) @name)
@@ -432,27 +423,6 @@
     (array_declarator declarator: (field_identifier) @name)
     (member_pointer_declarator (field_identifier) @name)
   ]) @definition.field
-((declaration type: [
-    (template_type name: (type_identifier) @_holder
-      arguments: (template_argument_list . (type_descriptor type: (_) @type)))
-    (qualified_identifier
-      name: (template_type name: (type_identifier) @_holder
-        arguments: (template_argument_list . (type_descriptor type: (_) @type))))
-  ]
-  declarator: [
-    (identifier) @name
-    (pointer_declarator declarator: (identifier) @name)
-    (pointer_declarator declarator: (pointer_declarator declarator: (identifier) @name))
-    (reference_declarator (identifier) @name)
-    (array_declarator declarator: (identifier) @name)
-    (init_declarator declarator: (identifier) @name)
-    (init_declarator declarator: (pointer_declarator declarator: (identifier) @name))
-    (init_declarator declarator: (reference_declarator (identifier) @name))
-    (init_declarator declarator: (array_declarator declarator: (identifier) @name))
-  ]) @definition.variable
-  (#any-of? @_holder "shared_ptr" "unique_ptr" "weak_ptr" "optional" "reference_wrapper"
-    "TSharedPtr" "TSharedRef" "TWeakPtr" "TUniquePtr" "TObjectPtr" "TWeakObjectPtr")
-  (#not-in! "compound_statement" "case_statement" "init_statement" "field_declaration_list"))
 ((declaration type: (_) @type declarator: [
     (identifier) @name
     (pointer_declarator declarator: (identifier) @name)
@@ -464,7 +434,7 @@
     (init_declarator declarator: (reference_declarator (identifier) @name))
     (init_declarator declarator: (array_declarator declarator: (identifier) @name))
   ]) @definition.variable
-  (#not-in! "compound_statement" "case_statement" "init_statement" "field_declaration_list"))
+  (#not-in! "compound_statement" "case_statement" "init_statement" "for_statement" "field_declaration_list"))
 ; A static member, defined outside its class.
 (declaration type: (_) @type
   declarator: (init_declarator declarator: (qualified_identifier name: (identifier) @name)))
@@ -501,12 +471,22 @@
   declarator: [(identifier) @name (_ (identifier) @name)]
   value: [
     (call_expression function: [
-      (identifier) @given
-      (qualified_identifier name: (identifier) @given)
-      (qualified_identifier name: (qualified_identifier name: (identifier) @given))
-      (field_expression field: (field_identifier) @given)
+      (identifier) @given @bare
+      (template_function name: (identifier) @given @bare)
+      (qualified_identifier scope: [
+        (namespace_identifier) @scope
+        (template_type name: (type_identifier) @scope)
+      ] name: (identifier) @given)
+      (qualified_identifier name: (qualified_identifier scope: [
+        (namespace_identifier) @scope
+        (template_type name: (type_identifier) @scope)
+      ] name: (identifier) @given))
+      (field_expression argument: (identifier) @receiver field: (field_identifier) @given)
+      (field_expression argument: (this) @own field: (field_identifier) @given)
+      (field_expression argument: (field_expression argument: (this) field: (field_identifier) @receiver)
+        field: (field_identifier) @given)
     ])
-    (field_expression field: (field_identifier) @given)
+    (field_expression argument: (identifier) @receiver field: (field_identifier) @given)
   ])) @binding
 
 ; `auto x = new Widget`, `= Widget{...}`, `= std::make_unique<Widget>(...)`, `= static_cast<Widget*>(...)`.
@@ -527,26 +507,6 @@
   (#any-of? @_make "make_unique" "make_shared" "static_cast" "dynamic_cast" "reinterpret_cast"
     "const_cast" "static_pointer_cast" "dynamic_pointer_cast" "Cast" "CastChecked" "NewObject"
     "MakeShared" "MakeUnique" "CreateDefaultSubobject" "cast" "dyn_cast" "dyn_cast_or_null"))
-((declaration type: [
-    (template_type name: (type_identifier) @_holder
-      arguments: (template_argument_list . (type_descriptor type: (_) @type)))
-    (qualified_identifier
-      name: (template_type name: (type_identifier) @_holder
-        arguments: (template_argument_list . (type_descriptor type: (_) @type))))
-  ]
-  declarator: [
-    (identifier) @name
-    (pointer_declarator declarator: (identifier) @name)
-    (pointer_declarator declarator: (pointer_declarator declarator: (identifier) @name))
-    (reference_declarator (identifier) @name)
-    (array_declarator declarator: (identifier) @name)
-    (init_declarator declarator: (identifier) @name)
-    (init_declarator declarator: (pointer_declarator declarator: (identifier) @name))
-    (init_declarator declarator: (reference_declarator (identifier) @name))
-    (init_declarator declarator: (array_declarator declarator: (identifier) @name))
-  ]) @binding
-  (#any-of? @_holder "shared_ptr" "unique_ptr" "weak_ptr" "optional" "reference_wrapper"
-    "TSharedPtr" "TSharedRef" "TWeakPtr" "TUniquePtr" "TObjectPtr" "TWeakObjectPtr"))
 (declaration type: (_) @type declarator: [
     (identifier) @name
     (pointer_declarator declarator: (identifier) @name)
@@ -558,22 +518,6 @@
     (init_declarator declarator: (reference_declarator (identifier) @name))
     (init_declarator declarator: (array_declarator declarator: (identifier) @name))
   ]) @binding
-((parameter_declaration type: [
-    (template_type name: (type_identifier) @_holder
-      arguments: (template_argument_list . (type_descriptor type: (_) @type)))
-    (qualified_identifier
-      name: (template_type name: (type_identifier) @_holder
-        arguments: (template_argument_list . (type_descriptor type: (_) @type))))
-  ]
-  declarator: [
-    (identifier) @name
-    (pointer_declarator declarator: (identifier) @name)
-    (pointer_declarator declarator: (pointer_declarator declarator: (identifier) @name))
-    (reference_declarator (identifier) @name)
-    (array_declarator declarator: (identifier) @name)
-  ]) @binding
-  (#any-of? @_holder "shared_ptr" "unique_ptr" "weak_ptr" "optional" "reference_wrapper"
-    "TSharedPtr" "TSharedRef" "TWeakPtr" "TUniquePtr" "TObjectPtr" "TWeakObjectPtr"))
 (parameter_declaration type: (_) @type declarator: [
     (identifier) @name
     (pointer_declarator declarator: (identifier) @name)
@@ -581,22 +525,6 @@
     (reference_declarator (identifier) @name)
     (array_declarator declarator: (identifier) @name)
   ]) @binding
-((optional_parameter_declaration type: [
-    (template_type name: (type_identifier) @_holder
-      arguments: (template_argument_list . (type_descriptor type: (_) @type)))
-    (qualified_identifier
-      name: (template_type name: (type_identifier) @_holder
-        arguments: (template_argument_list . (type_descriptor type: (_) @type))))
-  ]
-  declarator: [
-    (identifier) @name
-    (pointer_declarator declarator: (identifier) @name)
-    (pointer_declarator declarator: (pointer_declarator declarator: (identifier) @name))
-    (reference_declarator (identifier) @name)
-    (array_declarator declarator: (identifier) @name)
-  ]) @binding
-  (#any-of? @_holder "shared_ptr" "unique_ptr" "weak_ptr" "optional" "reference_wrapper"
-    "TSharedPtr" "TSharedRef" "TWeakPtr" "TUniquePtr" "TObjectPtr" "TWeakObjectPtr"))
 (optional_parameter_declaration type: (_) @type declarator: [
     (identifier) @name
     (pointer_declarator declarator: (identifier) @name)
@@ -664,8 +592,14 @@
 (call_expression function: (qualified_identifier !scope name: (identifier) @name)
   arguments: (argument_list) @arguments) @reference.calls
 
-; Through `this`, a value, a member of `this`, or an expression whose type is not said.
+; Through `this`, a value, a member of `this`, what a call or member gives, a cast or a new
+; value, and last any expression, which only says that the name is a member.
 (call_expression function: (field_expression argument: (this) @own field: [
+    (field_identifier) @name
+    (template_method name: (field_identifier) @name)
+  ])
+  arguments: (argument_list) @arguments) @reference.calls
+(call_expression function: (field_expression argument: (parenthesized_expression (pointer_expression argument: (this) @own)) field: [
     (field_identifier) @name
     (template_method name: (field_identifier) @name)
   ])
@@ -682,31 +616,62 @@
   arguments: (argument_list) @arguments) @reference.calls
 (call_expression function: (field_expression argument: [
     (call_expression function: [
-      (identifier) @given
-      (qualified_identifier name: (identifier) @given)
-      (field_expression field: (field_identifier) @given)
+      (identifier) @given @bare
+      (template_function name: (identifier) @given @bare)
+      (qualified_identifier scope: [
+        (namespace_identifier) @scope
+        (template_type name: (type_identifier) @scope)
+      ] name: (identifier) @given)
+      (qualified_identifier name: (qualified_identifier scope: [
+        (namespace_identifier) @scope
+        (template_type name: (type_identifier) @scope)
+      ] name: (identifier) @given))
+      (field_expression argument: (identifier) @receiver field: (field_identifier) @given)
+      (field_expression argument: (this) @own field: (field_identifier) @given)
+      (field_expression argument: (field_expression argument: (this) field: (field_identifier) @receiver)
+        field: (field_identifier) @given)
     ])
-    (field_expression argument: [
-      (identifier) (field_expression) (call_expression) (subscript_expression)
-      (parenthesized_expression)
-    ] field: (field_identifier) @given)
+    (field_expression argument: (identifier) @receiver field: (field_identifier) @given)
   ] field: [
     (field_identifier) @name
     (template_method name: (field_identifier) @name)
   ])
   arguments: (argument_list) @arguments) @reference.calls
-((call_expression function: (field_expression argument: (_) @receiver field: [
+((call_expression function: (field_expression argument: (call_expression function: [
+      (template_function name: (identifier) @_make
+        arguments: (template_argument_list . (type_descriptor type: (_) @scope)))
+      (qualified_identifier name: (template_function name: (identifier) @_make
+        arguments: (template_argument_list . (type_descriptor type: (_) @scope))))
+    ]) field: [
     (field_identifier) @name
     (template_method name: (field_identifier) @name)
   ])
   arguments: (argument_list) @arguments) @reference.calls
-  (#match? @receiver "[^A-Za-z0-9_]")
-  (#not-match? @receiver "^this->[A-Za-z0-9_]+$")
-  (#not-match? @receiver "[A-Za-z0-9_][)]$|[.>][A-Za-z0-9_]+$|[(][)]$"))
+  (#any-of? @_make "make_unique" "make_shared" "static_cast" "dynamic_cast" "reinterpret_cast"
+    "const_cast" "static_pointer_cast" "dynamic_pointer_cast" "Cast" "CastChecked" "NewObject"
+    "MakeShared" "MakeUnique" "CreateDefaultSubobject" "cast" "dyn_cast" "dyn_cast_or_null"))
+(call_expression function: (field_expression argument: [
+    (new_expression type: (_) @scope)
+    (parenthesized_expression (new_expression type: (_) @scope))
+    (compound_literal_expression type: (_) @scope)
+  ] field: [
+    (field_identifier) @name
+    (template_method name: (field_identifier) @name)
+  ])
+  arguments: (argument_list) @arguments) @reference.calls
+(call_expression function: (field_expression argument: (_) @receiver field: [
+    (field_identifier) @name
+    (template_method name: (field_identifier) @name)
+  ])
+  arguments: (argument_list) @arguments) @reference.calls
 
 ; ---- Other uses ----
 
 (field_expression argument: (this) @own field: [
+    (field_identifier) @name
+    (template_method name: (field_identifier) @name)
+  ]) @reference.member
+(field_expression argument: (parenthesized_expression (pointer_expression argument: (this) @own)) field: [
     (field_identifier) @name
     (template_method name: (field_identifier) @name)
   ]) @reference.member
@@ -720,25 +685,50 @@
   ]) @reference.member
 (field_expression argument: [
     (call_expression function: [
-      (identifier) @given
-      (qualified_identifier name: (identifier) @given)
-      (field_expression field: (field_identifier) @given)
+      (identifier) @given @bare
+      (template_function name: (identifier) @given @bare)
+      (qualified_identifier scope: [
+        (namespace_identifier) @scope
+        (template_type name: (type_identifier) @scope)
+      ] name: (identifier) @given)
+      (qualified_identifier name: (qualified_identifier scope: [
+        (namespace_identifier) @scope
+        (template_type name: (type_identifier) @scope)
+      ] name: (identifier) @given))
+      (field_expression argument: (identifier) @receiver field: (field_identifier) @given)
+      (field_expression argument: (this) @own field: (field_identifier) @given)
+      (field_expression argument: (field_expression argument: (this) field: (field_identifier) @receiver)
+        field: (field_identifier) @given)
     ])
-    (field_expression argument: [
-      (identifier) (field_expression) (call_expression) (subscript_expression)
-      (parenthesized_expression)
-    ] field: (field_identifier) @given)
+    (field_expression argument: (identifier) @receiver field: (field_identifier) @given)
   ] field: [
     (field_identifier) @name
     (template_method name: (field_identifier) @name)
   ]) @reference.member
-((field_expression argument: (_) @receiver field: [
+((field_expression argument: (call_expression function: [
+      (template_function name: (identifier) @_make
+        arguments: (template_argument_list . (type_descriptor type: (_) @scope)))
+      (qualified_identifier name: (template_function name: (identifier) @_make
+        arguments: (template_argument_list . (type_descriptor type: (_) @scope))))
+    ]) field: [
     (field_identifier) @name
     (template_method name: (field_identifier) @name)
   ]) @reference.member
-  (#match? @receiver "[^A-Za-z0-9_]")
-  (#not-match? @receiver "^this->[A-Za-z0-9_]+$")
-  (#not-match? @receiver "[A-Za-z0-9_][)]$|[.>][A-Za-z0-9_]+$|[(][)]$"))
+  (#any-of? @_make "make_unique" "make_shared" "static_cast" "dynamic_cast" "reinterpret_cast"
+    "const_cast" "static_pointer_cast" "dynamic_pointer_cast" "Cast" "CastChecked" "NewObject"
+    "MakeShared" "MakeUnique" "CreateDefaultSubobject" "cast" "dyn_cast" "dyn_cast_or_null"))
+(field_expression argument: [
+    (new_expression type: (_) @scope)
+    (parenthesized_expression (new_expression type: (_) @scope))
+    (compound_literal_expression type: (_) @scope)
+  ] field: [
+    (field_identifier) @name
+    (template_method name: (field_identifier) @name)
+  ]) @reference.member
+(field_expression argument: (_) @receiver field: [
+    (field_identifier) @name
+    (template_method name: (field_identifier) @name)
+  ]) @reference.member
 (qualified_identifier scope: [
       (namespace_identifier) @scope
       (template_type name: (type_identifier) @scope)

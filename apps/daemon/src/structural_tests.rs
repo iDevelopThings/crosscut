@@ -142,13 +142,22 @@ fn site(site: &SiteFacts) -> String {
     if let Some(given) = site.arguments {
         write!(out, " giving {given}").unwrap();
     }
-    match &site.through {
+    out.push_str(&through(&site.through));
+    out
+}
+
+fn through(of: &Through) -> String {
+    let mut out = String::new();
+    match of {
         Through::Unknown => {}
         Through::Bare => out.push_str(" bare"),
         Through::Own => out.push_str(" through its own"),
         Through::Untyped => out.push_str(" through a value"),
         Through::Named(name) => write!(out, " through {name}").unwrap(),
-        Through::Given(name) => write!(out, " through what {name} gives").unwrap(),
+        Through::Given(name, of) => {
+            write!(out, " through what {name} gives").unwrap();
+            out.push_str(&through(of));
+        }
         Through::Value(name) => write!(out, " through value {name:?}").unwrap(),
     }
     out
@@ -284,8 +293,8 @@ fn every_shipped_dialect_compiles_and_every_fixture_yields_its_recorded_facts() 
     assert!(mismatches.is_empty(), "{}", mismatches.join("\n"));
 }
 
-/// A dialect's query and each injection's, as one text; a dialect without injections is its
-/// query alone.
+/// What a dialect's facts depend on beside its grammar, as one text: its query, each
+/// injection's, and its other rules where it has any. One with a query alone is that query.
 fn queries(rule: &crosscut_contracts::graph::StructuralRules) -> String {
     let mut text = rule.tags_query.clone();
     for injection in &rule.injections {
@@ -295,6 +304,15 @@ fn queries(rule: &crosscut_contracts::graph::StructuralRules) -> String {
             injection.node, injection.tags_query
         )
         .unwrap();
+    }
+    for pattern in &rule.blanked {
+        write!(text, "\n;; blanked {pattern}").unwrap();
+    }
+    for holder in &rule.holders {
+        write!(text, "\n;; holder {holder}").unwrap();
+    }
+    if rule.parameters != Default::default() {
+        write!(text, "\n;; {:?}", rule.parameters).unwrap();
     }
     text
 }

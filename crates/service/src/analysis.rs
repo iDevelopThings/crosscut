@@ -434,7 +434,7 @@ impl Model {
         let member = def.flags & MEMBER != 0;
         let mut fan_in = stats.references;
         // One definition and its declaration are one symbol.
-        let paired = stats.definitions == 2 && stats.declarations == 1;
+        let paired = stats.declarations > 0 && stats.definitions - stats.declarations == 1;
         let mut sole_in = if stats.definitions == 1 || paired {
             stats.references
         } else {
@@ -442,7 +442,7 @@ impl Model {
         };
         if member {
             fan_in += stats.member_references;
-            if stats.members == 1 || (paired && stats.members == 2) {
+            if stats.members == 1 || paired {
                 sole_in += stats.member_references;
             }
         }
@@ -664,10 +664,16 @@ fn contribute(stats: &mut dyn StatsMut, package: Option<u32>, read: &Read, add: 
         if def.flags & DECLARES != 0 {
             step(&mut s.declarations);
         }
-        bump(&mut s.packages, package, add);
+        // A thing is of the package that defines it, not of each that declares it.
+        let defines = def.flags & DECLARES == 0;
+        if defines {
+            bump(&mut s.packages, package, add);
+        }
         if def.flags & MEMBER != 0 {
             step(&mut s.members);
-            bump(&mut s.member_packages, package, add);
+            if defines {
+                bump(&mut s.member_packages, package, add);
+            }
         }
         if def.flags & IN_INTERFACE != 0 {
             step(&mut s.interface_members);

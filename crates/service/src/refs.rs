@@ -11,6 +11,8 @@
 //!
 //! [`SymbolIndex::definitions`]: crosscut_contracts::store::SymbolIndex::definitions
 
+use std::rc::Rc;
+
 use crosscut_contracts::error::DomainError;
 use crosscut_contracts::evidence::GapReason;
 use crosscut_contracts::graph::{MATCHES_ANSWERED, Matched, Symbol, SymbolHandle, SymbolRef};
@@ -66,15 +68,18 @@ impl View<'_> {
             return Ok(resolved);
         }
         let mut located: Vec<Located> = Vec::new();
+        let matched = resolved.located.len() as u32;
         for at in resolved.located {
-            let at = self.defining(at)?;
-            if located.iter().any(|l| l.symbol.handle == at.symbol.handle) {
-                resolved.matched.total -= 1;
-                resolved.matched.answered -= 1;
-            } else {
-                located.push(at);
+            for at in self.defining(at)? {
+                if !located.iter().any(|l| l.symbol.handle == at.symbol.handle) {
+                    located.push(at);
+                }
             }
         }
+        let unanswered = resolved.matched.total - matched;
+        resolved.matched.total = unanswered + located.len() as u32;
+        located.truncate(MATCHES_ANSWERED as usize);
+        resolved.matched.answered = located.len() as u32;
         resolved.located = located;
         Ok(resolved)
     }
@@ -218,7 +223,10 @@ impl View<'_> {
             }
         }
         let matches = if exact.is_empty() { ending } else { exact };
-        let mut matches: Vec<Symbol> = fold(matches).into_iter().map(|f| f.symbol).collect();
+        let mut matches: Vec<Symbol> = fold(matches)
+            .into_iter()
+            .map(|f| Rc::unwrap_or_clone(f.symbol))
+            .collect();
         matches.sort_by(|a, b| {
             (&a.handle.qualified_name, &a.handle.path, a.name_line).cmp(&(
                 &b.handle.qualified_name,

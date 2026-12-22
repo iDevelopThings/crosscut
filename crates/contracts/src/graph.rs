@@ -63,8 +63,11 @@ pub struct StructuralRules {
     ///   before it (`Widget` in `Widget::Make()`), `@receiver` on the value before it (`w` in
     ///   `w.Draw()`), `@own` on a receiver that is the enclosing type's own value (`this`),
     ///   `@given` on the name of the member or function whose value or result it is (`Lid` in
-    ///   `box.Lid().Close()`), and `@bare` on the reference itself when nothing is before it.
-    ///   Beside `@binding`, `@given` says what the name was set to where no type is written.
+    ///   `box.Lid().Close()`), with `@scope`, `@receiver`, `@own` or `@bare` then saying what
+    ///   that is reached through; and `@bare` on the reference itself when nothing is before
+    ///   it. Beside `@binding`, `@given` says what the name was set to where no type is written.
+    ///   Of two patterns that match one site, the one that says more is kept, so a pattern for
+    ///   any receiver can stand beside those for the ones it is understood through.
     /// - A capture whose name starts with `_` is free for the query's own predicates.
     ///
     /// One name defines one thing: of definitions at the same name, the one whose pattern
@@ -97,6 +100,9 @@ pub struct StructuralRules {
     /// offset stays. For text a preprocessor removes that the grammar cannot place, such as a
     /// macro between `class` and its name.
     pub blanked: Vec<String>,
+    /// Types that hold one value and are used as it, such as a smart pointer, by name: where
+    /// `@type` captures one with type arguments, the type is its first argument.
+    pub holders: Vec<String>,
     /// Further grammars for parts of the file this grammar leaves unparsed, such as the inline
     /// text of a block grammar. Their facts join this grammar's, nested by range.
     pub injections: Vec<Injection>,
@@ -314,9 +320,10 @@ pub enum Through {
     Value(String),
     /// A value whose type its declaration does not say, so only that it is a member.
     Untyped,
-    /// What the member or function of this name gives, whatever holds it: `Lid` in
-    /// `box.Lid().Close()`, or what a value was declared with and not by its type.
-    Given(String),
+    /// What the member or function of this name gives, itself reached through the other: `Lid`
+    /// through the value `box` in `box.Lid().Close()`, or what a value was declared with and
+    /// not by its type.
+    Given(String, Box<Through>),
 }
 
 /// What a reference's name can name.

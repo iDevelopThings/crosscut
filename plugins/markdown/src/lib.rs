@@ -76,6 +76,7 @@ impl LanguagePlugin for MarkdownPlugin {
                 .collect(),
             parameters: ParameterRules::default(),
             blanked: Vec::new(),
+            holders: Vec::new(),
             rules_version: RULES_VERSION,
             implements_by_method_set: false,
             references_any_language: true,

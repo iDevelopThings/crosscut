@@ -66,6 +66,7 @@ use crosscut_contracts::source::{ByteRange, LineSpan, WorkspacePath};
 use crosscut_contracts::store::{NameMatch, PAGE_LIMIT};
 use crosscut_contracts::walk::{ChangesError, CommitFiles, GitChange, GitSide};
 
+use crate::candidates::fold;
 use crate::changes::{ChangedSide, MAX_CHANGED_FILES};
 use crate::indexer::Indexer;
 use crate::lines::{Lines, changed_lines};
@@ -1008,7 +1009,12 @@ impl<'a> Call<'a> {
         let shared_by = found.len() as u32;
         let in_file: Vec<&Symbol> = match &path {
             Some(path) => found.iter().filter(|s| &s.handle.path == path).collect(),
-            None => found.iter().collect(),
+            // What only declares a definition here names no other symbol.
+            None => {
+                let symbols = fold(found.clone());
+                let is = |s: &&Symbol| symbols.iter().any(|f| f.symbol.handle == s.handle);
+                found.iter().filter(is).collect()
+            }
         };
         let chosen = match (ordinal, &path) {
             (Some(_), None) => {

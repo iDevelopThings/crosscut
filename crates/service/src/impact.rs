@@ -22,7 +22,7 @@ use crosscut_contracts::analysis::{
 use crosscut_contracts::error::DomainError;
 use crosscut_contracts::evidence::{Confidence, GapReason};
 use crosscut_contracts::graph::{
-    Edge, EdgeKind, EdgeTarget, FileFacts, GraphResult, SiteLocation, SymbolHandle,
+    Edge, EdgeKind, EdgeTarget, FileFacts, GraphResult, SiteLocation, Symbol, SymbolHandle,
 };
 use crosscut_contracts::plugin::LanguageId;
 use crosscut_contracts::resource::RequestContext;
@@ -30,7 +30,8 @@ use crosscut_contracts::revision::Snapshot;
 use crosscut_contracts::source::{ByteRange, WorkspacePath};
 use crosscut_contracts::store::{HitCursor, PAGE_LIMIT};
 
-use crate::edges::{Gaps, Located, View, answer};
+use crate::candidates::Named;
+use crate::edges::{CANDIDATES, Gaps, Located, View, answer};
 use crate::graph::StoredGraph;
 use crate::lines::{Lines, changed_lines};
 
@@ -361,10 +362,11 @@ impl StoredGraph {
                     visited.insert((symbol.handle.path.clone(), symbol.handle.name_range));
                     if let Some(at) = view.located(symbol)? {
                         // The callers of what a changed declaration declares name both.
-                        let at = view.defining(at)?;
-                        let own = &at.symbol.handle;
-                        visited.insert((own.path.clone(), own.name_range));
-                        queue.push_back((at, of as u32, 1));
+                        for at in view.defining(at)? {
+                            let own = &at.symbol.handle;
+                            visited.insert((own.path.clone(), own.name_range));
+                            queue.push_back((at, of as u32, 1));
+                        }
                     }
                 }
                 None => {
@@ -450,7 +452,35 @@ impl StoredGraph {
         removed: &ChangedSymbol,
         gaps: &mut Gaps,
     ) -> Result<Vec<Edge>, DomainError> {
-        let own = view.named_one(&removed.name, &removed.language)?;
+        // Among the candidates of a site, so one that means another definition is told apart.
+        let gone = Symbol {
+            handle: SymbolHandle {
+                revision: view.revision,
+                path: removed.path.clone(),
+                name_range: ByteRange {
+                    start: u32::MAX,
+                    end: u32::MAX,
+                },
+                qualified_name: SymbolHandle::qualify(&removed.containers, &removed.name),
+            },
+            name: removed.name.clone(),
+            containers: removed.containers.clone(),
+            kind: removed.kind.clone(),
+            language: removed.language.clone(),
+            body: ByteRange {
+                start: u32::MAX,
+                end: u32::MAX,
+            },
+            name_line: removed.lines.first,
+            body_lines: removed.lines,
+            signature: Default::default(),
+        };
+        let candidates_in = |language: &LanguageId| -> Result<Named, DomainError> {
+            let mut named = view.named_one(&removed.name, language)?;
+            named.include(&gone);
+            Ok(named)
+        };
+        let own = candidates_in(&removed.language)?;
         // The candidates of a site in another language that names any, once asked.
         let mut every = None;
         let mut edges = Vec::new();
@@ -488,10 +518,19 @@ impl StoredGraph {
                 } else {
                     match &mut every {
                         Some(every) => every,
-                        slot => slot.insert(view.named_one(&removed.name, &hit.language)?),
+                        slot => slot.insert(candidates_in(&hit.language)?),
                     }
                 };
-                let named = view.candidates_at(&hit.path, &file, reference, candidates, gaps)?;
+                let mut named = view.meant(&hit.path, &file, reference, candidates)?.symbols;
+                let all = named.len();
+                named.retain(|symbol| symbol.handle != gone.handle);
+                if named.len() == all {
+                    continue;
+                }
+                if named.len() > CANDIDATES as usize {
+                    gaps.crowded(&removed.name);
+                    named.truncate(CANDIDATES as usize);
+                }
                 if named.is_empty() {
                     edges.push(Edge {
                         from,
@@ -505,7 +544,7 @@ impl StoredGraph {
                     for candidate in &named {
                         edges.push(Edge {
                             from: from.clone(),
-                            to: EdgeTarget::Symbol(candidate.clone()),
+                            to: EdgeTarget::Symbol((**candidate).clone()),
                             kind: reference.kind,
                             confidence: Confidence::Inferred,
                             candidates: named.len() as u32,

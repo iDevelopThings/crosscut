@@ -9,7 +9,8 @@
 //! signature  = varint flags, then what they say is there: varint least, varint most, string type
 //!                                         (1 declares, 2 least, 4 most, 8 type)
 //! site       = varint flags, then what they say is there: varint arguments, string through
-//!                                         (1 arguments, then the through code times 2)
+//!                                         (1 arguments, then the through code times 2);
+//!                                         a given through is its name, code and own through
 //! range      = varint start  varint length                   (end = start + length)
 //! lines      = varint first  varint count                    (last = first + count)
 //! option     = varint 0 for None, n + 1 for Some(n)
@@ -281,6 +282,18 @@ fn edge_kind(code: u64) -> StoreResult<EdgeKind> {
     })
 }
 
+fn through_code(through: &Through) -> u64 {
+    match through {
+        Through::Unknown => 0,
+        Through::Bare => 1,
+        Through::Own => 2,
+        Through::Named(_) => 3,
+        Through::Value(_) => 4,
+        Through::Untyped => 5,
+        Through::Given(..) => 6,
+    }
+}
+
 fn reach_code(reach: Reach) -> u64 {
     match reach {
         Reach::Any => 0,
@@ -407,21 +420,23 @@ impl Writer {
     }
 
     fn site(&mut self, site: &SiteFacts) {
-        let (code, name) = match &site.through {
-            Through::Unknown => (0, None),
-            Through::Bare => (1, None),
-            Through::Own => (2, None),
-            Through::Named(name) => (3, Some(name)),
-            Through::Value(name) => (4, Some(name)),
-            Through::Untyped => (5, None),
-            Through::Given(name) => (6, Some(name)),
-        };
-        self.varint(u64::from(site.arguments.is_some()) | code << 1);
+        self.varint(u64::from(site.arguments.is_some()) | through_code(&site.through) << 1);
         if let Some(arguments) = site.arguments {
             self.varint(u64::from(arguments));
         }
-        if let Some(name) = name {
-            self.string(name);
+        self.through(&site.through);
+    }
+
+    /// What follows a through's code.
+    fn through(&mut self, through: &Through) {
+        match through {
+            Through::Unknown | Through::Bare | Through::Own | Through::Untyped => {}
+            Through::Named(name) | Through::Value(name) => self.string(name),
+            Through::Given(name, of) => {
+                self.string(name);
+                self.varint(through_code(of));
+                self.through(of);
+            }
         }
     }
 }
@@ -558,16 +573,24 @@ impl Reader<'_> {
         };
         Ok(SiteFacts {
             arguments,
-            through: match flags >> 1 {
-                0 => Through::Unknown,
-                1 => Through::Bare,
-                2 => Through::Own,
-                3 => Through::Named(self.string()?),
-                4 => Through::Value(self.string()?),
-                5 => Through::Untyped,
-                6 => Through::Given(self.string()?),
-                other => return Err(corrupt(format!("unknown through code {other}"))),
-            },
+            through: self.through(flags >> 1)?,
+        })
+    }
+
+    fn through(&mut self, code: u64) -> StoreResult<Through> {
+        Ok(match code {
+            0 => Through::Unknown,
+            1 => Through::Bare,
+            2 => Through::Own,
+            3 => Through::Named(self.string()?),
+            4 => Through::Value(self.string()?),
+            5 => Through::Untyped,
+            6 => {
+                let name = self.string()?;
+                let of = self.varint()?;
+                Through::Given(name, Box::new(self.through(of)?))
+            }
+            other => return Err(corrupt(format!("unknown through code {other}"))),
         })
     }
 }
@@ -705,7 +728,14 @@ mod tests {
                 Through::Untyped,
                 Through::Named("Box".into()),
                 Through::Value("lid_".into()),
-                Through::Given("Lid".into()),
+                Through::Given("Lid".into(), Box::new(Through::Untyped)),
+                Through::Given(
+                    "Lid".into(),
+                    Box::new(Through::Given(
+                        "Box".into(),
+                        Box::new(Through::Named("ui".into())),
+                    )),
+                ),
             ] {
                 let site = SiteFacts { arguments, through };
                 let stored = encode_site(&site);

@@ -1,0 +1,790 @@
+{
+ "about": "C++ calls whose receiver is an expression, and names that several definitions or declarations share (ADR 0002 §4): what a call gives types a receiver only when its own holder is known, so a function of the same name elsewhere never types it; a member call through any expression is an edge; forward declarations, however many, are one symbol with the class; overloads that take as many parameters are all answered for either's declaration; the pair is one symbol to anchors, change impact and the ranked reads too.",
+ "checkouts": {
+  "a": {
+   "repository": [],
+   "files": {
+    "lib.h": [
+     "#pragma once\n",
+     "class Settings { public: void Save(); };\n",
+     "class Widget { public: void Save(); void Run(); void Twice(); };\n",
+     "Settings& get();\n",
+     "namespace ui { void Draw(); inline namespace v1 { void Glow(); } }\n",
+     "namespace gfx = ui;\n",
+     "void Log(int);\n",
+     "void Log(const char*);\n",
+     "std::shared_ptr<Widget> Make();\n",
+     "class Node { public: virtual void Tick() = 0; };\n"
+    ],
+    "lib.cpp": [
+     "#include \"lib.h\"\n",
+     "void Settings::Save() {}\n",
+     "void Widget::Save() {}\n",
+     "void Widget::Run() { (*this).Twice(); }\n",
+     "void Widget::Twice() {}\n",
+     "void ui::Draw() {}\n",
+     "void ui::v1::Glow() {}\n",
+     "void Log(int) { }\n",
+     "void Log(const char*) { ; }\n"
+    ],
+    "use.cpp": [
+     "#include \"lib.h\"\n",
+     "void Bare() { using namespace ui; Draw(); }\n",
+     "void Alias() { gfx::Draw(); }\n",
+     "void Inline() { ui::Glow(); }\n",
+     "void Smart() { std::unique_ptr<Widget> p; p.get()->Save(); auto* w = p.get(); w->Save(); }\n",
+     "void Free() { get().Save(); }\n",
+     "void Made() { Make()->Run(); }\n",
+     "void Cast(Node* n) { static_cast<Widget*>(n)->Run(); }\n",
+     "void Fresh() { std::make_unique<Widget>()->Run(); }\n",
+     "void Iterate(std::vector<Widget*>& all) { for (auto it = all.begin(); it != all.end(); ++it) (*it)->Run(); }\n",
+     "void Deep() { a::b::Get()->Run(); }\n",
+     "void Second(std::map<int, Settings>& m) { auto it = m.find(1); it->second.Save(); }\n",
+     "void Type() { Actor* actor = nullptr; }\n"
+    ],
+    "z/actor.h": "class Actor { public: int hp; };\n",
+    "fwd/f00.h": "class Actor;\n",
+    "fwd/f01.h": "class Actor;\n",
+    "fwd/f02.h": "class Actor;\n",
+    "fwd/f03.h": "class Actor;\n",
+    "fwd/f04.h": "class Actor;\n",
+    "fwd/f05.h": "class Actor;\n",
+    "fwd/f06.h": "class Actor;\n",
+    "fwd/f07.h": "class Actor;\n",
+    "fwd/f08.h": "class Actor;\n",
+    "fwd/f09.h": "class Actor;\n",
+    "fwd/f10.h": "class Actor;\n",
+    "fwd/f11.h": "class Actor;\n",
+    "fwd/f12.h": "class Actor;\n",
+    "fwd/f13.h": "class Actor;\n",
+    "fwd/f14.h": "class Actor;\n",
+    "fwd/f15.h": "class Actor;\n",
+    "fwd/f16.h": "class Actor;\n",
+    "fwd/f17.h": "class Actor;\n",
+    "fwd/f18.h": "class Actor;\n",
+    "fwd/f19.h": "class Actor;\n",
+    "fwd/f20.h": "class Actor;\n",
+    "fwd/f21.h": "class Actor;\n",
+    "fwd/f22.h": "class Actor;\n",
+    "fwd/f23.h": "class Actor;\n",
+    "fwd/f24.h": "class Actor;\n",
+    "fwd/f25.h": "class Actor;\n",
+    "fwd/f26.h": "class Actor;\n",
+    "fwd/f27.h": "class Actor;\n",
+    "fwd/f28.h": "class Actor;\n",
+    "fwd/f29.h": "class Actor;\n",
+    "fwd/f30.h": "class Actor;\n",
+    "fwd/f31.h": "class Actor;\n",
+    "fwd/f32.h": "class Actor;\n",
+    "fwd/f33.h": "class Actor;\n",
+    "fwd/f34.h": "class Actor;\n",
+    "fwd/f35.h": "class Actor;\n",
+    "fwd/f36.h": "class Actor;\n",
+    "fwd/f37.h": "class Actor;\n",
+    "fwd/f38.h": "class Actor;\n",
+    "fwd/f39.h": "class Actor;\n",
+    "size.cpp": "struct Lid { int size(); };\nint Lid::size() { return 1; }\nint Count(Lid& lid, std::vector<int>& v) { return lid.size() + v.size(); }\n"
+   }
+  }
+ },
+ "steps": [
+  {
+   "open": "a"
+  },
+  {
+   "about": "A namespace's function defined as `ui::Draw` is no type's member: a bare call reaches it.",
+   "call": "graph.neighbors",
+   "params": {
+    "workspace_id": "$a",
+    "symbol": {
+     "path": "use.cpp",
+     "line": 2
+    },
+    "direction": "outgoing",
+    "kinds": [
+     "calls"
+    ]
+   },
+   "expect": {
+    "answers": [
+     {
+      "edges": [
+       {
+        "candidates": 1,
+        "to": {
+         "qualified_name": "ui.Draw",
+         "path": "lib.cpp",
+         "line": 6
+        }
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "about": "Through another name for the namespace.",
+   "call": "graph.neighbors",
+   "params": {
+    "workspace_id": "$a",
+    "symbol": {
+     "path": "use.cpp",
+     "line": 3
+    },
+    "direction": "outgoing",
+    "kinds": [
+     "calls"
+    ]
+   },
+   "expect": {
+    "answers": [
+     {
+      "edges": [
+       {
+        "candidates": 1,
+        "to": {
+         "qualified_name": "ui.Draw",
+         "path": "lib.cpp",
+         "line": 6
+        }
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "about": "What an inline namespace holds is its parent's.",
+   "call": "graph.neighbors",
+   "params": {
+    "workspace_id": "$a",
+    "symbol": {
+     "path": "use.cpp",
+     "line": 4
+    },
+    "direction": "outgoing",
+    "kinds": [
+     "calls"
+    ]
+   },
+   "expect": {
+    "answers": [
+     {
+      "edges": [
+       {
+        "candidates": 1,
+        "to": {
+         "qualified_name": "ui.v1.Glow",
+         "path": "lib.cpp",
+         "line": 7
+        }
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "about": "`p.get()` is unique_ptr's, not the free `get`: nothing says which Save, chained or kept in an `auto`.",
+   "call": "graph.neighbors",
+   "params": {
+    "workspace_id": "$a",
+    "symbol": {
+     "path": "use.cpp",
+     "line": 5
+    },
+    "direction": "outgoing",
+    "kinds": [
+     "calls"
+    ]
+   },
+   "expect": {
+    "answers": [
+     {
+      "edges": {
+       "$select": {
+        "name": "Save"
+       },
+       "$are": [
+        {
+         "candidates": 2,
+         "to": {
+          "qualified_name": "Settings.Save",
+          "path": "lib.cpp",
+          "line": 2
+         }
+        },
+        {
+         "candidates": 2,
+         "to": {
+          "qualified_name": "Widget.Save",
+          "path": "lib.cpp",
+          "line": 3
+         }
+        },
+        {
+         "candidates": 2,
+         "to": {
+          "qualified_name": "Settings.Save",
+          "path": "lib.cpp",
+          "line": 2
+         }
+        },
+        {
+         "candidates": 2,
+         "to": {
+          "qualified_name": "Widget.Save",
+          "path": "lib.cpp",
+          "line": 3
+         }
+        }
+       ]
+      }
+     }
+    ]
+   }
+  },
+  {
+   "about": "The free `get`, called by its bare name, returns Settings.",
+   "call": "graph.neighbors",
+   "params": {
+    "workspace_id": "$a",
+    "symbol": {
+     "path": "use.cpp",
+     "line": 6
+    },
+    "direction": "outgoing",
+    "kinds": [
+     "calls"
+    ]
+   },
+   "expect": {
+    "answers": [
+     {
+      "edges": {
+       "$select": {
+        "name": "Save"
+       },
+       "$are": [
+        {
+         "candidates": 1,
+         "to": {
+          "qualified_name": "Settings.Save",
+          "path": "lib.cpp",
+          "line": 2
+         }
+        }
+       ]
+      }
+     }
+    ]
+   }
+  },
+  {
+   "about": "A function returning a smart pointer gives what it holds.",
+   "call": "graph.neighbors",
+   "params": {
+    "workspace_id": "$a",
+    "symbol": {
+     "path": "use.cpp",
+     "line": 7
+    },
+    "direction": "outgoing",
+    "kinds": [
+     "calls"
+    ]
+   },
+   "expect": {
+    "answers": [
+     {
+      "edges": {
+       "$select": {
+        "name": "Run"
+       },
+       "$are": [
+        {
+         "candidates": 1,
+         "to": {
+          "qualified_name": "Widget.Run",
+          "path": "lib.cpp",
+          "line": 4
+         }
+        }
+       ]
+      }
+     }
+    ]
+   }
+  },
+  {
+   "about": "A cast says the type.",
+   "call": "graph.neighbors",
+   "params": {
+    "workspace_id": "$a",
+    "symbol": {
+     "path": "use.cpp",
+     "line": 8
+    },
+    "direction": "outgoing",
+    "kinds": [
+     "calls"
+    ]
+   },
+   "expect": {
+    "answers": [
+     {
+      "edges": {
+       "$select": {
+        "name": "Run"
+       },
+       "$are": [
+        {
+         "candidates": 1,
+         "to": {
+          "qualified_name": "Widget.Run",
+          "path": "lib.cpp",
+          "line": 4
+         }
+        }
+       ]
+      }
+     }
+    ]
+   }
+  },
+  {
+   "about": "So does what makes one.",
+   "call": "graph.neighbors",
+   "params": {
+    "workspace_id": "$a",
+    "symbol": {
+     "path": "use.cpp",
+     "line": 9
+    },
+    "direction": "outgoing",
+    "kinds": [
+     "calls"
+    ]
+   },
+   "expect": {
+    "answers": [
+     {
+      "edges": {
+       "$select": {
+        "name": "Run"
+       },
+       "$are": [
+        {
+         "candidates": 1,
+         "to": {
+          "qualified_name": "Widget.Run",
+          "path": "lib.cpp",
+          "line": 4
+         }
+        }
+       ]
+      }
+     }
+    ]
+   }
+  },
+  {
+   "about": "A dereferenced iterator says nothing, and the call is still an edge.",
+   "call": "graph.neighbors",
+   "params": {
+    "workspace_id": "$a",
+    "symbol": {
+     "path": "use.cpp",
+     "line": 10
+    },
+    "direction": "outgoing",
+    "kinds": [
+     "calls"
+    ]
+   },
+   "expect": {
+    "answers": [
+     {
+      "edges": {
+       "$select": {
+        "name": "Run"
+       },
+       "$are": [
+        {
+         "candidates": 1,
+         "to": {
+          "qualified_name": "Widget.Run",
+          "path": "lib.cpp",
+          "line": 4
+         }
+        }
+       ]
+      }
+     }
+    ]
+   }
+  },
+  {
+   "about": "So is one through a call the view does not define.",
+   "call": "graph.neighbors",
+   "params": {
+    "workspace_id": "$a",
+    "symbol": {
+     "path": "use.cpp",
+     "line": 11
+    },
+    "direction": "outgoing",
+    "kinds": [
+     "calls"
+    ]
+   },
+   "expect": {
+    "answers": [
+     {
+      "edges": {
+       "$select": {
+        "name": "Run"
+       },
+       "$are": [
+        {
+         "candidates": 1,
+         "to": {
+          "qualified_name": "Widget.Run",
+          "path": "lib.cpp",
+          "line": 4
+         }
+        }
+       ]
+      }
+     }
+    ]
+   }
+  },
+  {
+   "about": "A member of a value of unknown type is not looked up by its name.",
+   "call": "graph.neighbors",
+   "params": {
+    "workspace_id": "$a",
+    "symbol": {
+     "path": "use.cpp",
+     "line": 12
+    },
+    "direction": "outgoing",
+    "kinds": [
+     "calls"
+    ]
+   },
+   "expect": {
+    "answers": [
+     {
+      "edges": {
+       "$select": {
+        "name": "Save"
+       },
+       "$are": [
+        {
+         "candidates": 2,
+         "to": {
+          "qualified_name": "Settings.Save",
+          "path": "lib.cpp",
+          "line": 2
+         }
+        },
+        {
+         "candidates": 2,
+         "to": {
+          "qualified_name": "Widget.Save",
+          "path": "lib.cpp",
+          "line": 3
+         }
+        }
+       ]
+      }
+     }
+    ]
+   }
+  },
+  {
+   "about": "Forty forward declarations before it do not hide the class.",
+   "call": "graph.neighbors",
+   "params": {
+    "workspace_id": "$a",
+    "symbol": {
+     "path": "use.cpp",
+     "line": 13
+    },
+    "direction": "outgoing",
+    "kinds": [
+     "references"
+    ]
+   },
+   "expect": {
+    "answers": [
+     {
+      "edges": [
+       {
+        "candidates": 1,
+        "to": {
+         "qualified_name": "Actor",
+         "path": "z/actor.h"
+        }
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "about": "Incoming references of the class, asked of a forward declaration.",
+   "call": "graph.neighbors",
+   "params": {
+    "workspace_id": "$a",
+    "symbol": {
+     "path": "fwd/f07.h",
+     "line": 1
+    },
+    "direction": "incoming",
+    "kinds": [
+     "references"
+    ]
+   },
+   "expect": {
+    "matched": {
+     "total": 1
+    },
+    "answers": [
+     {
+      "symbol": {
+       "path": "z/actor.h"
+      },
+      "edges": [
+       {
+        "candidates": 1,
+        "from": {
+         "qualified_name": "Type"
+        }
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "about": "`(*this).Twice()` is the type's own.",
+   "call": "graph.neighbors",
+   "params": {
+    "workspace_id": "$a",
+    "symbol": {
+     "name": "Widget.Twice"
+    },
+    "direction": "incoming",
+    "kinds": [
+     "calls"
+    ]
+   },
+   "expect": {
+    "matched": {
+     "total": 1
+    },
+    "answers": [
+     {
+      "edges": [
+       {
+        "candidates": 1,
+        "from": {
+         "qualified_name": "Widget.Run"
+        }
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "about": "The declaration of one of two overloads that take one argument each names both definitions, never one of them as if it were known.",
+   "call": "graph.symbol_source",
+   "params": {
+    "workspace_id": "$a",
+    "symbol": {
+     "path": "lib.h",
+     "line": 8
+    }
+   },
+   "expect": {
+    "matched": {
+     "total": 2,
+     "answered": 2
+    },
+    "answers": [
+     {
+      "text": "void Log(int) { }"
+     },
+     {
+      "text": "void Log(const char*) { ; }"
+     }
+    ]
+   }
+  },
+  {
+   "about": "A type holds a member once, whatever declares the type again.",
+   "call": "graph.neighbors",
+   "params": {
+    "workspace_id": "$a",
+    "symbol": {
+     "name": "Widget.Run"
+    },
+    "direction": "incoming",
+    "kinds": [
+     "contains"
+    ]
+   },
+   "expect": {
+    "answers": [
+     {
+      "edges": [
+       {
+        "candidates": 1,
+        "from": {
+         "qualified_name": "Widget"
+        }
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "about": "A pure virtual nothing calls is listed: it declares nothing defined elsewhere.",
+   "call": "graph.unreferenced",
+   "params": {
+    "workspace_id": "$a",
+    "kinds": [
+     "method"
+    ]
+   },
+   "expect": {
+    "symbols": {
+     "$select": {
+      "name": "Tick"
+     },
+     "$are": [
+      {
+       "qualified_name": "Node.Tick"
+      }
+     ]
+    }
+   }
+  },
+  {
+   "about": "Fan-in lists the pair once, as its definition, with callers only it can have.",
+   "call": "graph.fan",
+   "params": {
+    "workspace_id": "$a",
+    "order": "in",
+    "kinds": [
+     "method"
+    ],
+    "limit": 50
+   },
+   "expect": {
+    "symbols": {
+     "$select": {
+      "symbol": {
+       "qualified_name": "Widget.Twice"
+      }
+     },
+     "$are": [
+      {
+       "symbol": {
+        "path": "lib.cpp"
+       },
+       "fan_in": 1,
+       "sole_fan_in": 1
+      }
+     ]
+    }
+   }
+  },
+  {
+   "about": "An anchor by qualified name takes the definition.",
+   "call": "anchor.create",
+   "params": {
+    "workspace_id": "$a",
+    "target": {
+     "kind": "symbol",
+     "qualified_name": "Widget.Run",
+     "language": "cpp"
+    }
+   },
+   "expect": {
+    "anchor": {
+     "path": "lib.cpp"
+    }
+   }
+  },
+  {
+   "about": "Changing only the declaration reaches the definition's callers. Removing a member lists the sites that meant it, not those of a type outside the workspace.",
+   "replace": [
+    {
+     "path": "a/size.cpp",
+     "replace": "struct Lid { int size(); };\nint Lid::size() { return 1; }\n",
+     "with": "struct Lid { };\n"
+    },
+    {
+     "path": "a/lib.h",
+     "replace": "void Twice();",
+     "with": "void Twice() ;"
+    }
+   ],
+   "call": "graph.change_impact",
+   "params": {
+    "workspace_id": "$a"
+   },
+   "expect": {
+    "callers": {
+     "$unordered": [
+      {
+       "depth": 1,
+       "edge": {
+        "name": "size",
+        "candidates": 0,
+        "site": {
+         "path": "size.cpp",
+         "line": 2,
+         "range": {
+          "start": 70
+         }
+        }
+       }
+      },
+      {
+       "depth": 1,
+       "edge": {
+        "name": "Twice",
+        "candidates": 1,
+        "from": {
+         "qualified_name": "Widget.Run"
+        },
+        "site": {
+         "path": "lib.cpp",
+         "line": 4
+        }
+       }
+      },
+      {
+       "depth": 1,
+       "edge": {
+        "name": "Lid",
+        "candidates": 1,
+        "site": {
+         "path": "size.cpp",
+         "line": 2
+        }
+       }
+      }
+     ]
+    }
+   }
+  }
+ ]
+}

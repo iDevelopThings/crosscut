@@ -52,6 +52,7 @@ pub(crate) struct Compiled {
     pub(crate) parameters: ParameterRules,
     /// Regexes whose first group is read as spaces.
     pub(crate) blanked: Vec<Regex>,
+    pub(crate) holders: Vec<String>,
     /// The grammars for nodes of a kind this one leaves unparsed, by that kind.
     pub(crate) injections: Vec<(String, Compiled)>,
 }
@@ -60,6 +61,7 @@ pub(crate) struct Compiled {
 pub(crate) fn compile(rules: &StructuralRules) -> Result<Compiled, String> {
     let mut compiled = compile_query(rules.grammar, &rules.tags_query)?;
     compiled.parameters = rules.parameters.clone();
+    compiled.holders = rules.holders.clone();
     for pattern in &rules.blanked {
         let regex = Regex::new(pattern)
             .map_err(|error| format!("the blanked regex `{pattern}` does not compile: {error}"))?;
@@ -178,6 +180,7 @@ fn compile_query(grammar: GrammarEntry, tags_query: &str) -> Result<Compiled, St
         not_in,
         parameters: ParameterRules::default(),
         blanked: Vec::new(),
+        holders: Vec::new(),
         injections: Vec::new(),
     })
 }

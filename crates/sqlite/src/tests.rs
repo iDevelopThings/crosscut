@@ -919,9 +919,9 @@ fn a_version_1_database_keeps_its_rows_and_postings_through_version_2() {
 
     let scratch = Scratch::new("from-version-1");
     let path = scratch.file("registry.db");
-    // One definition `Go` (a function) and one call of `x` inside it.
+    // One definition `Do` (a function) and one call of `x` inside it.
     let body: &[u8] = &[
-        4, 1, 2, b'G', b'o', 4, 5, 2, 0, 20, 0, 0, 1, 0, 1, 1, b'x', 0, 9, 1, 0, 1, 0, 0,
+        4, 1, 2, b'D', b'o', 4, 5, 2, 0, 20, 0, 0, 1, 0, 1, 1, b'x', 0, 9, 1, 0, 1, 0, 0,
     ];
     {
         let mut conn = Connection::open(&path).unwrap();
@@ -931,7 +931,7 @@ fn a_version_1_database_keeps_its_rows_and_postings_through_version_2() {
              INSERT INTO maps (id, base_key, conversion, state, created_at)
                  VALUES (1, zeroblob(32), zeroblob(32), 1, 0);
              INSERT INTO defs VALUES
-                 (1, 'go', 1, 0, 'Go', 'function', 5, 7, 0, 20, 0, 0, 1, NULL, '');
+                 (1, 'do', 1, 0, 'Do', 'function', 5, 7, 0, 20, 0, 0, 1, NULL, '');
              INSERT INTO refs VALUES (1, 'x', 1, 0, 'calls', 9, 10, 0, 0, 'any');",
         )
         .unwrap();
@@ -962,7 +962,7 @@ fn a_version_1_database_keeps_its_rows_and_postings_through_version_2() {
         .unwrap();
     assert_eq!(definitions, facts.definitions);
     assert_eq!(references, facts.references);
-    assert_eq!(definitions[0].name, "Go");
+    assert_eq!(definitions[0].name, "Do");
     assert_eq!(definitions[0].signature, Signature::default());
     assert_eq!(references[0].site, SiteFacts::default());
     let version: i64 = store

@@ -172,16 +172,42 @@ impl Collected {
     }
 }
 
-/// The last name in a type's text, before any type arguments: `Widget` of `ui::Widget<int>`.
-fn type_name(text: &str) -> Option<String> {
+/// The last name in a type's text, before any type arguments: `Widget` of `ui::Widget<int>`;
+/// of one of `holders`, its first argument's.
+fn type_name(text: &str, holders: &[String]) -> Option<String> {
     // A type defined where it is used has no name of its own to give.
     if text.contains('{') {
         return None;
     }
-    let text = text.split('<').next().unwrap_or(text);
-    text.split(|c: char| !c.is_alphanumeric() && c != '_')
-        .rfind(|part| !part.is_empty())
-        .map(str::to_owned)
+    let (own, arguments) = match text.split_once('<') {
+        Some((own, arguments)) => (own, Some(arguments)),
+        None => (text, None),
+    };
+    let name = own
+        .split(|c: char| !c.is_alphanumeric() && c != '_')
+        .rfind(|part| !part.is_empty())?;
+    match arguments {
+        Some(held) if holders.iter().any(|holder| holder == name) => {
+            let mut depth = 0;
+            let end = held.find(|c| {
+                depth += i32::from(c == '<') - i32::from(c == '>');
+                depth < 0 || (depth == 0 && c == ',')
+            });
+            type_name(&held[..end.unwrap_or(held.len())], holders)
+        }
+        _ => Some(name.to_owned()),
+    }
+}
+
+/// How much a through says, for the one kept of two that patterns gave one site.
+fn says(through: &Through) -> u8 {
+    match through {
+        Through::Unknown => 0,
+        Through::Untyped => 1,
+        Through::Given(_, of) if matches!(**of, Through::Unknown | Through::Untyped) => 2,
+        Through::Given(..) => 3,
+        Through::Value(_) | Through::Bare | Through::Own | Through::Named(_) => 4,
+    }
 }
 
 /// The least and most that a list's children count, as `rules` say; a most of `None` when one
@@ -308,17 +334,38 @@ fn collect(
                 .map(|(_, node)| *node)
         };
         let words = |node: Node<'_>| String::from_utf8_lossy(&bytes[node.byte_range()]);
-        let of_type = detail(Detail::Type).and_then(|node| type_name(&words(node)));
+        let of_type = detail(Detail::Type).and_then(|node| type_name(&words(node), &rules.holders));
+        let reached = if let Some(scope) = detail(Detail::Scope) {
+            type_name(&words(scope), &rules.holders).map_or(Through::Unknown, Through::Named)
+        } else if let Some(value) = detail(Detail::Receiver) {
+            // Only a value with a name can be looked up.
+            let text = words(value);
+            if text.chars().all(|c| c.is_alphanumeric() || c == '_') {
+                Through::Value(text.into_owned())
+            } else {
+                Through::Untyped
+            }
+        } else if detail(Detail::Own).is_some() {
+            Through::Own
+        } else if detail(Detail::Bare).is_some() {
+            Through::Bare
+        } else {
+            Through::Unknown
+        };
+        let through = match detail(Detail::Given) {
+            Some(given) => Through::Given(words(given).into_owned(), Box::new(reached)),
+            None => reached,
+        };
         match role {
             Role::Binding => all.bindings.push(Binding {
                 pattern: first_pattern + found.pattern_index,
                 name: text,
                 name_range,
                 range: range(node)?,
-                says: match (of_type, detail(Detail::Given)) {
+                says: match (of_type, through) {
                     (Some(name), _) => Through::Named(name),
-                    (None, Some(given)) => Through::Given(words(given).into_owned()),
-                    (None, None) => Through::Untyped,
+                    (None, given @ Through::Given(..)) => given,
+                    (None, _) => Through::Untyped,
                 },
             }),
             Role::Opaque => {
@@ -377,19 +424,7 @@ fn collect(
                         let given = count(list, &rules.parameters, bytes);
                         given.most
                     }),
-                    through: if let Some(scope) = detail(Detail::Scope) {
-                        type_name(&words(scope)).map_or(Through::Unknown, Through::Named)
-                    } else if let Some(value) = detail(Detail::Receiver) {
-                        Through::Value(words(value).into_owned())
-                    } else if let Some(given) = detail(Detail::Given) {
-                        Through::Given(words(given).into_owned())
-                    } else if detail(Detail::Own).is_some() {
-                        Through::Own
-                    } else if detail(Detail::Bare).is_some() {
-                        Through::Bare
-                    } else {
-                        Through::Unknown
-                    },
+                    through,
                 },
             }),
             Role::Name | Role::Helper | Role::Detail(_) => unreachable!("only roles are kept"),
@@ -434,6 +469,40 @@ fn finish(found: Collected, error_ranges: Vec<ByteRange>) -> FileFacts {
     }
 }
 
+/// Most values followed to say what one is, as `a` set to `b.x()` and `b` to `c`.
+const FOLLOWED: usize = 4;
+
+/// `through` with each value a declaration `find` finds explains replaced by what that says.
+fn settle<'b>(
+    through: Through,
+    scope: Option<u32>,
+    at: u32,
+    find: &impl Fn(&str, Option<u32>, u32) -> Option<&'b Binding>,
+    opaque: &HashSet<String>,
+    followed: usize,
+) -> Through {
+    match through {
+        Through::Value(value) => match find(&value, scope, at) {
+            None => Through::Value(value),
+            Some(_) if followed == FOLLOWED => Through::Untyped,
+            Some(binding) => settle(
+                binding.says.clone(),
+                scope,
+                binding.name_range.start,
+                find,
+                opaque,
+                followed + 1,
+            ),
+        },
+        Through::Given(name, of) => {
+            let of = settle(*of, scope, at, find, opaque, followed);
+            Through::Given(name, Box::new(of))
+        }
+        Through::Named(name) if opaque.contains(&name) => Through::Untyped,
+        other => other,
+    }
+}
+
 /// Replaces each reference's receiver value ([`Through::Value`]) with the type its declaration
 /// says, looked for in the definitions holding the reference, innermost first: the last
 /// declaration of the name before the reference, else the first after it. A value this file
@@ -458,7 +527,7 @@ fn name_receivers(
         |r: &ReferenceFact| r.reach == Reach::Member && r.site.through == Through::Bare;
     if !references
         .iter()
-        .any(|r| matches!(r.site.through, Through::Value(_)) || bare_member(r))
+        .any(|r| matches!(r.site.through, Through::Value(_) | Through::Given(..)) || bare_member(r))
     {
         return;
     }
@@ -493,40 +562,29 @@ fn name_receivers(
             .or_default()
             .push(binding);
     }
+    let find = |value: &str, mut scope: Option<u32>, at: u32| loop {
+        if let Some(list) = declared.get(&(scope, value)) {
+            let before = list.partition_point(|b| b.name_range.start < at);
+            return Some(list[before.saturating_sub(1)]);
+        }
+        scope = definitions[scope? as usize].container;
+    };
     references.retain_mut(|reference| {
-        let bare = bare_member(reference);
-        let value = match &reference.site.through {
-            Through::Value(value) => value,
-            _ if bare && reference.enclosing.is_some() => &reference.name,
-            _ => return !bare,
-        };
-        let mut scope = reference.enclosing;
-        let found = loop {
-            if let Some(list) = declared.get(&(scope, value.as_str())) {
-                let before = list.partition_point(|b| b.name_range.start < reference.range.start);
-                break Some(list[before.saturating_sub(1)]);
-            }
-            match scope {
-                Some(at) => scope = definitions[at as usize].container,
-                None => break None,
-            }
-        };
-        let Some(binding) = found else {
+        let at = reference.range.start;
+        if !bare_member(reference) {
+            let through = std::mem::take(&mut reference.site.through);
+            reference.site.through = settle(through, reference.enclosing, at, &find, opaque, 0);
             return true;
-        };
-        if bare {
-            // A type's own field declares a value too, which is the member named.
-            return definitions
+        }
+        if reference.enclosing.is_none() {
+            return false;
+        }
+        // A type's own field declares a value too, which is the member named.
+        find(&reference.name, reference.enclosing, at).is_none_or(|binding| {
+            definitions
                 .iter()
-                .any(|d| d.name_range == binding.name_range);
-        }
-        {
-            reference.site.through = match &binding.says {
-                Through::Named(name) if opaque.contains(name) => Through::Untyped,
-                says => says.clone(),
-            };
-        }
-        true
+                .any(|d| d.name_range == binding.name_range)
+        })
     });
 }
 
@@ -577,7 +635,7 @@ fn nest(mut definitions: Vec<DefinitionFact>) -> Vec<DefinitionFact> {
 }
 
 /// Sorts references by position, drops one at a definition's own name, one two patterns
-/// found alike (of a [`Reach::Any`] and a [`Reach::Member`] one at one site, the member one)
+/// found alike (the one whose site says more; of a [`Reach::Any`] and a [`Reach::Member`] one at one site, the member one)
 /// and a plain `References` one at a site with a more specific kind, other than `Contains`,
 /// which says where a definition belongs rather than what it refers to; and gives each the
 /// innermost definition whose body holds it. Linear after sorting, with `definitions` in
@@ -589,12 +647,9 @@ fn enclose(
     let names: HashSet<ByteRange> = definitions.iter().map(|d| d.name_range).collect();
     references.retain(|reference| !names.contains(&reference.range));
     references.sort_by(|a, b| {
-        (a.range.start, a.range.end, a.kind, a.reach).cmp(&(
-            b.range.start,
-            b.range.end,
-            b.kind,
-            b.reach,
-        ))
+        (a.range.start, a.range.end, a.kind, a.reach)
+            .cmp(&(b.range.start, b.range.end, b.kind, b.reach))
+            .then_with(|| says(&b.site.through).cmp(&says(&a.site.through)))
     });
     references.dedup_by(|b, a| a.kind == b.kind && a.range == b.range);
     let specific: HashSet<ByteRange> = references

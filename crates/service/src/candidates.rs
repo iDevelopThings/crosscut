@@ -31,7 +31,7 @@ use crate::edges::{File, Located, View};
 use crate::graph::symbol_of_hit;
 
 /// Most definitions of one name a lookup of many names reads for each. Few names have more,
-/// and [`View::all_named`] reads those for a site that says which it means.
+/// and [`View::known`] reads those for a site that says which it means.
 pub(crate) const EXAMINED: u32 = 32;
 
 /// Most types looked at for the members of one: itself, what it is another name for, and its
@@ -48,7 +48,7 @@ pub(crate) struct Named {
 
 #[derive(Clone)]
 pub(crate) struct Folded {
-    pub(crate) symbol: Symbol,
+    pub(crate) symbol: Rc<Symbol>,
     /// Another definition declares it, so other files can name it.
     declared: bool,
 }
@@ -62,7 +62,7 @@ impl Named {
             .any(|f| f.symbol.handle == symbol.handle)
         {
             self.symbols.push(Folded {
-                symbol: symbol.clone(),
+                symbol: Rc::new(symbol.clone()),
                 declared: true,
             });
         }
@@ -71,7 +71,7 @@ impl Named {
 
 /// What a site means of a name's definitions.
 pub(crate) struct Meant {
-    pub(crate) symbols: Vec<Symbol>,
+    pub(crate) symbols: Vec<Rc<Symbol>>,
     /// The name has more definitions than were read, so there may be more.
     pub(crate) cut: bool,
 }
@@ -114,7 +114,7 @@ pub(crate) fn fold(symbols: Vec<Symbol>) -> Vec<Folded> {
         return symbols
             .into_iter()
             .map(|symbol| Folded {
-                symbol,
+                symbol: Rc::new(symbol),
                 declared: false,
             })
             .collect();
@@ -131,7 +131,7 @@ pub(crate) fn fold(symbols: Vec<Symbol>) -> Vec<Folded> {
     for (at, symbol) in defining {
         held.entry(key(&symbol)).or_default().push(at);
         kept[at] = Some(Folded {
-            symbol,
+            symbol: Rc::new(symbol),
             declared: false,
         });
     }
@@ -145,8 +145,11 @@ pub(crate) fn fold(symbols: Vec<Symbol>) -> Vec<Folded> {
             }
             found = true;
             other.declared = true;
+            let defines = Rc::get_mut(&mut other.symbol).expect("not shared yet");
+            // Its own text does not say whether `a::b` is in a type; what declares it does.
+            defines.kind = symbol.kind.clone();
             if let (Some(own), Some(said)) = (
-                &mut other.symbol.signature.parameters,
+                &mut defines.signature.parameters,
                 symbol.signature.parameters,
             ) {
                 own.least = own.least.min(said.least);
@@ -155,7 +158,7 @@ pub(crate) fn fold(symbols: Vec<Symbol>) -> Vec<Folded> {
         if !found {
             alike.push(at);
             kept[at] = Some(Folded {
-                symbol,
+                symbol: Rc::new(symbol),
                 declared: true,
             });
         }
@@ -164,21 +167,24 @@ pub(crate) fn fold(symbols: Vec<Symbol>) -> Vec<Folded> {
 }
 
 impl View<'_> {
-    /// The definition that defines what `at` declares, if the view has it; else `at`.
-    pub(crate) fn defining(&self, at: Located) -> Result<Located, DomainError> {
+    /// What defines what `at` declares, if the view has it; else `at`. Several where overloads
+    /// take as many parameters, since their types are not compared.
+    pub(crate) fn defining(&self, at: Located) -> Result<Vec<Located>, DomainError> {
         if !at.symbol.signature.declares {
-            return Ok(at);
+            return Ok(vec![at]);
         }
         let named = self.known(&at.symbol.name, &at.symbol.language)?;
-        let found = named
-            .symbols
-            .iter()
-            .map(|folded| &folded.symbol)
-            .find(|symbol| !symbol.signature.declares && same_symbol(symbol, &at.symbol));
-        match found {
-            Some(symbol) => Ok(self.located(symbol)?.unwrap_or(at)),
-            None => Ok(at),
+        let mut found = Vec::new();
+        for folded in &named.symbols {
+            let symbol = &folded.symbol;
+            if !symbol.signature.declares && same_symbol(symbol, &at.symbol) {
+                found.extend(self.located(symbol)?);
+            }
         }
+        if found.is_empty() {
+            found.push(at);
+        }
+        Ok(found)
     }
 
     /// The definitions of one name a reference in a file of `language` can name.
@@ -194,21 +200,14 @@ impl View<'_> {
     }
 
     /// The definitions of one name a reference in a file of `language` can name, all of them
-    /// but for a name with more than a page.
-    fn known(&self, name: &str, language: &LanguageId) -> Result<Rc<Named>, DomainError> {
-        let named = self.named_one(name, language)?;
-        if named.cut {
-            self.all_named(name, language)
-        } else {
-            Ok(Rc::new(named))
-        }
-    }
-
-    /// [`View::named_one`] of a name with more definitions than [`EXAMINED`]: a page of them,
-    /// read once per call.
-    fn all_named(&self, name: &str, language: &LanguageId) -> Result<Rc<Named>, DomainError> {
+    /// but for a name with more than a page. Read once per call.
+    pub(crate) fn known(
+        &self,
+        name: &str,
+        language: &LanguageId,
+    ) -> Result<Rc<Named>, DomainError> {
         let key = (language.clone(), name.to_owned());
-        if let Some(known) = self.common.borrow().get(&key) {
+        if let Some(known) = self.known.borrow().get(&key) {
             return Ok(known.clone());
         }
         let page = self.symbols.definitions(
@@ -230,7 +229,7 @@ impl View<'_> {
             symbols: fold(symbols),
             cut: page.next.is_some(),
         });
-        self.common.borrow_mut().insert(key, named.clone());
+        self.known.borrow_mut().insert(key, named.clone());
         Ok(named)
     }
 
@@ -243,8 +242,11 @@ impl View<'_> {
         reference: &ReferenceFact,
         named: &Named,
     ) -> Result<Meant, DomainError> {
-        let every = if named.cut && reference.site.through != Through::Unknown {
-            Some(self.all_named(&reference.name, &file.language)?)
+        // A cut list can hold a type's declarations and not the type.
+        let says = reference.site.through != Through::Unknown
+            || named.symbols.iter().any(|f| f.symbol.signature.declares);
+        let every = if named.cut && says {
+            Some(self.known(&reference.name, &file.language)?)
         } else {
             None
         };
@@ -283,11 +285,7 @@ impl View<'_> {
                     self.unqualified(path, file, reference, symbols, cut)?,
                 ));
             }
-            Through::Own => self.types_around(file, reference).into_iter().next(),
-            Through::Named(name) => Some(name.clone()),
-            Through::Value(value) => self.type_of_value(file, reference, value)?,
-            Through::Untyped => None,
-            Through::Given(name) => self.type_given(name, language)?,
+            of => self.type_of(path, file, reference, of)?,
         };
         if let Some(through) = through {
             let members = self.members_of(&through, language, &symbols)?;
@@ -336,7 +334,36 @@ impl View<'_> {
                 return Ok(members);
             }
         }
+        // A namespace also gives what an inline one inside it holds.
+        if self.is_namespace(name, language)? {
+            return Ok(symbols
+                .iter()
+                .filter(|f| f.symbol.containers.iter().any(|holder| holder == name))
+                .cloned()
+                .collect());
+        }
         Ok(Vec::new())
+    }
+
+    /// Whether the view has a namespace called `name` and no type.
+    fn is_namespace(&self, name: &str, language: &LanguageId) -> Result<bool, DomainError> {
+        let named = self.known(name, language)?;
+        let any =
+            |kinds: &[SymbolKind]| named.symbols.iter().any(|f| kinds.contains(&f.symbol.kind));
+        Ok(any(&[SymbolKind::Namespace]) && !any(&[SymbolKind::Type, SymbolKind::Interface]))
+    }
+
+    /// Whether `symbol` is a type's member. A function defined as `a::b` is stored as a method,
+    /// since its own text does not say what `a` is.
+    fn is_member(&self, symbol: &Symbol) -> Result<bool, DomainError> {
+        Ok(match symbol.kind {
+            SymbolKind::Field | SymbolKind::Property => true,
+            SymbolKind::Method => match symbol.containers.last() {
+                Some(holder) => !self.is_namespace(holder, &symbol.language)?,
+                None => false,
+            },
+            _ => false,
+        })
     }
 
     /// The candidates of a name that stands alone: members of the innermost type around the
@@ -351,13 +378,14 @@ impl View<'_> {
         mut symbols: Vec<Folded>,
         cut: bool,
     ) -> Result<Vec<Folded>, DomainError> {
-        let member = |folded: &Folded| {
-            matches!(
-                folded.symbol.kind,
-                SymbolKind::Method | SymbolKind::Field | SymbolKind::Property
-            )
-        };
-        let (members, others): (Vec<Folded>, Vec<Folded>) = symbols.drain(..).partition(member);
+        let (mut members, mut others) = (Vec::new(), Vec::new());
+        for folded in symbols.drain(..) {
+            if self.is_member(&folded.symbol)? {
+                members.push(folded);
+            } else {
+                others.push(folded);
+            }
+        }
         if !members.is_empty() {
             for around in self.types_around(file, reference) {
                 let own = self.members_of(&around, &file.language, &members)?;
@@ -423,26 +451,40 @@ impl View<'_> {
         Ok(None)
     }
 
-    /// The type every member and function called `name` gives, when they all say the same.
-    fn type_given(&self, name: &str, language: &LanguageId) -> Result<Option<String>, DomainError> {
-        let named = self.known(name, language)?;
-        if named.cut {
-            return Ok(None);
-        }
-        // A type of the name is what a call of it makes.
-        let given = |folded: &Folded| match folded.symbol.kind {
-            SymbolKind::Type => Some(folded.symbol.name.clone()),
-            _ => folded.symbol.signature.of_type.clone(),
-        };
-        let constructor =
-            |folded: &Folded| folded.symbol.containers.last() == Some(&folded.symbol.name);
-        let mut types = named.symbols.iter().filter(|f| !constructor(f)).map(given);
-        let Some(first) = types.next().flatten() else {
-            return Ok(None);
-        };
-        Ok(types
-            .all(|other| other.as_ref() == Some(&first))
-            .then_some(first))
+    /// The name of the type a site in `file` is reached through, where it can be told.
+    fn type_of(
+        &self,
+        path: &WorkspacePath,
+        file: &File,
+        reference: &ReferenceFact,
+        through: &Through,
+    ) -> Result<Option<String>, DomainError> {
+        Ok(match through {
+            Through::Unknown | Through::Untyped | Through::Bare => None,
+            Through::Own => self.types_around(file, reference).into_iter().next(),
+            Through::Named(name) => Some(name.clone()),
+            Through::Value(value) => self.type_of_value(file, reference, value)?,
+            Through::Given(name, of) => {
+                let named = self.known(name, &file.language)?;
+                let givers = if **of == Through::Bare {
+                    let symbols = named.symbols.clone();
+                    self.unqualified(path, file, reference, symbols, named.cut)?
+                } else {
+                    // Which of the name's definitions gives it is known only by its holder.
+                    match self.type_of(path, file, reference, of)? {
+                        None => return Ok(None),
+                        Some(holder) => self.members_of(&holder, &file.language, &named.symbols)?,
+                    }
+                };
+                // A type of the name is what a call of it makes.
+                let mut types = givers.iter().map(|folded| match folded.symbol.kind {
+                    SymbolKind::Type => Some(&folded.symbol.name),
+                    _ => folded.symbol.signature.of_type.as_ref(),
+                });
+                let first = types.next().flatten();
+                first.filter(|_| types.all(|other| other == first)).cloned()
+            }
+        })
     }
 
     /// What type `name` and its bases are called, nearest first, at most [`LINEAGE`]. A type
@@ -462,6 +504,14 @@ impl View<'_> {
             let mut defined = false;
             for folded in &self.known(&of, language)?.symbols {
                 let symbol = &folded.symbol;
+                if symbol.kind == SymbolKind::Namespace {
+                    // Another name for a namespace says which.
+                    for name in &symbol.signature.of_type {
+                        if seen.insert(name.clone()) {
+                            names.push(name.clone());
+                        }
+                    }
+                }
                 if !matches!(symbol.kind, SymbolKind::Type | SymbolKind::Interface) {
                     continue;
                 }

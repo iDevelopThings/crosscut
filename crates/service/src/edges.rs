@@ -515,8 +515,8 @@ pub(crate) struct View<'a> {
     pub(crate) cx: &'a RequestContext,
     pub(crate) revision: WorkspaceRevision,
     files: RefCell<HashMap<WorkspacePath, Option<Rc<File>>>>,
-    /// The definitions of names with very many ([`View::all_named`]), once asked.
-    pub(crate) common: RefCell<HashMap<(LanguageId, String), Rc<Named>>>,
+    /// The definitions of names read in full ([`View::known`]).
+    pub(crate) known: RefCell<HashMap<(LanguageId, String), Rc<Named>>>,
     /// Each type's name and its bases' ([`View::lineage`]), once asked.
     pub(crate) lineages: RefCell<HashMap<(LanguageId, String), Rc<Lineage>>>,
 }
@@ -606,7 +606,7 @@ impl<'a> View<'a> {
             revision,
             files: RefCell::new(HashMap::new()),
             lineages: RefCell::new(HashMap::new()),
-            common: RefCell::new(HashMap::new()),
+            known: RefCell::new(HashMap::new()),
         }
     }
 
@@ -729,6 +729,16 @@ impl<'a> View<'a> {
                 self.symbols
                     .definitions_named(self.cx, self.revision, chunk, CANDIDATES + 1)?;
             for (name, hits) in chunk.iter().zip(lists) {
+                if hits.iter().any(|hit| hit.definition.signature.declares) {
+                    // Declared and defined apart, so counted once folded.
+                    let known = self.known(name, language)?;
+                    if known.symbols.len() > CANDIDATES as usize {
+                        gaps.crowded(name);
+                    }
+                    let symbols = known.symbols.iter().take(CANDIDATES as usize);
+                    found.insert(name.clone(), symbols.map(|f| (*f.symbol).clone()).collect());
+                    continue;
+                }
                 if hits.len() > CANDIDATES as usize {
                     gaps.crowded(name);
                 }
@@ -789,7 +799,7 @@ impl<'a> View<'a> {
             gaps.crowded(&reference.name);
         }
         meant.truncate(CANDIDATES as usize);
-        Ok(meant)
+        Ok(meant.into_iter().map(Rc::unwrap_or_clone).collect())
     }
 
     /// The candidates of one name.
