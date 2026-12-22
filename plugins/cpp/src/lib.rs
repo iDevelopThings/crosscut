@@ -12,7 +12,9 @@
 
 use crosscut_contracts::analysis::{ArchitectureRules, EntryPointRule};
 use crosscut_contracts::capability::CapabilitySet;
-use crosscut_contracts::graph::{GrammarEntry, ParameterRules, StructuralRules, SymbolKind};
+use crosscut_contracts::graph::{
+    GrammarEntry, ParameterRules, StructuralRules, SymbolKind, TypedParameters,
+};
 use crosscut_contracts::plugin::{LanguageId, LanguagePlugin, WalkExclusion};
 use crosscut_contracts::project::ProjectDiscovery;
 use crosscut_contracts::semantic::SemanticBackend;
@@ -26,7 +28,7 @@ const GRAMMAR_CRATE: &str = "tree-sitter-cpp";
 const GRAMMAR_VERSION: &str = "0.23.4+crosscut.1";
 const TAGS_QUERY: &str = include_str!("../queries/tags.scm");
 /// Bump when `queries/tags.scm`, [`BLANKED`], [`HOLDERS`] or [`parameters`] changes.
-const RULES_VERSION: u32 = 1;
+const RULES_VERSION: u32 = 2;
 /// Sources, headers (C's too, which the C++ grammar reads) and module units.
 const EXTENSIONS: &[&str] = &[
     "cpp", "cc", "cxx", "c++", "c", "h", "hpp", "hh", "hxx", "h++", "inl", "ipp", "tpp", "cppm",
@@ -59,6 +61,37 @@ const HOLDERS: &[&str] = &[
     "TSubclassOf",
 ];
 
+/// What a number is passed as, by the last word of its type.
+const NUMBERS: &[&str] = &[
+    "int",
+    "float",
+    "double",
+    "char",
+    "bool",
+    "short",
+    "long",
+    "unsigned",
+    "signed",
+    "size_t",
+    "ptrdiff_t",
+    "int8_t",
+    "int16_t",
+    "int32_t",
+    "int64_t",
+    "uint8_t",
+    "uint16_t",
+    "uint32_t",
+    "uint64_t",
+    "int8",
+    "int16",
+    "int32",
+    "int64",
+    "uint8",
+    "uint16",
+    "uint32",
+    "uint64",
+];
+
 /// Registered by the daemon.
 #[derive(Default)]
 pub struct CppPlugin;
@@ -75,7 +108,19 @@ fn parameters() -> ParameterRules {
             "variadic_parameter_declaration",
             "parameter_pack_expansion",
         ]),
+        object: owned(&["explicit_object_parameter_declaration"]),
         empty: owned(&["(void)"]),
+        typed: Some(TypedParameters {
+            type_field: "type".to_owned(),
+            value_field: "default_value".to_owned(),
+            names: owned(&["identifier"]),
+            scopes: owned(&["namespace_identifier", "::"]),
+            references: owned(&["*", "&", "&&", "["]),
+            by_value: owned(&["const"]),
+            qualifiers: owned(&["type_qualifier", "ref_qualifier"]),
+            overriding: owned(&["virtual", "virtual_specifier"]),
+        }),
+        alike: owned(NUMBERS),
     }
 }
 

@@ -84,6 +84,10 @@ pub struct StoredGraph {
     ///
     /// [`StructuralRules::references_any_language`]: crosscut_contracts::graph::StructuralRules::references_any_language
     pub(crate) any_language: HashSet<LanguageId>,
+    /// Each language's types that are taken for one another ([`ParameterRules::alike`]).
+    ///
+    /// [`ParameterRules::alike`]: crosscut_contracts::graph::ParameterRules::alike
+    pub(crate) alike: HashMap<LanguageId, HashSet<String>>,
     pub(crate) languages: Vec<LanguageId>,
     /// Every plugin, to tell a file no language owns from one with no rules.
     plugins: Vec<Arc<dyn LanguagePlugin>>,
@@ -120,6 +124,14 @@ impl StoredGraph {
             })
             .map(|plugin| plugin.id())
             .collect();
+        let alike = plugins
+            .iter()
+            .map(|plugin| {
+                let rules = plugin.structural_rules().into_iter();
+                let names = rules.flat_map(|rules| rules.parameters.alike).collect();
+                (plugin.id(), names)
+            })
+            .collect();
         let mut languages: Vec<LanguageId> = plugins
             .iter()
             .filter(|plugin| !plugin.structural_rules().is_empty())
@@ -139,6 +151,7 @@ impl StoredGraph {
             provider,
             method_sets,
             any_language,
+            alike,
             languages,
             plugins: plugins.to_vec(),
             limits: ReadLimits::default(),

@@ -1,21 +1,21 @@
 def Module Shapes at 1:8 lines 1-1 in - declares
 def Namespace solid at 4:19 lines 4-38 in shapes
-def Function Helper at 5:13 lines 5-10 in solid takes 2 of void
-def Method Box at 12:6 lines 12-12 in Box takes 2
+def Function Helper at 5:13 lines 5-10 in solid takes 2 of void (Box &, const shared_ptr < Lid > &)
+def Method Box at 12:6 lines 12-12 in Box takes 2 (int, int)
 def Method ~Box at 13:6 lines 13-13 in Box takes 0
-def Method Draw at 15:11 lines 15-32 in Box takes 0 of void
-def Function Area at 34:5 lines 34-34 in solid takes 1 of int
-def Function Twice at 37:3 lines 37-37 in solid takes 1
+def Method Draw at 15:11 lines 15-32 in Box takes 0 of void const
+def Function Area at 34:5 lines 34-34 in solid takes 1 of int (const Box &)
+def Function Twice at 37:3 lines 37-37 in solid takes 1 (T)
 def Field Count at 40:25 lines 40-40 in Lid of int
-def Method Close at 41:26 lines 41-41 in Lid takes 0 of void
+def Method Close at 41:26 lines 41-41 in Lid takes 0 of void const
 ref Imports :Box at 2:8 in -
 ref Contains shapes at 4:11 in solid
 ref References type Box at 5:20 in Helper
 ref References type shared_ptr at 5:41 in Helper
 ref References type Lid at 5:52 in Helper
-ref Calls Fill at 7:9 in Helper giving 1 through Box
+ref Calls Fill at 7:9 in Helper giving 1 through Box with [ through int]
 ref Calls Close at 8:10 in Helper giving 0 through Lid
-ref Calls Log at 9:5 in Helper giving 1 bare
+ref Calls Log at 9:5 in Helper giving 1 bare with [ through char *]
 ref Contains Box at 12:1 in Box
 ref References member Width_ at 12:35 in Box through its own
 ref References member Lid_ at 12:50 in Box through its own
@@ -27,13 +27,13 @@ ref Calls Width at 18:11 in Draw giving 0 through its own
 ref Calls Width at 19:5 in Draw giving 0 bare
 ref References member Sides_ at 20:5 in Draw bare
 ref Calls size at 20:12 in Draw giving 0 through value "Sides_"
-ref Calls make_unique at 22:23 in Draw giving 1 through std
-ref References type Box at 22:35 in Draw
-ref Calls Fill at 23:12 in Draw giving 2 through Box
+ref Calls make_unique at 22:23 in Draw giving 1 through std with [ through int]
+ref Calls type Box at 22:35 in Draw giving 1 bare with [ through int]
+ref Calls Fill at 23:12 in Draw giving 2 through Box with [ through int, through float]
 ref Calls Find at 24:20 in Draw giving 0 bare
-ref Calls Fill at 25:14 in Draw giving 1 through what Find gives bare
-ref References type Box at 26:5 in Draw
-ref Calls Fill at 27:11 in Draw giving 1 through Box
+ref Calls Fill at 25:14 in Draw giving 1 through what Find/0 gives bare with [ through int]
+ref Calls type Box at 26:5 in Draw giving 1 bare with [ through int]
+ref Calls Fill at 27:11 in Draw giving 1 through Box with [ through int]
 ref References type Lid at 28:16 in Draw
 ref Calls Lids at 28:28 in Draw giving 0 bare
 ref Calls Close at 28:41 in Draw giving 0 through Lid
@@ -41,7 +41,7 @@ ref References type Side at 29:5 in Draw
 ref References Top at 29:23 in Draw through Side
 ref References type Box at 34:16 in Area
 ref Calls Width at 34:39 in Area giving 0 through Box
-ref Calls max at 34:54 in Area giving 2 through std
+ref Calls max at 34:54 in Area giving 2 through std with [ through what Width/0 gives through Box, through int]
 ref Calls Width at 34:62 in Area giving 0 through Box
 ref Calls Twice at 37:33 in Twice giving 0 through a value
 ref Contains shapes at 40:5 in Count

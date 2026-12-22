@@ -5,24 +5,24 @@ def Type Side at 13:12 lines 13-13 in solid
 def Constant Top at 13:19 lines 13-13 in Side
 def Constant Bottom at 13:24 lines 13-13 in Side
 def Type Base at 15:8 lines 15-18 in solid
-def Method ~Base at 16:13 lines 16-16 in Base takes 0
-def Method Draw at 17:18 lines 17-17 in Base takes 0 of void
+def Method ~Base at 16:13 lines 16-16 in Base takes 0 overriding
+def Method Draw at 17:18 lines 17-17 in Base takes 0 of void const overriding
 def Type Box at 20:7 lines 20-36 in solid
 def Method Box at 22:5 lines 22-22 in Box declares takes 0
-def Method Box at 23:14 lines 23-23 in Box declares takes 1-2
-def Method ~Box at 24:5 lines 24-24 in Box declares takes 0
-def Method Draw at 25:10 lines 25-25 in Box declares takes 0 of void
-def Method Fill at 26:10 lines 26-26 in Box declares takes 1 of void
-def Method Fill at 27:10 lines 27-27 in Box declares takes 2 of void
-def Method Width at 28:9 lines 28-28 in Box takes 0 of int
-def Method As at 29:29 lines 29-29 in Box declares takes 0
-def Function operator== at 30:17 lines 30-30 in Box takes 2 of bool
+def Method Box at 23:14 lines 23-23 in Box declares takes 1-2 (int, int)
+def Method ~Box at 24:5 lines 24-24 in Box declares takes 0 overriding
+def Method Draw at 25:10 lines 25-25 in Box declares takes 0 of void const overriding
+def Method Fill at 26:10 lines 26-26 in Box declares takes 1 of void (int)
+def Method Fill at 27:10 lines 27-27 in Box declares takes 2 of void (int, float)
+def Method Width at 28:9 lines 28-28 in Box takes 0 of int const
+def Method As at 29:29 lines 29-29 in Box declares takes 0 const
+def Function operator== at 30:17 lines 30-30 in Box takes 2 of bool (const Box &, const Box &)
 def Field Width_ at 33:9 lines 33-33 in Box of int
 def Field Lid_ at 34:26 lines 34-34 in Box of Lid
 def Field Sides_ at 35:23 lines 35-35 in Box of vector
 def Type BoxList at 38:7 lines 38-38 in solid of vector
-def Function Log at 39:6 lines 39-39 in solid declares takes 1+ of void
-def Function Area at 40:5 lines 40-40 in solid declares takes 1 of int
+def Function Log at 39:6 lines 39-39 in solid declares takes 1+ of void (const char *)
+def Function Area at 40:5 lines 40-40 in solid declares takes 1 of int (const Box &)
 def Variable MaxSides at 41:15 lines 41-41 in solid of int
 ref Imports vector at 2:11 in -
 ref Imports legacy.h at 3:11 in -

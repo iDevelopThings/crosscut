@@ -17,6 +17,8 @@ pub(crate) enum Role {
     Binding,
     /// A name standing for a type nobody can look up.
     Opaque,
+    /// An expression, and what it is.
+    Value,
     Name,
     /// Beside a definition, reference or binding: what is known of it.
     Detail(Detail),
@@ -32,6 +34,7 @@ pub(crate) enum Detail {
     Scope,
     Receiver,
     Given,
+    Set,
     Own,
     Bare,
 }
@@ -49,6 +52,8 @@ pub(crate) struct Compiled {
     /// By pattern index: the kinds of node the captured definition or reference must not be
     /// directly in (`#not-in!`).
     pub(crate) not_in: Vec<Vec<String>>,
+    /// By pattern index: the type its `@value` has (`#type!`).
+    pub(crate) typed: Vec<Option<String>>,
     pub(crate) parameters: ParameterRules,
     /// Regexes whose first group is read as spaces.
     pub(crate) blanked: Vec<Regex>,
@@ -94,11 +99,13 @@ fn compile_query(grammar: GrammarEntry, tags_query: &str) -> Result<Compiled, St
     let mut names = Vec::with_capacity(query.pattern_count());
     let mut body_from = Vec::with_capacity(query.pattern_count());
     let mut not_in = Vec::with_capacity(query.pattern_count());
+    let mut typed = Vec::with_capacity(query.pattern_count());
     for pattern in 0..query.pattern_count() {
         let mut name = None;
         let mut from = None;
         let mut outside: Vec<String> = Vec::new();
         let mut others = Vec::new();
+        let mut literal = None;
         for predicate in query.general_predicates(pattern) {
             match (&*predicate.operator, &*predicate.args) {
                 (
@@ -127,6 +134,9 @@ fn compile_query(grammar: GrammarEntry, tags_query: &str) -> Result<Compiled, St
                         "pattern {pattern}: #body-from! takes one `@_` capture, once"
                     ));
                 }
+                ("type!", [QueryPredicateArg::String(name)]) if literal.is_none() => {
+                    literal = Some(name.to_string());
+                }
                 ("not-in!", kinds) => {
                     for kind in kinds {
                         match kind {
@@ -149,6 +159,7 @@ fn compile_query(grammar: GrammarEntry, tags_query: &str) -> Result<Compiled, St
         names.push(name);
         body_from.push(from);
         not_in.push(outside);
+        typed.push(literal);
         let unsupported = others
             .iter()
             .map(|predicate| format!("#{}", predicate.operator))
@@ -178,6 +189,7 @@ fn compile_query(grammar: GrammarEntry, tags_query: &str) -> Result<Compiled, St
         names,
         body_from,
         not_in,
+        typed,
         parameters: ParameterRules::default(),
         blanked: Vec::new(),
         holders: Vec::new(),
@@ -201,12 +213,14 @@ fn role(capture: &str) -> Option<Role> {
     let detail = match capture {
         "binding" => return Some(Role::Binding),
         "opaque" => return Some(Role::Opaque),
+        "value" => return Some(Role::Value),
         "parameters" => Some(Detail::Parameters),
         "arguments" => Some(Detail::Arguments),
         "type" => Some(Detail::Type),
         "scope" => Some(Detail::Scope),
         "receiver" => Some(Detail::Receiver),
         "given" => Some(Detail::Given),
+        "set" => Some(Detail::Set),
         "own" => Some(Detail::Own),
         "bare" => Some(Detail::Bare),
         _ => None,
@@ -223,6 +237,7 @@ fn role(capture: &str) -> Option<Role> {
     let kind = capture.strip_prefix("reference.")?;
     let (kind, reach) = match kind {
         "calls" => (EdgeKind::Calls, Reach::Any),
+        "makes" => (EdgeKind::Calls, Reach::Type),
         "references" => (EdgeKind::References, Reach::Any),
         "member" => (EdgeKind::References, Reach::Member),
         "type" => (EdgeKind::References, Reach::Type),

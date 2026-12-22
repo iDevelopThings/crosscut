@@ -133,6 +133,18 @@ pub(crate) fn signature(signature: &Signature) -> String {
     if let Some(name) = &signature.of_type {
         write!(out, " of {name}").unwrap();
     }
+    if let Some(types) = &signature.types
+        && !types.is_empty()
+    {
+        let types: Vec<&str> = types.iter().map(|each| each.text.as_str()).collect();
+        write!(out, " ({})", types.join(", ")).unwrap();
+    }
+    if !signature.qualifiers.is_empty() {
+        write!(out, " {}", signature.qualifiers).unwrap();
+    }
+    if signature.overriding {
+        out.push_str(" overriding");
+    }
     out
 }
 
@@ -143,6 +155,10 @@ fn site(site: &SiteFacts) -> String {
         write!(out, " giving {given}").unwrap();
     }
     out.push_str(&through(&site.through));
+    if !site.types.is_empty() {
+        let types: Vec<String> = site.types.iter().map(through).collect();
+        write!(out, " with [{}]", types.join(",")).unwrap();
+    }
     out
 }
 
@@ -154,8 +170,12 @@ fn through(of: &Through) -> String {
         Through::Own => out.push_str(" through its own"),
         Through::Untyped => out.push_str(" through a value"),
         Through::Named(name) => write!(out, " through {name}").unwrap(),
-        Through::Given(name, of) => {
-            write!(out, " through what {name} gives").unwrap();
+        Through::Given(name, arguments, of) => {
+            write!(out, " through what {name}").unwrap();
+            if let Some(count) = arguments {
+                write!(out, "/{count}").unwrap();
+            }
+            out.push_str(" gives");
             out.push_str(&through(of));
         }
         Through::Value(name) => write!(out, " through value {name:?}").unwrap(),

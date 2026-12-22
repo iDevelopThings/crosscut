@@ -4,8 +4,8 @@ use std::collections::{HashMap, HashSet};
 use std::ops::ControlFlow;
 
 use crosscut_contracts::graph::{
-    Arity, DefinitionFact, EdgeKind, ExtractError, FileFacts, ParameterRules, Reach, ReferenceFact,
-    Signature, SiteFacts, Through,
+    Arity, DefinitionFact, EdgeKind, ExtractError, FileFacts, ParameterRules, ParameterType, Reach,
+    ReferenceFact, Signature, SiteFacts, Through,
 };
 use crosscut_contracts::resource::RequestContext;
 use crosscut_contracts::source::{ByteRange, LineIndex};
@@ -33,7 +33,7 @@ pub(crate) fn extract(
         &lines,
         (&mut found, &mut errors),
     )?;
-    Ok(finish(found, errors))
+    Ok(finish(found, errors, bytes))
 }
 
 /// Adds the facts and errors of each injected tree ([`Compiled::injections`]), whose patterns
@@ -111,6 +111,13 @@ pub(crate) fn extract_recovered(
             .filter(|binding| on_blanked(binding.name_range).is_some()),
     );
     found.opaque.extend(broken.opaque);
+    // Of what both trees read, the recovered one's stands.
+    let intact = std::mem::take(&mut found);
+    found.values = broken.values;
+    found.receivers = broken.receivers;
+    found.sets = broken.sets;
+    found.arguments = broken.arguments;
+    found.extend(intact);
     let original_errors = error_ranges(original.root_node());
     let mut errors = Vec::new();
     for region in blanked {
@@ -135,7 +142,7 @@ pub(crate) fn extract_recovered(
         &lines,
         (&mut found, &mut errors),
     )?;
-    Ok(finish(found, errors))
+    Ok(finish(found, errors, bytes))
 }
 
 /// A definition and the query pattern that found it.
@@ -161,14 +168,93 @@ struct Collected {
     references: Vec<ReferenceFact>,
     bindings: Vec<Binding>,
     opaque: HashSet<String>,
+    /// What an expression is, by its own range.
+    values: HashMap<ByteRange, Value>,
+    /// The expression the reference at a range is reached through, by that range.
+    receivers: HashMap<ByteRange, ByteRange>,
+    /// The expression the binding at a range is set to, by that range.
+    sets: HashMap<ByteRange, ByteRange>,
+    /// Each argument of the call whose name is at the range.
+    arguments: HashMap<ByteRange, Vec<ByteRange>>,
 }
 
+/// What an expression is: `through` itself, or where `of` is another expression, that one or
+/// what its member or function called `given` gives.
+#[derive(Clone, Default)]
+struct Value {
+    through: Through,
+    given: Option<(String, Option<u32>)>,
+    of: Option<ByteRange>,
+}
+
+/// Most steps of a chain of calls and members followed from its end.
+const CHAIN: usize = 16;
+
 impl Collected {
+    /// What the expression at `range` is. `steps` are those followed to it.
+    fn value(&self, range: ByteRange, bytes: &[u8], steps: usize) -> Through {
+        let text = String::from_utf8_lossy(&bytes[range.start as usize..range.end as usize]);
+        let Some(value) = self.values.get(&range).filter(|_| steps < CHAIN) else {
+            // Only a value with a name can be looked up.
+            let named = text.starts_with(|c: char| c.is_alphabetic() || c == '_')
+                && text.chars().all(|c| c.is_alphanumeric() || c == '_');
+            return if named {
+                Through::Value(text.into_owned())
+            } else {
+                Through::Untyped
+            };
+        };
+        let of = match value.of {
+            Some(of) => self.value(of, bytes, steps + 1),
+            None => value.through.clone(),
+        };
+        match &value.given {
+            Some((name, arguments)) => Through::Given(name.clone(), *arguments, Box::new(of)),
+            None => of,
+        }
+    }
+
+    /// Puts what each receiver, argument and set expression is where it is used.
+    fn read_values(&mut self, bytes: &[u8]) {
+        let mut references = std::mem::take(&mut self.references);
+        for reference in &mut references {
+            if let Some(receiver) = self.receivers.get(&reference.range) {
+                reference.site.through = self.value(*receiver, bytes, 0);
+            }
+            if reference.kind != EdgeKind::Calls {
+                continue;
+            }
+            let types: Vec<Through> = self
+                .arguments
+                .get(&reference.range)
+                .into_iter()
+                .flatten()
+                .map(|range| self.value(*range, bytes, 0))
+                .collect();
+            if types.iter().any(|is| *is != Through::Untyped) {
+                reference.site.types = types;
+            }
+        }
+        self.references = references;
+        let mut bindings = std::mem::take(&mut self.bindings);
+        for binding in &mut bindings {
+            if binding.says == Through::Untyped
+                && let Some(set) = self.sets.get(&binding.name_range)
+            {
+                binding.says = self.value(*set, bytes, 0);
+            }
+        }
+        self.bindings = bindings;
+    }
     fn extend(&mut self, other: Collected) {
         self.definitions.extend(other.definitions);
         self.references.extend(other.references);
         self.bindings.extend(other.bindings);
         self.opaque.extend(other.opaque);
+        self.values.extend(other.values);
+        self.receivers.extend(other.receivers);
+        self.sets.extend(other.sets);
+        self.arguments.extend(other.arguments);
     }
 }
 
@@ -199,17 +285,6 @@ fn type_name(text: &str, holders: &[String]) -> Option<String> {
     }
 }
 
-/// How much a through says, for the one kept of two that patterns gave one site.
-fn says(through: &Through) -> u8 {
-    match through {
-        Through::Unknown => 0,
-        Through::Untyped => 1,
-        Through::Given(_, of) if matches!(**of, Through::Unknown | Through::Untyped) => 2,
-        Through::Given(..) => 3,
-        Through::Value(_) | Through::Bare | Through::Own | Through::Named(_) => 4,
-    }
-}
-
 /// The least and most that a list's children count, as `rules` say; a most of `None` when one
 /// stands for any number.
 fn count(list: Node<'_>, rules: &ParameterRules, bytes: &[u8]) -> Arity {
@@ -230,6 +305,9 @@ fn count(list: Node<'_>, rules: &ParameterRules, bytes: &[u8]) -> Arity {
             continue;
         }
         let is = |kinds: &[String]| kinds.iter().any(|kind| kind == child.kind());
+        if is(&rules.object) {
+            continue;
+        }
         if is(&rules.any_number) {
             arity.most = None;
         } else if child.is_named() {
@@ -238,6 +316,89 @@ fn count(list: Node<'_>, rules: &ParameterRules, bytes: &[u8]) -> Arity {
         }
     }
     arity
+}
+
+/// What stands in and beside parameter list `list` of the definition at `node`: what each
+/// parameter takes, and what tells it from its overloads and from what it overrides.
+fn beside(
+    node: Node<'_>,
+    list: Node<'_>,
+    returns: Option<Node<'_>>,
+    rules: &Compiled,
+    bytes: &[u8],
+) -> Signature {
+    let Some(typed) = &rules.parameters.typed else {
+        return Signature::default();
+    };
+    let text = |node: Node<'_>| String::from_utf8_lossy(&bytes[node.byte_range()]).into_owned();
+    let one = |kinds: &[String], kind: &str| kinds.iter().any(|k| k == kind);
+    let empty: String = text(list).split_whitespace().collect();
+    let mut types = Vec::new();
+    let mut object = None;
+    let mut cursor = list.walk();
+    for parameter in list.named_children(&mut cursor) {
+        if one(&rules.parameters.object, parameter.kind()) {
+            object = Some(text(parameter));
+            continue;
+        }
+        if parameter.is_extra() || rules.parameters.empty.contains(&empty) {
+            continue;
+        }
+        let default = parameter.child_by_field_name(&typed.value_field);
+        let mut words: Vec<String> = Vec::new();
+        let mut stack = vec![parameter];
+        while let Some(at) = stack.pop() {
+            if at.is_extra() || Some(at) == default || at.kind() == "=" {
+                continue;
+            }
+            if one(&typed.names, at.kind()) || one(&typed.scopes, at.kind()) {
+                continue;
+            }
+            if at.child_count() == 0 {
+                words.push(text(at));
+                continue;
+            }
+            let mut children = at.walk();
+            let below: Vec<_> = at.children(&mut children).collect();
+            stack.extend(below.into_iter().rev());
+        }
+        if !words.iter().any(|word| one(&typed.references, word)) {
+            words.retain(|word| !one(&typed.by_value, word));
+        }
+        types.push(ParameterType {
+            text: words.join(" "),
+            name: parameter
+                .child_by_field_name(&typed.type_field)
+                .and_then(|own| type_name(&text(own), &rules.holders)),
+        });
+    }
+    let mut qualifiers = Vec::new();
+    let mut overriding = false;
+    let mut next = list.next_sibling();
+    while let Some(at) = next {
+        if one(&typed.qualifiers, at.kind()) {
+            qualifiers.push(text(at));
+        }
+        overriding |= one(&typed.overriding, at.kind());
+        next = at.next_sibling();
+    }
+    let mut cursor = node.walk();
+    overriding |= node
+        .children(&mut cursor)
+        .any(|child| one(&typed.overriding, child.kind()));
+    Signature {
+        // `Self&& Id(this Self&& self)`: its type is in the object parameter's text.
+        gives_object: returns.zip(object).is_some_and(|(returns, object)| {
+            let returns = text(returns);
+            object
+                .split(|c: char| !c.is_alphanumeric() && c != '_')
+                .any(|word| word == returns)
+        }),
+        types: Some(types),
+        qualifiers: qualifiers.join(" "),
+        overriding,
+        ..Signature::default()
+    }
 }
 
 /// What `tree` matches, each definition with the pattern that found it (numbered from
@@ -290,6 +451,10 @@ fn collect(
                 }
             }
         }
+        // An expression has no name to give: itself stands for it.
+        if let (Some((Role::Value, node)), None) = (&role, name) {
+            name = Some(*node);
+        }
         let (Some((role, node)), Some(name)) = (role, name) else {
             return Err(ExtractError::Incomplete(format!(
                 "pattern {} matched without both a role and @name",
@@ -335,16 +500,8 @@ fn collect(
         };
         let words = |node: Node<'_>| String::from_utf8_lossy(&bytes[node.byte_range()]);
         let of_type = detail(Detail::Type).and_then(|node| type_name(&words(node), &rules.holders));
-        let reached = if let Some(scope) = detail(Detail::Scope) {
+        let through = if let Some(scope) = detail(Detail::Scope) {
             type_name(&words(scope), &rules.holders).map_or(Through::Unknown, Through::Named)
-        } else if let Some(value) = detail(Detail::Receiver) {
-            // Only a value with a name can be looked up.
-            let text = words(value);
-            if text.chars().all(|c| c.is_alphanumeric() || c == '_') {
-                Through::Value(text.into_owned())
-            } else {
-                Through::Untyped
-            }
         } else if detail(Detail::Own).is_some() {
             Through::Own
         } else if detail(Detail::Bare).is_some() {
@@ -352,24 +509,43 @@ fn collect(
         } else {
             Through::Unknown
         };
-        let through = match detail(Detail::Given) {
-            Some(given) => Through::Given(words(given).into_owned(), Box::new(reached)),
-            None => reached,
-        };
+        let receiver = detail(Detail::Receiver).map(range).transpose()?;
         match role {
-            Role::Binding => all.bindings.push(Binding {
-                pattern: first_pattern + found.pattern_index,
-                name: text,
-                name_range,
-                range: range(node)?,
-                says: match (of_type, through) {
-                    (Some(name), _) => Through::Named(name),
-                    (None, given @ Through::Given(..)) => given,
-                    (None, _) => Through::Untyped,
-                },
-            }),
+            Role::Binding => {
+                if let Some(set) = detail(Detail::Set) {
+                    all.sets.insert(name_range, range(set)?);
+                }
+                all.bindings.push(Binding {
+                    pattern: first_pattern + found.pattern_index,
+                    name: text,
+                    name_range,
+                    range: range(node)?,
+                    says: of_type.map_or(Through::Untyped, Through::Named),
+                });
+            }
             Role::Opaque => {
                 all.opaque.insert(text);
+            }
+            Role::Value => {
+                let value = Value {
+                    through: match &rules.typed[found.pattern_index] {
+                        Some(name) => Through::Named(name.clone()),
+                        None => through,
+                    },
+                    given: detail(Detail::Given).map(|given| {
+                        let list = detail(Detail::Arguments);
+                        let count =
+                            list.and_then(|list| count(list, &rules.parameters, bytes).most);
+                        (words(given).into_owned(), count)
+                    }),
+                    of: receiver,
+                };
+                // Of two patterns, the one that names a type.
+                let named = matches!(value.through, Through::Named(_)) && value.given.is_none();
+                let at = range(node)?;
+                if named || !all.values.contains_key(&at) {
+                    all.values.insert(at, value);
+                }
             }
             Role::Definition(kind, declares) => {
                 let mut body_range = range(node)?;
@@ -403,30 +579,52 @@ fn collect(
                         name_line: lines.line(name_range.start),
                         body_lines: lines.span(body_range),
                         container: None,
-                        signature: Signature {
-                            declares,
-                            parameters: detail(Detail::Parameters)
-                                .map(|list| count(list, &rules.parameters, bytes)),
-                            of_type,
+                        signature: match detail(Detail::Parameters) {
+                            None => Signature {
+                                declares,
+                                of_type,
+                                ..Signature::default()
+                            },
+                            Some(list) => Signature {
+                                declares,
+                                of_type,
+                                parameters: Some(count(list, &rules.parameters, bytes)),
+                                ..beside(node, list, detail(Detail::Type), rules, bytes)
+                            },
                         },
                     },
                 ));
             }
-            Role::Reference(kind, reach) => all.references.push(ReferenceFact {
-                name: text,
-                kind,
-                range: name_range,
-                line: lines.line(name_range.start),
-                enclosing: None,
-                reach,
-                site: SiteFacts {
-                    arguments: detail(Detail::Arguments).and_then(|list| {
-                        let given = count(list, &rules.parameters, bytes);
-                        given.most
-                    }),
-                    through,
-                },
-            }),
+            Role::Reference(kind, reach) => {
+                if let Some(list) = detail(Detail::Arguments) {
+                    let mut cursor = list.walk();
+                    let given = list
+                        .named_children(&mut cursor)
+                        .filter(|child| !child.is_extra())
+                        .map(range)
+                        .collect::<Result<_, _>>()?;
+                    all.arguments.insert(name_range, given);
+                }
+                if let Some(receiver) = receiver {
+                    all.receivers.insert(name_range, receiver);
+                }
+                all.references.push(ReferenceFact {
+                    name: text,
+                    kind,
+                    range: name_range,
+                    line: lines.line(name_range.start),
+                    enclosing: None,
+                    reach,
+                    site: SiteFacts {
+                        arguments: detail(Detail::Arguments).and_then(|list| {
+                            let given = count(list, &rules.parameters, bytes);
+                            given.most
+                        }),
+                        through,
+                        types: Vec::new(),
+                    },
+                });
+            }
             Role::Name | Role::Helper | Role::Detail(_) => unreachable!("only roles are kept"),
         }
     }
@@ -442,12 +640,14 @@ fn collect(
     Ok(all)
 }
 
-fn finish(found: Collected, error_ranges: Vec<ByteRange>) -> FileFacts {
+fn finish(mut found: Collected, error_ranges: Vec<ByteRange>, bytes: &[u8]) -> FileFacts {
+    found.read_values(bytes);
     let Collected {
         mut definitions,
         references,
         bindings,
         opaque,
+        ..
     } = found;
     // One name defines one thing, as the pattern first in the query says.
     definitions.sort_by_key(|(pattern, d)| (d.name_range.start, d.name_range.end, *pattern));
@@ -458,6 +658,11 @@ fn finish(found: Collected, error_ranges: Vec<ByteRange>) -> FileFacts {
         let of_type = &mut definition.signature.of_type;
         if of_type.as_ref().is_some_and(|name| opaque.contains(name)) {
             *of_type = None;
+        }
+        for each in definition.signature.types.iter_mut().flatten() {
+            if each.name.as_ref().is_some_and(|name| opaque.contains(name)) {
+                each.name = None;
+            }
         }
     }
     let mut references = enclose(references, &definitions);
@@ -494,9 +699,9 @@ fn settle<'b>(
                 followed + 1,
             ),
         },
-        Through::Given(name, of) => {
+        Through::Given(name, arguments, of) => {
             let of = settle(*of, scope, at, find, opaque, followed);
-            Through::Given(name, Box::new(of))
+            Through::Given(name, arguments, Box::new(of))
         }
         Through::Named(name) if opaque.contains(&name) => Through::Untyped,
         other => other,
@@ -525,10 +730,11 @@ fn name_receivers(
     }
     let bare_member =
         |r: &ReferenceFact| r.reach == Reach::Member && r.site.through == Through::Bare;
-    if !references
-        .iter()
-        .any(|r| matches!(r.site.through, Through::Value(_) | Through::Given(..)) || bare_member(r))
-    {
+    if !references.iter().any(|r| {
+        matches!(r.site.through, Through::Value(_) | Through::Given(..))
+            || !r.site.types.is_empty()
+            || bare_member(r)
+    }) {
         return;
     }
     bindings.sort_by_key(|b| {
@@ -574,6 +780,10 @@ fn name_receivers(
         if !bare_member(reference) {
             let through = std::mem::take(&mut reference.site.through);
             reference.site.through = settle(through, reference.enclosing, at, &find, opaque, 0);
+            for is in &mut reference.site.types {
+                let own = std::mem::take(is);
+                *is = settle(own, reference.enclosing, at, &find, opaque, 0);
+            }
             return true;
         }
         if reference.enclosing.is_none() {
@@ -635,7 +845,7 @@ fn nest(mut definitions: Vec<DefinitionFact>) -> Vec<DefinitionFact> {
 }
 
 /// Sorts references by position, drops one at a definition's own name, one two patterns
-/// found alike (the one whose site says more; of a [`Reach::Any`] and a [`Reach::Member`] one at one site, the member one)
+/// found alike (of a [`Reach::Any`] and a [`Reach::Member`] one at one site, the member one)
 /// and a plain `References` one at a site with a more specific kind, other than `Contains`,
 /// which says where a definition belongs rather than what it refers to; and gives each the
 /// innermost definition whose body holds it. Linear after sorting, with `definitions` in
@@ -647,9 +857,12 @@ fn enclose(
     let names: HashSet<ByteRange> = definitions.iter().map(|d| d.name_range).collect();
     references.retain(|reference| !names.contains(&reference.range));
     references.sort_by(|a, b| {
-        (a.range.start, a.range.end, a.kind, a.reach)
-            .cmp(&(b.range.start, b.range.end, b.kind, b.reach))
-            .then_with(|| says(&b.site.through).cmp(&says(&a.site.through)))
+        (a.range.start, a.range.end, a.kind, a.reach).cmp(&(
+            b.range.start,
+            b.range.end,
+            b.kind,
+            b.reach,
+        ))
     });
     references.dedup_by(|b, a| a.kind == b.kind && a.range == b.range);
     let specific: HashSet<ByteRange> = references

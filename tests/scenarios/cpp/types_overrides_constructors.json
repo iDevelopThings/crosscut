@@ -1,0 +1,1056 @@
+{
+ "about": "C++ overloads told apart by the types of their parameters and arguments, virtual members by what overrides them, and constructors (ADR 0002 §4).",
+ "checkouts": {
+  "a": {
+   "repository": [],
+   "files": {
+    "lib.h": [
+     "struct Vec3 { float x; };\n",
+     "struct Quat { float w; };\n",
+     "struct Color : Vec3 {};\n",
+     "using Point = Vec3;\n",
+     "namespace m {\n",
+     "float Size(const Vec3& v);\n",
+     "float Size(const Quat& q);\n",
+     "void Log(int value);\n",
+     "void Log(const char* text);\n",
+     "void Log(double value);\n",
+     "template <typename T> void Put(T value);\n",
+     "void Put(const Quat& q);\n",
+     "}\n",
+     "class Actor {\n",
+     "public:\n",
+     "    Actor(int id);\n",
+     "    Actor(const char* name);\n",
+     "    virtual void Tick(float dt);\n",
+     "    virtual void Stop() = 0;\n",
+     "    void Hide();\n",
+     "    Vec3& At();\n",
+     "    const Vec3& At() const;\n",
+     "};\n",
+     "class Pawn : public Actor {\n",
+     "public:\n",
+     "    void Tick(float dt) override;\n",
+     "    void Stop() override;\n",
+     "    void Hide();\n",
+     "};\n",
+     "class Player : public Pawn { public: void Tick(float dt) final; };\n"
+    ],
+    "lib.cpp": [
+     "#include \"lib.h\"\n",
+     "namespace m {\n",
+     "float Size(const Vec3& v) { return v.x; }\n",
+     "float Size(const m::Quat& q) { return q.w; }\n",
+     "void Log(const int value) {}\n",
+     "void Log(const char* text) {}\n",
+     "void Log(double value) {}\n",
+     "template <typename T> void Put(T value) {}\n",
+     "void Put(const Quat& q) {}\n",
+     "}\n",
+     "Actor::Actor(int id) {}\n",
+     "Actor::Actor(const char* name) {}\n",
+     "void Actor::Tick(float dt) {}\n",
+     "void Actor::Hide() {}\n",
+     "Vec3& Actor::At() { static Vec3 v; return v; }\n",
+     "const Vec3& Actor::At() const { static Vec3 w; return w; }\n",
+     "void Pawn::Tick(float dt) {}\n",
+     "void Pawn::Stop() {}\n",
+     "void Pawn::Hide() {}\n",
+     "void Player::Tick(float dt) {}\n"
+    ],
+    "use.cpp": [
+     "#include \"lib.h\"\n",
+     "void Sizes(Vec3 v, const Quat& q, Color c, Point p) { m::Size(v); m::Size(q); m::Size(c); m::Size(p); }\n",
+     "void Logs(float f) { m::Log(1); m::Log(\"a\"); m::Log(2.5); m::Log(f); }\n",
+     "void Puts(Vec3 v, Quat q) { m::Put(v); m::Put(q); }\n",
+     "void Unsure() { m::Size(Elsewhere()); }\n",
+     "void Run(Actor* actor, Pawn& pawn) { actor->Tick(0.1f); actor->Stop(); actor->Hide(); }\n",
+     "void Make() { Actor a(1); auto b = new Actor(\"x\"); auto c = std::make_unique<Actor>(2); }\n"
+    ],
+    "ui.h": [
+     "class Node {\n",
+     "public:\n",
+     "    template <typename Self> Self&& Id(this Self&& self, const char* id); const char* Id() const;\n",
+     "    template <typename Self> Self&& Gap(this Self&& self, int gap = 0) { return self; }\n",
+     "    Node Child();\n",
+     "    void Show();\n",
+     "};\n",
+     "class Menu { public: void Id(int); void Show(); Node* First; };\n",
+     "namespace ui { Node Row(); }\n"
+    ],
+    "ui.cpp": [
+     "#include \"ui.h\"\n",
+     "void Build(Menu& menu) { ui::Row().Id(\"a\").Gap(2).Gap().Child().Id(\"b\").Show(); menu.First->Child().Show(); }\n",
+     "void Kept() { auto node = ui::Row().Gap(1).Child(); node.Show(); }\n"
+    ],
+    "kinds.cpp": [
+     "enum class Kind { Pod, Line };\n",
+     "struct Shot { int Pod; };\n",
+     "struct Pod { float x; };\n",
+     "namespace wire { struct Pod { int y; }; }\n",
+     "void Spawn() { auto a = Pod{1.0f}; auto b = wire::Pod{1}; auto c = new Pod(); }\n"
+    ]
+   }
+  }
+ },
+ "steps": [
+  {
+   "open": "a"
+  },
+  {
+   "about": "Each Size takes its argument's type: its own, a type derived from it, or another name for it.",
+   "call": "graph.neighbors",
+   "params": {
+    "workspace_id": "$a",
+    "symbol": {
+     "path": "use.cpp",
+     "line": 2
+    },
+    "direction": "outgoing",
+    "kinds": [
+     "calls"
+    ]
+   },
+   "expect": {
+    "answers": [
+     {
+      "edges": [
+       {
+        "candidates": 1,
+        "to": {
+         "qualified_name": "m.Size",
+         "path": "lib.cpp",
+         "line": 3
+        }
+       },
+       {
+        "candidates": 1,
+        "to": {
+         "qualified_name": "m.Size",
+         "path": "lib.cpp",
+         "line": 4
+        }
+       },
+       {
+        "candidates": 1,
+        "to": {
+         "qualified_name": "m.Size",
+         "path": "lib.cpp",
+         "line": 3
+        }
+       },
+       {
+        "candidates": 1,
+        "to": {
+         "qualified_name": "m.Size",
+         "path": "lib.cpp",
+         "line": 3
+        }
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "about": "A literal has a type. A float is an int's and a double's equal, as no conversion is ranked over another, and no text's.",
+   "call": "graph.neighbors",
+   "params": {
+    "workspace_id": "$a",
+    "symbol": {
+     "path": "use.cpp",
+     "line": 3
+    },
+    "direction": "outgoing",
+    "kinds": [
+     "calls"
+    ]
+   },
+   "expect": {
+    "answers": [
+     {
+      "edges": {
+       "$unordered": [
+        {
+         "candidates": 1,
+         "to": {
+          "qualified_name": "m.Log",
+          "path": "lib.cpp",
+          "line": 5
+         }
+        },
+        {
+         "candidates": 1,
+         "to": {
+          "qualified_name": "m.Log",
+          "path": "lib.cpp",
+          "line": 6
+         }
+        },
+        {
+         "candidates": 1,
+         "to": {
+          "qualified_name": "m.Log",
+          "path": "lib.cpp",
+          "line": 7
+         }
+        },
+        {
+         "candidates": 2,
+         "to": {
+          "qualified_name": "m.Log",
+          "path": "lib.cpp",
+          "line": 5
+         }
+        },
+        {
+         "candidates": 2,
+         "to": {
+          "qualified_name": "m.Log",
+          "path": "lib.cpp",
+          "line": 7
+         }
+        }
+       ]
+      }
+     }
+    ]
+   }
+  },
+  {
+   "about": "A type parameter takes anything, a parameter of the very type is better.",
+   "call": "graph.neighbors",
+   "params": {
+    "workspace_id": "$a",
+    "symbol": {
+     "path": "use.cpp",
+     "line": 4
+    },
+    "direction": "outgoing",
+    "kinds": [
+     "calls"
+    ]
+   },
+   "expect": {
+    "answers": [
+     {
+      "edges": [
+       {
+        "candidates": 1,
+        "to": {
+         "qualified_name": "m.Put",
+         "path": "lib.cpp",
+         "line": 8
+        }
+       },
+       {
+        "candidates": 1,
+        "to": {
+         "qualified_name": "m.Put",
+         "path": "lib.cpp",
+         "line": 9
+        }
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "about": "An argument whose type nothing says rules nothing out.",
+   "call": "graph.neighbors",
+   "params": {
+    "workspace_id": "$a",
+    "symbol": {
+     "path": "use.cpp",
+     "line": 5
+    },
+    "direction": "outgoing",
+    "kinds": [
+     "calls"
+    ]
+   },
+   "expect": {
+    "answers": [
+     {
+      "edges": {
+       "$unordered": [
+        {
+         "name": "Elsewhere",
+         "candidates": 0
+        },
+        {
+         "candidates": 2,
+         "to": {
+          "qualified_name": "m.Size",
+          "path": "lib.cpp",
+          "line": 3
+         }
+        },
+        {
+         "candidates": 2,
+         "to": {
+          "qualified_name": "m.Size",
+          "path": "lib.cpp",
+          "line": 4
+         }
+        }
+       ]
+      }
+     }
+    ]
+   }
+  },
+  {
+   "about": "Each declaration leads to the overload whose parameters it spells, whatever the scope written before a type and a const taken by value.",
+   "call": "graph.symbol_source",
+   "params": {
+    "workspace_id": "$a",
+    "symbol": {
+     "path": "lib.h",
+     "line": 8
+    }
+   },
+   "expect": {
+    "matched": {
+     "total": 1
+    },
+    "answers": [
+     {
+      "symbol": {
+       "path": "lib.cpp",
+       "line": 5
+      }
+     }
+    ]
+   }
+  },
+  {
+   "call": "graph.symbol_source",
+   "params": {
+    "workspace_id": "$a",
+    "symbol": {
+     "path": "lib.h",
+     "line": 7
+    }
+   },
+   "expect": {
+    "matched": {
+     "total": 1
+    },
+    "answers": [
+     {
+      "symbol": {
+       "path": "lib.cpp",
+       "line": 4
+      }
+     }
+    ]
+   }
+  },
+  {
+   "about": "A const member and its other are two.",
+   "call": "graph.symbol_source",
+   "params": {
+    "workspace_id": "$a",
+    "symbol": {
+     "path": "lib.h",
+     "line": 22
+    }
+   },
+   "expect": {
+    "matched": {
+     "total": 1
+    },
+    "answers": [
+     {
+      "symbol": {
+       "path": "lib.cpp",
+       "line": 16
+      }
+     }
+    ]
+   }
+  },
+  {
+   "about": "A call through the base can run the override, asked of its definition, which does not say it overrides.",
+   "call": "graph.neighbors",
+   "params": {
+    "workspace_id": "$a",
+    "symbol": {
+     "name": "Pawn.Tick"
+    },
+    "direction": "incoming",
+    "kinds": [
+     "calls"
+    ]
+   },
+   "expect": {
+    "matched": {
+     "total": 1
+    },
+    "answers": [
+     {
+      "edges": [
+       {
+        "candidates": 1,
+        "from": {
+         "qualified_name": "Run"
+        }
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "about": "So it can one two types below.",
+   "call": "graph.neighbors",
+   "params": {
+    "workspace_id": "$a",
+    "symbol": {
+     "name": "Player.Tick"
+    },
+    "direction": "incoming",
+    "kinds": [
+     "calls"
+    ]
+   },
+   "expect": {
+    "matched": {
+     "total": 1
+    },
+    "answers": [
+     {
+      "edges": [
+       {
+        "candidates": 1,
+        "from": {
+         "qualified_name": "Run"
+        }
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "about": "And one of a pure virtual.",
+   "call": "graph.neighbors",
+   "params": {
+    "workspace_id": "$a",
+    "symbol": {
+     "name": "Pawn.Stop"
+    },
+    "direction": "incoming",
+    "kinds": [
+     "calls"
+    ]
+   },
+   "expect": {
+    "matched": {
+     "total": 1
+    },
+    "answers": [
+     {
+      "edges": [
+       {
+        "candidates": 1,
+        "from": {
+         "qualified_name": "Run"
+        }
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "about": "Not a member that only hides the base's.",
+   "call": "graph.neighbors",
+   "params": {
+    "workspace_id": "$a",
+    "symbol": {
+     "name": "Pawn.Hide"
+    },
+    "direction": "incoming",
+    "kinds": [
+     "calls"
+    ]
+   },
+   "expect": {
+    "matched": {
+     "total": 1
+    },
+    "answers": [
+     {
+      "edges": []
+     }
+    ]
+   }
+  },
+  {
+   "about": "What overrides a member implements it.",
+   "call": "graph.neighbors",
+   "params": {
+    "workspace_id": "$a",
+    "symbol": {
+     "name": "Actor.Tick"
+    },
+    "direction": "incoming",
+    "kinds": [
+     "implements"
+    ]
+   },
+   "expect": {
+    "matched": {
+     "total": 1
+    },
+    "answers": [
+     {
+      "edges": {
+       "$unordered": [
+        {
+         "candidates": 1,
+         "from": {
+          "qualified_name": "Pawn.Tick"
+         }
+        },
+        {
+         "candidates": 1,
+         "from": {
+          "qualified_name": "Player.Tick"
+         }
+        }
+       ]
+      }
+     }
+    ]
+   }
+  },
+  {
+   "about": "And from the other side.",
+   "call": "graph.neighbors",
+   "params": {
+    "workspace_id": "$a",
+    "symbol": {
+     "name": "Player.Tick"
+    },
+    "direction": "outgoing",
+    "kinds": [
+     "implements"
+    ]
+   },
+   "expect": {
+    "answers": [
+     {
+      "edges": {
+       "$unordered": [
+        {
+         "to": {
+          "qualified_name": "Actor.Tick"
+         }
+        },
+        {
+         "to": {
+          "qualified_name": "Pawn.Tick"
+         }
+        }
+       ]
+      }
+     }
+    ]
+   }
+  },
+  {
+   "about": "A trace reaches the override through the call of its base.",
+   "call": "graph.trace_paths",
+   "params": {
+    "workspace_id": "$a",
+    "from": {
+     "name": "Run"
+    },
+    "to": {
+     "name": "Pawn.Tick"
+    }
+   },
+   "expect": {
+    "answers": [
+     {
+      "paths": [
+       {
+        "edges": [
+         {
+          "to": {
+           "qualified_name": "Pawn.Tick"
+          }
+         }
+        ]
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "about": "Making a value calls the constructor its arguments fit.",
+   "call": "graph.neighbors",
+   "params": {
+    "workspace_id": "$a",
+    "symbol": {
+     "path": "use.cpp",
+     "line": 7
+    },
+    "direction": "outgoing",
+    "kinds": [
+     "calls"
+    ]
+   },
+   "expect": {
+    "answers": [
+     {
+      "edges": {
+       "$unordered": [
+        {
+         "candidates": 1,
+         "to": {
+          "qualified_name": "Actor.Actor",
+          "path": "lib.cpp",
+          "line": 11
+         }
+        },
+        {
+         "candidates": 1,
+         "to": {
+          "qualified_name": "Actor.Actor",
+          "path": "lib.cpp",
+          "line": 12
+         }
+        },
+        {
+         "name": "make_unique",
+         "candidates": 0
+        },
+        {
+         "candidates": 1,
+         "to": {
+          "qualified_name": "Actor.Actor",
+          "path": "lib.cpp",
+          "line": 11
+         }
+        }
+       ]
+      }
+     }
+    ]
+   }
+  },
+  {
+   "about": "A constructor has callers.",
+   "call": "graph.neighbors",
+   "params": {
+    "workspace_id": "$a",
+    "symbol": {
+     "path": "lib.h",
+     "line": 17
+    },
+    "direction": "incoming",
+    "kinds": [
+     "calls"
+    ]
+   },
+   "expect": {
+    "matched": {
+     "total": 1
+    },
+    "answers": [
+     {
+      "edges": [
+       {
+        "candidates": 1,
+        "from": {
+         "qualified_name": "Make"
+        }
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "about": "What makes a type is a call of the type too.",
+   "call": "graph.neighbors",
+   "params": {
+    "workspace_id": "$a",
+    "symbol": {
+     "path": "lib.h",
+     "line": 14
+    },
+    "direction": "incoming",
+    "kinds": [
+     "calls"
+    ]
+   },
+   "expect": {
+    "matched": {
+     "total": 1
+    },
+    "answers": [
+     {
+      "edges": [
+       {
+        "candidates": 1,
+        "from": {
+         "qualified_name": "Make"
+        }
+       },
+       {
+        "candidates": 1,
+        "from": {
+         "qualified_name": "Make"
+        }
+       },
+       {
+        "candidates": 1,
+        "from": {
+         "qualified_name": "Make"
+        }
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "about": "A chain is followed to its end: each call gives the type its function returns, or the object itself where it returns `Self`, and the object parameter is no argument. A getter of the same name does not hide what the call with an argument gives.",
+   "call": "graph.neighbors",
+   "params": {
+    "workspace_id": "$a",
+    "symbol": {
+     "path": "ui.cpp",
+     "line": 2
+    },
+    "direction": "outgoing",
+    "kinds": [
+     "calls"
+    ]
+   },
+   "expect": {
+    "answers": [
+     {
+      "edges": {
+       "$unordered": [
+        {
+         "name": "Row",
+         "candidates": 1,
+         "to": {
+          "path": "ui.h",
+          "line": 9
+         }
+        },
+        {
+         "name": "Id",
+         "candidates": 1,
+         "to": {
+          "path": "ui.h",
+          "line": 3
+         }
+        },
+        {
+         "name": "Gap",
+         "candidates": 1,
+         "to": {
+          "path": "ui.h",
+          "line": 4
+         }
+        },
+        {
+         "name": "Gap",
+         "candidates": 1,
+         "to": {
+          "path": "ui.h",
+          "line": 4
+         }
+        },
+        {
+         "name": "Child",
+         "candidates": 1,
+         "to": {
+          "path": "ui.h",
+          "line": 5
+         }
+        },
+        {
+         "name": "Id",
+         "candidates": 1,
+         "to": {
+          "path": "ui.h",
+          "line": 3
+         }
+        },
+        {
+         "name": "Show",
+         "candidates": 1,
+         "to": {
+          "path": "ui.h",
+          "line": 6
+         }
+        },
+        {
+         "name": "Child",
+         "candidates": 1,
+         "to": {
+          "path": "ui.h",
+          "line": 5
+         }
+        },
+        {
+         "name": "Show",
+         "candidates": 1,
+         "to": {
+          "path": "ui.h",
+          "line": 6
+         }
+        }
+       ]
+      }
+     }
+    ]
+   }
+  },
+  {
+   "about": "Kept in an `auto` too.",
+   "call": "graph.neighbors",
+   "params": {
+    "workspace_id": "$a",
+    "symbol": {
+     "path": "ui.cpp",
+     "line": 3
+    },
+    "direction": "outgoing",
+    "kinds": [
+     "calls"
+    ]
+   },
+   "expect": {
+    "answers": [
+     {
+      "edges": {
+       "$unordered": [
+        {
+         "name": "Row",
+         "candidates": 1,
+         "to": {
+          "path": "ui.h",
+          "line": 9
+         }
+        },
+        {
+         "name": "Gap",
+         "candidates": 1,
+         "to": {
+          "path": "ui.h",
+          "line": 4
+         }
+        },
+        {
+         "name": "Child",
+         "candidates": 1,
+         "to": {
+          "path": "ui.h",
+          "line": 5
+         }
+        },
+        {
+         "name": "Show",
+         "candidates": 1,
+         "to": {
+          "path": "ui.h",
+          "line": 6
+         }
+        }
+       ]
+      }
+     }
+    ]
+   }
+  },
+  {
+   "about": "What is made is a type: not a constant or a field of its name, and the one in the scope written, or in none.",
+   "call": "graph.neighbors",
+   "params": {
+    "workspace_id": "$a",
+    "symbol": {
+     "name": "Spawn"
+    },
+    "direction": "outgoing",
+    "kinds": [
+     "calls"
+    ]
+   },
+   "expect": {
+    "answers": [
+     {
+      "edges": {
+       "$unordered": [
+        {
+         "candidates": 1,
+         "to": {
+          "path": "kinds.cpp",
+          "line": 3
+         }
+        },
+        {
+         "candidates": 1,
+         "to": {
+          "path": "kinds.cpp",
+          "line": 4
+         }
+        },
+        {
+         "candidates": 1,
+         "to": {
+          "path": "kinds.cpp",
+          "line": 3
+         }
+        }
+       ]
+      }
+     }
+    ]
+   }
+  },
+  {
+   "about": "Removing one overload lists the calls whose arguments it took, though another could take them, and not those the other takes better; and one constructor's removal lists what it made.",
+   "replace": [
+    {
+     "path": "a/lib.h",
+     "replace": "void Log(int value);\n",
+     "with": "\n"
+    },
+    {
+     "path": "a/lib.cpp",
+     "replace": "void Log(const int value) {}\n",
+     "with": "\n"
+    },
+    {
+     "path": "a/lib.h",
+     "replace": "    Actor(const char* name);\n",
+     "with": "\n"
+    },
+    {
+     "path": "a/lib.cpp",
+     "replace": "Actor::Actor(const char* name) {}\n",
+     "with": "\n"
+    }
+   ],
+   "call": "graph.change_impact",
+   "params": {
+    "workspace_id": "$a"
+   },
+   "expect": {
+    "callers": {
+     "$select": {
+      "edge": {
+       "candidates": 0
+      }
+     },
+     "$are": [
+      {
+       "depth": 1,
+       "edge": {
+        "name": "Log",
+        "candidates": 0,
+        "site": {
+         "path": "use.cpp",
+         "line": 3
+        }
+       }
+      },
+      {
+       "depth": 1,
+       "edge": {
+        "name": "Actor",
+        "candidates": 0,
+        "site": {
+         "path": "use.cpp",
+         "line": 7
+        }
+       }
+      }
+     ]
+    }
+   }
+  },
+  {
+   "about": "A float the lost overload could take as well as one that is left.",
+   "call": "graph.change_impact",
+   "params": {
+    "workspace_id": "$a"
+   },
+   "expect": {
+    "callers": {
+     "$select": {
+      "edge": {
+       "name": "Log"
+      }
+     },
+     "$are": [
+      {
+       "depth": 1,
+       "edge": {
+        "name": "Log",
+        "candidates": 0,
+        "site": {
+         "path": "use.cpp",
+         "line": 3
+        }
+       }
+      },
+      {
+       "depth": 1,
+       "edge": {
+        "name": "Log",
+        "candidates": 1,
+        "site": {
+         "path": "use.cpp",
+         "line": 3
+        }
+       }
+      }
+     ]
+    }
+   }
+  },
+  {
+   "about": "A base is the type, not its constructors.",
+   "call": "graph.neighbors",
+   "params": {
+    "workspace_id": "$a",
+    "symbol": {
+     "path": "lib.h",
+     "line": 24
+    },
+    "direction": "outgoing",
+    "kinds": [
+     "inherits"
+    ]
+   },
+   "expect": {
+    "answers": [
+     {
+      "edges": [
+       {
+        "candidates": 1,
+        "to": {
+         "path": "lib.h",
+         "line": 14
+        }
+       }
+      ]
+     }
+    ]
+   }
+  }
+ ]
+}

@@ -603,7 +603,7 @@
    }
   },
   {
-   "about": "The declaration of one of two overloads that take one argument each names both definitions, never one of them as if it were known.",
+   "about": "The declaration of one of two overloads that take one argument each names the one whose type it spells.",
    "call": "graph.symbol_source",
    "params": {
     "workspace_id": "$a",
@@ -614,13 +614,10 @@
    },
    "expect": {
     "matched": {
-     "total": 2,
-     "answered": 2
+     "total": 1,
+     "answered": 1
     },
     "answers": [
-     {
-      "text": "void Log(int) { }"
-     },
      {
       "text": "void Log(const char*) { ; }"
      }

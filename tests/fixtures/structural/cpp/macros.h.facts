@@ -1,16 +1,16 @@
 def Other("macro") ENGINE_API at 2:9 lines 2-2 in -
-def Other("macro") MAX_OF at 3:9 lines 3-3 in - takes 2
+def Other("macro") MAX_OF at 3:9 lines 3-3 in - takes 2 (, )
 def Type AActor at 6:18 lines 6-18 in -
 def Field Health at 12:11 lines 12-12 in AActor of int32
-def Method Tick at 15:18 lines 15-15 in AActor declares takes 1 of void
+def Method Tick at 15:18 lines 15-15 in AActor declares takes 1 of void (float) overriding
 def Field Mesh at 17:23 lines 17-17 in AActor of UMesh
 def Function Spawn at 20:17 lines 20-20 in - declares takes 0 of void
 def Type Legacy at 21:16 lines 21-21 in -
 def Field a at 21:29 lines 21-21 in Legacy of int
 def Type LegacyT at 21:34 lines 21-21 in - of Legacy
 def Type Forward at 22:8 lines 22-22 in - declares
-def Function UseForward at 23:6 lines 23-23 in - declares takes 1 of void
-def Function c_api at 25:5 lines 25-25 in - declares takes 1 of int
+def Function UseForward at 23:6 lines 23-23 in - declares takes 1 of void (struct Forward *)
+def Function c_api at 25:5 lines 25-25 in - declares takes 1 of int (int)
 ref References member a at 3:16 in MAX_OF bare
 ref References member b at 3:19 in MAX_OF bare
 ref Inherits UObject at 6:34 in AActor

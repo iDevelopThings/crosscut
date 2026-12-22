@@ -7,10 +7,15 @@
 //! reference  = string edge-kind range varint option reach site
 //!                                         (name, kind, range, line, enclosing, reach)
 //! signature  = varint flags, then what they say is there: varint least, varint most, string type
-//!                                         (1 declares, 2 least, 4 most, 8 type)
+//!                                         (1 declares, 2 least, 4 most, 8 type, 16 overriding,
+//!                                         32 qualifiers, 64 parameter types: a count, then
+//!                                         each one's text and name, empty for none,
+//!                                         128 gives the object it is called on)
 //! site       = varint flags, then what they say is there: varint arguments, string through
-//!                                         (1 arguments, then the through code times 2);
-//!                                         a given through is its name, code and own through
+//!                                         (1 arguments, then the through code times 2, 16
+//!                                         argument types: a count, then each a code and its own);
+//!                                         a given through is its name, for code 7 how many
+//!                                         arguments, then code and own through
 //! range      = varint start  varint length                   (end = start + length)
 //! lines      = varint first  varint count                    (last = first + count)
 //! option     = varint 0 for None, n + 1 for Some(n)
@@ -25,21 +30,22 @@
 //! `u32::MAX`, is rejected. Decoding rejects every malformed input as
 //! [`StoreError::Corrupt`] and never panics, and never reserves memory from a count before
 //! checking that the remaining bytes can hold that many elements. The codes are part of the
-//! format: a change to them, or to the layout, is a new version. Version 4 has no signatures
+//! format: a change to them, or to the layout, is a new version. Version 5 lacks the flags from
+//! 16 on, so it reads as version 6 does. Version 4 has no signatures
 //! and sites, which are then their defaults: what its rules gave.
 //!
 //! The `signature` and `site` columns of a posting hold the same encodings, or `NULL` for a
 //! default.
 
 use crosscut_contracts::graph::{
-    Arity, DefinitionFact, EdgeKind, FileFacts, Reach, ReferenceFact, Signature, SiteFacts,
-    SymbolKind, Through,
+    Arity, DefinitionFact, EdgeKind, FileFacts, ParameterType, Reach, ReferenceFact, Signature,
+    SiteFacts, SymbolKind, Through,
 };
 use crosscut_contracts::source::{ByteRange, LineSpan};
 use crosscut_contracts::store::{FACT_ROW_LIMIT, StoreError, StoreResult};
 
 /// The layout this build writes.
-pub(crate) const VERSION: u8 = 5;
+pub(crate) const VERSION: u8 = 6;
 
 /// The oldest layout it reads: the first a release wrote.
 const OLDEST: u8 = 4;
@@ -290,7 +296,8 @@ fn through_code(through: &Through) -> u64 {
         Through::Named(_) => 3,
         Through::Value(_) => 4,
         Through::Untyped => 5,
-        Through::Given(..) => 6,
+        Through::Given(_, None, _) => 6,
+        Through::Given(_, Some(_), _) => 7,
     }
 }
 
@@ -406,7 +413,11 @@ impl Writer {
             u64::from(signature.declares)
                 | u64::from(signature.parameters.is_some()) << 1
                 | u64::from(most.is_some()) << 2
-                | u64::from(signature.of_type.is_some()) << 3,
+                | u64::from(signature.of_type.is_some()) << 3
+                | u64::from(signature.overriding) << 4
+                | u64::from(!signature.qualifiers.is_empty()) << 5
+                | u64::from(signature.types.is_some()) << 6
+                | u64::from(signature.gives_object) << 7,
         );
         if let Some(arity) = signature.parameters {
             self.varint(u64::from(arity.least));
@@ -417,14 +428,35 @@ impl Writer {
         if let Some(name) = &signature.of_type {
             self.string(name);
         }
+        if !signature.qualifiers.is_empty() {
+            self.string(&signature.qualifiers);
+        }
+        if let Some(types) = &signature.types {
+            self.count(types.len());
+            for each in types {
+                self.string(&each.text);
+                self.string(each.name.as_deref().unwrap_or_default());
+            }
+        }
     }
 
     fn site(&mut self, site: &SiteFacts) {
-        self.varint(u64::from(site.arguments.is_some()) | through_code(&site.through) << 1);
+        self.varint(
+            u64::from(site.arguments.is_some())
+                | through_code(&site.through) << 1
+                | u64::from(!site.types.is_empty()) << 4,
+        );
         if let Some(arguments) = site.arguments {
             self.varint(u64::from(arguments));
         }
         self.through(&site.through);
+        if !site.types.is_empty() {
+            self.count(site.types.len());
+            for each in &site.types {
+                self.varint(through_code(each));
+                self.through(each);
+            }
+        }
     }
 
     /// What follows a through's code.
@@ -432,8 +464,11 @@ impl Writer {
         match through {
             Through::Unknown | Through::Bare | Through::Own | Through::Untyped => {}
             Through::Named(name) | Through::Value(name) => self.string(name),
-            Through::Given(name, of) => {
+            Through::Given(name, arguments, of) => {
                 self.string(name);
+                if let Some(count) = arguments {
+                    self.varint(u64::from(*count));
+                }
                 self.varint(through_code(of));
                 self.through(of);
             }
@@ -538,7 +573,7 @@ impl Reader<'_> {
 
     fn signature(&mut self) -> StoreResult<Signature> {
         let flags = self.varint()?;
-        if flags > 15 || flags & 6 == 4 {
+        if flags > 255 || flags & 6 == 4 {
             return Err(corrupt(format!("unknown signature flags {flags}")));
         }
         let parameters = if flags & 2 == 0 {
@@ -561,11 +596,33 @@ impl Reader<'_> {
             } else {
                 Some(self.string()?)
             },
+            overriding: flags & 16 != 0,
+            gives_object: flags & 128 != 0,
+            qualifiers: if flags & 32 == 0 {
+                String::new()
+            } else {
+                self.string()?
+            },
+            types: if flags & 64 == 0 {
+                None
+            } else {
+                let count = self.count(2)?;
+                let mut types = Vec::with_capacity(count);
+                for _ in 0..count {
+                    let text = self.string()?;
+                    let name = Some(self.string()?).filter(|name| !name.is_empty());
+                    types.push(ParameterType { text, name });
+                }
+                Some(types)
+            },
         })
     }
 
     fn site(&mut self) -> StoreResult<SiteFacts> {
         let flags = self.varint()?;
+        if flags > 31 {
+            return Err(corrupt(format!("unknown site flags {flags}")));
+        }
         let arguments = if flags & 1 == 0 {
             None
         } else {
@@ -573,7 +630,18 @@ impl Reader<'_> {
         };
         Ok(SiteFacts {
             arguments,
-            through: self.through(flags >> 1)?,
+            through: self.through(flags >> 1 & 7)?,
+            types: if flags & 16 == 0 {
+                Vec::new()
+            } else {
+                let count = self.count(1)?;
+                let mut types = Vec::with_capacity(count);
+                for _ in 0..count {
+                    let code = self.varint()?;
+                    types.push(self.through(code)?);
+                }
+                types
+            },
         })
     }
 
@@ -585,10 +653,16 @@ impl Reader<'_> {
             3 => Through::Named(self.string()?),
             4 => Through::Value(self.string()?),
             5 => Through::Untyped,
-            6 => {
+            6 | 7 => {
                 let name = self.string()?;
+                let arguments = if code == 7 {
+                    let count = u32::try_from(self.varint()?);
+                    Some(count.map_err(|_| corrupt("too many arguments".into()))?)
+                } else {
+                    None
+                };
                 let of = self.varint()?;
-                Through::Given(name, Box::new(self.through(of)?))
+                Through::Given(name, arguments, Box::new(self.through(of)?))
             }
             other => return Err(corrupt(format!("unknown through code {other}"))),
         })
@@ -707,6 +781,22 @@ mod tests {
                     let signature = Signature {
                         declares,
                         parameters,
+                        types: of_type.is_some().then(|| {
+                            vec![
+                                ParameterType {
+                                    text: "const Box &".into(),
+                                    name: Some("Box".into()),
+                                },
+                                ParameterType::default(),
+                            ]
+                        }),
+                        qualifiers: if declares {
+                            "const".into()
+                        } else {
+                            String::new()
+                        },
+                        overriding: declares,
+                        gives_object: declares,
                         of_type,
                     };
                     let stored = encode_signature(&signature);
@@ -728,16 +818,23 @@ mod tests {
                 Through::Untyped,
                 Through::Named("Box".into()),
                 Through::Value("lid_".into()),
-                Through::Given("Lid".into(), Box::new(Through::Untyped)),
+                Through::Given("Lid".into(), Some(3), Box::new(Through::Untyped)),
                 Through::Given(
                     "Lid".into(),
+                    None,
                     Box::new(Through::Given(
                         "Box".into(),
+                        Some(0),
                         Box::new(Through::Named("ui".into())),
                     )),
                 ),
             ] {
-                let site = SiteFacts { arguments, through };
+                let site = SiteFacts {
+                    arguments,
+                    types: arguments
+                        .map_or(Vec::new(), |_| vec![Through::Unknown, through.clone()]),
+                    through,
+                };
                 let stored = encode_site(&site);
                 assert_eq!(stored.is_none(), site == SiteFacts::default());
                 if let Some(stored) = stored {
@@ -749,13 +846,13 @@ mod tests {
             }
         }
         round_trip(&facts);
-        for bad in [&[16][..], &[4, 1], &[2], &[0, 0]] {
+        for bad in [&[0x80, 2][..], &[4, 1], &[2], &[0, 0]] {
             assert!(
                 matches!(decode_signature(bad), Err(StoreError::Corrupt(_))),
                 "{bad:?}"
             );
         }
-        for bad in [&[14][..], &[6], &[0, 0]] {
+        for bad in [&[14][..], &[6], &[32], &[0, 0]] {
             assert!(
                 matches!(decode_site(bad), Err(StoreError::Corrupt(_))),
                 "{bad:?}"

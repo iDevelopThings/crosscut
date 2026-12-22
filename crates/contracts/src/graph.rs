@@ -34,7 +34,8 @@ pub struct StructuralRules {
     ///   [`SymbolKind::Other`].
     /// - `@reference.<kind>` on a reference's node; `<kind>` is an [`EdgeKind`] in lower case
     ///   (`calls`, `references`, `imports`, `inherits`, `implements`, `contains`), or
-    ///   `member` for a `references` one of [`Reach::Member`].
+    ///   `member` for a `references` one of [`Reach::Member`], or `makes` for a `calls` one of
+    ///   [`Reach::Type`], whose arguments its constructors take.
     ///   - `inherits` names a base. Where the base is an interface and the referring
     ///     definition is not, the edge is [`EdgeKind::Implements`], so a language whose syntax
     ///     does not tell an interface base from a class base can capture both alike.
@@ -65,9 +66,12 @@ pub struct StructuralRules {
     ///   `@given` on the name of the member or function whose value or result it is (`Lid` in
     ///   `box.Lid().Close()`), with `@scope`, `@receiver`, `@own` or `@bare` then saying what
     ///   that is reached through; and `@bare` on the reference itself when nothing is before
-    ///   it. Beside `@binding`, `@given` says what the name was set to where no type is written.
-    ///   Of two patterns that match one site, the one that says more is kept, so a pattern for
-    ///   any receiver can stand beside those for the ones it is understood through.
+    ///   it.
+    /// - `@value` on an expression, with what it is: what it is reached through, or
+    ///   `(#type! "<name>")` for the type a literal has. It needs no `@name`. A `@receiver`, an
+    ///   argument and a `@set` are looked up among these, and through their own receivers in
+    ///   turn, so one pattern for a call describes a chain of any length.
+    /// - `@set` beside `@binding`: the expression the name is set to where no type is written.
     /// - A capture whose name starts with `_` is free for the query's own predicates.
     ///
     /// One name defines one thing: of definitions at the same name, the one whose pattern
@@ -138,8 +142,35 @@ pub struct ParameterRules {
     /// Any number of parameters or arguments, so a call's count is unknown and a
     /// definition's has no upper bound. Matched by the text of unnamed nodes also (`...`).
     pub any_number: Vec<String>,
+    /// A parameter that is the object the call is made on, not one the call gives.
+    pub object: Vec<String>,
     /// Texts of a whole list that say it is empty, such as `(void)`.
     pub empty: Vec<String>,
+    /// How a parameter's type is read, where overloads are told apart by it.
+    pub typed: Option<TypedParameters>,
+    /// Types any value of which is taken for any other, such as the numbers, by name.
+    pub alike: Vec<String>,
+}
+
+/// How to read the type a parameter takes, by the grammar's names.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct TypedParameters {
+    /// The field of a parameter that is its type, and the one that is its default value.
+    pub type_field: String,
+    pub value_field: String,
+    /// Leaves that are the parameter's own name.
+    pub names: Vec<String>,
+    /// Leaves that only say where a type is found, such as a namespace.
+    pub scopes: Vec<String>,
+    /// Texts that take a parameter by reference, and the ones that say nothing of one taken
+    /// by value.
+    pub references: Vec<String>,
+    pub by_value: Vec<String>,
+    /// Nodes beside the parameter list that tell overloads apart, such as a trailing `const`.
+    pub qualifiers: Vec<String>,
+    /// Nodes beside the parameter list, or directly in the definition, that say another
+    /// definition may override it or that it overrides one.
+    pub overriding: Vec<String>,
 }
 
 #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
@@ -263,6 +294,24 @@ pub struct Signature {
     pub parameters: Option<Arity>,
     /// The last name of the type a value of it has: a field's type, or what a function returns.
     pub of_type: Option<String>,
+    /// What each parameter takes, where its rules read that ([`ParameterRules::typed`]).
+    pub types: Option<Vec<ParameterType>>,
+    /// What stands beside the parameters and tells overloads apart, such as `const`.
+    pub qualifiers: String,
+    /// It returns the object it is called on, so what it gives is of that object's type.
+    pub gives_object: bool,
+    /// It overrides, or may be overridden: a call of it can run another of its name in a type
+    /// below or above.
+    pub overriding: bool,
+}
+
+/// What a parameter takes.
+#[derive(Clone, Debug, Default, Eq, Hash, PartialEq)]
+pub struct ParameterType {
+    /// As written, but for its own name, its default, spacing, scopes and what says nothing.
+    pub text: String,
+    /// The type's last name; `None` for one nobody can look up, such as a type parameter.
+    pub name: Option<String>,
 }
 
 /// How many arguments a callable takes.
@@ -293,6 +342,18 @@ pub struct ReferenceFact {
     pub site: SiteFacts,
 }
 
+impl ReferenceFact {
+    /// Whether a definition of the name, of `kind` inside `containers`, can be what this leads
+    /// to: one its reach admits, or a constructor of the type a call makes.
+    pub fn may_lead_to(&self, kind: &SymbolKind, containers: &[String]) -> bool {
+        self.reach.admits(kind, containers)
+            || self.kind == EdgeKind::Calls
+                && self.reach == Reach::Type
+                && *kind == SymbolKind::Method
+                && containers.last() == Some(&self.name)
+    }
+}
+
 /// What the text around a reference says about which definition of its name it means. The
 /// default says nothing, and every candidate stands.
 #[derive(Clone, Debug, Default, Eq, Hash, PartialEq)]
@@ -300,6 +361,8 @@ pub struct SiteFacts {
     /// How many arguments the call gives, where known.
     pub arguments: Option<u32>,
     pub through: Through,
+    /// What each argument is, as far as its text says; empty when none says.
+    pub types: Vec<Through>,
 }
 
 /// What a reference is reached through.
@@ -322,8 +385,9 @@ pub enum Through {
     Untyped,
     /// What the member or function of this name gives, itself reached through the other: `Lid`
     /// through the value `box` in `box.Lid().Close()`, or what a value was declared with and
-    /// not by its type.
-    Given(String, Box<Through>),
+    /// not by its type. The number is how many arguments it was called with, where it was, as
+    /// `box.Id()` and `box.Id(7)` give different things.
+    Given(String, Option<u32>, Box<Through>),
 }
 
 /// What a reference's name can name.

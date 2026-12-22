@@ -11,7 +11,7 @@ use std::sync::Arc;
 use crate::BoxFuture;
 use crate::evidence::{CoverageGap, Page, PageRequest};
 use crate::graph::{
-    Edge, FileFacts, GraphResult, SiteLocation, Symbol, SymbolKind, UnsupportedFiles,
+    Edge, FileFacts, GraphResult, Signature, SiteLocation, Symbol, SymbolKind, UnsupportedFiles,
 };
 use crate::plugin::LanguageId;
 use crate::resource::RequestContext;
@@ -82,6 +82,7 @@ pub struct ChangedSymbol {
     /// The names of the definitions it is inside, outermost first.
     pub containers: Vec<String>,
     pub kind: SymbolKind,
+    pub signature: Signature,
     pub language: LanguageId,
     /// The zero-based lines it spans after the change, or before it when removed.
     pub lines: LineSpan,

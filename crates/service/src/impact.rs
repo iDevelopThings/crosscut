@@ -260,6 +260,7 @@ impl StoredGraph {
                     name: definition.name.clone(),
                     containers: side.containers[at].clone(),
                     kind: definition.kind.clone(),
+                    signature: definition.signature.clone(),
                     language: language.clone(),
                     lines: definition.body_lines,
                     symbol: match kind {
@@ -473,7 +474,8 @@ impl StoredGraph {
             },
             name_line: removed.lines.first,
             body_lines: removed.lines,
-            signature: Default::default(),
+            // Its overloads that are left are told from it by what it took.
+            signature: Box::new(removed.signature.clone()),
         };
         let candidates_in = |language: &LanguageId| -> Result<Named, DomainError> {
             let mut named = view.named_one(&removed.name, language)?;
@@ -498,7 +500,7 @@ impl StoredGraph {
                 let reference = &hit.reference;
                 if !view.names(&hit.language, &removed.language)
                     || reference.kind == EdgeKind::Contains
-                    || !reference.reach.admits(&removed.kind, &removed.containers)
+                    || !reference.may_lead_to(&removed.kind, &removed.containers)
                 {
                     continue;
                 }

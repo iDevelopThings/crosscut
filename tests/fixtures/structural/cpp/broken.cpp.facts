@@ -1,9 +1,9 @@
 def Type A at 1:8 lines 1-5 in -
 def Method One at 2:10 lines 2-2 in A declares takes 0 of void
-def Method Two at 3:10 lines 3-3 in A declares takes 2 of void
+def Method Two at 3:10 lines 3-3 in A declares takes 2 of void (int, void ( ))
 def Method Three at 4:10 lines 4-4 in A declares takes 0 of void
 def Method One at 7:9 lines 7-7 in A takes 0 of void
 def Function After at 9:5 lines 9-9 in - takes 0 of int
 ref Contains A at 7:6 in One
-ref Calls Two at 7:17 in One giving 1 bare
+ref Calls Two at 7:17 in One giving 1 bare with [ through int]
 error at 3:1

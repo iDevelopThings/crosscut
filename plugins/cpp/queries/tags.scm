@@ -199,7 +199,7 @@
     (reference_declarator (function_declarator declarator: (identifier) @name parameters: (parameter_list) @parameters))
   ]) @definition.method))
 (field_declaration_list
-  (template_declaration (declaration declarator: [
+  (template_declaration (declaration type: (_)? @type declarator: [
     (function_declarator declarator: [(identifier) (destructor_name) (operator_name)] @name parameters: (parameter_list) @parameters)
     (pointer_declarator declarator: (function_declarator declarator: [(identifier) (destructor_name) (operator_name)] @name parameters: (parameter_list) @parameters))
     (pointer_declarator declarator: (pointer_declarator declarator: (function_declarator declarator: [(identifier) (destructor_name) (operator_name)] @name parameters: (parameter_list) @parameters)))
@@ -466,47 +466,9 @@
 
 ; ---- What a local or parameter is ----
 
-; `auto x = box.Lid();`, `= Make(...)`, `= box.lid`.
+; `auto x = box.Lid();`, or anything whose type is told.
 (declaration type: (placeholder_type_specifier) declarator: (init_declarator
-  declarator: [(identifier) @name (_ (identifier) @name)]
-  value: [
-    (call_expression function: [
-      (identifier) @given @bare
-      (template_function name: (identifier) @given @bare)
-      (qualified_identifier scope: [
-        (namespace_identifier) @scope
-        (template_type name: (type_identifier) @scope)
-      ] name: (identifier) @given)
-      (qualified_identifier name: (qualified_identifier scope: [
-        (namespace_identifier) @scope
-        (template_type name: (type_identifier) @scope)
-      ] name: (identifier) @given))
-      (field_expression argument: (identifier) @receiver field: (field_identifier) @given)
-      (field_expression argument: (this) @own field: (field_identifier) @given)
-      (field_expression argument: (field_expression argument: (this) field: (field_identifier) @receiver)
-        field: (field_identifier) @given)
-    ])
-    (field_expression argument: (identifier) @receiver field: (field_identifier) @given)
-  ])) @binding
-
-; `auto x = new Widget`, `= Widget{...}`, `= std::make_unique<Widget>(...)`, `= static_cast<Widget*>(...)`.
-(declaration declarator: (init_declarator
-  declarator: [(identifier) @name (_ (identifier) @name)]
-  value: [
-    (new_expression type: (_) @type)
-    (compound_literal_expression type: (_) @type)
-  ])) @binding
-((declaration declarator: (init_declarator
-  declarator: [(identifier) @name (_ (identifier) @name)]
-  value: (call_expression function: [
-    (template_function name: (identifier) @_make
-      arguments: (template_argument_list . (type_descriptor type: (_) @type)))
-    (qualified_identifier name: (template_function name: (identifier) @_make
-      arguments: (template_argument_list . (type_descriptor type: (_) @type))))
-  ]))) @binding
-  (#any-of? @_make "make_unique" "make_shared" "static_cast" "dynamic_cast" "reinterpret_cast"
-    "const_cast" "static_pointer_cast" "dynamic_pointer_cast" "Cast" "CastChecked" "NewObject"
-    "MakeShared" "MakeUnique" "CreateDefaultSubobject" "cast" "dyn_cast" "dyn_cast_or_null"))
+  declarator: [(identifier) @name (_ (identifier) @name)] value: (_) @set)) @binding
 (declaration type: (_) @type declarator: [
     (identifier) @name
     (pointer_declarator declarator: (identifier) @name)
@@ -592,139 +554,103 @@
 (call_expression function: (qualified_identifier !scope name: (identifier) @name)
   arguments: (argument_list) @arguments) @reference.calls
 
-; Through `this`, a value, a member of `this`, what a call or member gives, a cast or a new
-; value, and last any expression, which only says that the name is a member.
-(call_expression function: (field_expression argument: (this) @own field: [
-    (field_identifier) @name
-    (template_method name: (field_identifier) @name)
-  ])
-  arguments: (argument_list) @arguments) @reference.calls
-(call_expression function: (field_expression argument: (parenthesized_expression (pointer_expression argument: (this) @own)) field: [
-    (field_identifier) @name
-    (template_method name: (field_identifier) @name)
-  ])
-  arguments: (argument_list) @arguments) @reference.calls
-(call_expression function: (field_expression argument: (identifier) @receiver field: [
-    (field_identifier) @name
-    (template_method name: (field_identifier) @name)
-  ])
-  arguments: (argument_list) @arguments) @reference.calls
-(call_expression function: (field_expression argument: (field_expression argument: (this) field: (field_identifier) @receiver) field: [
-    (field_identifier) @name
-    (template_method name: (field_identifier) @name)
-  ])
-  arguments: (argument_list) @arguments) @reference.calls
-(call_expression function: (field_expression argument: [
-    (call_expression function: [
-      (identifier) @given @bare
-      (template_function name: (identifier) @given @bare)
-      (qualified_identifier scope: [
-        (namespace_identifier) @scope
-        (template_type name: (type_identifier) @scope)
-      ] name: (identifier) @given)
-      (qualified_identifier name: (qualified_identifier scope: [
-        (namespace_identifier) @scope
-        (template_type name: (type_identifier) @scope)
-      ] name: (identifier) @given))
-      (field_expression argument: (identifier) @receiver field: (field_identifier) @given)
-      (field_expression argument: (this) @own field: (field_identifier) @given)
-      (field_expression argument: (field_expression argument: (this) field: (field_identifier) @receiver)
-        field: (field_identifier) @given)
-    ])
-    (field_expression argument: (identifier) @receiver field: (field_identifier) @given)
-  ] field: [
-    (field_identifier) @name
-    (template_method name: (field_identifier) @name)
-  ])
-  arguments: (argument_list) @arguments) @reference.calls
-((call_expression function: (field_expression argument: (call_expression function: [
-      (template_function name: (identifier) @_make
-        arguments: (template_argument_list . (type_descriptor type: (_) @scope)))
-      (qualified_identifier name: (template_function name: (identifier) @_make
-        arguments: (template_argument_list . (type_descriptor type: (_) @scope))))
-    ]) field: [
-    (field_identifier) @name
-    (template_method name: (field_identifier) @name)
-  ])
-  arguments: (argument_list) @arguments) @reference.calls
-  (#any-of? @_make "make_unique" "make_shared" "static_cast" "dynamic_cast" "reinterpret_cast"
-    "const_cast" "static_pointer_cast" "dynamic_pointer_cast" "Cast" "CastChecked" "NewObject"
-    "MakeShared" "MakeUnique" "CreateDefaultSubobject" "cast" "dyn_cast" "dyn_cast_or_null"))
-(call_expression function: (field_expression argument: [
-    (new_expression type: (_) @scope)
-    (parenthesized_expression (new_expression type: (_) @scope))
-    (compound_literal_expression type: (_) @scope)
-  ] field: [
-    (field_identifier) @name
-    (template_method name: (field_identifier) @name)
-  ])
-  arguments: (argument_list) @arguments) @reference.calls
+; Through any expression; what it is, the values below say.
 (call_expression function: (field_expression argument: (_) @receiver field: [
     (field_identifier) @name
     (template_method name: (field_identifier) @name)
   ])
   arguments: (argument_list) @arguments) @reference.calls
 
-; ---- Other uses ----
+; Making a value: `Widget w(1);`, `Widget{1}`, `new Widget(1)`, `std::make_unique<Widget>(1)`.
+(declaration type: [
+    (type_identifier) @name @bare
+    (template_type name: (type_identifier) @name @bare)
+    (qualified_identifier scope: (namespace_identifier) @scope name: (type_identifier) @name)
+    (qualified_identifier scope: (namespace_identifier) @scope
+      name: (template_type name: (type_identifier) @name))
+  ] declarator: (init_declarator declarator: (identifier) value: (argument_list) @arguments))
+  @reference.makes
+; A block's `Widget w(name);` reads like a function's declaration.
+(compound_statement (declaration type: [
+    (type_identifier) @name @bare
+    (template_type name: (type_identifier) @name @bare)
+    (qualified_identifier scope: (namespace_identifier) @scope name: (type_identifier) @name)
+    (qualified_identifier scope: (namespace_identifier) @scope
+      name: (template_type name: (type_identifier) @name))
+  ] declarator: (function_declarator declarator: (identifier) parameters: (parameter_list) @arguments))
+  @reference.makes)
+(compound_literal_expression type: [
+    (type_identifier) @name @bare
+    (template_type name: (type_identifier) @name @bare)
+    (qualified_identifier scope: (namespace_identifier) @scope name: (type_identifier) @name)
+    (qualified_identifier scope: (namespace_identifier) @scope
+      name: (template_type name: (type_identifier) @name))
+  ] value: (initializer_list) @arguments) @reference.makes
+(new_expression type: [
+    (type_identifier) @name @bare
+    (template_type name: (type_identifier) @name @bare)
+    (qualified_identifier scope: (namespace_identifier) @scope name: (type_identifier) @name)
+    (qualified_identifier scope: (namespace_identifier) @scope
+      name: (template_type name: (type_identifier) @name))
+  ] arguments: (_) @arguments) @reference.makes
+((call_expression function: [
+    (template_function name: (identifier) @_make
+      arguments: (template_argument_list . (type_descriptor type: (type_identifier) @name @bare)))
+    (qualified_identifier name: (template_function name: (identifier) @_make
+      arguments: (template_argument_list . (type_descriptor type: [
+        (type_identifier) @name @bare
+        (qualified_identifier scope: (namespace_identifier) @scope name: (type_identifier) @name)
+      ]))))
+  ] arguments: (argument_list) @arguments) @reference.makes
+  (#any-of? @_make "make_unique" "make_shared" "MakeShared" "MakeUnique"))
 
-(field_expression argument: (this) @own field: [
-    (field_identifier) @name
-    (template_method name: (field_identifier) @name)
-  ]) @reference.member
-(field_expression argument: (parenthesized_expression (pointer_expression argument: (this) @own)) field: [
-    (field_identifier) @name
-    (template_method name: (field_identifier) @name)
-  ]) @reference.member
-(field_expression argument: (identifier) @receiver field: [
-    (field_identifier) @name
-    (template_method name: (field_identifier) @name)
-  ]) @reference.member
-(field_expression argument: (field_expression argument: (this) field: (field_identifier) @receiver) field: [
-    (field_identifier) @name
-    (template_method name: (field_identifier) @name)
-  ]) @reference.member
-(field_expression argument: [
-    (call_expression function: [
-      (identifier) @given @bare
-      (template_function name: (identifier) @given @bare)
-      (qualified_identifier scope: [
-        (namespace_identifier) @scope
-        (template_type name: (type_identifier) @scope)
-      ] name: (identifier) @given)
-      (qualified_identifier name: (qualified_identifier scope: [
-        (namespace_identifier) @scope
-        (template_type name: (type_identifier) @scope)
-      ] name: (identifier) @given))
-      (field_expression argument: (identifier) @receiver field: (field_identifier) @given)
-      (field_expression argument: (this) @own field: (field_identifier) @given)
-      (field_expression argument: (field_expression argument: (this) field: (field_identifier) @receiver)
-        field: (field_identifier) @given)
-    ])
-    (field_expression argument: (identifier) @receiver field: (field_identifier) @given)
-  ] field: [
-    (field_identifier) @name
-    (template_method name: (field_identifier) @name)
-  ]) @reference.member
-((field_expression argument: (call_expression function: [
-      (template_function name: (identifier) @_make
-        arguments: (template_argument_list . (type_descriptor type: (_) @scope)))
-      (qualified_identifier name: (template_function name: (identifier) @_make
-        arguments: (template_argument_list . (type_descriptor type: (_) @scope))))
-    ]) field: [
-    (field_identifier) @name
-    (template_method name: (field_identifier) @name)
-  ]) @reference.member
+; ---- What an expression is ----
+
+((this) @value @own)
+(parenthesized_expression (_) @receiver) @value
+(pointer_expression argument: (_) @receiver) @value
+(call_expression function: [
+  (identifier) @given @bare
+  (template_function name: (identifier) @given @bare)
+  (qualified_identifier scope: [
+    (namespace_identifier) @scope
+    (template_type name: (type_identifier) @scope)
+  ] name: (identifier) @given)
+  (qualified_identifier name: (qualified_identifier scope: [
+    (namespace_identifier) @scope
+    (template_type name: (type_identifier) @scope)
+  ] name: (identifier) @given))
+  (field_expression argument: (_) @receiver field: [
+    (field_identifier) @given
+    (template_method name: (field_identifier) @given)
+  ])
+] arguments: (argument_list) @arguments) @value
+(field_expression argument: (_) @receiver field: (field_identifier) @given) @value
+; `Quat::Identity`.
+(qualified_identifier scope: (namespace_identifier) @scope name: (identifier) @given) @value
+((call_expression function: [
+  (template_function name: (identifier) @_make
+    arguments: (template_argument_list . (type_descriptor type: (_) @scope)))
+  (qualified_identifier name: (template_function name: (identifier) @_make
+    arguments: (template_argument_list . (type_descriptor type: (_) @scope))))
+]) @value
   (#any-of? @_make "make_unique" "make_shared" "static_cast" "dynamic_cast" "reinterpret_cast"
     "const_cast" "static_pointer_cast" "dynamic_pointer_cast" "Cast" "CastChecked" "NewObject"
     "MakeShared" "MakeUnique" "CreateDefaultSubobject" "cast" "dyn_cast" "dyn_cast_or_null"))
-(field_expression argument: [
-    (new_expression type: (_) @scope)
-    (parenthesized_expression (new_expression type: (_) @scope))
-    (compound_literal_expression type: (_) @scope)
-  ] field: [
-    (field_identifier) @name
-    (template_method name: (field_identifier) @name)
-  ]) @reference.member
+[
+  (new_expression type: (_) @scope)
+  (compound_literal_expression type: (_) @scope)
+] @value
+((number_literal) @value
+  (#match? @value "^[-+]?(0[xXbB][0-9a-fA-F']+|[0-9']+)$") (#type! "int"))
+((number_literal) @value (#match? @value "^[^xX]*[.eE][^xX]*[fF]$") (#type! "float"))
+((number_literal) @value (#match? @value "^[^xX]*[.eE][^xXfF]*$") (#type! "double"))
+([(true) (false)] @value (#type! "bool"))
+((char_literal) @value (#type! "char"))
+([(string_literal) (raw_string_literal) (concatenated_string)] @value (#type! "char *"))
+
+; ---- Other uses ----
+
 (field_expression argument: (_) @receiver field: [
     (field_identifier) @name
     (template_method name: (field_identifier) @name)

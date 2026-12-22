@@ -511,6 +511,7 @@ pub(crate) struct View<'a> {
     pub(crate) symbols: &'a dyn SymbolIndex,
     method_sets: &'a HashSet<LanguageId>,
     any_language: &'a HashSet<LanguageId>,
+    pub(crate) alike: &'a HashMap<LanguageId, HashSet<String>>,
     architecture: &'a HashMap<LanguageId, ArchitectureRules>,
     pub(crate) cx: &'a RequestContext,
     pub(crate) revision: WorkspaceRevision,
@@ -601,6 +602,7 @@ impl<'a> View<'a> {
             symbols: &*graph.symbols,
             method_sets: &graph.method_sets,
             any_language: &graph.any_language,
+            alike: &graph.alike,
             architecture: &graph.architecture,
             cx,
             revision,
@@ -1355,6 +1357,15 @@ impl<'a> View<'a> {
                     }
                 }
             }
+            for base in self.overridden(&at.symbol, false)? {
+                let site = SiteLocation {
+                    path: at.symbol.handle.path.clone(),
+                    range: at.symbol.handle.name_range,
+                    line: at.symbol.name_line,
+                };
+                let edge = inferred(&at.symbol, base, EdgeKind::Implements, 1, site);
+                sites.push(Site::Derived(Box::new(edge)));
+            }
             sites.extend(
                 self.implemented_members(at, gaps)?
                     .into_iter()
@@ -1408,7 +1419,15 @@ impl<'a> View<'a> {
                         &named[&reference.name],
                         gaps,
                     )?;
-                    let found: Vec<&Symbol> = found.iter().collect();
+                    let mut found: Vec<&Symbol> = found.iter().collect();
+                    if let Follow::Trace { goal } = follow {
+                        // A path to what a call can run ends there.
+                        for symbol in &mut found {
+                            if self.leads_to(symbol, goal)? {
+                                *symbol = goal;
+                            }
+                        }
+                    }
                     if let (Follow::Trace { goal }, Reach::Member) = (follow, reference.reach) {
                         let count = found.len() as u32;
                         if let Some(goal) = found.into_iter().find(|s| s.handle == goal.handle) {
@@ -1674,7 +1693,16 @@ impl<'a> View<'a> {
             }
         }
         if after.is_none() && wanted(EdgeKind::Implements) {
-            let found = self.implementations(at, gaps)?;
+            let mut found = self.implementations(at, gaps)?;
+            for own in self.overridden(&at.symbol, true)? {
+                let site = SiteLocation {
+                    path: own.handle.path.clone(),
+                    range: own.handle.name_range,
+                    line: own.name_line,
+                };
+                let to = at.symbol.clone();
+                found.push(inferred(&own, to, EdgeKind::Implements, 1, site));
+            }
             let room = limit.saturating_sub(edges.len());
             if found.len() > room {
                 gaps.push(
@@ -1716,7 +1744,6 @@ impl<'a> View<'a> {
         )?;
         // The candidates a referrer's site has, by whether its language names any.
         let mut candidates: [Option<Named>; 2] = [None, None];
-        let admitted = |reach: Reach| reach.admits(&at.symbol.kind, &at.symbol.containers);
         for hit in page.hits {
             let reference = &hit.reference;
             // A `Contains` reference says where its member belongs, an explicit
@@ -1724,7 +1751,7 @@ impl<'a> View<'a> {
             if !self.names(&hit.language, &at.file.language)
                 || reference.kind == EdgeKind::Contains
                 || is_explicit(reference, hit.enclosing.as_ref().map(|d| &d.kind))
-                || !admitted(reference.reach)
+                || !reference.may_lead_to(&at.symbol.kind, &at.symbol.containers)
             {
                 continue;
             }
@@ -1753,7 +1780,11 @@ impl<'a> View<'a> {
                         symbols: meant,
                         cut,
                     } = self.meant(&hit.path, file, reference, named)?;
-                    if !meant.iter().any(|s| s.handle == at.symbol.handle) {
+                    let mut leads = false;
+                    for symbol in &meant {
+                        leads = leads || self.leads_to(symbol, &at.symbol)?;
+                    }
+                    if !leads {
                         continue;
                     }
                     if cut || meant.len() > CANDIDATES as usize {

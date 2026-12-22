@@ -7,13 +7,19 @@
 //! [`View::defining`] is the same for one definition a call names.
 //!
 //! **Narrowing.** [`View::meant`] drops the candidates a reference's own text rules out
-//! ([`SiteFacts`]): those that do not take the arguments given, those that are not members of
+//! ([`SiteFacts`]): those that do not take the arguments given or take them less well than
+//! another does, those that are not members of
 //! the type it is reached through or of a base of that type, and for a name that stands
 //! alone, members of types the site is not in and definitions a nearer scope hides. A type
 //! that, or a base of which, the view does not define can have the member there, so a
 //! reference through one means none of the candidates; one the view knows whole, without the
 //! member, forwards to something its text does not say, and every member stays. What is left is still matched by name: edges stay inferred, and a site
 //! that says nothing keeps every candidate.
+//!
+//! **What a call can run.** [`View::leads_to`] is what an incoming edge asks of each site: a
+//! call of a type runs its constructor, and a call of a member that others override can run
+//! each of those, so it is among the callers of all of them while the call itself leads to the
+//! member it names.
 //!
 //! [`Signature::declares`]: crosscut_contracts::graph::Signature::declares
 //! [`SiteFacts`]: crosscut_contracts::graph::SiteFacts
@@ -22,7 +28,9 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use crosscut_contracts::error::DomainError;
-use crosscut_contracts::graph::{Arity, EdgeKind, ReferenceFact, Symbol, SymbolKind, Through};
+use crosscut_contracts::graph::{
+    Arity, EdgeKind, ParameterType, Reach, ReferenceFact, Symbol, SymbolHandle, SymbolKind, Through,
+};
 use crosscut_contracts::plugin::LanguageId;
 use crosscut_contracts::source::WorkspacePath;
 use crosscut_contracts::store::{NameMatch, PAGE_LIMIT};
@@ -53,6 +61,26 @@ pub(crate) struct Folded {
     pub(crate) symbol: Rc<Symbol>,
     /// Another definition declares it, so other files can name it.
     declared: bool,
+    /// The declarations folded into it.
+    declarations: Vec<SymbolHandle>,
+}
+
+impl Folded {
+    /// Takes in `declaration`, one of what this defines, and what only it says.
+    fn declare(&mut self, declaration: &Symbol) {
+        self.declared = true;
+        self.declarations.push(declaration.handle.clone());
+        let own = Rc::get_mut(&mut self.symbol).expect("not shared yet");
+        // Its own text does not say whether `a::b` is in a type; what declares it does.
+        own.kind = declaration.kind.clone();
+        own.signature.overriding |= declaration.signature.overriding;
+        if let (Some(own), Some(said)) = (
+            &mut own.signature.parameters,
+            declaration.signature.parameters,
+        ) {
+            own.least = own.least.min(said.least);
+        }
+    }
 }
 
 impl Named {
@@ -62,6 +90,7 @@ impl Named {
         self.included = Some(Folded {
             symbol: Rc::new(symbol.clone()),
             declared: true,
+            declarations: Vec::new(),
         });
     }
 }
@@ -103,6 +132,20 @@ fn same_symbol(a: &Symbol, b: &Symbol) -> bool {
         && (most(a) == most(b) || most(a).is_none() || most(b).is_none())
 }
 
+/// Whether `own` is a constructor of `made`.
+fn constructs(own: &Symbol, made: &Symbol) -> bool {
+    own.name == made.name
+        && own.kind == SymbolKind::Method
+        && own.language == made.language
+        && matches!(made.kind, SymbolKind::Type | SymbolKind::Interface)
+        && own.containers.split_last() == Some((&made.name, made.containers.as_slice()))
+}
+
+/// Whether two definitions of one name take the same, as their texts say it.
+fn same_parameters(a: &Symbol, b: &Symbol) -> bool {
+    a.signature.types == b.signature.types && a.signature.qualifiers == b.signature.qualifiers
+}
+
 /// `symbols`, in order, without the declarations of those that define the same symbol and
 /// without repeated declarations. What defines a symbol takes the least arguments any of its
 /// declarations says, where a default is given.
@@ -113,6 +156,7 @@ pub(crate) fn fold(symbols: Vec<Symbol>) -> Vec<Folded> {
             .map(|symbol| Folded {
                 symbol: Rc::new(symbol),
                 declared: false,
+                declarations: Vec::new(),
             })
             .collect();
     }
@@ -130,26 +174,40 @@ pub(crate) fn fold(symbols: Vec<Symbol>) -> Vec<Folded> {
         kept[at] = Some(Folded {
             symbol: Rc::new(symbol),
             declared: false,
+            declarations: Vec::new(),
         });
     }
+    // First each declaration of what takes exactly the same, then the rest, whose types are
+    // spelled another way, of what none of those declares.
+    let mut rest = Vec::new();
     for (at, symbol) in declarations {
         let alike = held.entry(key(&symbol)).or_default();
-        let mut found = false;
+        let mut exact = false;
         for &other in alike.iter() {
             let other = kept[other].as_mut().expect("only kept ones are held");
-            if !same_symbol(&other.symbol, &symbol) {
-                continue;
+            if same_symbol(&other.symbol, &symbol) && same_parameters(&other.symbol, &symbol) {
+                exact = true;
+                other.declare(&symbol);
             }
-            found = true;
-            other.declared = true;
-            let defines = Rc::get_mut(&mut other.symbol).expect("not shared yet");
-            // Its own text does not say whether `a::b` is in a type; what declares it does.
-            defines.kind = symbol.kind.clone();
-            if let (Some(own), Some(said)) = (
-                &mut defines.signature.parameters,
-                symbol.signature.parameters,
-            ) {
-                own.least = own.least.min(said.least);
+        }
+        if !exact {
+            rest.push((at, symbol));
+        }
+    }
+    let claimed: HashSet<usize> = (0..kept.len())
+        .filter(|&at| kept[at].as_ref().is_some_and(|folded| folded.declared))
+        .collect();
+    for (at, symbol) in rest {
+        let alike = held.entry(key(&symbol)).or_default();
+        let mut found = false;
+        for &other in alike.iter().filter(|other| !claimed.contains(other)) {
+            let other = kept[other].as_mut().expect("only kept ones are held");
+            // Another declaration stands for itself unless it is this one again.
+            if same_symbol(&other.symbol, &symbol)
+                && (!other.symbol.signature.declares || same_parameters(&other.symbol, &symbol))
+            {
+                found = true;
+                other.declare(&symbol);
             }
         }
         if !found {
@@ -157,6 +215,7 @@ pub(crate) fn fold(symbols: Vec<Symbol>) -> Vec<Folded> {
             kept[at] = Some(Folded {
                 symbol: Rc::new(symbol),
                 declared: true,
+                declarations: Vec::new(),
             });
         }
     }
@@ -165,7 +224,7 @@ pub(crate) fn fold(symbols: Vec<Symbol>) -> Vec<Folded> {
 
 impl View<'_> {
     /// What defines what `at` declares, if the view has it; else `at`. Several where overloads
-    /// take as many parameters, since their types are not compared.
+    /// take as many parameters and the types of none are spelled as the declaration's.
     pub(crate) fn defining(&self, at: Located) -> Result<Vec<Located>, DomainError> {
         if !at.symbol.signature.declares {
             return Ok(vec![at]);
@@ -174,7 +233,7 @@ impl View<'_> {
         let mut found = Vec::new();
         for folded in &named.symbols {
             let symbol = &folded.symbol;
-            if !symbol.signature.declares && same_symbol(symbol, &at.symbol) {
+            if !symbol.signature.declares && folded.declarations.contains(&at.symbol.handle) {
                 found.extend(self.located(symbol)?);
             }
         }
@@ -259,47 +318,44 @@ impl View<'_> {
         {
             symbols.push(asked.clone());
         }
+        let all = symbols.clone();
         symbols.retain(|folded| {
             let symbol = &folded.symbol;
             reference.reach.admits(&symbol.kind, &symbol.containers)
         });
+        // A base is a type, not a constructor of its name.
+        let is_type = |folded: &Folded| Reach::Type.admits(&folded.symbol.kind, &[]);
+        if reference.kind == EdgeKind::Inherits && symbols.iter().any(is_type) {
+            symbols.retain(is_type);
+        }
         // Where the name is found comes first, then which of its overloads takes the arguments,
         // as a compiler looks.
-        let plain = |mut symbols: Vec<Folded>| {
-            if let Some(given) = reference.site.arguments {
-                let takes = |arity: Option<Arity>| arity.is_none_or(|arity| arity.admits(given));
-                let fits = |folded: &Folded| takes(folded.symbol.signature.parameters);
-                // None fitting says the count is not what the call gives, as through a macro.
-                if symbols.iter().any(fits) {
-                    symbols.retain(fits);
-                }
-            }
-            Meant {
+        let plain = |symbols: Vec<Folded>| -> Result<Meant, DomainError> {
+            let symbols = self.taking(path, file, reference, symbols, &all)?;
+            Ok(Meant {
                 symbols: symbols.into_iter().map(|f| f.symbol).collect(),
                 cut,
-            }
+            })
         };
         let site = &reference.site;
         if symbols.is_empty() || !matches!(reference.kind, EdgeKind::Calls | EdgeKind::References) {
-            return Ok(plain(symbols));
+            return plain(symbols);
         }
         let language = &file.language;
         let through = match &site.through {
-            Through::Unknown => return Ok(plain(symbols)),
+            Through::Unknown => return plain(symbols),
             Through::Bare => {
-                return Ok(plain(
-                    self.unqualified(path, file, reference, symbols, cut)?,
-                ));
+                return plain(self.unqualified(path, file, reference, symbols, cut)?);
             }
             of => self.type_of(path, file, reference, of)?,
         };
         if let Some(through) = through {
             let members = self.members_of(&through, language, &symbols)?;
             if !members.is_empty() {
-                return Ok(plain(members));
+                return plain(members);
             }
             if !cut && !self.lineage(&through, language)?.whole {
-                return Ok(plain(Vec::new()));
+                return plain(Vec::new());
             }
         }
         // Of a type that is not known, but a member of something.
@@ -307,7 +363,176 @@ impl View<'_> {
         if symbols.iter().any(member) {
             symbols.retain(member);
         }
-        Ok(plain(symbols))
+        plain(symbols)
+    }
+
+    /// Those of `symbols` that take the call's arguments best. A type called is made by its
+    /// constructors, which are among `all` the name's definitions.
+    fn taking(
+        &self,
+        path: &WorkspacePath,
+        file: &File,
+        reference: &ReferenceFact,
+        mut symbols: Vec<Folded>,
+        all: &[Folded],
+    ) -> Result<Vec<Folded>, DomainError> {
+        let Some(given) = reference.site.arguments else {
+            return Ok(symbols);
+        };
+        let mut made: Vec<Folded> = Vec::new();
+        symbols.retain(|of| {
+            if !matches!(of.symbol.kind, SymbolKind::Type | SymbolKind::Interface) {
+                return true;
+            }
+            let before = made.len();
+            made.extend(
+                all.iter()
+                    .filter(|f| constructs(&f.symbol, &of.symbol))
+                    .cloned(),
+            );
+            made.len() == before
+        });
+        for folded in made {
+            if !symbols
+                .iter()
+                .any(|f| f.symbol.handle == folded.symbol.handle)
+            {
+                symbols.push(folded);
+            }
+        }
+        let takes = |arity: Option<Arity>| arity.is_none_or(|arity| arity.admits(given));
+        let fits = |folded: &Folded| takes(folded.symbol.signature.parameters);
+        // None fitting says the count is not what the call gives, as through a macro.
+        if symbols.iter().any(fits) {
+            symbols.retain(fits);
+        }
+        if symbols.len() < 2 || reference.site.types.is_empty() {
+            return Ok(symbols);
+        }
+        // An overload goes when another takes every argument as well and one better.
+        let mut ranks: Vec<Vec<u8>> = vec![Vec::new(); symbols.len()];
+        for (at, through) in reference.site.types.iter().enumerate() {
+            let is = self.type_of(path, file, reference, through)?;
+            for (folded, ranks) in symbols.iter().zip(&mut ranks) {
+                let types = &folded.symbol.signature.types;
+                let takes = types.as_ref().and_then(|types| types.get(at));
+                ranks.push(match (&is, takes) {
+                    (Some(is), Some(takes)) => self.taken_as(is, takes, &file.language)?,
+                    _ => 0,
+                });
+            }
+        }
+        let beaten = |own: &[u8]| {
+            ranks.iter().any(|other| {
+                let as_well = other.iter().zip(own).all(|(other, own)| other >= own);
+                as_well && other.as_slice() != own
+            })
+        };
+        let kept: Vec<bool> = ranks.iter().map(|own| !beaten(own)).collect();
+        let mut kept = kept.into_iter();
+        symbols.retain(|_| kept.next().unwrap_or(true));
+        Ok(symbols)
+    }
+
+    /// How well a value of type `is` is taken by a parameter: as its own type or another name
+    /// for it, by a type parameter, as one of its bases, as a type alike, or not known to be.
+    fn taken_as(
+        &self,
+        is: &str,
+        takes: &ParameterType,
+        language: &LanguageId,
+    ) -> Result<u8, DomainError> {
+        let Some(name) = &takes.name else {
+            return Ok(3);
+        };
+        let written = takes.text.strip_suffix(is);
+        if name == is || written.is_some_and(|before| before.is_empty() || before.ends_with(' ')) {
+            return Ok(4);
+        }
+        let another = |of: &str, name: &str| -> Result<bool, DomainError> {
+            let known = self.known(of, language)?;
+            let mut named = known.symbols.iter().map(|f| &f.symbol);
+            Ok(named.any(|s| {
+                s.kind == SymbolKind::Type && s.signature.of_type.as_deref() == Some(name)
+            }))
+        };
+        if another(name, is)? || another(is, name)? {
+            return Ok(4);
+        }
+        if self.lineage(is, language)?.names.contains(name) {
+            return Ok(2);
+        }
+        let alike = |name: &str| {
+            let names = self.alike.get(language);
+            names.is_some_and(|names| names.contains(name))
+        };
+        // One passed as itself, not through a pointer to it.
+        let itself = takes.text.ends_with(name.as_str());
+        Ok(u8::from(itself && alike(is) && alike(name)))
+    }
+
+    /// Whether `own` overrides `base`: takes the same, in a type below, where either says it
+    /// can be.
+    fn overrides(&self, own: &Symbol, base: &Symbol) -> Result<bool, DomainError> {
+        let (Some(below), Some(above)) = (own.containers.last(), base.containers.last()) else {
+            return Ok(false);
+        };
+        let same = own.name == base.name
+            && own.language == base.language
+            && callable(&own.kind)
+            && callable(&base.kind)
+            && (own.signature.overriding || base.signature.overriding)
+            && own.signature.parameters.map(|arity| arity.most)
+                == base.signature.parameters.map(|arity| arity.most)
+            && own.signature.qualifiers == base.signature.qualifiers;
+        Ok(same && below != above && {
+            // A type parameter in one is a type in the other, so only known names are compared.
+            let names = |symbol: &Symbol| symbol.signature.types.clone().unwrap_or_default();
+            let types = names(own).into_iter().zip(names(base));
+            let mut differ = types.filter(|(a, b)| a.name.is_some() && b.name.is_some());
+            !differ.any(|(a, b)| a.name != b.name)
+                && self.lineage(below, &own.language)?.names.contains(above)
+        })
+    }
+
+    /// `symbol` with what its declarations say of it.
+    fn whole(&self, symbol: &Symbol) -> Result<Rc<Symbol>, DomainError> {
+        let known = self.known(&symbol.name, &symbol.language)?;
+        let mut same = known.symbols.iter().map(|f| &f.symbol);
+        Ok(same
+            .find(|s| s.handle == symbol.handle)
+            .cloned()
+            .unwrap_or_else(|| Rc::new(symbol.clone())))
+    }
+
+    /// Whether a call that means `found` can run `at` or make it: they are one, `found`
+    /// constructs `at`, or `at` overrides `found`.
+    pub(crate) fn leads_to(&self, found: &Symbol, at: &Symbol) -> Result<bool, DomainError> {
+        if found.handle == at.handle || constructs(found, at) {
+            return Ok(true);
+        }
+        if found.signature == Default::default() || !callable(&at.kind) {
+            return Ok(false);
+        }
+        let at = self.whole(at)?;
+        self.overrides(&at, found)
+    }
+
+    /// The members `at` overrides, or with `below` those that override it.
+    pub(crate) fn overridden(&self, at: &Symbol, below: bool) -> Result<Vec<Symbol>, DomainError> {
+        if !callable(&at.kind) || at.signature.parameters.is_none() {
+            return Ok(Vec::new());
+        }
+        let at = self.whole(at)?;
+        let mut found = Vec::new();
+        for folded in &self.known(&at.name, &at.language)?.symbols {
+            let other = &folded.symbol;
+            let (own, base) = if below { (other, &at) } else { (&at, other) };
+            if self.overrides(own, base)? {
+                found.push((**other).clone());
+            }
+        }
+        Ok(found)
     }
 
     /// Those of `symbols` directly inside the nearest of type `name` and its bases that holds
@@ -419,7 +644,10 @@ impl View<'_> {
             let holders = &folded.symbol.containers;
             chain.starts_with(holders).then_some(holders.len())
         };
-        if let Some(nearest) = symbols.iter().filter_map(depth).max().filter(|&n| n > 0) {
+        // A function outside every namespace overloads those a `using` brings in; a type does not.
+        let least = usize::from(reference.reach != Reach::Type);
+        let nearest = symbols.iter().filter_map(depth).max();
+        if let Some(nearest) = nearest.filter(|&n| n >= least) {
             symbols.retain(|folded| depth(folded) == Some(nearest));
         }
         let here = |folded: &Folded| folded.symbol.handle.path == *path;
@@ -478,9 +706,9 @@ impl View<'_> {
             Through::Own => self.types_around(file, reference).into_iter().next(),
             Through::Named(name) => Some(name.clone()),
             Through::Value(value) => self.type_of_value(file, reference, value)?,
-            Through::Given(name, of) => {
+            Through::Given(name, arguments, of) => {
                 let named = self.known(name, &file.language)?;
-                let givers = if **of == Through::Bare {
+                let mut givers = if **of == Through::Bare {
                     let symbols = named.symbols.clone();
                     self.unqualified(path, file, reference, symbols, named.cut)?
                 } else {
@@ -490,6 +718,17 @@ impl View<'_> {
                         Some(holder) => self.members_of(&holder, &file.language, &named.symbols)?,
                     }
                 };
+                // `Id()` reads what `Id(7)` sets, and they give different things.
+                let fits = |f: &Folded| match (arguments, f.symbol.signature.parameters) {
+                    (Some(given), Some(arity)) => arity.admits(*given),
+                    _ => true,
+                };
+                if givers.iter().any(fits) {
+                    givers.retain(fits);
+                }
+                if !givers.is_empty() && givers.iter().all(|f| f.symbol.signature.gives_object) {
+                    return self.type_of(path, file, reference, of);
+                }
                 // A type of the name is what a call of it makes, as its constructors do.
                 let constructs = |f: &&Folded| f.symbol.containers.last() != Some(&f.symbol.name);
                 let mut types =
@@ -567,7 +806,7 @@ impl View<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crosscut_contracts::graph::{Signature, SymbolHandle};
+    use crosscut_contracts::graph::Signature;
     use crosscut_contracts::scope::{WorkspaceId, WorkspaceRevision};
     use crosscut_contracts::source::{ByteRange, LineSpan};
 
@@ -597,7 +836,7 @@ mod tests {
                     least,
                     most: Some(most),
                 }),
-                of_type: None,
+                ..Signature::default()
             }),
         }
     }

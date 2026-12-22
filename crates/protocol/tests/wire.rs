@@ -544,6 +544,7 @@ fn impact_answer() -> Answer<ChangeImpact> {
             name: name.into(),
             containers,
             kind: SymbolKind::Method,
+            signature: Default::default(),
             language: LanguageId("toy".into()),
             lines,
             symbol: None,
