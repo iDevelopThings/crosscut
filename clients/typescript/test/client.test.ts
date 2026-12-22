@@ -56,6 +56,8 @@ const SLOW = 60_000;
 
 /** Disposable state directories, each with its daemon stopped after the test. */
 const homes: string[] = [];
+/** Copies of the build, each removed after the test, once the daemons run from them stopped. */
+const installs: string[] = [];
 const gates: string[] = [];
 
 async function home(name: string): Promise<string> {
@@ -73,6 +75,7 @@ afterEach(async () => {
     await Bun.$`${CROSSCUT} daemon stop`.env({ ...Bun.env, CROSSCUT_HOME: dir }).quiet().nothrow();
     await rm(dir, { recursive: true, force: true, maxRetries: 5 });
   }
+  for (const dir of installs.splice(0)) await rm(dir, { recursive: true, force: true, maxRetries: 5 });
 });
 
 /** A daemon a failed test leaves behind ends by itself. */
@@ -218,6 +221,7 @@ async function until(what: string, done: () => boolean | Promise<boolean>, waitM
  */
 async function install(name: string): Promise<string> {
   const dir = join(ROOT, "target", "client-installs", `${name}-${process.pid}`);
+  installs.push(dir);
   await rm(dir, { recursive: true, force: true });
   await mkdir(dir, { recursive: true });
   for (const exe of ["crosscut.exe", "crosscutd.exe"]) {

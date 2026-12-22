@@ -116,6 +116,49 @@ impl Drop for Home {
     }
 }
 
+/// A directory inside the target directory, so scratch stays in the checkout, removed on drop.
+/// Declared before the `Home` whose daemon uses it, it is dropped once that daemon has
+/// stopped: Windows refuses to remove a running executable.
+struct Scratch(PathBuf);
+
+impl Scratch {
+    fn new(group: &str, name: &str) -> Self {
+        let dir = Path::new(env!("CARGO_BIN_EXE_crosscut"))
+            .parent()
+            .unwrap()
+            .join(group)
+            .join(format!("{name}-{}", std::process::id()));
+        // A killed run's, whose process ID came round again.
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        Self(dir)
+    }
+
+    /// The `crosscut` of an [`install`].
+    fn exe(&self) -> PathBuf {
+        self.0.join("crosscut.exe")
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        // Windows can hold an executable for a moment after its process has exited.
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while let Err(e) = std::fs::remove_dir_all(&self.0) {
+            if std::time::Instant::now() > deadline {
+                // A second panic would abort the run and hide the test's own failure.
+                assert!(
+                    thread::panicking(),
+                    "cannot remove {}: {e}",
+                    self.0.display()
+                );
+                return;
+            }
+            thread::sleep(Duration::from_millis(50));
+        }
+    }
+}
+
 fn initialize(id: u32) -> String {
     format!(
         "{}\n",
@@ -367,22 +410,14 @@ fn the_bridge_tries_again_when_a_daemon_closes_without_answering() {
         .unwrap();
 }
 
-/// A copy of this build's `crosscut` and `crosscutd`, as an install the user runs. Inside the
-/// target directory, so scratch stays in the checkout.
-fn install(name: &str) -> PathBuf {
+/// A copy of this build's `crosscut` and `crosscutd`, as an install the user runs.
+fn install(name: &str) -> Scratch {
     let built = Path::new(env!("CARGO_BIN_EXE_crosscut"));
-    let dir = built
-        .parent()
-        .unwrap()
-        .join("bridge-installs")
-        .join(format!("{name}-{}", std::process::id()));
-    // A copy a failed run left is no longer running.
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = Scratch::new("bridge-installs", name);
     for exe in ["crosscut.exe", "crosscutd.exe"] {
-        std::fs::copy(built.with_file_name(exe), dir.join(exe)).unwrap();
+        std::fs::copy(built.with_file_name(exe), dir.0.join(exe)).unwrap();
     }
-    dir.join("crosscut.exe")
+    dir
 }
 
 /// A new build put where the running daemon's file is. Windows refuses to remove or
@@ -417,9 +452,10 @@ fn tools_list(bridge: &mut Bridge, id: u32) -> Value {
 
 #[test]
 fn a_bridge_replaces_a_daemon_of_another_build_and_open_sessions_carry_on() {
+    let first_install = install("first");
+    let second_install = install("second");
     let home = Home::new("replace");
-    let first = install("first");
-    let second = install("second");
+    let (first, second) = (first_install.exe(), second_install.exe());
     let initialized = format!(
         "{}\n",
         json!({"jsonrpc": "2.0", "method": "notifications/initialized"})
@@ -497,16 +533,9 @@ fn call(bridge: &mut Bridge, id: u32, tool: &str, mut arguments: Value) -> Value
 }
 
 /// A Git checkout with one committed file, inside the target directory.
-fn checkout(name: &str) -> PathBuf {
-    let built = Path::new(env!("CARGO_BIN_EXE_crosscut"));
-    let dir = built
-        .parent()
-        .unwrap()
-        .join("bridge-checkouts")
-        .join(format!("{name}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("notes.md"), "# Before\n").unwrap();
+fn checkout(name: &str) -> Scratch {
+    let dir = Scratch::new("bridge-checkouts", name);
+    std::fs::write(dir.0.join("notes.md"), "# Before\n").unwrap();
     for args in [
         &["init", "-q"][..],
         &["add", "-A"],
@@ -523,7 +552,7 @@ fn checkout(name: &str) -> PathBuf {
     ] {
         let status = Command::new("git")
             .args(args)
-            .current_dir(&dir)
+            .current_dir(&dir.0)
             .status()
             .unwrap();
         assert!(status.success());
@@ -533,8 +562,9 @@ fn checkout(name: &str) -> PathBuf {
 
 #[test]
 fn a_session_keeps_its_workspace_attached_and_watched_across_a_daemon_swap() {
+    let repo_dir = checkout("reattach");
     let home = Home::new("reattach");
-    let repo = checkout("reattach");
+    let repo = &repo_dir.0;
     let mut bridge = Bridge::start(&home);
     bridge.send(&initialize(1));
     assert_eq!(bridge.next()["id"], 1);
@@ -609,6 +639,4 @@ fn a_session_keeps_its_workspace_attached_and_watched_across_a_daemon_swap() {
         json!({"workspace_id": workspace}),
     );
     assert_eq!(status["attachments"], 0, "{status}");
-    drop(bridge);
-    let _ = std::fs::remove_dir_all(&repo);
 }
