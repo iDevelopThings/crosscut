@@ -17,7 +17,7 @@ bun test tests/fake-model
 bun test tests/fake-model/server.test.ts
 ```
 
-For one installed CLI, run `bun test tests/fake-model/cli.test.ts -t 'claude CLI'` or substitute `codex CLI`. The full harness gate requires both positive CLI cases to execute. The ordinary Rust check stays independent of Bun. The launcher looks for native `claude.exe` and `codex.exe` on PATH. Set `CROSSCUT_CLAUDE_EXE` or `CROSSCUT_CODEX_EXE` to select an exact executable, including the native binary behind an npm shim. Verified on Windows with Bun 1.4.4, Claude Code 2.1.327, and Codex CLI 0.147.0 and 0.163.0.
+For one installed CLI, run `bun test tests/fake-model/cli.test.ts -t 'claude CLI'` or substitute `codex CLI`. The full harness gate requires both positive CLI cases to execute. The ordinary Rust check stays independent of Bun. The launcher looks for native `claude.exe` and `codex.exe` on PATH. Set `CROSSCUT_CLAUDE_EXE` or `CROSSCUT_CODEX_EXE` to select an exact executable, including the native binary behind an npm shim. Verified on Windows with Bun 1.4.4, Claude Code 2.1.327, and Codex CLI 0.147.0, 0.163.0 and 0.180.0.
 
 ## Add a scenario
 

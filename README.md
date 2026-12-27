@@ -71,9 +71,9 @@ codex mcp add crosscut -- "$env:LOCALAPPDATA\Crosscut\bin\crosscut.exe" mcp
 
 The daemon starts when a client first connects and exits after 15 idle minutes. It keeps its state in `%LOCALAPPDATA%\crosscut`, or `CROSSCUT_HOME` if set. A project can adjust indexing and language servers with a `crosscut.toml` ([ADR 0004](docs/decisions/0004-project-configuration.md)).
 
-### The Claude Code plugin
+### The plugin for Claude Code and Codex
 
-Agents tend to keep reading whole files and grepping unless something steers them. The plugin in [claude-plugin](claude-plugin) does: it registers the MCP server, adds a short skill, and runs `crosscut hook`, which answers a whole read of a long code file with its outline, and a search for a known symbol with its definitions ([ADR 0008](docs/decisions/0008-agent-hooks.md)). It fails open: without a running daemon every call goes through. Use it instead of `claude mcp add`, after installing Crosscut. From the checkout root:
+Agents tend to keep reading whole files and grepping unless something steers them. The plugin in [claude-plugin](claude-plugin) does: it registers the MCP server, adds a short skill, and runs `crosscut hook`, which answers a whole read of a long code file with its outline, and a search for a known symbol with its definitions ([ADR 0008](docs/decisions/0008-agent-hooks.md)). It fails open: without a running daemon every call goes through. Use it instead of `claude mcp add` or `codex mcp add`, after installing Crosscut. From the checkout root, for Claude Code:
 
 ```powershell
 claude plugin marketplace add .\
@@ -85,17 +85,31 @@ claude plugin install crosscut@crosscut
 
 It needs Git Bash, which Git for Windows installs.
 
+For Codex:
+
+```powershell
+codex plugin marketplace add .\
+```
+
+```powershell
+codex plugin add crosscut@crosscut
+```
+
+Codex skips a new or changed hook until you approve it: run `/hooks` in Codex and trust Crosscut's. Codex reads files with its shell, so only shell reads and searches are gated there.
+
 ### Let your agent set it up
 
-Paste this to Claude Code from a clone of this repository:
+Paste this to Claude Code or Codex from a clone of this repository:
 
 ```text
 Set up Crosscut from this checkout. Read README.md first.
 1. Check the requirements. Ask me which languages I need, and ask before installing anything.
 2. Run .\scripts\install.ps1 in PowerShell 7.
-3. Add the plugin as README.md's "The Claude Code plugin" section says. If a crosscut MCP
-   server is already registered by hand, ask whether to remove it.
-4. Tell me to restart the session. Then check by opening this checkout and searching a symbol.
+3. Add the plugin for the agent you are, as README.md's "The plugin for Claude Code and
+   Codex" section says. If a crosscut MCP server is already registered by hand, ask whether
+   to remove it.
+4. Tell me to restart the session and, in Codex, to review the hook with /hooks myself.
+   Then check by opening this checkout and searching a symbol.
 ```
 
 ## Contributing

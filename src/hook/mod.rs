@@ -1,5 +1,5 @@
-//! `crosscut hook`: a Claude Code `PreToolUse` hook that steers an agent from whole-file
-//! reads and text searches to Crosscut (ADR 0008).
+//! `crosscut hook`: a `PreToolUse` hook for Claude Code and Codex that steers an agent from
+//! whole-file reads and text searches to Crosscut (ADR 0008).
 //!
 //! - **Read gate:** a whole read of a long code file the checkout has not changed, or a
 //!   range taking most of it, is denied with the file's outline.
@@ -41,8 +41,17 @@ const DEFINITIONS_SHOWN: usize = 6;
 /// Names looked up for one search, longest first.
 const NAMES_LOOKED_UP: usize = 3;
 
+/// The agent whose call it is. Both send and read the same JSON.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Host {
+    Claude,
+    /// Reads files with its shell alone, which it names `Bash` whatever runs the command: on
+    /// Windows, PowerShell.
+    Codex,
+}
+
 /// Reads the call from stdin and answers it. Never fails: the call must not depend on this.
-pub async fn run() {
+pub async fn run(host: Host) {
     let mut input = String::new();
     if std::io::stdin().read_to_string(&mut input).is_err() {
         return;
@@ -50,7 +59,7 @@ pub async fn run() {
     let Ok(call) = serde_json::from_str::<Value>(&input) else {
         return;
     };
-    if let Ok(Some(reason)) = tokio::time::timeout(DEADLINE, decide(&call)).await {
+    if let Ok(Some(reason)) = tokio::time::timeout(DEADLINE, decide(host, &call)).await {
         println!(
             "{}",
             json!({"hookSpecificOutput": {
@@ -63,7 +72,7 @@ pub async fn run() {
 }
 
 /// Why the call is denied, or `None` to let it through.
-async fn decide(call: &Value) -> Option<String> {
+async fn decide(host: Host, call: &Value) -> Option<String> {
     let cwd = PathBuf::from(call["cwd"].as_str()?);
     let input = &call["tool_input"];
     match call["tool_name"].as_str()? {
@@ -88,13 +97,13 @@ async fn decide(call: &Value) -> Option<String> {
             symbol_gate(&cwd, &[search]).await
         }
         tool @ ("Bash" | "PowerShell") => {
-            let shell = if tool == "Bash" {
+            let shell = if tool == "Bash" && host == Host::Claude {
                 Shell::Bash
             } else {
                 Shell::PowerShell
             };
             let line = command::Line::parse(shell, input["command"].as_str()?)?;
-            match print_gate(&cwd, &line.printed_files()).await {
+            match print_gate(host, &cwd, &line.printed_files()).await {
                 Some(denial) => Some(denial),
                 None => symbol_gate(&cwd, &line.searches()).await,
             }
@@ -131,7 +140,7 @@ fn after(cwd: &Path, moves: &[String]) -> PathBuf {
         .fold(cwd.to_owned(), |directory, to| resolve(&directory, to))
 }
 
-async fn print_gate(cwd: &Path, files: &[command::Printed]) -> Option<String> {
+async fn print_gate(host: Host, cwd: &Path, files: &[command::Printed]) -> Option<String> {
     let mut outlines = Vec::new();
     for printed in files {
         let path = resolve(&after(cwd, &printed.moves), &printed.file);
@@ -145,12 +154,22 @@ async fn print_gate(cwd: &Path, files: &[command::Printed]) -> Option<String> {
             ));
         }
     }
+    let (part, whole) = match host {
+        Host::Claude => (
+            "the Read tool with offset and limit",
+            "Read it with offset 1 and limit its length",
+        ),
+        Host::Codex => (
+            "Get-Content <file> | Select-Object -Skip <lines> -First <lines>",
+            "Get-Content <file> -TotalCount <its length>",
+        ),
+    };
     (!outlines.is_empty()).then(|| {
         format!(
             "[read gate] This prints whole code files into your context. Read only the parts \
-             you need: the Read tool with offset and limit, or crosscut's graph_symbol_source \
-             for one definition. Their outlines, from crosscut:\n{}\nNeed a whole file? Read \
-             it with offset 1 and limit its length. Run the rest of the command without them.",
+             you need: {part}, or crosscut's graph_symbol_source for one definition. Their \
+             outlines, from crosscut:\n{}\nNeed a whole file? {whole}. Run the rest of the \
+             command without them.",
             outlines.join("\n")
         )
     })

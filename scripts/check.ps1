@@ -728,7 +728,9 @@ try {
                     'hook lets other searches through',
                     'hook denies a command printing a whole code file, not a part of it',
                     'hook lets every call through when no daemon runs, and starts none',
-                    'claude CLI''s Read is denied with the outline by the plugin''s hook')) {
+                    'hook codex reads a shell call as PowerShell and points to no Read tool',
+                    'claude CLI''s Read is denied with the outline by the plugin''s hook',
+                    'codex CLI''s shell read is denied with the outline by the plugin''s hook')) {
                 if (@($passed -ceq $case).Count -ne 1) { throw "Missing passing harness case: $case" }
             }
         }

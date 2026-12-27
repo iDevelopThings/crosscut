@@ -5,7 +5,7 @@ import {join, resolve} from "node:path";
 import {runSession} from "./session";
 import {startFakeModel, type ModelCall} from "./server";
 
-// `crosscut hook` as Claude Code runs it: one call on stdin, a denial or nothing on stdout,
+// `crosscut hook` as Claude Code runs it, and `crosscut hook codex` as Codex does: one call on stdin, a denial or nothing on stdout,
 // against the real daemon (ADR 0008).
 const crosscut = resolve(import.meta.dir, "../../target/debug/crosscut.exe");
 const FUNCTIONS = 40;
@@ -20,8 +20,8 @@ const git = (cwd: string, ...args: string[]) => run(["git", "-c", "user.name=Cro
     "-c", "user.email=test@localhost", "-c", "commit.gpgSign=false", ...args], cwd);
 
 /** The reason the call is denied, or `undefined` when it goes through. */
-function hook(tool_name: string, tool_input: object, cwd = repo, environment = env): string | undefined {
-    const done = Bun.spawnSync([crosscut, "hook"], {env: environment, stderr: "pipe",
+function hook(tool_name: string, tool_input: object, cwd = repo, environment = env, host: string[] = []): string | undefined {
+    const done = Bun.spawnSync([crosscut, "hook", ...host], {env: environment, stderr: "pipe",
         stdin: Buffer.from(JSON.stringify({hook_event_name: "PreToolUse", cwd, tool_name, tool_input}))});
     expect(done.exitCode).toBe(0);
     const text = done.stdout.toString().trim();
@@ -138,33 +138,57 @@ test("hook lets every call through when no daemon runs, and starts none", () => 
     expect(stop.stdout.toString()).toContain("No Crosscut daemon is running");
 });
 
-// The shipped plugin in a real Claude Code session: its hooks.json runs the installed
-// binary on a Read, and the denial is what the model gets back.
-test("claude CLI's Read is denied with the outline by the plugin's hook", async () => {
-    const file_path = join(repo, "src", "frames.ts");
+test("hook codex reads a shell call as PowerShell and points to no Read tool", () => {
+    // Bash's grammar cannot parse this line.
+    const command = "if (Test-Path src) { Get-Content -Path 'src\\frames.ts' }";
+    expect(hook("Bash", {command})).toBeUndefined();
+    const denial = hook("Bash", {command}, repo, env, ["codex"]);
+    expect(denial).toContain("function renderFrame0");
+    expect(denial).toContain("Get-Content <file> -TotalCount <its length>");
+    expect(denial).not.toContain("Read tool");
+    for (const part of ["-TotalCount 200", "| Select-Object -Skip 40 -First 60"]) {
+        expect(hook("Bash", {command: `Get-Content src/frames.ts ${part}`}, repo, env, ["codex"])).toBeUndefined();
+    }
+});
+
+// The shipped plugin in a real session of each CLI: its MCP server and hooks.json run the
+// installed binaries, and the denial of a whole read is what the model gets back.
+const frames = "src/frames.ts";
+for (const [provider, title, serverName, read, denial] of [
+    ["claude", "claude CLI's Read is denied with the outline by the plugin's hook", "plugin_crosscut_crosscut",
+        () => ({name: "Read", input: {file_path: join(repo, frames)}}), "[read gate] src/frames.ts has 200 lines."],
+    ["codex", "codex CLI's shell read is denied with the outline by the plugin's hook", "crosscut",
+        () => ({name: "exec_command", input: {cmd: `Get-Content ${frames}`}}), "src/frames.ts (200 lines, workspace_id ws_"],
+] as const) test(title, async () => {
     let received = "";
+    const open = {input: {root: repo}};
     const model = startFakeModel({gate: [
-        {call: {name: "mcp__plugin_crosscut_crosscut__workspace_open", input: {root: repo}}},
-        {call: {name: "Read", input: {file_path}}},
+        {
+            call: {name: `mcp__${serverName}__workspace_open`, ...open},
+            codex: {namespace: `mcp__${serverName}`, name: "workspace_open", ...open},
+        },
+        {call: read()},
         {text: "done", before: (call: ModelCall) => { received = JSON.stringify(call.history); }},
     ]});
     try {
-        const localAppData = join(scratch, "local");
+        // A user's directory can have a space in its name.
+        const localAppData = join(scratch, `${provider} local`);
         await mkdir(join(localAppData, "Crosscut", "bin"), {recursive: true});
         for (const exe of ["crosscut.exe", "crosscutd.exe"]) {
             await copyFile(crosscut.replace("crosscut.exe", exe), join(localAppData, "Crosscut", "bin", exe));
         }
         // The MCP server is the plugin's own `.mcp.json`: the test registers none.
         await runSession({
-            provider: "claude", model, script: "gate", serverName: "plugin_crosscut_crosscut", tools: ["workspace_open"], cwd: repo,
+            provider, model, script: "gate", serverName, tools: ["workspace_open"], cwd: repo,
             plugin: {
-                dir: resolve(import.meta.dir, "../../claude-plugin"), builtIns: ["Read"], env: {CROSSCUT_HOME: env.CROSSCUT_HOME},
-                localAppData,
+                marketplace: resolve(import.meta.dir, "../.."), builtIns: ["Read"],
+                env: {CROSSCUT_HOME: env.CROSSCUT_HOME}, localAppData,
             },
         });
         expect(model.errors).toEqual([]);
         expect(received).toContain("workspace_id: ws_");
-        expect(received).toContain("[read gate] src/frames.ts has 200 lines.");
+        expect(received).toContain(denial);
+        expect(received).toContain("function renderFrame39");
     } finally {
         model.stop();
     }

@@ -15,10 +15,10 @@ type Options = {
     tools: string[];
     /** Existing disposable checkout for a product scenario. Defaults to an empty temporary directory. */
     cwd?: string;
-    /** Claude only: a plugin directory loaded for the session, the built-in tools it may use,
-     * variables for the CLI, and its `LOCALAPPDATA`. The caller owns that directory, since a
-     * daemon started from beneath it outlives the session. */
-    plugin?: {dir: string; builtIns: string[]; env: Record<string, string>; localAppData: string};
+    /** The checkout whose marketplace offers the `crosscut` plugin, for the session to load;
+     * the built-in tools Claude may use, variables for the CLI, and its `LOCALAPPDATA`. The
+     * caller owns that directory, since a daemon started from beneath it outlives the session. */
+    plugin?: {marketplace: string; builtIns: string[]; env: Record<string, string>; localAppData: string};
 };
 
 function childEnvironment(home: string, modelUrl: string): Record<string, string> {
@@ -66,24 +66,36 @@ export async function runSession(options: Options): Promise<string> {
             // already keeps the user's own out.
             args = ["--print", ...(plugin ? [] : ["--bare"]), "--model", "sonnet", "--no-session-persistence",
                 ...(server ? ["--strict-mcp-config", "--mcp-config", config] : []), "--permission-mode", "dontAsk", "--allowedTools", ...options.tools.map(name => `mcp__${serverName}__${name}`),
-                ...(plugin?.builtIns ?? []), ...(plugin ? ["--plugin-dir", plugin.dir] : []),
+                ...(plugin?.builtIns ?? []), ...(plugin ? ["--plugin-dir", join(plugin.marketplace, "claude-plugin")] : []),
                 "--tools", plugin?.builtIns.join(",") ?? "", "--", prompt];
         } else {
-            if (!server) throw new Error("The Codex fixture needs a server");
+            if (!server && !plugin) throw new Error("The Codex fixture needs a server or a plugin");
+            // A plugin's server takes its tools' approval from the plugin's own table.
+            const table = plugin ? `plugins."crosscut@crosscut".mcp_servers.${serverName}` : `mcp_servers.${serverName}`;
             const config = [
                 'approval_policy = "never"', 'web_search = "disabled"',
-                '[analytics]', 'enabled = false', '[features]', 'plugins = false',
-                `[mcp_servers.${serverName}]`, `command = ${JSON.stringify(server.command)}`,
-                `args = ${JSON.stringify(server.args)}`, `enabled_tools = ${JSON.stringify(options.tools)}`,
+                '[analytics]', 'enabled = false', '[features]', `plugins = ${plugin !== undefined}`,
+                `[${table}]`,
+                ...(server ? [`command = ${JSON.stringify(server.command)}`, `args = ${JSON.stringify(server.args)}`] : []),
+                `enabled_tools = ${JSON.stringify(options.tools)}`,
                 // Codex runs a turn's calls to this server side by side only when told it may.
-                "supports_parallel_tool_calls = true",
-                ...(server.env ? [`env = {${Object.entries(server.env).map(([key, value]) => `${key} = ${JSON.stringify(value)}`).join(", ")}}`] : []),
-                ...options.tools.flatMap(name => [`[mcp_servers.${serverName}.tools.${JSON.stringify(name)}]`, 'approval_mode = "approve"']), '',
+                ...(server ? ["supports_parallel_tool_calls = true"] : []),
+                ...(server?.env ? [`env = {${Object.entries(server.env).map(([key, value]) => `${key} = ${JSON.stringify(value)}`).join(", ")}}`] : []),
+                ...options.tools.flatMap(name => [`[${table}.tools.${JSON.stringify(name)}]`, 'approval_mode = "approve"']), '',
             ];
             await writeFile(join(env.CODEX_HOME, "config.toml"), config.join("\n"));
+            if (plugin) {
+                // As the README installs it.
+                for (const install of [["marketplace", "add", plugin.marketplace], ["add", "crosscut@crosscut"]]) {
+                    const done = Bun.spawnSync([executable, "plugin", ...install], {cwd, env, stderr: "pipe"});
+                    if (done.exitCode !== 0) throw new Error(`codex plugin ${install.join(" ")}: ${done.stderr.toString()}`);
+                }
+            }
             const modelProvider = `{name="Crosscut fixture", base_url=${JSON.stringify(model.url + "/v1")}, wire_api="responses", env_key="CROSSCUT_FAKE_KEY", stream_max_retries=0, request_max_retries=0}`;
             args = ["exec", "-c", 'model_provider="crosscut_fixture"', "-c", `model_providers.crosscut_fixture=${modelProvider}`,
                 "--model", "crosscut-fixture", "--skip-git-repo-check", "--ephemeral", "--sandbox", "read-only",
+                // No one can review the plugin's hook here, and Codex skips one not trusted.
+                ...(plugin ? ["--dangerously-bypass-hook-trust"] : []),
                 "--color", "never", "--output-last-message", finalFile, prompt];
         }
         const proc = Bun.spawn([executable, ...args], {cwd, env, stdin: "ignore", stdout: "pipe", stderr: "pipe"});

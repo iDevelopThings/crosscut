@@ -1,6 +1,6 @@
 {
   "name": "crosscut",
-  "description": "Crosscut's plugin for Claude Code",
+  "description": "Crosscut's plugin for Claude Code and Codex",
   "owner": { "name": "iDevelopThings" },
   "plugins": [
     {

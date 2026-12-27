@@ -8,6 +8,7 @@
             "type": "command",
             "shell": "bash",
             "command": "\"$LOCALAPPDATA/Crosscut/bin/crosscut.exe\" hook",
+            "commandWindows": "& \"$env:LOCALAPPDATA\\Crosscut\\bin\\crosscut.exe\" hook codex",
             "timeout": 15
           }
         ]

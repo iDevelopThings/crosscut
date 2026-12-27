@@ -18,4 +18,4 @@ Call `workspace_open` with the absolute path of the checkout you are working in.
 
 `graph_*` answers match edges by name, so confirm with `semantic_*` when it matters. Search text with `graph_search_text` or your own search for strings and log lines.
 
-The plugin's gates deny a whole read of a long code file and a search for a known symbol, and answer with what Crosscut has. To read a whole file anyway, read it with offset 1 and limit its line count. To run the search anyway, run it in the shell and end the command with `# not-symbol`.
+The plugin's gates deny a whole read of a long code file and a search for a known symbol, and answer with what Crosscut has. To read a whole file anyway, read it with offset 1 and limit its line count, or in a shell without a read tool run `Get-Content <file> -TotalCount <its line count>`. To run the search anyway, run it in the shell and end the command with `# not-symbol`.
