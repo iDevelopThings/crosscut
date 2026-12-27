@@ -158,10 +158,29 @@ pub fn unusable_pattern(pattern: &str) -> Option<&'static str> {
     }
 }
 
+/// The core's links section: the checkouts the workspace's code depends on (ADR 0009).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct LinkSettings {
+    /// Directories, relative to the workspace's root or absolute.
+    pub checkouts: Vec<String>,
+    /// Whether what a plugin finds the project is built from is linked too.
+    pub detect: bool,
+}
+
+impl Default for LinkSettings {
+    fn default() -> Self {
+        Self {
+            checkouts: Vec::new(),
+            detect: true,
+        }
+    }
+}
+
 /// A workspace's settings: the defaults when it has no file.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ProjectSettings {
     pub walk: WalkSettings,
+    pub links: LinkSettings,
     /// Each plugin's table, by the plugin's ID, unread by the core.
     pub languages: BTreeMap<LanguageId, SettingValue>,
 }

@@ -306,6 +306,7 @@ fn status() -> WorkspaceStatus {
             unwatched: None,
             progress: Some(progress()),
         }),
+        links: Vec::new(),
         recovered_edits: vec![JournalRecord {
             plan: EditPlanId(PLAN),
             workspace: WorkspaceId(WS),

@@ -28,7 +28,7 @@ use crosscut_contracts::plugin::LanguageId;
 use crosscut_contracts::resource::RequestContext;
 use crosscut_contracts::revision::Snapshot;
 use crosscut_contracts::source::{ByteRange, WorkspacePath};
-use crosscut_contracts::store::{HitCursor, PAGE_LIMIT};
+use crosscut_contracts::store::{HitCursor, PAGE_LIMIT, SymbolIndex};
 
 use crate::candidates::{Meant, Named};
 use crate::edges::{CANDIDATES, Gaps, Located, View, answer};
@@ -211,7 +211,7 @@ impl StoredGraph {
         changes: ChangeSet,
         query: &ImpactQuery,
     ) -> GraphResult<ChangeImpact> {
-        let view = View::new(self, cx, snapshot.revision());
+        let view = View::new(self, cx, snapshot);
         let mut gaps = Gaps::default();
         for gap in changes.gaps {
             gaps.push_gap(gap);
@@ -488,7 +488,7 @@ impl StoredGraph {
         let mut edges = Vec::new();
         let mut after: Option<HitCursor> = None;
         loop {
-            let page = self.symbols.references_to(
+            let page = view.symbols.references_to(
                 view_cx(view),
                 view.revision,
                 &removed.name,

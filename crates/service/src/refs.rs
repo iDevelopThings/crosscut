@@ -17,7 +17,7 @@ use crosscut_contracts::error::DomainError;
 use crosscut_contracts::evidence::GapReason;
 use crosscut_contracts::graph::{MATCHES_ANSWERED, Matched, Symbol, SymbolHandle, SymbolRef};
 use crosscut_contracts::source::WorkspacePath;
-use crosscut_contracts::store::{HitCursor, NameMatch, PAGE_LIMIT};
+use crosscut_contracts::store::{HitCursor, NameMatch, PAGE_LIMIT, SymbolIndex};
 
 use crate::candidates::fold;
 use crate::edges::{Gaps, Located, View};
@@ -454,7 +454,7 @@ mod tests {
             workspace_id: WorkspaceId(1),
             sequence: 1,
         };
-        let view = View::new(&graph, &cx, revision);
+        let view = View::over(&graph, &cx, revision, &[]);
         let mut gaps = Gaps::default();
         let resolved = view.named_within("Size", scan, &mut gaps).unwrap();
         let details = gaps

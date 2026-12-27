@@ -13,6 +13,7 @@ mod impact;
 pub mod indexer;
 pub mod inputs;
 mod lines;
+mod links;
 pub mod maintenance;
 pub(crate) mod reads;
 pub mod refs;

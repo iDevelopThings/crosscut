@@ -340,6 +340,11 @@ pub(crate) fn path_param(name: &str, path: &str) -> Result<WorkspacePath, WireEr
     WorkspacePath::new(path).map_err(|e| WireError::invalid_params(format!("{name}: {e:?}")))
 }
 
+/// [`path_param`] where a file of a linked checkout can be named (ADR 0009 §2).
+fn reaching_param(name: &str, path: &str) -> Result<WorkspacePath, WireError> {
+    WorkspacePath::reaching(path).map_err(|e| WireError::invalid_params(format!("{name}: {e:?}")))
+}
+
 /// A page request from a request's `limit` and `cursor`.
 pub(crate) fn page_request(
     limit: Option<u32>,
@@ -358,7 +363,7 @@ impl FileOutlineRequest {
     /// The file and the page, after checking every field.
     pub fn query(&self) -> Result<(Vec<WorkspacePath>, PageRequest), WireError> {
         let paths = match (&self.path, &self.paths) {
-            (Some(path), None) => vec![path_param("path", path)?],
+            (Some(path), None) => vec![reaching_param("path", path)?],
             (None, Some(paths)) => {
                 if self.cursor.is_some() {
                     return Err(WireError::invalid_params(
@@ -368,7 +373,7 @@ impl FileOutlineRequest {
                 batch_len("paths", paths.len())?;
                 paths
                     .iter()
-                    .map(|path| path_param("paths", path))
+                    .map(|path| reaching_param("paths", path))
                     .collect::<Result<_, _>>()?
             }
             _ => {
@@ -410,7 +415,7 @@ impl SearchSymbolsRequest {
         let under = self
             .under
             .as_deref()
-            .map(|under| path_param("under", under))
+            .map(|under| reaching_param("under", under))
             .transpose()?;
         let page = page_request(self.limit, DEFAULT_SYMBOL_LIMIT, self.cursor.as_deref())?;
         Ok(SymbolQuery {
@@ -577,7 +582,7 @@ pub(crate) fn decode_handle(text: &str) -> Result<SymbolHandle, WireError> {
             workspace_id: workspace.0,
             sequence,
         },
-        path: WorkspacePath::new(path).map_err(|_| bad())?,
+        path: WorkspacePath::reaching(path).map_err(|_| bad())?,
         name_range: ByteRange::new(start, end).ok_or_else(bad)?,
         qualified_name: qualified_name.to_owned(),
     })
@@ -664,7 +669,7 @@ impl WireSymbolRef {
                     )));
                 }
                 Ok(SymbolRef::At {
-                    path: path_param(&format!("{field}.path"), &at.path)?,
+                    path: reaching_param(&format!("{field}.path"), &at.path)?,
                     line: at.line - 1,
                     name: at.name.clone(),
                 })
@@ -1322,7 +1327,7 @@ impl SearchTextRequest {
             under: self
                 .under
                 .as_deref()
-                .map(|under| path_param("under", under))
+                .map(|under| reaching_param("under", under))
                 .transpose()?,
             page: page_request(self.limit, DEFAULT_MATCH_LIMIT, self.cursor.as_deref())?,
         })
@@ -1433,7 +1438,7 @@ impl RankSymbolsRequest {
             under: self
                 .under
                 .as_deref()
-                .map(|under| path_param("under", under))
+                .map(|under| reaching_param("under", under))
                 .transpose()?,
             page: page_request(self.limit, DEFAULT_SYMBOL_LIMIT, self.cursor.as_deref())?,
         })

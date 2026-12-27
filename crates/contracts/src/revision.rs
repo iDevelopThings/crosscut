@@ -79,6 +79,19 @@ impl From<StoreError> for SnapshotError {
     }
 }
 
+/// A checkout a workspace links, read beside it.
+#[derive(Clone)]
+pub struct LinkedCheckout {
+    /// Its root as a path from the workspace's: `../Engine`.
+    pub prefix: String,
+    /// Fetched by a build, so a site means one of its definitions only when it says so.
+    pub package: bool,
+    pub snapshot: Arc<dyn Snapshot>,
+    /// Which links, by their place in the list, its own files can name: itself and what it
+    /// links.
+    pub sees: Vec<usize>,
+}
+
 /// One immutable revision of a workspace. Holding it keeps the revision from being collected.
 ///
 /// The file map lives in the view store, so every lookup can fail or be interrupted, and a
@@ -119,6 +132,12 @@ pub trait Snapshot: Send + Sync {
         after: Option<&WorkspacePath>,
         limit: u32,
     ) -> Result<Vec<FileChange>, SnapshotError>;
+
+    /// The checkouts the workspace links, each at the revision this read sees (ADR 0009). A
+    /// path beneath one's `prefix` is a file of it.
+    fn links(&self) -> &[LinkedCheckout] {
+        &[]
+    }
 
     /// Reads the bytes of this revision. A file that changed since returns `Superseded`,
     /// so a provider never answers for one revision from another revision's bytes.

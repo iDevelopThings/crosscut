@@ -1447,7 +1447,7 @@ impl StoredGraph {
         query: &FanQuery,
     ) -> GraphResult<Vec<Ranked>> {
         let model = self.model(cx, snapshot)?;
-        let view = View::new(self, cx, snapshot.revision());
+        let view = View::new(self, cx, snapshot);
         let limit = query.limit.clamp(1, PAGE_LIMIT) as usize;
         let ranked = top(&model, limit, query.order, |counts| {
             model.kind_admitted(counts, &query.kinds)
@@ -1490,7 +1490,7 @@ impl StoredGraph {
                 .ok_or_else(foreign_cursor)?,
         };
         let model = self.model(cx, snapshot)?;
-        let view = View::new(self, cx, revision);
+        let view = View::new(self, cx, snapshot);
         let limit = query.page.limit.clamp(1, PAGE_LIMIT) as usize;
         let under = query.under.as_ref().map(|u| format!("{}/", u.as_str()));
         let (mut entry_points, mut dispatched, mut unseen) = (0u32, 0u32, 0u32);
@@ -1570,7 +1570,7 @@ impl StoredGraph {
         query: &ArchitectureQuery,
     ) -> GraphResult<Architecture> {
         let model = self.model(cx, snapshot)?;
-        let view = View::new(self, cx, snapshot.revision());
+        let view = View::new(self, cx, snapshot);
         let all = &model.packaging.packages;
         // A package every file left is no longer one.
         let mut order: Vec<u32> = (0..all.len() as u32)

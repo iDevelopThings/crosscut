@@ -6,7 +6,9 @@ use std::fmt;
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct ContentId(pub [u8; 32]);
 
-/// A path relative to a workspace root: forward slashes, no empty, `.` or `..` segments.
+/// A path relative to a workspace root: forward slashes, no empty, `.` or `..` segments. One
+/// of a file of a linked checkout ([`WorkspacePath::reaching`]) alone may start with `..`
+/// segments or a drive.
 #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct WorkspacePath(String);
 
@@ -35,6 +37,50 @@ impl WorkspacePath {
             return Err(PathError::Empty);
         }
         Ok(Self(parts.join("/")))
+    }
+
+    /// A path that may name a file of a checkout the workspace links (ADR 0009 §2): as
+    /// [`WorkspacePath::new`], but it may be absolute or climb out of the root before it
+    /// descends. For the graph's reads only: nothing is read or written at such a path but
+    /// through the link holding it.
+    pub fn reaching(raw: &str) -> Result<Self, PathError> {
+        if let Ok(inside) = Self::new(raw) {
+            return Ok(inside);
+        }
+        let mut parts: Vec<&str> = Vec::new();
+        for part in raw.split(['/', '\\']) {
+            match part {
+                "" | "." => {}
+                ".." if parts.last().is_some_and(|last| *last != "..") => {
+                    parts.pop();
+                }
+                other => parts.push(other),
+            }
+        }
+        if parts.is_empty() {
+            return Err(PathError::Empty);
+        }
+        let absolute = if raw.starts_with(['/', '\\']) {
+            "/"
+        } else {
+            ""
+        };
+        Ok(Self(format!("{absolute}{}", parts.join("/"))))
+    }
+
+    /// `inner` of the checkout at `prefix`, itself a path from this workspace's root.
+    pub fn within(prefix: &str, inner: &WorkspacePath) -> Self {
+        Self(format!("{prefix}/{}", inner.0))
+    }
+
+    /// The rest of the path beneath the directory `prefix`: `None` outside it, and
+    /// `Some(None)` for the directory itself.
+    pub fn beneath(&self, prefix: &str) -> Option<Option<Self>> {
+        let rest = self.0.strip_prefix(prefix)?;
+        if rest.is_empty() {
+            return Some(None);
+        }
+        Some(Some(Self(rest.strip_prefix('/')?.to_owned())))
     }
 
     pub fn as_str(&self) -> &str {

@@ -34,6 +34,7 @@ use crosscut_contracts::store::{
 };
 
 use crate::analysis::Models;
+use crate::links::LinkedIndex;
 
 /// Most files an answer lists as gaps. More are summed up in one gap that says so.
 pub const LISTED_GAPS: u32 = 16;
@@ -193,7 +194,7 @@ impl StoredGraph {
             Some(token) => Some(HitCursor(hex::decode(token).map_err(|_| foreign_cursor())?)),
         };
         let limit = query.page.limit.clamp(1, PAGE_LIMIT);
-        let page = self.symbols.definitions(
+        let page = LinkedIndex::new(&*self.symbols, snapshot.links()).definitions(
             cx,
             revision,
             &query.name,
@@ -227,7 +228,8 @@ impl StoredGraph {
     ) -> GraphResult<Page<Symbol>> {
         let revision = snapshot.revision();
         let after = token_of(page, revision)?;
-        let Some((entry, facts)) = self.symbols.file_facts(cx, revision, &path)? else {
+        let index = LinkedIndex::new(&*self.symbols, snapshot.links());
+        let Some((entry, facts)) = index.file_facts(cx, revision, &path)? else {
             return Err(DomainError::InvalidArgument(format!(
                 "`{}` is not a file of the workspace's revision {}",
                 path.as_str(),
@@ -410,9 +412,13 @@ impl StoredGraph {
         snapshot: &dyn Snapshot,
         under: Option<&WorkspacePath>,
     ) -> Result<Coverage, DomainError> {
-        let found = self
-            .symbols
-            .gaps(cx, snapshot.revision(), under, None, LISTED_GAPS + 1)?;
+        let found = LinkedIndex::new(&*self.symbols, snapshot.links()).gaps(
+            cx,
+            snapshot.revision(),
+            under,
+            None,
+            LISTED_GAPS + 1,
+        )?;
         if found.is_empty() {
             return Ok(Coverage::Complete);
         }

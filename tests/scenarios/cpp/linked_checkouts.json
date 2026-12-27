@@ -1,0 +1,656 @@
+{
+ "about": "A workspace's graph reaches the checkouts it links (ADR 0009).",
+ "checkouts": {
+  "engine": {
+   "repository": [],
+   "files": {
+    "core.h": [
+     "namespace eng {\n",
+     "class Node {\n",
+     "public:\n",
+     "    virtual void Tick(float dt);\n",
+     "    Node& Name(const char* name);\n",
+     "    void Show();\n",
+     "};\n",
+     "Node Row();\n",
+     "void Report();\n",
+     "}\n"
+    ],
+    "core.cpp": [
+     "#include \"core.h\"\n",
+     "void eng::Node::Tick(float dt) {}\n",
+     "eng::Node& eng::Node::Name(const char* name) { return *this; }\n",
+     "void eng::Node::Show() { Report(); }\n",
+     "eng::Node eng::Row() { return Node(); }\n",
+     "void eng::Report() {}\n",
+     "void Loop(eng::Node& node) { node.Tick(0.1f); Report(); }\n"
+    ]
+   }
+  },
+  "a": {
+   "repository": [],
+   "files": {
+    "crosscut.toml": "[links]\ncheckouts = [\"../engine\", \"../late\"]\n",
+    "game.cpp": [
+     "#include \"core.h\"\n",
+     "class Player : public eng::Node { public: void Tick(float dt) override; void Show(); };\n",
+     "void Player::Tick(float dt) {}\n",
+     "void Player::Show() {}\n",
+     "void Build() { eng::Row().Name(\"hud\").Show(); }\n",
+     "void Report() {}\n",
+     "void Start() { Build(); }\n"
+    ]
+   }
+  },
+  "far/w": {
+   "worktree_of": "a"
+  }
+ },
+ "steps": [
+  {
+   "open": "a"
+  },
+  {
+   "about": "A type of the linked checkout is found from the workspace, named by its path from there. A link that is not there is said.",
+   "call": "graph.search_symbols",
+   "params": {
+    "workspace_id": "$a",
+    "name": "Node",
+    "match": "exact"
+   },
+   "expect": {
+    "symbols": [
+     {
+      "qualified_name": "eng.Node",
+      "kind": "type",
+      "path": "../engine/core.h",
+      "line": 2
+     }
+    ],
+    "coverage": {
+     "complete": false,
+     "gaps": [
+      {
+       "reason": "not_searched",
+       "detail": {
+        "$contains": [
+         "../late",
+         "no such directory"
+        ]
+       }
+      }
+     ]
+    }
+   }
+  },
+  {
+   "about": "Its own definitions come first.",
+   "call": "graph.search_symbols",
+   "params": {
+    "workspace_id": "$a",
+    "name": "Report",
+    "match": "exact"
+   },
+   "expect": {
+    "symbols": [
+     {
+      "path": "game.cpp"
+     },
+     {
+      "path": "../engine/core.cpp"
+     },
+     {
+      "path": "../engine/core.h"
+     }
+    ]
+   }
+  },
+  {
+   "about": "One page at a time, over both checkouts.",
+   "call": "graph.search_symbols",
+   "params": {
+    "workspace_id": "$a",
+    "name": "Report",
+    "match": "exact",
+    "limit": 1
+   },
+   "expect": {
+    "symbols": [
+     {
+      "path": "game.cpp"
+     }
+    ]
+   },
+   "capture": {
+    "page": "/next_cursor"
+   }
+  },
+  {
+   "call": "graph.search_symbols",
+   "params": {
+    "workspace_id": "$a",
+    "name": "Report",
+    "match": "exact",
+    "limit": 1,
+    "cursor": "$page"
+   },
+   "expect": {
+    "symbols": [
+     {
+      "path": "../engine/core.cpp"
+     }
+    ]
+   },
+   "capture": {
+    "page": "/next_cursor"
+   }
+  },
+  {
+   "call": "graph.search_symbols",
+   "params": {
+    "workspace_id": "$a",
+    "name": "Report",
+    "match": "exact",
+    "limit": 5,
+    "cursor": "$page"
+   },
+   "expect": {
+    "symbols": [
+     {
+      "path": "../engine/core.h"
+     }
+    ],
+    "next_cursor": null
+   }
+  },
+  {
+   "about": "Only the directory asked for, in a link too.",
+   "call": "graph.search_symbols",
+   "params": {
+    "workspace_id": "$a",
+    "name": "Tick",
+    "match": "exact",
+    "under": "../engine"
+   },
+   "expect": {
+    "symbols": [
+     {
+      "path": "../engine/core.cpp"
+     },
+     {
+      "path": "../engine/core.h"
+     }
+    ]
+   }
+  },
+  {
+   "call": "graph.rank_symbols",
+   "params": {
+    "workspace_id": "$a",
+    "name": "Loop"
+   },
+   "expect": {
+    "symbols": [
+     {
+      "symbol": {
+       "path": "../engine/core.cpp"
+      }
+     }
+    ]
+   }
+  },
+  {
+   "about": "A linked file is outlined, its source read by path and by name.",
+   "call": "graph.file_outline",
+   "params": {
+    "workspace_id": "$a",
+    "path": "../engine/core.cpp"
+   },
+   "expect": {
+    "symbols": {
+     "$select": {
+      "name": "Loop"
+     },
+     "$are": [
+      {
+       "line": 7
+      }
+     ]
+    }
+   }
+  },
+  {
+   "call": "graph.symbol_source",
+   "params": {
+    "workspace_id": "$a",
+    "symbol": {
+     "path": "../engine/core.h",
+     "line": 8
+    }
+   },
+   "expect": {
+    "answers": [
+     {
+      "symbol": {
+       "path": "../engine/core.cpp"
+      },
+      "text": "eng::Node eng::Row() { return Node(); }"
+     }
+    ]
+   },
+   "capture": {
+    "row": "/answers/0/symbol/handle"
+   }
+  },
+  {
+   "about": "A handle of it is good in the workspace that gave it.",
+   "call": "graph.symbol_source",
+   "params": {
+    "workspace_id": "$a",
+    "symbol": "$row"
+   },
+   "expect": {
+    "answers": [
+     {
+      "symbol": {
+       "qualified_name": "eng.Row"
+      }
+     }
+    ]
+   }
+  },
+  {
+   "call": "graph.search_text",
+   "params": {
+    "workspace_id": "$a",
+    "pattern": "0.1f",
+    "under": "../engine"
+   },
+   "expect": {
+    "matches": [
+     {
+      "path": "../engine/core.cpp",
+      "symbol": {
+       "name": "Loop",
+       "line": 7
+      }
+     }
+    ]
+   }
+  },
+  {
+   "about": "Text of a link is searched only when asked for.",
+   "call": "graph.search_text",
+   "params": {
+    "workspace_id": "$a",
+    "pattern": "0.1f"
+   },
+   "expect": {
+    "matches": []
+   }
+  },
+  {
+   "about": "A chain that starts in the linked checkout is followed through its types.",
+   "call": "graph.neighbors",
+   "params": {
+    "workspace_id": "$a",
+    "symbol": {
+     "name": "Build"
+    },
+    "direction": "outgoing",
+    "kinds": [
+     "calls"
+    ]
+   },
+   "expect": {
+    "answers": [
+     {
+      "edges": {
+       "$unordered": [
+        {
+         "candidates": 1,
+         "to": {
+          "qualified_name": "eng.Row",
+          "path": "../engine/core.cpp"
+         }
+        },
+        {
+         "candidates": 1,
+         "to": {
+          "qualified_name": "eng.Node.Name",
+          "path": "../engine/core.cpp"
+         }
+        },
+        {
+         "candidates": 1,
+         "to": {
+          "qualified_name": "eng.Node.Show",
+          "path": "../engine/core.cpp"
+         }
+        }
+       ]
+      }
+     }
+    ]
+   }
+  },
+  {
+   "about": "Its callers include the workspace's.",
+   "call": "graph.neighbors",
+   "params": {
+    "workspace_id": "$a",
+    "symbol": {
+     "name": "eng.Node.Show"
+    },
+    "direction": "incoming",
+    "kinds": [
+     "calls"
+    ]
+   },
+   "expect": {
+    "answers": [
+     {
+      "edges": {
+       "$unordered": [
+        {
+         "from": {
+          "qualified_name": "Build",
+          "path": "game.cpp"
+         }
+        }
+       ]
+      }
+     }
+    ]
+   }
+  },
+  {
+   "about": "The engine's call of a virtual runs the workspace's override.",
+   "call": "graph.neighbors",
+   "params": {
+    "workspace_id": "$a",
+    "symbol": {
+     "name": "Player.Tick"
+    },
+    "direction": "incoming",
+    "kinds": [
+     "calls"
+    ]
+   },
+   "expect": {
+    "answers": [
+     {
+      "edges": {
+       "$unordered": [
+        {
+         "from": {
+          "qualified_name": "Loop",
+          "path": "../engine/core.cpp"
+         }
+        }
+       ]
+      }
+     }
+    ]
+   }
+  },
+  {
+   "about": "Which implements it.",
+   "call": "graph.neighbors",
+   "params": {
+    "workspace_id": "$a",
+    "symbol": {
+     "name": "Player.Tick"
+    },
+    "direction": "outgoing",
+    "kinds": [
+     "implements"
+    ]
+   },
+   "expect": {
+    "answers": [
+     {
+      "edges": {
+       "$unordered": [
+        {
+         "to": {
+          "qualified_name": "eng.Node.Tick"
+         }
+        }
+       ]
+      }
+     }
+    ]
+   }
+  },
+  {
+   "about": "A name in the linked checkout never means the workspace's own.",
+   "call": "graph.neighbors",
+   "params": {
+    "workspace_id": "$a",
+    "symbol": {
+     "path": "../engine/core.cpp",
+     "line": 7
+    },
+    "direction": "outgoing",
+    "kinds": [
+     "calls"
+    ]
+   },
+   "expect": {
+    "answers": [
+     {
+      "edges": {
+       "$unordered": [
+        {
+         "to": {
+          "qualified_name": "eng.Node.Tick"
+         }
+        },
+        {
+         "candidates": 1,
+         "to": {
+          "qualified_name": "eng.Report",
+          "path": "../engine/core.cpp"
+         }
+        }
+       ]
+      }
+     }
+    ]
+   }
+  },
+  {
+   "about": "So nothing there calls the workspace's `Report`.",
+   "call": "graph.neighbors",
+   "params": {
+    "workspace_id": "$a",
+    "symbol": {
+     "path": "game.cpp",
+     "line": 6
+    },
+    "direction": "incoming",
+    "kinds": [
+     "calls"
+    ]
+   },
+   "expect": {
+    "answers": [
+     {
+      "edges": {
+       "$unordered": []
+      }
+     }
+    ]
+   }
+  },
+  {
+   "about": "A trace crosses.",
+   "call": "graph.trace_paths",
+   "params": {
+    "workspace_id": "$a",
+    "from": {
+     "name": "Start"
+    },
+    "to": {
+     "path": "../engine/core.cpp",
+     "line": 6
+    }
+   },
+   "expect": {
+    "answers": [
+     {
+      "paths": [
+       {
+        "edges": [
+         {
+          "to": {
+           "qualified_name": "Build"
+          }
+         },
+         {
+          "to": {
+           "qualified_name": "eng.Node.Show"
+          }
+         },
+         {
+          "to": {
+           "qualified_name": "eng.Report"
+          }
+         }
+        ]
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "about": "Status names what is linked.",
+   "call": "workspace.status",
+   "params": {
+    "workspace_id": "$a"
+   },
+   "expect": {
+    "links": [
+     {
+      "path": "../engine",
+      "workspace_id": "$any",
+      "problem": null
+     },
+     {
+      "path": "../late",
+      "workspace_id": null,
+      "problem": "no such directory"
+     }
+    ]
+   }
+  },
+  {
+   "about": "An edit in the linked checkout is in the next answer.",
+   "write": {
+    "engine/more.cpp": "void Added() {}\n"
+   },
+   "call": "graph.search_symbols",
+   "params": {
+    "workspace_id": "$a",
+    "name": "Added",
+    "match": "exact"
+   },
+   "expect": {
+    "symbols": [
+     {
+      "path": "../engine/more.cpp"
+     }
+    ]
+   }
+  },
+  {
+   "about": "A link that was missing is read once it is there, without Git too.",
+   "write": {
+    "late/late.cpp": "void Late() {}\n"
+   },
+   "call": "graph.search_symbols",
+   "params": {
+    "workspace_id": "$a",
+    "name": "Late",
+    "match": "exact"
+   },
+   "expect": {
+    "symbols": [
+     {
+      "path": "../late/late.cpp"
+     }
+    ],
+    "coverage": {
+     "complete": true
+    }
+   }
+  },
+  {
+   "about": "A linked file cannot be edited or anchored from the workspace.",
+   "call": "anchor.create",
+   "params": {
+    "workspace_id": "$a",
+    "target": {
+     "kind": "file",
+     "path": "../engine/core.cpp"
+    }
+   },
+   "error": {
+    "code": "invalid_argument"
+   }
+  },
+  {
+   "about": "The linked checkout's own workspace has no part of what links it.",
+   "open": "engine",
+   "call": "graph.search_symbols",
+   "params": {
+    "workspace_id": "$engine",
+    "name": "Player",
+    "match": "exact"
+   },
+   "expect": {
+    "symbols": [],
+    "coverage": {
+     "complete": true
+    }
+   }
+  },
+  {
+   "about": "A worktree elsewhere finds the link from its repository's main checkout.",
+   "open": "far/w",
+   "call": "graph.search_symbols",
+   "params": {
+    "workspace_id": "$far/w",
+    "name": "Loop",
+    "match": "exact"
+   },
+   "expect": {
+    "symbols": [
+     {
+      "path": "../../engine/core.cpp"
+     }
+    ]
+   }
+  },
+  {
+   "about": "A link taken out of the file is no longer read.",
+   "write": {
+    "a/crosscut.toml": ""
+   },
+   "call": "graph.search_symbols",
+   "params": {
+    "workspace_id": "$a",
+    "name": "Loop",
+    "match": "exact"
+   },
+   "expect": {
+    "symbols": [],
+    "coverage": {
+     "complete": true
+    }
+   }
+  }
+ ]
+}

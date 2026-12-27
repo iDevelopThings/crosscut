@@ -23,6 +23,7 @@ use std::time::Duration;
 
 use crate::edit::Edits;
 use crate::indexer::{Drain, Indexer};
+use crate::links::LinkSlot;
 use crate::maintenance::Maintenance;
 use crate::semantic::Semantic;
 use crosscut_contracts::analysis::{
@@ -111,11 +112,11 @@ impl Default for RegistryOptions {
 
 /// Implements [`WorkspaceLifecycle`] over injected host, store, ID and clock interfaces.
 pub struct Registry {
-    probe: Arc<dyn CheckoutProbe>,
-    store: Arc<dyn RegistryStore>,
+    pub(crate) probe: Arc<dyn CheckoutProbe>,
+    pub(crate) store: Arc<dyn RegistryStore>,
     ids: Arc<dyn IdSource>,
     clock: Arc<dyn Clock>,
-    plugins: Vec<Arc<dyn LanguagePlugin>>,
+    pub(crate) plugins: Vec<Arc<dyn LanguagePlugin>>,
     options: RegistryOptions,
     connections: Mutex<Connections>,
     /// Where the next maintenance pass continues in the order of
@@ -145,6 +146,8 @@ pub struct Registry {
     scheduler: Mutex<Option<Weak<Maintenance>>>,
     /// Where attachment changes go.
     changes: Notifier,
+    /// What each workspace a client has open links, once its graph was asked.
+    pub(crate) links: Mutex<HashMap<WorkspaceId, LinkSlot>>,
 }
 
 /// Connected connections and their attachments, indexed so connect, release, disconnect and
@@ -595,6 +598,7 @@ impl Registry {
             edits: None,
             shares: Mutex::new(HashMap::new()),
             scheduler: Mutex::default(),
+            links: Mutex::default(),
             changes: Notifier::default(),
         }
     }
@@ -735,11 +739,23 @@ impl Registry {
                 semantic.release(workspace);
             }
         }
+        for workspace in &released {
+            if !self.attached(*workspace) {
+                self.release_links(*workspace);
+            }
+        }
         if let Some(indexer) = &self.indexer {
             for workspace in released {
                 indexer.unwatch(workspace);
             }
         }
+    }
+
+    /// Whether a client has the workspace open.
+    pub(crate) fn attached(&self, workspace: WorkspaceId) -> bool {
+        lock(&self.connections)
+            .per_workspace
+            .contains_key(&workspace)
     }
 
     /// The indexer and provider structural queries need, when both are composed.
@@ -809,6 +825,27 @@ impl Registry {
             }
         }
         Ok(None)
+    }
+
+    /// The record of the checkout at `path`, registered or brought up to date, probing again
+    /// while its directory is replaced meanwhile.
+    pub(crate) fn registered(
+        &self,
+        cx: &RequestContext,
+        path: &Path,
+    ) -> Result<(WorkspaceRecord, RepositoryKind), DomainError> {
+        for attempt in 0..MAX_PROBES {
+            if attempt > 0 {
+                cx.check()?;
+            }
+            if let Some((workspace, kind, share)) = self.register(cx, path)? {
+                lock(&self.shares).insert(workspace.id, share);
+                return Ok((workspace, kind));
+            }
+        }
+        Err(DomainError::Busy(
+            "the checkout kept being replaced while it was opened".into(),
+        ))
     }
 
     /// One probe-and-register attempt: the Git probes of the path and its superproject
@@ -956,22 +993,7 @@ impl WorkspaceLifecycle for Registry {
             .epoch(connection)
             .ok_or(DomainError::Cancelled)?;
 
-        let mut registered = None;
-        for attempt in 0..MAX_PROBES {
-            if attempt > 0 {
-                cx.check()?;
-            }
-            registered = self.register(cx, path)?;
-            if registered.is_some() {
-                break;
-            }
-        }
-        let Some((workspace, repository_kind, share)) = registered else {
-            return Err(DomainError::Busy(
-                "the checkout kept being replaced while it was opened".into(),
-            ));
-        };
-        lock(&self.shares).insert(workspace.id, share);
+        let (workspace, repository_kind) = self.registered(cx, path)?;
 
         // The caller will not receive an attachment it gave up on, so record none.
         cx.check()?;
@@ -1031,6 +1053,7 @@ impl WorkspaceLifecycle for Registry {
             attachments,
             index,
             recovered_edits,
+            links: self.link_status(workspace),
             languages: self
                 .plugins
                 .iter()
@@ -1445,6 +1468,21 @@ pub(crate) enum Reach {
     Own,
 }
 
+/// The operations that read what a workspace links (ADR 0009 §3).
+fn reads_links(operation: Operation) -> bool {
+    matches!(
+        operation,
+        Operation::SearchSymbols
+            | Operation::RankSymbols
+            | Operation::FileOutline
+            | Operation::GraphNeighbors
+            | Operation::TracePaths
+            | Operation::SymbolSource
+            | Operation::SearchText
+            | Operation::ChangeImpact
+    )
+}
+
 impl Registry {
     /// What every structural query does around its provider call:
     /// [`WorkspaceLifecycle::resolve`], `check`, the cursor's workspace, one store snapshot
@@ -1485,17 +1523,25 @@ impl Registry {
         // later page continues at its first page's revision (ADR 0006 §1).
         let (snapshot, mut fresh) = match at {
             None => {
-                let current = indexer.current(cx, record)?;
+                let current = indexer.current(cx, record.clone())?;
                 (current.snapshot, current.gaps)
             }
-            Some(at) => (indexer.snapshot(cx, record, Some(at))?, Vec::new()),
+            Some(at) => (indexer.snapshot(cx, record.clone(), Some(at))?, Vec::new()),
         };
-        let snapshot: Arc<dyn Snapshot> = Arc::new(snapshot);
+        let mut snapshot: Arc<dyn Snapshot> = Arc::new(snapshot);
+        if reads_links(operation) {
+            let (linked, gaps) = self.linked(cx, &record, snapshot, reach == Reach::Workspace)?;
+            snapshot = linked;
+            fresh.extend(gaps);
+        }
         let held = snapshot.clone();
         let mut answer = call(cx, &**graph, snapshot)?;
         // Kept while the snapshot still holds the revision, so no pass collects it between.
         if let Some(next) = next(&answer.value) {
             indexer.keep_cursor(next);
+            for link in held.links() {
+                indexer.keep_cursor(link.snapshot.revision());
+            }
         }
         drop(held);
         // Files no rules index have no facts, so the provider cannot see them.

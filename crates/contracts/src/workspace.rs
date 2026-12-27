@@ -89,6 +89,21 @@ pub struct WorkspaceStatus {
     /// Applications of this workspace's edit plans that recovery finished after a stop, until
     /// its next application (ADR 0007 §4).
     pub recovered_edits: Vec<JournalRecord>,
+    /// The checkouts it links, in the order they are read. Empty until something is asked of
+    /// its graph.
+    pub links: Vec<LinkStatus>,
+}
+
+/// A checkout a workspace links (ADR 0009).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct LinkStatus {
+    /// Its root as a path from the workspace's, or as `crosscut.toml` or the build names it
+    /// when it could not be opened.
+    pub path: String,
+    pub workspace: Option<WorkspaceId>,
+    pub package: bool,
+    /// Why it is not read.
+    pub problem: Option<String>,
 }
 
 /// How far a workspace's index is.

@@ -13,6 +13,7 @@ gix-glob = "0.29.1"
 gix-ignore = "0.24.1"
 hex = "0.4.3"
 imara-diff = { version = "0.2.0", default-features = false }
+pathdiff = "0.2.3"
 petgraph = { version = "0.8.3", default-features = false, features = ["graphmap", "std"] }
 nucleo-matcher = "0.3.1"
 regex = "1.13.2"

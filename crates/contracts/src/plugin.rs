@@ -1,6 +1,8 @@
 //! The interface a language plugin implements. It is the only place a language is described.
 
 use std::fmt;
+use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 use crate::analysis::ArchitectureRules;
 use crate::capability::CapabilitySet;
@@ -31,6 +33,21 @@ pub enum WalkExclusion {
     /// there is still listed, and so is a file no plugin recognizes. For a
     /// name that can hold source other tools read, such as a vendored copy of dependencies.
     OwnFiles(String),
+}
+
+/// What a build says a project is built from.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct BuildLinks {
+    pub links: Vec<BuildLink>,
+    /// The files it was read from, with when each was written.
+    pub read: Vec<(PathBuf, SystemTime)>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct BuildLink {
+    pub root: PathBuf,
+    /// The build fetched it, so it is a dependency and not source the project's author edits.
+    pub package: bool,
 }
 
 pub trait LanguagePlugin: Send + Sync {
@@ -64,6 +81,14 @@ pub trait LanguagePlugin: Send + Sync {
     fn check_settings(&self, table: &SettingValue) -> Vec<SettingsProblem>;
 
     fn projects(&self) -> Option<&dyn ProjectDiscovery>;
+
+    /// The directories outside a checkout's own source that its build says it is built from
+    /// (ADR 0009 §6). Asked again on each graph call, so it must be cheap while the files it
+    /// answered from ([`BuildLinks::read`]) are unchanged: `known` is its last answer.
+    fn links(&self, root: &Path, known: Option<&BuildLinks>) -> BuildLinks {
+        let _ = (root, known);
+        BuildLinks::default()
+    }
 
     /// How the plugin's files form packages and which definitions are entry points, for the
     /// architecture and unreferenced-symbol analyses. With none, its files are in no package

@@ -26,7 +26,7 @@ use crosscut_contracts::resource::RequestContext;
 use crosscut_contracts::revision::{FileEntry, Snapshot, SnapshotError};
 use crosscut_contracts::scope::WorkspaceRevision;
 use crosscut_contracts::source::{ByteRange, CharPosition, CharSpan, LineIndex, WorkspacePath};
-use crosscut_contracts::store::{GapFile, GapKind, HitCursor, NameMatch, PAGE_LIMIT};
+use crosscut_contracts::store::{GapFile, GapKind, HitCursor, NameMatch, PAGE_LIMIT, SymbolIndex};
 use nucleo_matcher::pattern::{Atom, AtomKind, CaseMatching, Normalization};
 use nucleo_matcher::{Config, Matcher, Utf32Str};
 use regex::bytes::{Regex, RegexBuilder};
@@ -144,7 +144,7 @@ pub(crate) fn symbol_source(
     full: bool,
 ) -> GraphResult<Sources> {
     let revision = snapshot.revision();
-    let view = crate::edges::View::new(graph, cx, revision);
+    let view = crate::edges::View::new(graph, cx, snapshot);
     let mut found = crate::edges::Gaps::default();
     let resolved = view.resolve(reference, &mut found)?;
     let mut coverage = match reference {
@@ -347,7 +347,7 @@ fn decode_resume(key: &str, token: &str) -> Result<Resume, DomainError> {
     let path = hex::decode(path)
         .ok()
         .and_then(|bytes| String::from_utf8(bytes).ok())
-        .and_then(|path| WorkspacePath::new(&path).ok())
+        .and_then(|path| WorkspacePath::reaching(&path).ok())
         .ok_or_else(foreign_cursor)?;
     if offset.is_empty() {
         return Ok(Resume::After(path));
@@ -442,11 +442,9 @@ impl TextPage<'_> {
             return Ok(None);
         };
         let revision = self.snapshot.revision();
-        match self
-            .graph
-            .symbols
-            .file_facts(self.cx, revision, &entry.path)?
-        {
+        let links = self.snapshot.links();
+        let index = crate::links::LinkedIndex::new(&*self.graph.symbols, links);
+        match index.file_facts(self.cx, revision, &entry.path)? {
             Some((_, Some(facts))) => Ok(Some(Facts {
                 language: profile.language.clone(),
                 containers: facts.containers(),
@@ -760,6 +758,7 @@ pub(crate) fn rank_symbols(
             "name must not be empty".into(),
         ));
     }
+    let index = crate::links::LinkedIndex::new(&*graph.symbols, snapshot.links());
     let key = rank_key(query);
     let resume = token_of(&query.page, revision)?
         .map(|token| decode_rank(&key, token))
@@ -773,10 +772,7 @@ pub(crate) fn rank_symbols(
     loop {
         // One name past the cap shows whether there are more.
         let ask = (cap + 1 - read).min(PAGE_LIMIT as usize);
-        let mut names =
-            graph
-                .symbols
-                .definition_names(cx, revision, after.as_deref(), ask as u32)?;
+        let mut names = index.definition_names(cx, revision, after.as_deref(), ask as u32)?;
         let complete = names.len() < ask;
         let over = read + names.len() > cap;
         names.truncate(cap - read);
@@ -823,7 +819,7 @@ pub(crate) fn rank_symbols(
             next = Some((ranked[start + probed - 1].0.3.clone(), None));
             break;
         }
-        let hits = graph.symbols.definitions(
+        let hits = index.definitions(
             cx,
             revision,
             &NameMatch::Exact(name.clone()),

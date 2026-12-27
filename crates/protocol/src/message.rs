@@ -484,6 +484,25 @@ pub struct StatusResponse {
     /// finished, until this workspace's next `edit.apply`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub recovered_edits: Vec<crate::edit::WireRecoveredEdit>,
+    /// The checkouts whose source graph reads of this workspace also cover, from `[links]` in
+    /// its `crosscut.toml` and from what its build uses. Empty until the graph is first asked.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub links: Vec<WireLink>,
+}
+
+/// A checkout a workspace links.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct WireLink {
+    /// Its root, relative to the workspace's root: its files are named beneath it.
+    pub path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace_id: Option<WorkspaceIdStr>,
+    /// Present and true for a dependency the project's build fetched.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub package: bool,
+    /// Why it is not read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub problem: Option<String>,
 }
 
 /// How far a workspace's index is.
@@ -729,6 +748,16 @@ impl From<&WorkspaceStatus> for StatusResponse {
                 .recovered_edits
                 .iter()
                 .filter_map(crate::edit::recovered_edit)
+                .collect(),
+            links: status
+                .links
+                .iter()
+                .map(|link| WireLink {
+                    path: link.path.clone(),
+                    workspace_id: link.workspace.map(WorkspaceIdStr),
+                    package: link.package,
+                    problem: link.problem.clone(),
+                })
                 .collect(),
         }
     }

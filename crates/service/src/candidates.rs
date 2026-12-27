@@ -33,7 +33,7 @@ use crosscut_contracts::graph::{
 };
 use crosscut_contracts::plugin::LanguageId;
 use crosscut_contracts::source::WorkspacePath;
-use crosscut_contracts::store::{NameMatch, PAGE_LIMIT};
+use crosscut_contracts::store::{NameMatch, PAGE_LIMIT, SymbolIndex};
 
 use crate::edges::{File, Located, View};
 use crate::graph::symbol_of_hit;
@@ -322,6 +322,7 @@ impl View<'_> {
         {
             symbols.push(asked.clone());
         }
+        symbols.retain(|folded| self.symbols.sees(path, &folded.symbol.handle.path));
         let all = symbols.clone();
         symbols.retain(|folded| {
             let symbol = &folded.symbol;
@@ -334,7 +335,8 @@ impl View<'_> {
         }
         // Where the name is found comes first, then which of its overloads takes the arguments,
         // as a compiler looks.
-        let plain = |symbols: Vec<Folded>| -> Result<Meant, DomainError> {
+        let plain = |mut symbols: Vec<Folded>| -> Result<Meant, DomainError> {
+            self.without_packages(path, reference, &mut symbols)?;
             let symbols = self.taking(path, file, reference, symbols, &all)?;
             Ok(Meant {
                 symbols: symbols.into_iter().map(|f| f.symbol).collect(),
@@ -368,6 +370,60 @@ impl View<'_> {
             symbols.retain(member);
         }
         plain(symbols)
+    }
+
+    /// Drops from `symbols` the definitions of packages, whose names are not the project's own,
+    /// where a definition of a checkout is left, or where the site does not lead to them: a
+    /// member of what nothing says the type of, or a bare name of a namespace the site is not
+    /// in (ADR 0009 §3).
+    fn without_packages(
+        &self,
+        path: &WorkspacePath,
+        reference: &ReferenceFact,
+        symbols: &mut Vec<Folded>,
+    ) -> Result<(), DomainError> {
+        let package = |folded: &Folded| {
+            let link = self.symbols.link_of(&folded.symbol.handle.path);
+            link.is_some_and(|link| link.package)
+        };
+        // Within a package its own names are its own.
+        let from = self.symbols.link_of(path);
+        if !self.symbols.has_links() || from.is_some_and(|link| link.package) {
+            return Ok(());
+        }
+        if !symbols.iter().all(package) {
+            symbols.retain(|folded| !package(folded));
+            return Ok(());
+        }
+        if reference.reach == Reach::Type {
+            return Ok(());
+        }
+        let mut kept = Vec::new();
+        for folded in symbols.drain(..) {
+            let leads = match &reference.site.through {
+                Through::Bare => folded.symbol.containers.is_empty(),
+                Through::Unknown | Through::Untyped => !self.is_member(&folded.symbol)?,
+                through => self.told_at(path, reference, through)?,
+            };
+            if leads {
+                kept.push(folded);
+            }
+        }
+        *symbols = kept;
+        Ok(())
+    }
+
+    /// Whether what `through` is can be told at a site in the file at `path`.
+    fn told_at(
+        &self,
+        path: &WorkspacePath,
+        reference: &ReferenceFact,
+        through: &Through,
+    ) -> Result<bool, DomainError> {
+        let Some(file) = self.file(path)? else {
+            return Ok(false);
+        };
+        Ok(self.type_of(path, &file, reference, through)?.is_some())
     }
 
     /// Those of `symbols` that take the call's arguments best. A type called is made by its

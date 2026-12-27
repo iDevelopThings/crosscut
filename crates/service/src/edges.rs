@@ -39,7 +39,7 @@ use crosscut_contracts::graph::{
 };
 use crosscut_contracts::plugin::LanguageId;
 use crosscut_contracts::resource::RequestContext;
-use crosscut_contracts::revision::Snapshot;
+use crosscut_contracts::revision::{LinkedCheckout, Snapshot};
 use crosscut_contracts::scope::WorkspaceRevision;
 use crosscut_contracts::source::{ContentId, WorkspacePath};
 use crosscut_contracts::store::{BATCH_LIMIT, HitCursor, PAGE_LIMIT, ReferenceHit, SymbolIndex};
@@ -47,6 +47,7 @@ use crosscut_contracts::store::{BATCH_LIMIT, HitCursor, PAGE_LIMIT, ReferenceHit
 use crate::analysis::directory;
 use crate::candidates::{EXAMINED, Lineage, Meant, Named, fold};
 use crate::graph::{EDGES_TOKEN, StoredGraph, foreign_cursor, symbol_of_hit, token_of};
+use crate::links::LinkedIndex;
 use crate::refs::{Resolved, cite};
 
 /// Most definitions of one name an edge counts as its candidates. A name with more makes the
@@ -76,7 +77,7 @@ pub(crate) fn neighbors(
     snapshot: &dyn Snapshot,
     query: &NeighborQuery,
 ) -> GraphResult<Neighbors> {
-    let view = View::new(graph, cx, snapshot.revision());
+    let view = View::new(graph, cx, snapshot);
     let token = token_of(&query.page, view.revision)?;
     let limit = query.page.limit.clamp(1, PAGE_LIMIT) as usize;
     let mut gaps = Gaps::default();
@@ -182,7 +183,7 @@ pub(crate) fn trace(
     snapshot: &dyn Snapshot,
     query: &TraceQuery,
 ) -> GraphResult<Traces> {
-    let view = View::new(graph, cx, snapshot.revision());
+    let view = View::new(graph, cx, snapshot);
     let mut gaps = Gaps::default();
     let froms = view.resolve(&query.from, &mut gaps)?;
     let tos = view.resolve(&query.to, &mut gaps)?;
@@ -508,7 +509,7 @@ pub(crate) struct Located {
 
 /// The files of one revision, each read from the store at most once per call.
 pub(crate) struct View<'a> {
-    pub(crate) symbols: &'a dyn SymbolIndex,
+    pub(crate) symbols: LinkedIndex<'a>,
     method_sets: &'a HashSet<LanguageId>,
     any_language: &'a HashSet<LanguageId>,
     pub(crate) alike: &'a HashMap<LanguageId, HashSet<String>>,
@@ -596,10 +597,19 @@ impl<'a> View<'a> {
     pub(crate) fn new(
         graph: &'a StoredGraph,
         cx: &'a RequestContext,
+        snapshot: &'a dyn Snapshot,
+    ) -> Self {
+        Self::over(graph, cx, snapshot.revision(), snapshot.links())
+    }
+
+    pub(crate) fn over(
+        graph: &'a StoredGraph,
+        cx: &'a RequestContext,
         revision: WorkspaceRevision,
+        links: &'a [LinkedCheckout],
     ) -> Self {
         Self {
-            symbols: &*graph.symbols,
+            symbols: LinkedIndex::new(&*graph.symbols, links),
             method_sets: &graph.method_sets,
             any_language: &graph.any_language,
             alike: &graph.alike,
@@ -1736,7 +1746,17 @@ impl<'a> View<'a> {
             return Ok((edges, Some(None)));
         }
         let after = after.flatten();
-        let page = self.symbols.references_to(
+        // No link can name what the workspace defines, but one can call what that overrides.
+        let linked = |symbol: &Symbol| self.symbols.link_of(&symbol.handle.path).is_some();
+        let reachable = !self.symbols.has_links()
+            || linked(&at.symbol)
+            || self.overridden(&at.symbol, false)?.iter().any(linked);
+        let naming = if reachable {
+            self.symbols
+        } else {
+            self.symbols.own()
+        };
+        let page = naming.references_to(
             self.cx,
             self.revision,
             &at.symbol.name,

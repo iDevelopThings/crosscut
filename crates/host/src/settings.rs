@@ -8,7 +8,8 @@ use crosscut_contracts::error::DomainError;
 use crosscut_contracts::plugin::LanguageId;
 use crosscut_contracts::resource::RequestContext;
 use crosscut_contracts::settings::{
-    ProjectSettings, SETTINGS_FILE, SettingValue, SettingsReader, WalkSettings, unusable_pattern,
+    LinkSettings, ProjectSettings, SETTINGS_FILE, SettingValue, SettingsReader, WalkSettings,
+    unusable_pattern,
 };
 use serde::Deserialize;
 
@@ -23,6 +24,8 @@ struct File {
     #[serde(default)]
     walk: Walk,
     #[serde(default)]
+    links: Links,
+    #[serde(default)]
     languages: BTreeMap<String, toml::Table>,
 }
 
@@ -33,6 +36,28 @@ struct Walk {
     include: Vec<String>,
     #[serde(default)]
     exclude: Vec<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Links {
+    #[serde(default)]
+    checkouts: Vec<String>,
+    #[serde(default = "detect")]
+    detect: bool,
+}
+
+impl Default for Links {
+    fn default() -> Self {
+        Self {
+            checkouts: Vec::new(),
+            detect: detect(),
+        }
+    }
+}
+
+fn detect() -> bool {
+    LinkSettings::default().detect
 }
 
 impl SettingsReader for FileSettings {
@@ -71,7 +96,19 @@ fn parse(bytes: &[u8]) -> Result<ProjectSettings, DomainError> {
             }
         }
     }
+    if let Some(at) = file
+        .links
+        .checkouts
+        .iter()
+        .position(|p| p.trim().is_empty())
+    {
+        return Err(wrong(format!("links.checkouts[{at}] is an empty path")));
+    }
     Ok(ProjectSettings {
+        links: LinkSettings {
+            checkouts: file.links.checkouts,
+            detect: file.links.detect,
+        },
         walk: WalkSettings {
             include: file.walk.include,
             exclude: file.walk.exclude,
@@ -124,6 +161,9 @@ mod tests {
             include = ["tools/bin/"]
             exclude = ["Assets/"]
 
+            [links]
+            checkouts = ["../engine"]
+
             [languages.toy]
             project = "build/All.proj"
             [languages.toy.server]
@@ -133,6 +173,8 @@ mod tests {
         .unwrap();
         assert_eq!(settings.walk.include, ["tools/bin/"]);
         assert_eq!(settings.walk.exclude, ["Assets/"]);
+        assert_eq!(settings.links.checkouts, ["../engine"]);
+        assert!(settings.links.detect);
         let table = settings.languages[&LanguageId("toy".into())]
             .as_table()
             .unwrap()
@@ -179,6 +221,13 @@ mod tests {
             message.contains("walk.include[0] ends with white space"),
             "{message}"
         );
+        let message = refused("[links]\ncheckouts = [\"../a\", \"\"]\n");
+        assert!(
+            message.contains("links.checkouts[1] is an empty"),
+            "{message}"
+        );
+        let message = refused("[links]\ncheckout = []\n");
+        assert!(message.contains("line 2"), "{message}");
         assert!(parse(b"[walk]\nexclude = ['\\#notes']\n").is_ok());
         let message = refused("languages = 1\n");
         assert!(message.contains("line 1"), "{message}");
