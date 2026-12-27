@@ -113,6 +113,7 @@ Loaded up front: **no** (Claude Code finds it through tool search)
 | `checkout_kind` | [`WireCheckoutKind`](#wirecheckoutkind) | required |  |
 | `index` | [`WireIndexStatus`](#wireindexstatus) | optional | Absent when this daemon does not index. |
 | `languages` | array of [`WireLanguage`](#wirelanguage) | required |  |
+| `links` | array of [`WireLink`](#wirelink) | optional | The checkouts whose source graph reads of this workspace also cover, from `[links]` in its `crosscut.toml` and from what its build uses. Empty until the graph is first asked. |
 | `nested` | array of [`WireNested`](#wirenested) | required |  |
 | `recovered_edits` | array of [`WireRecoveredEdit`](#wirerecoverededit) | optional | Edit applications the daemon found unfinished when it started and recovery finished, until this workspace's next `edit.apply`. |
 | `repository_id` | string `^repo_[0-9a-f]{32}$` | required | A repository's ID, from workspace.open. |
@@ -273,7 +274,7 @@ unextracted: 1
 
 ### graph_search_symbols
 
-Find definitions by exact name or case-insensitive prefix, optionally of some kinds or beneath a directory. The way to locate a symbol before reading or tracing it.
+Find definitions by exact name or case-insensitive prefix, optionally of some kinds or beneath a directory. The way to locate a symbol before reading or tracing it. Also searches the checkouts this one links (an engine beside it, what its build uses; workspace.status lists them), whose files are named by their path from here, such as `../Engine/Core.h`.
 
 Read-only: **yes** (`readOnlyHint`; a client may run it beside other calls)
 
@@ -2413,6 +2414,17 @@ Lines of a file, numbered from 1, first and last included.
 |---|---|---|---|
 | `first` | integer ≥ 1 | required |  |
 | `last` | integer ≥ 1 | required |  |
+
+### WireLink
+
+A checkout a workspace links.
+
+| Name | Type | Required | Description |
+|---|---|---|---|
+| `package` | boolean | optional | Present and true for a dependency the project's build fetched. |
+| `path` | string | required | Its root, relative to the workspace's root: its files are named beneath it. |
+| `problem` | string | optional | Why it is not read. |
+| `workspace_id` | string `^ws_[0-9a-f]{32}$` | optional | A workspace's ID, from workspace.open. |
 
 ### WireLocation
 

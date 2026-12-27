@@ -41,7 +41,7 @@
    "params": {
     "workspace_id": "$g",
     "name": "Body",
-    "match": "exact"
+    "matching": "exact"
    },
    "expect": {
     "symbols": [],
@@ -62,7 +62,7 @@
    "params": {
     "workspace_id": "$g",
     "name": "Body",
-    "match": "exact"
+    "matching": "exact"
    },
    "expect": {
     "symbols": [
@@ -204,7 +204,7 @@
    "params": {
     "workspace_id": "$g",
     "name": "Body",
-    "match": "exact"
+    "matching": "exact"
    },
    "expect": {
     "symbols": [],

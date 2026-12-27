@@ -169,7 +169,10 @@ pub fn visit_operations(visitor: &mut impl OperationVisitor) {
     visitor.operation::<SearchSymbolsRequest, SearchSymbolsResponse>(
         METHOD_SEARCH_SYMBOLS,
         "Find definitions by exact name or case-insensitive prefix, optionally of some kinds \
-         or beneath a directory. The way to locate a symbol before reading or tracing it.",
+         or beneath a directory. The way to locate a symbol before reading or tracing it. \
+         Also searches the checkouts this one links (an engine beside it, what its build \
+         uses; workspace.status lists them), whose files are named by their path from here, \
+         such as `../Engine/Core.h`.",
     );
     visitor.operation::<FileOutlineRequest, FileOutlineResponse>(
         METHOD_FILE_OUTLINE,

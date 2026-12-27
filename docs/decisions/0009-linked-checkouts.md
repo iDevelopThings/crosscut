@@ -40,11 +40,11 @@ The links are two adapters over the existing interfaces, `LinkedIndex` over `Sym
 
 **A site means only what its checkout can see**: its own definitions and those of the checkouts it links, never those of one that links it. So the engine's calls never lead to the game, whatever the names. Its call of a virtual the game overrides is still among the override's callers ([ADR 0002 §4](0002-identity-transport-and-backends.md#4-what-the-contracts-must-cover)), as that is what it can run.
 
-A **package** (§6) is seen more strictly, since its names are not the project's: a site means one of its definitions only when the scope or the type written there leads to it, or it is outside every type and the name stands alone. A site that says nothing of what it is made through keeps the candidates of checkouts, not of packages.
+A **package** (§6) is seen more strictly, since its names are not the project's. It is asked only where no checkout defines the name, or where the site is reached through a type or namespace of one, which also spares most lookups their cost; and a site means one of its definitions only when the scope or the type written there leads to it, or it is outside every type and the name stands alone. A site that says nothing of what it is made through keeps the candidates of checkouts, not of packages.
 
 ### 4. Freshness and coverage
 
-- A linked checkout is watched and caught up as the workspace is, under the same bound ([ADR 0006](0006-read-your-own-writes.md)). A package is not watched, as nobody edits it: it is indexed when it is linked and again when what named it changes.
+- A linked checkout is watched and caught up as the workspace is, under the same bound ([ADR 0006](0006-read-your-own-writes.md)). A package is not watched, as nobody edits it: it is indexed when it is linked, after the checkouts, and again when what named it changes.
 - A page after the first reads each link at the revision the first page read.
 - An answer never waits for a link's first index. Until there is one, and while a link's path is missing, the answer carries a gap naming the link.
 - Files of a linked checkout with parse errors are one gap per link, with their number.

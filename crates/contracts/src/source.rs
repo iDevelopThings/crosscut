@@ -40,12 +40,15 @@ impl WorkspacePath {
     }
 
     /// A path that may name a file of a checkout the workspace links (ADR 0009 §2): as
-    /// [`WorkspacePath::new`], but it may be absolute or climb out of the root before it
-    /// descends. For the graph's reads only: nothing is read or written at such a path but
+    /// [`WorkspacePath::new`], but it may start with a drive or climb out of the root before
+    /// it descends. For the graph's reads only: nothing is read or written at such a path but
     /// through the link holding it.
     pub fn reaching(raw: &str) -> Result<Self, PathError> {
         if let Ok(inside) = Self::new(raw) {
             return Ok(inside);
+        }
+        if raw.starts_with(['/', '\\']) {
+            return Err(PathError::Absolute);
         }
         let mut parts: Vec<&str> = Vec::new();
         for part in raw.split(['/', '\\']) {
@@ -60,12 +63,7 @@ impl WorkspacePath {
         if parts.is_empty() {
             return Err(PathError::Empty);
         }
-        let absolute = if raw.starts_with(['/', '\\']) {
-            "/"
-        } else {
-            ""
-        };
-        Ok(Self(format!("{absolute}{}", parts.join("/"))))
+        Ok(Self(parts.join("/")))
     }
 
     /// `inner` of the checkout at `prefix`, itself a path from this workspace's root.

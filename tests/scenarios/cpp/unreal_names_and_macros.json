@@ -67,7 +67,7 @@
    "params": {
     "workspace_id": "$u",
     "name": "WaveManager",
-    "match": "prefix"
+    "matching": "prefix"
    },
    "expect": {
     "symbols": [
@@ -87,7 +87,7 @@
    "params": {
     "workspace_id": "$u",
     "name": "Wave",
-    "match": "exact"
+    "matching": "exact"
    },
    "about": "A name that is there is what is answered.",
    "expect": {

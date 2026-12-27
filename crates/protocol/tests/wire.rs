@@ -4189,7 +4189,7 @@ fn dispatch_runs_a_symbol_source_a_text_search_and_a_ranked_search_with_every_pa
         json!({"path": "src/widget.toy", "line": 0}),
         json!({"path": "src/widget.toy"}),
         json!({"line": 3}),
-        json!({"path": "../widget.toy", "line": 3}),
+        json!({"path": "", "line": 3}),
         json!({"path": "src/widget.toy", "line": 3, "name": ""}),
         json!({"path": "src/widget.toy", "line": 3, "column": 1}),
         json!({"name": ""}),
@@ -4365,9 +4365,9 @@ fn a_malformed_outline_or_coverage_is_refused_before_it_reaches_the_operation() 
             json!({"workspace_id": workspace, "path": "/src/a.toy"}),
         ),
         (
-            "path past the root",
+            "path of nothing",
             METHOD_FILE_OUTLINE,
-            json!({"workspace_id": workspace, "path": "../a.toy"}),
+            json!({"workspace_id": workspace, "path": "./"}),
         ),
         (
             "zero limit",

@@ -69,7 +69,7 @@ or for Codex:
 codex mcp add crosscut -- "$env:LOCALAPPDATA\Crosscut\bin\crosscut.exe" mcp
 ```
 
-The daemon starts when a client first connects and exits after 15 idle minutes. It keeps its state in `%LOCALAPPDATA%\crosscut`, or `CROSSCUT_HOME` if set. A project can adjust indexing and language servers with a `crosscut.toml` ([ADR 0004](docs/decisions/0004-project-configuration.md)).
+The daemon starts when a client first connects and exits after 15 idle minutes. It keeps its state in `%LOCALAPPDATA%\crosscut`, or `CROSSCUT_HOME` if set. A project can adjust indexing and language servers with a `crosscut.toml` ([ADR 0004](docs/decisions/0004-project-configuration.md)), and link the checkouts it depends on, so its graph covers them (`[links] checkouts = ["../Engine"]`, [ADR 0009](docs/decisions/0009-linked-checkouts.md)); a CMake build's are found on their own.
 
 ### The plugin for Claude Code and Codex
 

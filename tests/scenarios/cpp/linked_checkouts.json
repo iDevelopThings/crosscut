@@ -56,7 +56,7 @@
    "params": {
     "workspace_id": "$a",
     "name": "Node",
-    "match": "exact"
+    "matching": "exact"
    },
    "expect": {
     "symbols": [
@@ -89,7 +89,7 @@
    "params": {
     "workspace_id": "$a",
     "name": "Report",
-    "match": "exact"
+    "matching": "exact"
    },
    "expect": {
     "symbols": [
@@ -111,7 +111,7 @@
    "params": {
     "workspace_id": "$a",
     "name": "Report",
-    "match": "exact",
+    "matching": "exact",
     "limit": 1
    },
    "expect": {
@@ -130,7 +130,7 @@
    "params": {
     "workspace_id": "$a",
     "name": "Report",
-    "match": "exact",
+    "matching": "exact",
     "limit": 1,
     "cursor": "$page"
    },
@@ -150,7 +150,7 @@
    "params": {
     "workspace_id": "$a",
     "name": "Report",
-    "match": "exact",
+    "matching": "exact",
     "limit": 5,
     "cursor": "$page"
    },
@@ -169,7 +169,7 @@
    "params": {
     "workspace_id": "$a",
     "name": "Tick",
-    "match": "exact",
+    "matching": "exact",
     "under": "../engine"
    },
    "expect": {
@@ -555,7 +555,7 @@
    "params": {
     "workspace_id": "$a",
     "name": "Added",
-    "match": "exact"
+    "matching": "exact"
    },
    "expect": {
     "symbols": [
@@ -574,7 +574,7 @@
    "params": {
     "workspace_id": "$a",
     "name": "Late",
-    "match": "exact"
+    "matching": "exact"
    },
    "expect": {
     "symbols": [
@@ -608,7 +608,7 @@
    "params": {
     "workspace_id": "$engine",
     "name": "Player",
-    "match": "exact"
+    "matching": "exact"
    },
    "expect": {
     "symbols": [],
@@ -624,7 +624,7 @@
    "params": {
     "workspace_id": "$far/w",
     "name": "Loop",
-    "match": "exact"
+    "matching": "exact"
    },
    "expect": {
     "symbols": [
@@ -643,7 +643,7 @@
    "params": {
     "workspace_id": "$a",
     "name": "Loop",
-    "match": "exact"
+    "matching": "exact"
    },
    "expect": {
     "symbols": [],

@@ -69,7 +69,7 @@
     {
       "about": "Both places are found by search, the interface's marked as a declaration.",
       "call": "graph.search_symbols",
-      "params": {"workspace_id": "$a", "name": "Draw", "match": "exact"},
+      "params": {"workspace_id": "$a", "name": "Draw", "matching": "exact"},
       "expect": {
         "symbols": {"$unordered": [
           {"qualified_name": "ui.Box.Draw", "path": "ui/box.cppm", "declaration": true},

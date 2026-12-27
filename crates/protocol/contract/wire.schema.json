@@ -3285,6 +3285,13 @@
           },
           "type": "array"
         },
+        "links": {
+          "description": "The checkouts whose source graph reads of this workspace also cover, from `[links]` in\nits `crosscut.toml` and from what its build uses. Empty until the graph is first asked.",
+          "items": {
+            "$ref": "#/$defs/WireLink"
+          },
+          "type": "array"
+        },
         "nested": {
           "items": {
             "$ref": "#/$defs/WireNested"
@@ -5191,6 +5198,40 @@
       ],
       "type": "object"
     },
+    "WireLink": {
+      "description": "A checkout a workspace links.",
+      "properties": {
+        "package": {
+          "description": "Present and true for a dependency the project's build fetched.",
+          "type": "boolean"
+        },
+        "path": {
+          "description": "Its root, relative to the workspace's root: its files are named beneath it.",
+          "type": "string"
+        },
+        "problem": {
+          "description": "Why it is not read.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "workspace_id": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/WorkspaceIdStr"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "path"
+      ],
+      "type": "object"
+    },
     "WireLocation": {
       "description": "Where a definition, a reference or a diagnostic is.",
       "oneOf": [
@@ -6960,7 +7001,7 @@
       "response": {
         "$ref": "#/$defs/SearchSymbolsResponse"
       },
-      "summary": "Find definitions by exact name or case-insensitive prefix, optionally of some kinds or beneath a directory. The way to locate a symbol before reading or tracing it."
+      "summary": "Find definitions by exact name or case-insensitive prefix, optionally of some kinds or beneath a directory. The way to locate a symbol before reading or tracing it. Also searches the checkouts this one links (an engine beside it, what its build uses; workspace.status lists them), whose files are named by their path from here, such as `../Engine/Core.h`."
     },
     {
       "method": "graph.file_outline",
