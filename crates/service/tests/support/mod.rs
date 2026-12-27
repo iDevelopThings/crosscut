@@ -430,6 +430,10 @@ impl FakeProbe {
 }
 
 impl CheckoutProbe for FakeProbe {
+    fn probe_alone(&self, path: &Path) -> Result<ProbedCheckout, ProbeError> {
+        self.probe(&RequestContext::interactive(), path)
+    }
+
     fn probe(&self, _cx: &RequestContext, path: &Path) -> Result<ProbedCheckout, ProbeError> {
         self.probes.fetch_add(1, Ordering::SeqCst);
         if let Some(gate) = Self::take_hold(&self.hold, path) {

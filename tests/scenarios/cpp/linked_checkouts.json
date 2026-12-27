@@ -24,6 +24,10 @@
      "eng::Node eng::Row() { return Node(); }\n",
      "void eng::Report() {}\n",
      "void Loop(eng::Node& node) { node.Tick(0.1f); Report(); }\n"
+    ],
+    "main.cpp": [
+     "void* CreateApplication(int argc);\n",
+     "int Main(int argc) { CreateApplication(argc); return 0; }\n"
     ]
    }
   },
@@ -39,7 +43,8 @@
      "void Build() { eng::Row().Name(\"hud\").Show(); }\n",
      "void Report() {}\n",
      "void Start() { Build(); }\n"
-    ]
+    ],
+    "app.cpp": "void* CreateApplication(int argc) { return nullptr; }\n"
    }
   },
   "far/w": {
@@ -485,6 +490,35 @@
    }
   },
   {
+   "about": "What the engine declares for the game to define is called by the engine.",
+   "call": "graph.neighbors",
+   "params": {
+    "workspace_id": "$a",
+    "symbol": {
+     "path": "app.cpp",
+     "line": 1
+    },
+    "direction": "incoming",
+    "kinds": [
+     "calls"
+    ]
+   },
+   "expect": {
+    "answers": [
+     {
+      "edges": [
+       {
+        "from": {
+         "qualified_name": "Main",
+         "path": "../engine/main.cpp"
+        }
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
    "about": "A trace crosses.",
    "call": "graph.trace_paths",
    "params": {
@@ -544,6 +578,70 @@
       "problem": "no such directory"
      }
     ]
+   }
+  },
+  {
+   "about": "Later pages read the links as the first page did: an edit between them is not in them.",
+   "call": "graph.search_symbols",
+   "params": {
+    "workspace_id": "$a",
+    "name": "Report",
+    "matching": "exact",
+    "limit": 1
+   },
+   "expect": {
+    "symbols": [
+     {
+      "path": "game.cpp"
+     }
+    ]
+   },
+   "capture": {
+    "kept": "/next_cursor"
+   }
+  },
+  {
+   "write": {
+    "engine/aaa.cpp": "void Report(int code) {}\n"
+   },
+   "call": "graph.search_symbols",
+   "params": {
+    "workspace_id": "$a",
+    "name": "Report",
+    "matching": "exact"
+   },
+   "expect": {
+    "symbols": {
+     "$select": {
+      "path": "../engine/aaa.cpp"
+     },
+     "$are": [
+      {
+       "line": 1
+      }
+     ]
+    }
+   }
+  },
+  {
+   "call": "graph.search_symbols",
+   "params": {
+    "workspace_id": "$a",
+    "name": "Report",
+    "matching": "exact",
+    "limit": 9,
+    "cursor": "$kept"
+   },
+   "expect": {
+    "symbols": [
+     {
+      "path": "../engine/core.cpp"
+     },
+     {
+      "path": "../engine/core.h"
+     }
+    ],
+    "next_cursor": null
    }
   },
   {

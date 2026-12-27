@@ -481,8 +481,8 @@ One workspace holding a C# solution with two projects, a TypeScript package and 
 [ADR 0009](docs/decisions/0009-linked-checkouts.md). A workspace's graph reads the checkouts `[links]` in its `crosscut.toml` names and those a plugin finds in its build (C++: the newest `CMakeCache.txt`, [cmake.rs](plugins/cpp/src/cmake.rs)), each a workspace of its own, a linked file named by its path from the root. `LinkedIndex` and `LinkedSnapshot` ([links.rs](crates/service/src/links.rs)) join them under the existing readers. `workspace.status` lists them.
 
 - **Evidence:** `tests/scenarios/cpp/linked_checkouts.json` (search, paging, outline, source, handles, text, callers, a trace and an override across; what a link cannot see; a missing link, an edit in one, a worktree elsewhere, a link removed) and `linked_packages.json` (detection once configured, what a site means of a package, detection turned off); `cmake::tests`; the settings' own tests.
-- **Measured** by hand, release, one run: Bastion (246 files) with Luma and 20 packages found from its build, no configuration: calls that lead nowhere went from 64% to 20%; Luma answers about 7 s after a first open, every package after 32 s; `graph.neighbors` takes 13 ms outgoing and 8 ms incoming at the median, 48 and 55 ms at the 95th percentile.
-- **Not proven:** a linked checkout in C#, Go or TypeScript, whose sites say nothing of what they are reached through, so names in both checkouts are all candidates; a fetched package without a `.git` of its own, which is left out and said in status; vcpkg and other installed packages, which are not found.
+- **Measured** by hand, release, one run: Bastion (246 files) with Luma and 23 packages found from its build, no configuration: calls that lead nowhere went from 64% to 20%; Luma answers about 7 s after a first open, every package after 32 s; `graph.neighbors` takes 13 ms outgoing and 8 ms incoming at the median, 48 and 55 ms at the 95th percentile.
+- **Not proven:** a linked checkout in C#, Go or TypeScript, whose sites say nothing of what they are reached through, so names in both checkouts are all candidates; vcpkg and other installed packages, which are not found.
 
 ### Anchors
 
@@ -600,6 +600,10 @@ This section is for work that is not a deliverable in [section 5](#5-delivery-or
 
 ### If it ever happens
 
+- `crates/service` A linked checkout deleted and cloned again while open keeps its old record until what names it changes. Case: a link answering that its workspace is gone.
+- `crates/service` A link that failed to open for a passing reason is tried again only when what names it changes. Case: a link listed with a problem that is no longer so.
+- `crates/service` Ranked search reads a page of names from every link for each page it keeps. Case: a slow `graph.rank_symbols` with many packages.
+- `plugins/cpp` A macro call alone on its line and followed by a comment is blanked, also inside a condition. Case: a missing call there.
 - `crosscut hook`'s `git status` or file read blocking past its deadline, which they ignore: a hung network or locked checkout.
 - `crosscut hook` indexing a huge checkout: a Git repository at the home directory, or many one-off dependency clones read.
 Speculative robustness: each item waits for the case named, and is not scheduled ([AGENTS.md](AGENTS.md#own-the-whole-acceptance-case)).

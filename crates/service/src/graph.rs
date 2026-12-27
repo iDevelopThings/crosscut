@@ -194,6 +194,39 @@ impl StoredGraph {
         }
     }
 
+    /// The types `query` finds under each prefix of its language
+    /// ([`StructuralRules::type_prefixes`]), what defines one before what only declares it, and
+    /// whether those are all.
+    ///
+    /// [`StructuralRules::type_prefixes`]: crosscut_contracts::graph::StructuralRules::type_prefixes
+    fn prefixed(
+        &self,
+        cx: &RequestContext,
+        index: &LinkedIndex<'_>,
+        revision: WorkspaceRevision,
+        query: &SymbolQuery,
+    ) -> Result<(Vec<DefinitionHit>, bool), DomainError> {
+        let mut kinds = vec![SymbolKind::Type, SymbolKind::Interface];
+        kinds.retain(|kind| query.kinds.is_empty() || query.kinds.contains(kind));
+        let (mut found, mut all) = (Vec::new(), true);
+        if kinds.is_empty() {
+            return Ok((found, all));
+        }
+        for (language, prefix) in &self.type_prefixes {
+            let name = match &query.name {
+                NameMatch::Exact(name) => NameMatch::Exact(format!("{prefix}{name}")),
+                NameMatch::Prefix(name) => NameMatch::Prefix(format!("{prefix}{name}")),
+            };
+            let under = query.under.as_ref();
+            let page = index.definitions(cx, revision, &name, &kinds, under, None, PAGE_LIMIT)?;
+            all &= page.next.is_none();
+            let own = page.hits.into_iter();
+            found.extend(own.filter(|hit| hit.language == *language));
+        }
+        found.sort_by_key(|hit| hit.definition.signature.declares);
+        Ok((found, all))
+    }
+
     fn search(
         &self,
         cx: &RequestContext,
@@ -216,29 +249,25 @@ impl StoredGraph {
             after.as_ref(),
             limit,
         )?;
-        if page.hits.is_empty() && after.is_none() {
-            // Under the name its convention gives it.
-            for (language, prefix) in &self.type_prefixes {
-                let name = match &query.name {
-                    NameMatch::Exact(name) => NameMatch::Exact(format!("{prefix}{name}")),
-                    NameMatch::Prefix(name) => NameMatch::Prefix(format!("{prefix}{name}")),
-                };
-                let room = (limit as usize).saturating_sub(page.hits.len());
-                if room == 0 {
-                    break;
-                }
-                let under = query.under.as_ref();
-                let more =
-                    index.definitions(cx, revision, &name, &query.kinds, under, None, limit)?;
-                let types = more.hits.into_iter().filter(|hit| {
-                    hit.language == *language
-                        && matches!(
-                            hit.definition.kind,
-                            SymbolKind::Type | SymbolKind::Interface
-                        )
-                });
-                page.hits.extend(types.take(room));
+        let mut cut = None;
+        let is_type = |kind: &SymbolKind| matches!(kind, SymbolKind::Type | SymbolKind::Interface);
+        if after.is_none()
+            && page.next.is_none()
+            && !page.hits.iter().any(|hit| is_type(&hit.definition.kind))
+        {
+            // Types under the name their convention gives them, after what has the name itself.
+            let (found, all) = self.prefixed(cx, &index, revision, query)?;
+            let room = (limit as usize).saturating_sub(page.hits.len());
+            if !all || found.len() > room {
+                cut = Some(found.first().map_or(String::new(), |hit| {
+                    format!(
+                        "more types are found by a prefix of the name than are listed; search \
+                         for one as it is written, such as `{}`",
+                        hit.definition.name
+                    )
+                }));
             }
+            page.hits.extend(found.into_iter().take(room));
         }
         let items = page
             .hits
@@ -249,7 +278,18 @@ impl StoredGraph {
             revision,
             token: hex::encode(next.0),
         });
-        let coverage = self.coverage_of(cx, snapshot, query.under.as_ref())?;
+        let mut coverage = self.coverage_of(cx, snapshot, query.under.as_ref())?;
+        if let Some(detail) = cut {
+            let gap = CoverageGap {
+                reason: GapReason::LimitReached,
+                path: None,
+                detail,
+            };
+            match &mut coverage {
+                Coverage::Complete => coverage = Coverage::Partial(vec![gap]),
+                Coverage::Partial(gaps) => gaps.push(gap),
+            }
+        }
         Ok(self.answer(revision, coverage, Page { items, next }))
     }
 

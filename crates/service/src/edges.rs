@@ -1754,11 +1754,13 @@ impl<'a> View<'a> {
             return Ok((edges, Some(None)));
         }
         let after = after.flatten();
-        // No link can name what the workspace defines, but one can call what that overrides.
+        // No link can name what the workspace defines, but one can call what that overrides, or
+        // what it declared for the workspace to define.
         let linked = |symbol: &Symbol| self.symbols.link_of(&symbol.handle.path).is_some();
         let reachable = !self.symbols.has_links()
             || linked(&at.symbol)
-            || self.overridden(&at.symbol, false)?.iter().any(linked);
+            || self.overridden(&at.symbol, false)?.iter().any(linked)
+            || self.declared_by_link(&at.symbol)?;
         let link = self.symbols.link_of(&at.symbol.handle.path);
         let naming = if !reachable {
             self.symbols.own()

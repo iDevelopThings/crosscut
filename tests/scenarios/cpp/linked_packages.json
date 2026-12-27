@@ -6,14 +6,16 @@
    "files": {
     "box.h": [
      "namespace box { struct Body { void Wake(); void Push(); }; }\n",
-     "void b3Step(int count);\n"
+     "void b3Step(int count);\n",
+     "class App { public: void Init(); };\n"
     ],
     "box.cpp": [
      "#include \"box.h\"\n",
      "void box::Body::Wake() {}\n",
      "void box::Body::Push() {}\n",
      "void b3Step(int count) {}\n",
-     "void Clear() {}\n"
+     "void Clear() {}\n",
+     "void App::Init() {}\n"
     ]
    }
   },
@@ -27,6 +29,13 @@
      "void Typed(box::Body& body) { body.Wake(); body.Push(); b3Step(1); }\n",
      "void Untyped() { auto x = Elsewhere(); x.Wake(); }\n",
      "void Vague() { auto x = Elsewhere(); x.Push(); }\n"
+    ],
+    ".gitignore": "out/\n",
+    "app.cpp": [
+     "#include \"box.h\"\n",
+     "struct Other { void Init(); };\n",
+     "class Game : public App { void Run(); };\n",
+     "void Game::Run() { Init(); }\n"
     ]
    }
   }
@@ -53,9 +62,12 @@
   {
    "about": "Once configured, what its build fetched is read.",
    "write": {
+    "g/out/Debug/_deps/zip-src/zip.h": "void Unzip(int count) {}\n",
     "g/out/Debug/CMakeCache.txt": [
-     "FETCHCONTENT_BASE_DIR:PATH=../deps\n",
-     "FETCHCONTENT_SOURCE_DIR_BOX:PATH=../box\n"
+     "FETCHCONTENT_BASE_DIR:PATH=out/Debug/_deps\n",
+     "FETCHCONTENT_SOURCE_DIR_BOX:PATH=../box\n",
+     "FETCHCONTENT_SOURCE_DIR_ZIP:PATH=\n",
+     "FETCHCONTENT_SOURCE_DIR_LOST:PATH=../lost\n"
     ]
    },
    "call": "graph.search_symbols",
@@ -79,10 +91,67 @@
     "workspace_id": "$g"
    },
    "expect": {
-    "links": [
+    "links": {
+     "$unordered": [
+      {
+       "path": "../box",
+       "package": true
+      },
+      {
+       "path": "out/Debug/_deps/zip-src",
+       "package": true,
+       "problem": null
+      },
+      {
+       "path": "../lost",
+       "package": true,
+       "problem": "no such directory"
+      }
+     ]
+    }
+   }
+  },
+  {
+   "about": "One unpacked from an archive, with no `.git`, is read though the checkout around it ignores it.",
+   "call": "graph.search_symbols",
+   "params": {
+    "workspace_id": "$g",
+    "name": "Unzip",
+    "matching": "exact"
+   },
+   "expect": {
+    "symbols": [
      {
-      "path": "../box",
-      "package": true
+      "path": "out/Debug/_deps/zip-src/zip.h"
+     }
+    ]
+   }
+  },
+  {
+   "about": "A bare call of what a package's base gives leads there, whatever else has the name.",
+   "call": "graph.neighbors",
+   "params": {
+    "workspace_id": "$g",
+    "symbol": {
+     "name": "Game.Run"
+    },
+    "direction": "outgoing",
+    "kinds": [
+     "calls"
+    ]
+   },
+   "expect": {
+    "answers": [
+     {
+      "edges": [
+       {
+        "candidates": 1,
+        "to": {
+         "qualified_name": "App.Init",
+         "path": "../box/box.cpp"
+        }
+       }
+      ]
      }
     ]
    }

@@ -13,7 +13,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, PoisonError, TryLockError};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use crosscut_contracts::error::DomainError;
 use crosscut_contracts::evidence::{CoverageGap, GapReason};
@@ -170,11 +170,12 @@ pub(crate) struct LinkedIndex<'a> {
     links: &'a [LinkedCheckout],
 }
 
-/// Where a page over several checkouts continues: which one, at which revision, and the
-/// store's own cursor there, empty at its start.
+/// Where a page over several checkouts continues: which one, and the store's own cursor there,
+/// empty at its start. `set` names the checkouts and their revisions it was given over, so it
+/// is refused over any other.
 struct Position {
     layer: usize,
-    sequence: u64,
+    set: u64,
     inner: Option<HitCursor>,
 }
 
@@ -182,17 +183,17 @@ impl Position {
     fn decode(cursor: &HitCursor) -> StoreResult<Self> {
         let foreign = || StoreError::ForeignCursor("it names no checkout".into());
         let (layer, rest) = cursor.0.split_first_chunk::<2>().ok_or_else(foreign)?;
-        let (sequence, inner) = rest.split_first_chunk::<8>().ok_or_else(foreign)?;
+        let (set, inner) = rest.split_first_chunk::<8>().ok_or_else(foreign)?;
         Ok(Self {
             layer: u16::from_le_bytes(*layer) as usize,
-            sequence: u64::from_le_bytes(*sequence),
+            set: u64::from_le_bytes(*set),
             inner: (!inner.is_empty()).then(|| HitCursor(inner.to_vec())),
         })
     }
 
     fn encode(&self) -> HitCursor {
         let mut bytes = (self.layer as u16).to_le_bytes().to_vec();
-        bytes.extend(self.sequence.to_le_bytes());
+        bytes.extend(self.set.to_le_bytes());
         if let Some(inner) = &self.inner {
             bytes.extend(&inner.0);
         }
@@ -241,6 +242,18 @@ impl<'a> LinkedIndex<'a> {
         route(self.links, to).is_some_and(|(at, _, _)| link.sees.contains(&at))
     }
 
+    /// A name for the links and the revision each is read at.
+    fn set(&self) -> u64 {
+        let mut hasher = blake3::Hasher::new();
+        for link in self.links {
+            let revision = link.snapshot.revision();
+            hasher.update(&revision.workspace_id.0.to_le_bytes());
+            hasher.update(&revision.sequence.to_le_bytes());
+        }
+        let hash = hasher.finalize();
+        u64::from_le_bytes(*hash.as_bytes().first_chunk().expect("a hash is 32 bytes"))
+    }
+
     /// One page over the workspace (layer 0) and each link in turn, `read` giving a page of
     /// one checkout at a revision and `name` putting a hit's path under its link.
     fn paged<T>(
@@ -255,7 +268,13 @@ impl<'a> LinkedIndex<'a> {
             return read(revision, after, limit);
         }
         let limit = limit.max(1) as usize;
+        let set = self.set();
         let mut from = after.map(Position::decode).transpose()?;
+        if from.as_ref().is_some_and(|from| from.set != set) {
+            return Err(StoreError::ForeignCursor(
+                "the checkouts it was given over are no longer the ones read".into(),
+            ));
+        }
         let start = from.as_ref().map_or(0, |from| from.layer);
         let mut hits: Vec<T> = Vec::new();
         for layer in start..=self.links.len() {
@@ -264,15 +283,10 @@ impl<'a> LinkedIndex<'a> {
                 Some(link) => self.links[link].snapshot.revision(),
             };
             let resumed = from.take();
-            // The first page's revision, so later pages do not mix two of one checkout.
-            let at = WorkspaceRevision {
-                sequence: resumed.as_ref().map_or(at.sequence, |from| from.sequence),
-                ..at
-            };
             if hits.len() == limit {
                 let next = Position {
                     layer,
-                    sequence: at.sequence,
+                    set,
                     inner: None,
                 };
                 return Ok(HitPage {
@@ -291,7 +305,7 @@ impl<'a> LinkedIndex<'a> {
             if let Some(next) = page.next {
                 let next = Position {
                     layer,
-                    sequence: at.sequence,
+                    set,
                     inner: Some(next),
                 };
                 return Ok(HitPage {
@@ -563,8 +577,40 @@ pub(crate) fn close(direct: &[Vec<usize>]) -> Vec<Vec<usize>> {
         .collect()
 }
 
-/// A workspace's links, resolved by the first call that needs them while others wait.
-pub(crate) type LinkSlot = Arc<Mutex<Option<Arc<Links>>>>;
+/// A workspace's links, resolved by the first call that needs them while others wait. What was
+/// resolved is under a lock of its own, so status and a release never wait for a resolve.
+#[derive(Default)]
+pub(crate) struct LinkState {
+    resolving: Mutex<()>,
+    links: Mutex<Option<Arc<Links>>>,
+}
+
+pub(crate) type LinkSlot = Arc<LinkState>;
+
+/// Which links the pages after one read, and at which revisions: those the first page read.
+#[derive(Default)]
+pub(crate) struct PagedLinks(VecDeque<(WorkspaceRevision, Vec<PagedLink>)>);
+
+struct PagedLink {
+    record: WorkspaceRecord,
+    prefix: String,
+    package: bool,
+    sees: Vec<usize>,
+    at: WorkspaceRevision,
+}
+
+/// A link's prefix, whether it is a package, and what it sees.
+type LinkedParts = (String, bool, Vec<usize>);
+
+/// Most first pages remembered; a cursor older than that is refused, and the call made again.
+const PAGED: usize = 64;
+
+/// A workspace's snapshot with what it links, and what is left out.
+pub(crate) struct Linked {
+    pub(crate) snapshot: Arc<dyn Snapshot>,
+    pub(crate) gaps: Vec<CoverageGap>,
+    pub(crate) links: Arc<Links>,
+}
 
 /// A link a checkout names: where it may be, best first.
 struct Asked {
@@ -593,11 +639,16 @@ impl Registry {
         record: &WorkspaceRecord,
         own: Arc<dyn Snapshot>,
         whole: bool,
-    ) -> Result<(Arc<dyn Snapshot>, Vec<CoverageGap>), DomainError> {
+    ) -> Result<Linked, DomainError> {
         let Some((indexer, _)) = self.structure() else {
-            return Ok((own, Vec::new()));
+            return Ok(Linked {
+                snapshot: own,
+                gaps: Vec::new(),
+                links: Arc::default(),
+            });
         };
-        let links = self.links_of(cx, record)?;
+        let resolved = self.links_of(cx, record)?;
+        let links = &*resolved;
         let mut gaps = Vec::new();
         let gap = |reason, detail: String| CoverageGap {
             reason,
@@ -683,7 +734,11 @@ impl Registry {
             ));
         }
         if read.is_empty() {
-            return Ok((own, gaps));
+            return Ok(Linked {
+                snapshot: own,
+                gaps,
+                links: resolved,
+            });
         }
         // Packages last, and what a link sees by place among those read.
         read.sort_by_key(|(_, link)| link.package);
@@ -703,7 +758,11 @@ impl Registry {
                 ..link
             })
             .collect();
-        Ok((Arc::new(LinkedSnapshot { own, links }), gaps))
+        Ok(Linked {
+            snapshot: Arc::new(LinkedSnapshot { own, links }),
+            gaps,
+            links: resolved,
+        })
     }
 
     /// The links of `record`'s workspace, resolved again when what named them changed.
@@ -717,11 +776,12 @@ impl Registry {
             return Ok(Arc::new(self.resolve_links(cx, record)?));
         }
         let slot = lock(&self.links).entry(record.id).or_default().clone();
-        let mut held = lock(&slot);
-        if let Some(links) = &*held
-            && self.unchanged(cx, links)?
+        let resolving = lock(&slot.resolving);
+        let held = lock(&slot.links).clone();
+        if let Some(links) = held
+            && self.unchanged(cx, &links)?
         {
-            return Ok(links.clone());
+            return Ok(links);
         }
         let links = Arc::new(self.resolve_links(cx, record)?);
         if let Some((indexer, _)) = self.structure() {
@@ -733,15 +793,17 @@ impl Registry {
                     indexer.request(link.record.clone());
                 }
             }
-            if let Some(old) = held.take() {
-                self.unwatch_links(&old);
-            }
         }
-        *held = Some(links.clone());
-        drop(held);
-        // Let go of by a release that came meanwhile and found nothing.
-        if !self.attached(record.id) {
-            self.release_links(record.id);
+        let old = lock(&slot.links).replace(links.clone());
+        drop(resolving);
+        if let Some(old) = old {
+            self.unwatch_links(&old);
+        }
+        // Released meanwhile, before there was anything to let go of.
+        if !self.attached(record.id)
+            && let Some(links) = lock(&slot.links).take()
+        {
+            self.unwatch_links(&links);
         }
         Ok(links)
     }
@@ -757,22 +819,85 @@ impl Registry {
     /// Forgets what `workspace` links and lets its links' watches go.
     pub(crate) fn release_links(&self, workspace: WorkspaceId) {
         let slot = lock(&self.links).remove(&workspace);
-        if let Some(links) = slot.and_then(|slot| lock(&slot).take()) {
+        if let Some(links) = slot.and_then(|slot| lock(&slot.links).take()) {
             self.unwatch_links(&links);
         }
     }
 
-    /// The links as last resolved; none while they are being.
+    /// The links as last resolved.
     pub(crate) fn link_status(&self, workspace: WorkspaceId) -> Vec<LinkStatus> {
-        let Some(slot) = lock(&self.links).get(&workspace).cloned() else {
-            return Vec::new();
+        let slot = lock(&self.links).get(&workspace).cloned();
+        slot.and_then(|slot| lock(&slot.links).as_ref().map(|links| links.status()))
+            .unwrap_or_default()
+    }
+
+    /// Remembers what `snapshot` links for the pages after the one it was read for, and keeps
+    /// each link's revision as the cursor's own is.
+    pub(crate) fn keep_links(&self, snapshot: &dyn Snapshot, links: &Links) {
+        let Some((indexer, _)) = self.structure() else {
+            return;
         };
-        let held = match slot.try_lock() {
-            Ok(held) => held,
-            Err(TryLockError::Poisoned(held)) => held.into_inner(),
-            Err(TryLockError::WouldBlock) => return Vec::new(),
+        let mut set = Vec::new();
+        for link in snapshot.links() {
+            let at = link.snapshot.revision();
+            indexer.keep_cursor(at);
+            let of = |open: &&OpenLink| open.record.id == at.workspace_id;
+            let Some(open) = links.open.iter().find(of) else {
+                return;
+            };
+            set.push(PagedLink {
+                record: open.record.clone(),
+                prefix: link.prefix.clone(),
+                package: link.package,
+                sees: link.sees.clone(),
+                at,
+            });
+        }
+        let revision = snapshot.revision();
+        let mut paged = lock(&self.paged);
+        paged.0.retain(|(at, _)| *at != revision);
+        paged.0.push_back((revision, set));
+        if paged.0.len() > PAGED {
+            paged.0.pop_front();
+        }
+    }
+
+    /// `own`, a later page's, with the links its first page read, at their revisions then;
+    /// `None` when that is no longer known.
+    pub(crate) fn linked_again(
+        &self,
+        cx: &RequestContext,
+        own: &Arc<dyn Snapshot>,
+    ) -> Result<Option<Arc<dyn Snapshot>>, DomainError> {
+        let Some((indexer, _)) = self.structure() else {
+            return Ok(None);
         };
-        held.as_ref().map_or(Vec::new(), |links| links.status())
+        let set: Vec<(WorkspaceRecord, WorkspaceRevision, LinkedParts)> = {
+            let paged = lock(&self.paged);
+            let of = paged.0.iter().find(|(at, _)| *at == own.revision());
+            let Some((_, set)) = of else {
+                return Ok(None);
+            };
+            let parts = |link: &PagedLink| {
+                let parts = (link.prefix.clone(), link.package, link.sees.clone());
+                (link.record.clone(), link.at, parts)
+            };
+            set.iter().map(parts).collect()
+        };
+        let mut links = Vec::new();
+        for (record, at, (prefix, package, sees)) in set {
+            indexer.keep_cursor(at);
+            links.push(LinkedCheckout {
+                prefix,
+                package,
+                snapshot: Arc::new(indexer.snapshot(cx, record, Some(at))?),
+                sees,
+            });
+        }
+        Ok(Some(Arc::new(LinkedSnapshot {
+            own: own.clone(),
+            links,
+        })))
     }
 
     /// Whether resolving `links` again would give the same: nothing that named them changed
@@ -942,21 +1067,15 @@ impl Registry {
         let Some(at) = asked.wanted.iter().find(|path| path.is_dir()) else {
             return Ok(Err(("no such directory".into(), true)));
         };
-        let record = match self.registered(cx, at) {
+        // A package a build unpacked, not cloned, is no checkout: what encloses it ignores it.
+        let alone = asked.package && !at.join(".git").exists();
+        let record = match self.registered(cx, at, alone) {
             Ok((record, _)) => record,
             Err(error @ (DomainError::Cancelled | DomainError::DeadlineExceeded)) => {
                 return Err(error);
             }
             Err(error) => return Ok(Err((error.to_string(), false))),
         };
-        let own = matches!(self.probe.identity(at), Ok(Some(at)) if at == record.identity);
-        if asked.package && !own {
-            let why = format!(
-                "it is a directory of {}, which ignores it, and not a checkout of its own",
-                record.root.display()
-            );
-            return Ok(Err((why, false)));
-        }
         Ok(Ok(record))
     }
 }

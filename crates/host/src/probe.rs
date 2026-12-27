@@ -415,6 +415,13 @@ impl CheckoutProbe for GitCheckoutProbe {
         self.resolve(cx, &dir)
     }
 
+    fn probe_alone(&self, path: &Path) -> Result<ProbedCheckout, ProbeError> {
+        if !path.is_absolute() {
+            return Err(ProbeError::NotAbsolute);
+        }
+        plain(&canonical(path)?)
+    }
+
     /// The nearest marker [`GitCheckoutProbe::probe`] would find, then the Git directory it
     /// names: `.git` itself, the directory a `.git` file points to (a linked worktree's or a
     /// submodule's), or a bare layout's own directory; then that directory's `commondir`, if

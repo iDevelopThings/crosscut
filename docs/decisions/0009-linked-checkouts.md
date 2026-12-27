@@ -45,7 +45,7 @@ A **package** (§6) is seen more strictly, since its names are not the project's
 ### 4. Freshness and coverage
 
 - A linked checkout is watched and caught up as the workspace is, under the same bound ([ADR 0006](0006-read-your-own-writes.md)). A package is not watched, as nobody edits it: it is indexed when it is linked, after the checkouts, and again when what named it changes.
-- A page after the first reads each link at the revision the first page read.
+- A page after the first reads the links the first page read, each at its revision then. A cursor older than the last 64 first pages is refused, and the call is made again.
 - An answer never waits for a link's first index. Until there is one, and while a link's path is missing, the answer carries a gap naming the link.
 - Files of a linked checkout with parse errors are one gap per link, with their number.
 - `workspace.status` lists the links: path, workspace, whether it is a package, and why one is not read.
@@ -56,7 +56,7 @@ A **package** (§6) is seen more strictly, since its names are not the project's
 
 ### 6. Detection
 
-`LanguagePlugin::links` answers, from files of a build beneath the root, the directories the project is built from: each a checkout, or a package its build fetched. What it read is returned too, and nothing is read again until one of those files changes. The C++ plugin reads the newest `CMakeCache.txt`: `<name>_SOURCE_DIR` outside the root is a checkout; one a `FETCHCONTENT_SOURCE_DIR_<name>` names, or beneath `FETCHCONTENT_BASE_DIR`, is a package. A path both declared and detected is what it is declared. A detected path that is missing, or that is not a checkout of its own, is left out and said so in status.
+`LanguagePlugin::links` answers, from files of a build beneath the root, the directories the project is built from: each a checkout, or a package its build fetched. What it read is returned too, and nothing is read again until one of those files changes. The C++ plugin reads the newest `CMakeCache.txt`: `<name>_SOURCE_DIR` outside the root is a checkout; one a `FETCHCONTENT_SOURCE_DIR_<name>` names, or beneath `FETCHCONTENT_BASE_DIR`, is a package. A path both declared and detected is what it is declared. A package fetched as an archive has no `.git`; it is linked as a plain directory of its own, though a checkout that ignores it encloses it. A detected path that is missing is left out and said so in status.
 
 ## Consequences
 

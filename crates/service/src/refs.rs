@@ -15,7 +15,9 @@ use std::rc::Rc;
 
 use crosscut_contracts::error::DomainError;
 use crosscut_contracts::evidence::GapReason;
-use crosscut_contracts::graph::{MATCHES_ANSWERED, Matched, Symbol, SymbolHandle, SymbolRef};
+use crosscut_contracts::graph::{
+    MATCHES_ANSWERED, Matched, Symbol, SymbolHandle, SymbolKind, SymbolRef,
+};
 use crosscut_contracts::source::WorkspacePath;
 use crosscut_contracts::store::{HitCursor, NameMatch, PAGE_LIMIT, SymbolIndex};
 
@@ -169,16 +171,41 @@ impl View<'_> {
         if found.matched.total == 0 && self.symbols.has_packages() {
             found = self.named_within(&self.symbols, name, NAME_SCAN, gaps)?;
         }
-        if found.matched.total == 0 {
-            // A type under the name its convention gives it.
-            for (_, prefix) in self.type_prefixes {
-                let given = format!("{prefix}{name}");
-                found = self.named_within(&near, &given, NAME_SCAN, gaps)?;
-                if found.matched.total > 0 {
-                    break;
-                }
-            }
+        if found.matched.total > 0 {
+            return Ok(found);
         }
+        // Types, or what is in one, under the name each one's convention gives it.
+        for (language, prefix) in self.type_prefixes {
+            let given = format!("{prefix}{name}");
+            let mut own = self.named_within(&near, &given, NAME_SCAN, gaps)?;
+            let of = |at: &Located| {
+                at.symbol.language == *language
+                    && (name.contains('.')
+                        || matches!(at.symbol.kind, SymbolKind::Type | SymbolKind::Interface))
+            };
+            let all = own.located.len();
+            own.located.retain(of);
+            // What was not located is of the name that was.
+            if own.located.is_empty() {
+                continue;
+            }
+            found.matched.total += own.matched.total - (all - own.located.len()) as u32;
+            found.matched.total_exact &= own.matched.total_exact;
+            found.located.extend(own.located);
+        }
+        if found.located.len() > MATCHES_ANSWERED as usize {
+            let rest = found.located.split_off(MATCHES_ANSWERED as usize);
+            let listed: Vec<String> = rest.iter().map(|at| cite(&at.symbol)).collect();
+            gaps.push(
+                GapReason::LimitReached,
+                format!(
+                    "`{name}` matched more types by a prefix than are answered; not answered: \
+                     {}. Name one as it is written",
+                    listed.join(", ")
+                ),
+            );
+        }
+        found.matched.answered = found.located.len() as u32;
         Ok(found)
     }
 

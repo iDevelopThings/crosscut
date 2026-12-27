@@ -81,7 +81,10 @@ fn used(root: &Path, cache: &str, exists: &dyn Fn(&Path) -> bool) -> Vec<BuildLi
                 packages.insert(root.join(value));
             } else if let Some(base) = &fetched {
                 // Fetched by this build, where it always puts one.
-                packages.insert(base.join(format!("{}-src", package.to_lowercase())));
+                let own = base.join(format!("{}-src", package.to_lowercase()));
+                if exists(&own) {
+                    packages.insert(own);
+                }
             }
         } else if name.ends_with("_SOURCE_DIR") && !value.is_empty() {
             let path = root.join(value);
@@ -96,7 +99,7 @@ fn used(root: &Path, cache: &str, exists: &dyn Fn(&Path) -> bool) -> Vec<BuildLi
     let link = |package| move |root: PathBuf| BuildLink { root, package };
     let projects = projects.difference(&packages).cloned().map(link(false));
     let all = projects.chain(packages.iter().cloned().map(link(true)));
-    all.filter(|link| exists(&link.root)).collect()
+    all.collect()
 }
 
 #[cfg(test)]

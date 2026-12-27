@@ -54,6 +54,10 @@ pub trait CheckoutProbe: Send + Sync {
     /// Stops any process it started when the request is cancelled or its deadline passes.
     fn probe(&self, cx: &RequestContext, path: &Path) -> Result<ProbedCheckout, ProbeError>;
 
+    /// The directory at `path` as a plain checkout of its own, whatever repository encloses it:
+    /// source a build unpacked in a directory its repository ignores.
+    fn probe_alone(&self, path: &Path) -> Result<ProbedCheckout, ProbeError>;
+
     /// The `repository_anchor_identity` that [`CheckoutProbe::probe`] would report for `path`,
     /// found from the filesystem alone (a few metadata calls and small reads, no process), so
     /// a request can be admitted under its repository before it runs. `None` when the anchor

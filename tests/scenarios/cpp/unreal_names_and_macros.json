@@ -53,7 +53,14 @@
      "void UWaveManager::Start() { Next(); }\n",
      "IMPLEMENT_MODULE(FDefaultModuleImpl, Game)"
     ],
-    "Last.cpp": "#include \"Wave.h\"\n#include UE_INLINE_GENERATED_CPP_BY_NAME(Last)"
+    "Last.cpp": "#include \"Wave.h\"\n#include UE_INLINE_GENERATED_CPP_BY_NAME(Last)",
+    "Buttons.h": [
+     "class UButton;\n",
+     "class UButton { };\n",
+     "class SButton { };\n",
+     "struct Panel { UButton* Button; void Tick(); };\n",
+     "class TAble { };\n"
+    ]
    }
   }
  },
@@ -89,11 +96,17 @@
     "name": "Wave",
     "matching": "exact"
    },
-   "about": "A name that is there is what is answered.",
+   "about": "What has the name itself comes first, then the types a prefix finds.",
    "expect": {
     "symbols": [
      {
       "qualified_name": "UWaveManager.Wave"
+     },
+     {
+      "qualified_name": "EWave"
+     },
+     {
+      "qualified_name": "SWave"
      }
     ]
    }
@@ -149,6 +162,87 @@
       }
      ]
     }
+   }
+  },
+  {
+   "about": "A field of the name does not hide the types, every prefix is tried, and one defined comes before one declared.",
+   "call": "graph.search_symbols",
+   "params": {
+    "workspace_id": "$u",
+    "name": "Button",
+    "matching": "exact"
+   },
+   "expect": {
+    "symbols": [
+     {
+      "qualified_name": "Panel.Button"
+     },
+     {
+      "qualified_name": "UButton",
+      "line": 2
+     },
+     {
+      "qualified_name": "SButton"
+     },
+     {
+      "qualified_name": "UButton",
+      "line": 1,
+      "declaration": true
+     }
+    ]
+   }
+  },
+  {
+   "about": "More than are listed is said.",
+   "call": "graph.search_symbols",
+   "params": {
+    "workspace_id": "$u",
+    "name": "Button",
+    "matching": "prefix",
+    "limit": 2
+   },
+   "expect": {
+    "symbols": [
+     {
+      "name": "Button"
+     },
+     {
+      "name": "UButton",
+      "line": 2
+     }
+    ],
+    "coverage": {
+     "gaps": [
+      {
+       "reason": "limit_reached",
+       "detail": {
+        "$contains": "UButton"
+       }
+      }
+     ]
+    }
+   }
+  },
+  {
+   "about": "Every type of the name is answered, when nothing has it as written.",
+   "call": "graph.symbol_source",
+   "params": {
+    "workspace_id": "$u",
+    "symbol": {
+     "name": "WaveManager"
+    }
+   },
+   "expect": {
+    "matched": {
+     "total": 1
+    },
+    "answers": [
+     {
+      "symbol": {
+       "qualified_name": "UWaveManager"
+      }
+     }
+    ]
    }
   }
  ]

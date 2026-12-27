@@ -345,7 +345,13 @@ impl View<'_> {
         {
             symbols.push(asked.clone());
         }
-        symbols.retain(|folded| self.symbols.sees(path, &folded.symbol.handle.path));
+        let sees = |at: &SymbolHandle| self.symbols.sees(path, &at.path);
+        if symbols.iter().any(|folded| sees(&folded.symbol.handle)) {
+            symbols.retain(|folded| sees(&folded.symbol.handle));
+        } else {
+            // What a link declares for what links it to define.
+            symbols.retain(|folded| folded.declarations.iter().any(sees));
+        }
         let all = symbols.clone();
         symbols.retain(|folded| {
             let symbol = &folded.symbol;
@@ -395,6 +401,17 @@ impl View<'_> {
         plain(symbols)
     }
 
+    /// Whether a link declares what `at` defines, for it to define.
+    pub(crate) fn declared_by_link(&self, at: &Symbol) -> Result<bool, DomainError> {
+        let known = self.known(&at.name, &at.language)?;
+        let mut own = known
+            .symbols
+            .iter()
+            .filter(|f| f.symbol.handle == at.handle);
+        let linked = |at: &SymbolHandle| self.symbols.link_of(&at.path).is_some();
+        Ok(own.any(|f| f.declarations.iter().any(linked)))
+    }
+
     /// Whether what `reference` means may be a package's: no checkout defines the name, or it
     /// is reached through a type or a namespace of one.
     fn far(
@@ -407,15 +424,30 @@ impl View<'_> {
         if named.symbols.is_empty() {
             return Ok(true);
         }
-        if matches!(reference.site.through, Through::Unknown | Through::Bare) {
-            return Ok(false);
+        let package = |name: &str| -> Result<bool, DomainError> {
+            let known = self.known(name, &file.language)?;
+            let mut paths = known.symbols.iter().map(|f| &f.symbol.handle.path);
+            Ok(paths.any(|path| self.symbols.link_of(path).is_some_and(|link| link.package)))
+        };
+        match reference.site.through {
+            Through::Unknown => return Ok(false),
+            Through::Bare => {
+                // A member of a type around the site may be a package's, through a base.
+                for around in self.types_around(file, reference) {
+                    for base in &self.lineage(&around, &file.language)?.names {
+                        if package(base)? {
+                            return Ok(true);
+                        }
+                    }
+                }
+                return Ok(false);
+            }
+            _ => {}
         }
         let Some(of) = self.type_of(path, file, reference, &reference.site.through)? else {
             return Ok(false);
         };
-        let holders = self.known(&of, &file.language)?;
-        let mut of = holders.symbols.iter().map(|f| &f.symbol.handle.path);
-        Ok(of.any(|path| self.symbols.link_of(path).is_some_and(|link| link.package)))
+        package(&of)
     }
 
     /// Drops from `symbols` the definitions of packages, whose names are not the project's own,
@@ -447,7 +479,10 @@ impl View<'_> {
         let mut kept = Vec::new();
         for folded in symbols.drain(..) {
             let leads = match &reference.site.through {
-                Through::Bare => folded.symbol.containers.is_empty(),
+                // A member is one of a base of a type around the site.
+                Through::Bare => {
+                    folded.symbol.containers.is_empty() || self.is_member(&folded.symbol)?
+                }
                 Through::Unknown | Through::Untyped => !self.is_member(&folded.symbol)?,
                 through => self.told_at(path, reference, through)?,
             };

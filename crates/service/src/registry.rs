@@ -23,7 +23,7 @@ use std::time::Duration;
 
 use crate::edit::Edits;
 use crate::indexer::{Drain, Indexer};
-use crate::links::LinkSlot;
+use crate::links::{LinkSlot, PagedLinks};
 use crate::maintenance::Maintenance;
 use crate::semantic::Semantic;
 use crosscut_contracts::analysis::{
@@ -148,6 +148,8 @@ pub struct Registry {
     changes: Notifier,
     /// What each workspace a client has open links, once its graph was asked.
     pub(crate) links: Mutex<HashMap<WorkspaceId, LinkSlot>>,
+    /// What the pages after a first one read of its links.
+    pub(crate) paged: Mutex<PagedLinks>,
 }
 
 /// Connected connections and their attachments, indexed so connect, release, disconnect and
@@ -599,6 +601,7 @@ impl Registry {
             shares: Mutex::new(HashMap::new()),
             scheduler: Mutex::default(),
             links: Mutex::default(),
+            paged: Mutex::default(),
             changes: Notifier::default(),
         }
     }
@@ -829,16 +832,18 @@ impl Registry {
 
     /// The record of the checkout at `path`, registered or brought up to date, probing again
     /// while its directory is replaced meanwhile.
+    /// With `alone`, of the directory itself ([`CheckoutProbe::probe_alone`]).
     pub(crate) fn registered(
         &self,
         cx: &RequestContext,
         path: &Path,
+        alone: bool,
     ) -> Result<(WorkspaceRecord, RepositoryKind), DomainError> {
         for attempt in 0..MAX_PROBES {
             if attempt > 0 {
                 cx.check()?;
             }
-            if let Some((workspace, kind, share)) = self.register(cx, path)? {
+            if let Some((workspace, kind, share)) = self.register(cx, path, alone)? {
                 lock(&self.shares).insert(workspace.id, share);
                 return Ok((workspace, kind));
             }
@@ -857,8 +862,13 @@ impl Registry {
         &self,
         cx: &RequestContext,
         path: &Path,
+        alone: bool,
     ) -> Result<Option<(WorkspaceRecord, RepositoryKind, Share)>, DomainError> {
-        let chain = self.probe_chain(cx, path)?;
+        let chain = if alone {
+            vec![self.probe.probe_alone(path)?]
+        } else {
+            self.probe_chain(cx, path)?
+        };
         let Some(checkout) = chain.first() else {
             return Err(DomainError::Internal("an empty checkout chain".into()));
         };
@@ -993,7 +1003,7 @@ impl WorkspaceLifecycle for Registry {
             .epoch(connection)
             .ok_or(DomainError::Cancelled)?;
 
-        let (workspace, repository_kind) = self.registered(cx, path)?;
+        let (workspace, repository_kind) = self.registered(cx, path, false)?;
 
         // The caller will not receive an attachment it gave up on, so record none.
         cx.check()?;
@@ -1529,18 +1539,30 @@ impl Registry {
             Some(at) => (indexer.snapshot(cx, record.clone(), Some(at))?, Vec::new()),
         };
         let mut snapshot: Arc<dyn Snapshot> = Arc::new(snapshot);
+        let mut resolved = None;
         if reads_links(operation) {
-            let (linked, gaps) = self.linked(cx, &record, snapshot, reach == Reach::Workspace)?;
-            snapshot = linked;
-            fresh.extend(gaps);
+            let again = match at {
+                Some(_) => self.linked_again(cx, &snapshot)?,
+                None => None,
+            };
+            match again {
+                Some(again) => snapshot = again,
+                None => {
+                    let whole = reach == Reach::Workspace;
+                    let linked = self.linked(cx, &record, snapshot, whole)?;
+                    snapshot = linked.snapshot;
+                    fresh.extend(linked.gaps);
+                    resolved = Some(linked.links);
+                }
+            }
         }
         let held = snapshot.clone();
         let mut answer = call(cx, &**graph, snapshot)?;
         // Kept while the snapshot still holds the revision, so no pass collects it between.
         if let Some(next) = next(&answer.value) {
             indexer.keep_cursor(next);
-            for link in held.links() {
-                indexer.keep_cursor(link.snapshot.revision());
+            if let Some(links) = &resolved {
+                self.keep_links(&*held, links);
             }
         }
         drop(held);
