@@ -95,6 +95,8 @@ impl LanguagePlugin for GoPlugin {
             parameters: ParameterRules::default(),
             blanked: Vec::new(),
             holders: Vec::new(),
+            external: Vec::new(),
+            type_prefixes: Vec::new(),
             rules_version: RULES_VERSION,
             injections: Vec::new(),
             implements_by_method_set: true,

@@ -12,6 +12,7 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, TryLockError};
 
 use crosscut_contracts::error::DomainError;
@@ -212,6 +213,16 @@ impl<'a> LinkedIndex<'a> {
     /// The link holding `path`.
     pub(crate) fn link_of(&self, path: &WorkspacePath) -> Option<&'a LinkedCheckout> {
         route(self.links, path).map(|(_, link, _)| link)
+    }
+
+    /// The workspace and the checkouts it links, without packages, which come last.
+    pub(crate) fn near(&self) -> LinkedIndex<'a> {
+        let checkouts = self.links.partition_point(|link| !link.package);
+        LinkedIndex::new(self.inner, &self.links[..checkouts])
+    }
+
+    pub(crate) fn has_packages(&self) -> bool {
+        self.links.last().is_some_and(|link| link.package)
     }
 
     pub(crate) fn has_links(&self) -> bool {
@@ -496,6 +507,8 @@ pub(crate) struct Links {
     pub(crate) open: Vec<OpenLink>,
     /// Those that could not be opened: declared ones are a gap in every answer.
     pub(crate) unopened: Vec<Unopened>,
+    /// Whether passes of the packages were asked for since they were resolved.
+    packages_asked: AtomicBool,
 }
 
 pub(crate) struct Unopened {
@@ -602,13 +615,15 @@ impl Registry {
         }
         let mut read: Vec<(usize, LinkedCheckout)> = Vec::new();
         let mut packages_behind = 0usize;
+        let mut checkouts_behind = false;
         for (at, link) in links.open.iter().enumerate() {
             let views = &indexer.parts().views;
             if views.latest(cx, link.record.id)?.is_none() {
-                indexer.request(link.record.clone());
                 if link.package {
                     packages_behind += 1;
                 } else {
+                    checkouts_behind = true;
+                    indexer.request(link.record.clone());
                     gaps.push(gap(
                         GapReason::BackendLoading,
                         format!(
@@ -652,6 +667,12 @@ impl Registry {
             };
             read.push((at, linked));
         }
+        // Packages wait for the checkouts, which are asked about more.
+        if !checkouts_behind && !links.packages_asked.swap(true, Ordering::Relaxed) {
+            for link in links.open.iter().filter(|link| link.package) {
+                indexer.request(link.record.clone());
+            }
+        }
         if packages_behind > 0 {
             gaps.push(gap(
                 GapReason::BackendLoading,
@@ -664,7 +685,8 @@ impl Registry {
         if read.is_empty() {
             return Ok((own, gaps));
         }
-        // What a link sees, by place among those read.
+        // Packages last, and what a link sees by place among those read.
+        read.sort_by_key(|(_, link)| link.package);
         let place: HashMap<usize, usize> = read
             .iter()
             .enumerate()
@@ -708,8 +730,8 @@ impl Registry {
             for link in links.open.iter() {
                 if !link.package {
                     indexer.watch(cx, &link.record);
+                    indexer.request(link.record.clone());
                 }
-                indexer.request(link.record.clone());
             }
             if let Some(old) = held.take() {
                 self.unwatch_links(&old);
@@ -858,29 +880,18 @@ impl Registry {
             asked.sort_by_key(|asked| (asked.package, !asked.declared));
             for asked in asked {
                 cx.check()?;
-                let found = match self.open_link(cx, &asked) {
+                let found = match self.open_link(cx, &asked)? {
                     Ok(found) => found,
-                    Err(error @ (DomainError::Cancelled | DomainError::DeadlineExceeded)) => {
-                        return Err(error);
-                    }
-                    Err(DomainError::InvalidArgument(problem)) => {
-                        links.unopened.push(Unopened {
-                            path: asked.path,
-                            package: asked.package,
-                            declared: asked.declared,
-                            problem,
-                            wanted: asked.wanted,
-                        });
-                        continue;
-                    }
-                    Err(error) => {
-                        links.unopened.push(Unopened {
-                            path: asked.path,
-                            package: asked.package,
-                            declared: asked.declared,
-                            problem: error.to_string(),
-                            wanted: Vec::new(),
-                        });
+                    Err((problem, missing)) => {
+                        if !links.unopened.iter().any(|link| link.path == asked.path) {
+                            links.unopened.push(Unopened {
+                                path: asked.path,
+                                package: asked.package,
+                                declared: asked.declared,
+                                problem,
+                                wanted: if missing { asked.wanted } else { Vec::new() },
+                            });
+                        }
                         continue;
                     }
                 };
@@ -921,29 +932,32 @@ impl Registry {
         Ok(links)
     }
 
-    /// The registered checkout `asked` names. [`DomainError::InvalidArgument`] when nothing is
-    /// there, or a package is only a directory of another checkout.
+    /// The registered checkout `asked` names, or why there is none and whether that is because
+    /// nothing is there.
     fn open_link(
         &self,
         cx: &RequestContext,
         asked: &Asked,
-    ) -> Result<WorkspaceRecord, DomainError> {
+    ) -> Result<Result<WorkspaceRecord, (String, bool)>, DomainError> {
         let Some(at) = asked.wanted.iter().find(|path| path.is_dir()) else {
-            return Err(DomainError::InvalidArgument("no such directory".into()));
+            return Ok(Err(("no such directory".into(), true)));
         };
-        let (record, _) = self.registered(cx, at)?;
-        if asked.package
-            && !matches!(self.probe.identity(at), Ok(Some(at)) if at == record.identity)
-        {
-            return Err(DomainError::Unavailable {
-                operation: crosscut_contracts::capability::Operation::SearchSymbols,
-                reason: format!(
-                    "it is no checkout of its own but a directory of {}",
-                    record.root.display()
-                ),
-            });
+        let record = match self.registered(cx, at) {
+            Ok((record, _)) => record,
+            Err(error @ (DomainError::Cancelled | DomainError::DeadlineExceeded)) => {
+                return Err(error);
+            }
+            Err(error) => return Ok(Err((error.to_string(), false))),
+        };
+        let own = matches!(self.probe.identity(at), Ok(Some(at)) if at == record.identity);
+        if asked.package && !own {
+            let why = format!(
+                "it is a directory of {}, which ignores it, and not a checkout of its own",
+                record.root.display()
+            );
+            return Ok(Err((why, false)));
         }
-        Ok(record)
+        Ok(Ok(record))
     }
 }
 

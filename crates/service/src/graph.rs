@@ -21,8 +21,8 @@ use crosscut_contracts::evidence::{
 };
 use crosscut_contracts::graph::{
     CoverageReport, DefinitionFact, GraphProvider, GraphResult, NeighborQuery, Neighbors,
-    RankQuery, RankedSymbol, Sources, Symbol, SymbolHandle, SymbolQuery, SymbolRef, TextMatch,
-    TextQuery, TraceQuery, Traces, UnsupportedFiles,
+    RankQuery, RankedSymbol, Sources, Symbol, SymbolHandle, SymbolKind, SymbolQuery, SymbolRef,
+    TextMatch, TextQuery, TraceQuery, Traces, UnsupportedFiles,
 };
 use crosscut_contracts::plugin::{LanguageId, LanguagePlugin};
 use crosscut_contracts::resource::RequestContext;
@@ -30,14 +30,14 @@ use crosscut_contracts::revision::Snapshot;
 use crosscut_contracts::scope::WorkspaceRevision;
 use crosscut_contracts::source::WorkspacePath;
 use crosscut_contracts::store::{
-    DefinitionHit, FactStore, GapFile, GapKind, HitCursor, PAGE_LIMIT, SymbolIndex,
+    DefinitionHit, FactStore, GapFile, GapKind, HitCursor, NameMatch, PAGE_LIMIT, SymbolIndex,
 };
 
 use crate::analysis::Models;
 use crate::links::LinkedIndex;
 
 /// Most files an answer lists as gaps. More are summed up in one gap that says so.
-pub const LISTED_GAPS: u32 = 16;
+pub const LISTED_GAPS: u32 = 3;
 
 /// Most entries a coverage report reads to find the files no language owns.
 const SCANNED_FILES: usize = 100_000;
@@ -90,6 +90,10 @@ pub struct StoredGraph {
     /// [`ParameterRules::alike`]: crosscut_contracts::graph::ParameterRules::alike
     pub(crate) alike: HashMap<LanguageId, HashSet<String>>,
     pub(crate) languages: Vec<LanguageId>,
+    /// Each language's [`StructuralRules::type_prefixes`].
+    ///
+    /// [`StructuralRules::type_prefixes`]: crosscut_contracts::graph::StructuralRules::type_prefixes
+    pub(crate) type_prefixes: Vec<(LanguageId, String)>,
     /// Every plugin, to tell a file no language owns from one with no rules.
     plugins: Vec<Arc<dyn LanguagePlugin>>,
     /// How much one page of a graph read may read.
@@ -133,6 +137,13 @@ impl StoredGraph {
                 (plugin.id(), names)
             })
             .collect();
+        let mut type_prefixes = Vec::new();
+        for plugin in plugins {
+            for rules in plugin.structural_rules() {
+                let own = rules.type_prefixes.into_iter();
+                type_prefixes.extend(own.map(|prefix| (plugin.id(), prefix)));
+            }
+        }
         let mut languages: Vec<LanguageId> = plugins
             .iter()
             .filter(|plugin| !plugin.structural_rules().is_empty())
@@ -154,6 +165,7 @@ impl StoredGraph {
             any_language,
             alike,
             languages,
+            type_prefixes,
             plugins: plugins.to_vec(),
             limits: ReadLimits::default(),
         }
@@ -194,7 +206,8 @@ impl StoredGraph {
             Some(token) => Some(HitCursor(hex::decode(token).map_err(|_| foreign_cursor())?)),
         };
         let limit = query.page.limit.clamp(1, PAGE_LIMIT);
-        let page = LinkedIndex::new(&*self.symbols, snapshot.links()).definitions(
+        let index = LinkedIndex::new(&*self.symbols, snapshot.links());
+        let mut page = index.definitions(
             cx,
             revision,
             &query.name,
@@ -203,6 +216,30 @@ impl StoredGraph {
             after.as_ref(),
             limit,
         )?;
+        if page.hits.is_empty() && after.is_none() {
+            // Under the name its convention gives it.
+            for (language, prefix) in &self.type_prefixes {
+                let name = match &query.name {
+                    NameMatch::Exact(name) => NameMatch::Exact(format!("{prefix}{name}")),
+                    NameMatch::Prefix(name) => NameMatch::Prefix(format!("{prefix}{name}")),
+                };
+                let room = (limit as usize).saturating_sub(page.hits.len());
+                if room == 0 {
+                    break;
+                }
+                let under = query.under.as_ref();
+                let more =
+                    index.definitions(cx, revision, &name, &query.kinds, under, None, limit)?;
+                let types = more.hits.into_iter().filter(|hit| {
+                    hit.language == *language
+                        && matches!(
+                            hit.definition.kind,
+                            SymbolKind::Type | SymbolKind::Interface
+                        )
+                });
+                page.hits.extend(types.take(room));
+            }
+        }
         let items = page
             .hits
             .into_iter()

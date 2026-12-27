@@ -19,8 +19,8 @@ def Method As at 29:29 lines 29-29 in Box declares takes 0 const
 def Function operator== at 30:17 lines 30-30 in Box takes 2 of bool (const Box &, const Box &)
 def Field Width_ at 33:9 lines 33-33 in Box of int
 def Field Lid_ at 34:26 lines 34-34 in Box of Lid
-def Field Sides_ at 35:23 lines 35-35 in Box of vector
-def Type BoxList at 38:7 lines 38-38 in solid of vector
+def Field Sides_ at 35:23 lines 35-35 in Box of std.vector
+def Type BoxList at 38:7 lines 38-38 in solid of std.vector
 def Function Log at 39:6 lines 39-39 in solid declares takes 1+ of void (const char *)
 def Function Area at 40:5 lines 40-40 in solid declares takes 1 of int (const Box &)
 def Variable MaxSides at 41:15 lines 41-41 in solid of int

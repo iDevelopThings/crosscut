@@ -30,7 +30,7 @@ const GRAMMAR_CRATE: &str = "tree-sitter-cpp";
 const GRAMMAR_VERSION: &str = "0.23.4+crosscut.1";
 const TAGS_QUERY: &str = include_str!("../queries/tags.scm");
 /// Bump when `queries/tags.scm`, [`BLANKED`], [`HOLDERS`] or [`parameters`] changes.
-const RULES_VERSION: u32 = 2;
+const RULES_VERSION: u32 = 3;
 /// Sources, headers (C's too, which the C++ grammar reads) and module units.
 const EXTENSIONS: &[&str] = &[
     "cpp", "cc", "cxx", "c++", "c", "h", "hpp", "hh", "hxx", "h++", "inl", "ipp", "tpp", "cppm",
@@ -41,11 +41,33 @@ const EXTENSIONS: &[&str] = &[
 const BLANKED: &[&str] = &[
     // Between `class` and its name: `class WIDGETS_EXPORT Widget {`.
     r"(?m)^[ \t]*(?:[^#\s][^\n]*?[^\w\n])?(?:class|struct|union)[ \t]+([A-Z][A-Z0-9_]{2,}(?:\([^()\n]*\))?)[ \t]+[A-Za-z_]\w*[ \t]*(?:final[ \t]*)?(?:[:{<\r\n]|$)",
+    // Both before one declaration, of which the next pattern sees the last.
+    r"\b([A-Z][A-Z0-9_]*_API)[ \t]+FORCEINLINE\b",
+    r"\b(FORCEINLINE)[ \t]+[A-Z][A-Z0-9_]*_API\b",
     // An export macro or a forced inline before a declaration.
     r"(?m)^[ \t]*(?:[^#\s][^\n]*?[^\w\n])?([A-Z][A-Z0-9_]*_(?:API|EXPORT|ABI)|FORCEINLINE|FORCENOINLINE)\b[ \t]+[A-Za-z_~]",
+    // A build macro that takes a declaration's place or adds to one: Unreal's forced inlines,
+    // an enumerator's or parameter's metadata, and the body of a function that has none.
+    r"\b(FORCEINLINE_DEBUGGABLE)\b",
+    r"\b((?:UMETA|UPARAM)\((?:[^()\n]|\((?:[^()\n]|\([^()\n]*\))*\))*\))",
+    r"\b(PURE_VIRTUAL\([^\n]*\))[ \t]*;",
+    // An include of a file a macro names, which names none here.
+    r"(?m)^[ \t]*(#[ \t]*include[ \t]+[A-Z][A-Z0-9_]*\([^\n]*\))",
+    // What declares a delegate or an accessor from types, over several lines too.
+    r"(?m)^[ \t]*((?:[A-Z][A-Z0-9_]*_API[ \t]+)?DECLARE_[A-Za-z0-9_]*\([^;{}()]*(?:\([^;{}()]*\)[^;{}()]*)*\))",
+    // A Slate widget's arguments, whose first macro opens a struct and its constructor.
+    r"(?m)^[ \t]*(SLATE_[A-Z_]*BEGIN_ARGS[A-Za-z_]*\([^\n]*\)[^{};]*\{[^{}]*\})",
+    r"(?m)^[ \t]*([A-Z_]+_OPTIMIZATION)[ \t]*\r?$",
+    // Any other macro call alone on its line with no semicolon, where what follows is neither
+    // its body nor more of an expression.
+    r"(?m)^[ \t]*([A-Z][A-Z0-9]*_[A-Za-z0-9_]*\((?:[^()\n]|\((?:[^()\n]|\([^()\n]*\))*\))*\))[ \t]*\r?\n\s*(?:[A-Za-z_#~}\[]|//|/\*|\z)",
+    r"(?m)^[ \t]*([A-Z][A-Z0-9]*_[A-Za-z0-9_]*\((?:[^()\n]|\((?:[^()\n]|\([^()\n]*\))*\))*\))\s*\z",
     // Reflection and registration macros alone on their line, which take no semicolon.
     r"(?m)^[ \t]*((?:UCLASS|USTRUCT|UENUM|UINTERFACE|UFUNCTION|UPROPERTY|UDELEGATE|GENERATED_BODY|GENERATED_UCLASS_BODY|GENERATED_USTRUCT_BODY|Q_GADGET|Q_ENUM|CATCH_REGISTER_LISTENER|CATCH_REGISTER_REPORTER)\([^\n]*\)|Q_OBJECT)[ \t]*;?[ \t]*\r?$",
 ];
+
+/// What Unreal puts before a type's name for what it is, and people leave out saying it.
+const TYPE_PREFIXES: &[&str] = &["U", "A", "F", "E", "I", "T", "S"];
 
 /// What holds one value and is used as it: `std::unique_ptr<Widget>` is a `Widget`.
 const HOLDERS: &[&str] = &[
@@ -157,6 +179,8 @@ impl LanguagePlugin for CppPlugin {
             parameters: parameters(),
             blanked: owned(BLANKED),
             holders: owned(HOLDERS),
+            external: owned(&["std"]),
+            type_prefixes: owned(TYPE_PREFIXES),
             injections: Vec::new(),
             rules_version: RULES_VERSION,
             implements_by_method_set: false,

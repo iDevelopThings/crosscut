@@ -77,6 +77,8 @@ impl LanguagePlugin for MarkdownPlugin {
             parameters: ParameterRules::default(),
             blanked: Vec::new(),
             holders: Vec::new(),
+            external: Vec::new(),
+            type_prefixes: Vec::new(),
             rules_version: RULES_VERSION,
             implements_by_method_set: false,
             references_any_language: true,

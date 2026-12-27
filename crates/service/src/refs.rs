@@ -22,6 +22,7 @@ use crosscut_contracts::store::{HitCursor, NameMatch, PAGE_LIMIT, SymbolIndex};
 use crate::candidates::fold;
 use crate::edges::{Gaps, Located, View};
 use crate::graph::symbol_of_hit;
+use crate::links::LinkedIndex;
 
 /// Most definitions of one name a lookup by name examines. A name with more is counted only
 /// that far, and the answer says so.
@@ -163,12 +164,28 @@ impl View<'_> {
     }
 
     fn named(&self, name: &str, gaps: &mut Gaps) -> Result<Resolved, DomainError> {
-        self.named_within(name, NAME_SCAN, gaps)
+        let near = self.symbols.near();
+        let mut found = self.named_within(&near, name, NAME_SCAN, gaps)?;
+        if found.matched.total == 0 && self.symbols.has_packages() {
+            found = self.named_within(&self.symbols, name, NAME_SCAN, gaps)?;
+        }
+        if found.matched.total == 0 {
+            // A type under the name its convention gives it.
+            for (_, prefix) in self.type_prefixes {
+                let given = format!("{prefix}{name}");
+                found = self.named_within(&near, &given, NAME_SCAN, gaps)?;
+                if found.matched.total > 0 {
+                    break;
+                }
+            }
+        }
+        Ok(found)
     }
 
     /// [`View::named`], examining at most `scan` definitions.
     pub(crate) fn named_within(
         &self,
+        index: &LinkedIndex<'_>,
         name: &str,
         scan: usize,
         gaps: &mut Gaps,
@@ -198,7 +215,7 @@ impl View<'_> {
                     break 'names;
                 }
                 let limit = (scan - examined).min(PAGE_LIMIT as usize) as u32;
-                let page = self.symbols.definitions(
+                let page = index.definitions(
                     self.cx,
                     self.revision,
                     &lookup,
@@ -456,7 +473,9 @@ mod tests {
         };
         let view = View::over(&graph, &cx, revision, &[]);
         let mut gaps = Gaps::default();
-        let resolved = view.named_within("Size", scan, &mut gaps).unwrap();
+        let resolved = view
+            .named_within(&view.symbols, "Size", scan, &mut gaps)
+            .unwrap();
         let details = gaps
             .into_gaps()
             .into_iter()

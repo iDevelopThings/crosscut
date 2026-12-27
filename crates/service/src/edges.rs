@@ -513,12 +513,13 @@ pub(crate) struct View<'a> {
     method_sets: &'a HashSet<LanguageId>,
     any_language: &'a HashSet<LanguageId>,
     pub(crate) alike: &'a HashMap<LanguageId, HashSet<String>>,
+    pub(crate) type_prefixes: &'a [(LanguageId, String)],
     architecture: &'a HashMap<LanguageId, ArchitectureRules>,
     pub(crate) cx: &'a RequestContext,
     pub(crate) revision: WorkspaceRevision,
     files: RefCell<HashMap<WorkspacePath, Option<Rc<File>>>>,
     /// The definitions of names read in full ([`View::known`]).
-    pub(crate) known: RefCell<HashMap<(LanguageId, String), Rc<Named>>>,
+    pub(crate) known: RefCell<HashMap<(LanguageId, String, bool), Rc<Named>>>,
     /// Each type's name and its bases' ([`View::lineage`]), once asked.
     pub(crate) lineages: RefCell<HashMap<(LanguageId, String), Rc<Lineage>>>,
 }
@@ -613,6 +614,7 @@ impl<'a> View<'a> {
             method_sets: &graph.method_sets,
             any_language: &graph.any_language,
             alike: &graph.alike,
+            type_prefixes: &graph.type_prefixes,
             architecture: &graph.architecture,
             cx,
             revision,
@@ -737,9 +739,12 @@ impl<'a> View<'a> {
     ) -> Result<HashMap<String, Vec<Symbol>>, DomainError> {
         let mut found = HashMap::new();
         for chunk in names.chunks(NAMES_PER_LOOKUP) {
-            let lists =
-                self.symbols
-                    .definitions_named(self.cx, self.revision, chunk, CANDIDATES + 1)?;
+            let lists = self.symbols.near().definitions_named(
+                self.cx,
+                self.revision,
+                chunk,
+                CANDIDATES + 1,
+            )?;
             for (name, hits) in chunk.iter().zip(lists) {
                 if hits.iter().any(|hit| hit.definition.signature.declares) {
                     // Declared and defined apart, so counted once folded.
@@ -775,9 +780,12 @@ impl<'a> View<'a> {
     ) -> Result<HashMap<String, Named>, DomainError> {
         let mut found = HashMap::new();
         for chunk in names.chunks(BATCH_LIMIT / (EXAMINED as usize + 1)) {
-            let lists =
-                self.symbols
-                    .definitions_named(self.cx, self.revision, chunk, EXAMINED + 1)?;
+            let lists = self.symbols.near().definitions_named(
+                self.cx,
+                self.revision,
+                chunk,
+                EXAMINED + 1,
+            )?;
             for (name, hits) in chunk.iter().zip(lists) {
                 let cut = hits.len() > EXAMINED as usize;
                 let symbols = hits
@@ -1751,10 +1759,13 @@ impl<'a> View<'a> {
         let reachable = !self.symbols.has_links()
             || linked(&at.symbol)
             || self.overridden(&at.symbol, false)?.iter().any(linked);
-        let naming = if reachable {
+        let link = self.symbols.link_of(&at.symbol.handle.path);
+        let naming = if !reachable {
+            self.symbols.own()
+        } else if link.is_some_and(|link| link.package) {
             self.symbols
         } else {
-            self.symbols.own()
+            self.symbols.near()
         };
         let page = naming.references_to(
             self.cx,

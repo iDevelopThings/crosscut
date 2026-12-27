@@ -390,10 +390,23 @@ impl FactExtractor for TreeSitterExtractor {
 fn blanked<'a>(patterns: &[regex::bytes::Regex], bytes: &'a [u8]) -> Cow<'a, [u8]> {
     let mut text = Cow::Borrowed(bytes);
     for pattern in patterns {
-        let found: Vec<_> = pattern
-            .captures_iter(&text)
-            .filter_map(|groups| groups.get(1).map(|group| group.range()))
-            .collect();
+        // Each match is looked for from where the last one's group ended, since what a pattern
+        // reads past its group to know it by may be the next one's.
+        let mut found = Vec::new();
+        let mut at = 0;
+        while at <= text.len()
+            && let Some(groups) = pattern.captures_at(&text, at)
+        {
+            let whole = groups.get(0).map_or(at, |whole| whole.end());
+            let next = match groups.get(1) {
+                Some(group) if !group.is_empty() => {
+                    found.push(group.range());
+                    group.end()
+                }
+                _ => whole,
+            };
+            at = next.max(at + 1);
+        }
         for range in found {
             for byte in &mut text.to_mut()[range] {
                 if *byte != b'\n' && *byte != b'\r' {

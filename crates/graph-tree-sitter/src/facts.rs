@@ -305,8 +305,12 @@ impl Collected {
 }
 
 /// The last name in a type's text, before any type arguments: `Widget` of `ui::Widget<int>`;
-/// of one of `holders`, its first argument's.
-fn type_name(text: &str, holders: &[String]) -> Option<String> {
+/// of a holder ([`StructuralRules::holders`]), its first argument's; of one in an external
+/// scope ([`StructuralRules::external`]), with that scope.
+///
+/// [`StructuralRules::holders`]: crosscut_contracts::graph::StructuralRules::holders
+/// [`StructuralRules::external`]: crosscut_contracts::graph::StructuralRules::external
+fn type_name(text: &str, rules: &Compiled) -> Option<String> {
     // A type defined where it is used has no name of its own to give.
     if text.contains('{') {
         return None;
@@ -315,19 +319,27 @@ fn type_name(text: &str, holders: &[String]) -> Option<String> {
         Some((own, arguments)) => (own, Some(arguments)),
         None => (text, None),
     };
-    let name = own
+    let mut parts = own
         .split(|c: char| !c.is_alphanumeric() && c != '_')
-        .rfind(|part| !part.is_empty())?;
+        .filter(|part| !part.is_empty());
+    let name = parts.next_back()?;
+    let scope = parts.next_back();
     match arguments {
-        Some(held) if holders.iter().any(|holder| holder == name) => {
+        Some(held) if rules.holders.iter().any(|holder| holder == name) => {
             let mut depth = 0;
             let end = held.find(|c| {
                 depth += i32::from(c == '<') - i32::from(c == '>');
                 depth < 0 || (depth == 0 && c == ',')
             });
-            type_name(&held[..end.unwrap_or(held.len())], holders)
+            type_name(&held[..end.unwrap_or(held.len())], rules)
         }
-        _ => Some(name.to_owned()),
+        // Told from any other type of the name, which no view defines.
+        _ => Some(match scope {
+            Some(scope) if rules.external.iter().any(|external| external == scope) => {
+                format!("{scope}.{name}")
+            }
+            _ => name.to_owned(),
+        }),
     }
 }
 
@@ -416,7 +428,7 @@ fn beside(
             text: words.join(" "),
             name: parameter
                 .child_by_field_name(&typed.type_field)
-                .and_then(|own| type_name(&text(own), &rules.holders)),
+                .and_then(|own| type_name(&text(own), rules)),
         });
     }
     let mut qualifiers = Vec::new();
@@ -546,14 +558,14 @@ fn collect(
                 .map(|(_, node)| *node)
         };
         let words = |node: Node<'_>| String::from_utf8_lossy(&bytes[node.byte_range()]);
-        let of_type = detail(Detail::Type).and_then(|node| type_name(&words(node), &rules.holders));
+        let of_type = detail(Detail::Type).and_then(|node| type_name(&words(node), rules));
         let is_pointer = detail(Detail::Type).is_some_and(|of| points(of, name, rules, bytes));
         let declared = |name: String| match is_pointer {
             true => Through::Pointer(Box::new(Through::Named(name))),
             false => Through::Named(name),
         };
         let through = if let Some(scope) = detail(Detail::Scope) {
-            type_name(&words(scope), &rules.holders).map_or(Through::Unknown, Through::Named)
+            type_name(&words(scope), rules).map_or(Through::Unknown, Through::Named)
         } else if detail(Detail::Own).is_some() {
             Through::Own
         } else if detail(Detail::Bare).is_some() {
@@ -1034,13 +1046,21 @@ pub(crate) fn error_nodes(root: Node<'_>) -> Vec<Node<'_>> {
     }
     let mut cursor = root.walk();
     let mut children = root.walk();
+    // A directive on a last line with no line end lacks only that, which the tree shows as an
+    // error of the directive's node and of none of its children. Nothing in it is unread.
+    let end = root.end_byte();
+    let at_end = |node: &Node<'_>| {
+        !node.is_error() && !node.is_missing() && *node != root && node.end_byte() == end
+    };
     loop {
         let node = cursor.node();
         let descend = if node.is_error()
             || node.is_missing()
             || (node.has_error() && !node.children(&mut children).any(|c| c.has_error()))
         {
-            nodes.push(node);
+            if !at_end(&node) {
+                nodes.push(node);
+            }
             false
         } else {
             node.has_error()

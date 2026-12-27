@@ -103,12 +103,18 @@ pub struct StructuralRules {
     /// How `@parameters` and `@arguments` count.
     pub parameters: ParameterRules,
     /// Regexes whose first group's text the parser does not see: it is read as spaces, so every
-    /// offset stays. For text a preprocessor removes that the grammar cannot place, such as a
+    /// offset stays. The next match is looked for from the group's end. For text a preprocessor removes that the grammar cannot place, such as a
     /// macro between `class` and its name.
     pub blanked: Vec<String>,
     /// Types that hold one value and are used as it, such as a smart pointer, by name: where
     /// `@type` captures one with type arguments, the type is its first argument.
     pub holders: Vec<String>,
+    /// Scopes whose types no repository defines, such as the standard library's, so one is not
+    /// taken for another type of its name.
+    pub external: Vec<String>,
+    /// What a convention puts before a type's name. A type looked up by name and not found is
+    /// looked for under each: `Widget` finds `UWidget`.
+    pub type_prefixes: Vec<String>,
     /// Further grammars for parts of the file this grammar leaves unparsed, such as the inline
     /// text of a block grammar. Their facts join this grammar's, nested by range.
     pub injections: Vec<Injection>,

@@ -266,11 +266,27 @@ impl View<'_> {
         name: &str,
         language: &LanguageId,
     ) -> Result<Rc<Named>, DomainError> {
-        let key = (language.clone(), name.to_owned());
+        self.known_in(name, language, false)
+    }
+
+    /// [`View::known`], of packages too where `far`; else of one only where no checkout has
+    /// the name.
+    fn known_in(
+        &self,
+        name: &str,
+        language: &LanguageId,
+        far: bool,
+    ) -> Result<Rc<Named>, DomainError> {
+        let key = (language.clone(), name.to_owned(), far);
         if let Some(known) = self.known.borrow().get(&key) {
             return Ok(known.clone());
         }
-        let page = self.symbols.definitions(
+        let index = if far {
+            self.symbols
+        } else {
+            self.symbols.near()
+        };
+        let page = index.definitions(
             self.cx,
             self.revision,
             &NameMatch::Exact(name.to_owned()),
@@ -290,6 +306,11 @@ impl View<'_> {
             cut: page.next.is_some(),
             included: None,
         });
+        if !far && named.symbols.is_empty() && self.symbols.has_packages() {
+            let named = self.known_in(name, language, true)?;
+            self.known.borrow_mut().insert(key, named.clone());
+            return Ok(named);
+        }
         self.known.borrow_mut().insert(key, named.clone());
         Ok(named)
     }
@@ -306,7 +327,9 @@ impl View<'_> {
         // A cut list can hold a type's declarations and not the type.
         let says = reference.site.through != Through::Unknown
             || named.symbols.iter().any(|f| f.symbol.signature.declares);
-        let every = if named.cut && says {
+        let every = if self.symbols.has_packages() && self.far(path, file, reference, named)? {
+            Some(self.known_in(&reference.name, &file.language, true)?)
+        } else if named.cut && says {
             Some(self.known(&reference.name, &file.language)?)
         } else {
             None
@@ -370,6 +393,29 @@ impl View<'_> {
             symbols.retain(member);
         }
         plain(symbols)
+    }
+
+    /// Whether what `reference` means may be a package's: no checkout defines the name, or it
+    /// is reached through a type or a namespace of one.
+    fn far(
+        &self,
+        path: &WorkspacePath,
+        file: &File,
+        reference: &ReferenceFact,
+        named: &Named,
+    ) -> Result<bool, DomainError> {
+        if named.symbols.is_empty() {
+            return Ok(true);
+        }
+        if matches!(reference.site.through, Through::Unknown | Through::Bare) {
+            return Ok(false);
+        }
+        let Some(of) = self.type_of(path, file, reference, &reference.site.through)? else {
+            return Ok(false);
+        };
+        let holders = self.known(&of, &file.language)?;
+        let mut of = holders.symbols.iter().map(|f| &f.symbol.handle.path);
+        Ok(of.any(|path| self.symbols.link_of(path).is_some_and(|link| link.package)))
     }
 
     /// Drops from `symbols` the definitions of packages, whose names are not the project's own,

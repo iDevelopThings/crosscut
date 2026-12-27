@@ -1,0 +1,155 @@
+{
+ "about": "Unreal's macros leave no file unread, and a type is found without the letter its convention puts before it.",
+ "checkouts": {
+  "u": {
+   "repository": [],
+   "files": {
+    "Wave.h": [
+     "#pragma once\n",
+     "#include \"CoreMinimal.h\"\n",
+     "#include \"Wave.generated.h\"\n",
+     "DECLARE_MULTICAST_DELEGATE_OneParam(FOnWave, class UWaveManager* /* Manager */);\n",
+     "DECLARE_DYNAMIC_MULTICAST_DELEGATE_TwoParams(\n",
+     "    FOnWaveEnded, int32, Wave,\n",
+     "    bool, bWon);\n",
+     "UENUM(BlueprintType)\n",
+     "enum class EWave : uint8 {\n",
+     "    None = 0 UMETA(DisplayName = \"None (nothing)\"),\n",
+     "    Boss UMETA(Hidden)\n",
+     "};\n",
+     "UCLASS()\n",
+     "class GAME_API UWaveManager: public UWorldSubsystem\n",
+     "{\n",
+     "    GENERATED_BODY()\n",
+     "public:\n",
+     "    UPROPERTY(EditAnywhere)\n",
+     "    int32 Wave;\n",
+     "    FORCEINLINE_DEBUGGABLE int32 Current() const { return Wave; }\n",
+     "    virtual void Next() PURE_VIRTUAL(UWaveManager::Next, return;);\n",
+     "    void Start();\n",
+     "};\n",
+     "FORCEINLINE GAME_API UWaveManager* Waves() { return nullptr; }\n"
+    ],
+    "SWave.h": [
+     "class SWave : public SCompoundWidget\n",
+     "{\n",
+     "public:\n",
+     "    SLATE_BEGIN_ARGS(SWave)\n",
+     "        : _Wave(1)\n",
+     "        {}\n",
+     "        SLATE_ARGUMENT(int32, Wave)\n",
+     "        SLATE_EVENT(FOnClicked, OnClicked)\n",
+     "    SLATE_END_ARGS()\n",
+     "    void Construct(const FArguments& InArgs);\n",
+     "};\n"
+    ],
+    "Wave.cpp": [
+     "#include \"Wave.h\"\n",
+     "#include UE_INLINE_GENERATED_CPP_BY_NAME(Wave)\n",
+     "DEFINE_LOG_CATEGORY(LogWave)\n",
+     "BEGIN_SLATE_FUNCTION_BUILD_OPTIMIZATION\n",
+     "void SWave::Construct(const FArguments& InArgs) {}\n",
+     "END_SLATE_FUNCTION_BUILD_OPTIMIZATION\n",
+     "void UWaveManager::Start() { Next(); }\n",
+     "IMPLEMENT_MODULE(FDefaultModuleImpl, Game)"
+    ],
+    "Last.cpp": "#include \"Wave.h\"\n#include UE_INLINE_GENERATED_CPP_BY_NAME(Last)"
+   }
+  }
+ },
+ "steps": [
+  {
+   "open": "u"
+  },
+  {
+   "about": "Every file is read whole.",
+   "call": "graph.search_symbols",
+   "params": {
+    "workspace_id": "$u",
+    "name": "WaveManager",
+    "match": "prefix"
+   },
+   "expect": {
+    "symbols": [
+     {
+      "qualified_name": "UWaveManager",
+      "path": "Wave.h",
+      "line": 14
+     }
+    ],
+    "coverage": {
+     "complete": true
+    }
+   }
+  },
+  {
+   "call": "graph.search_symbols",
+   "params": {
+    "workspace_id": "$u",
+    "name": "Wave",
+    "match": "exact"
+   },
+   "about": "A name that is there is what is answered.",
+   "expect": {
+    "symbols": [
+     {
+      "qualified_name": "UWaveManager.Wave"
+     }
+    ]
+   }
+  },
+  {
+   "about": "Named to any operation.",
+   "call": "graph.neighbors",
+   "params": {
+    "workspace_id": "$u",
+    "symbol": {
+     "name": "WaveManager.Start"
+    },
+    "direction": "outgoing",
+    "kinds": [
+     "calls"
+    ]
+   },
+   "expect": {
+    "answers": [
+     {
+      "edges": [
+       {
+        "to": {
+         "qualified_name": "UWaveManager.Next"
+        }
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "about": "What the macros stand beside is still defined.",
+   "call": "graph.file_outline",
+   "params": {
+    "workspace_id": "$u",
+    "path": "Wave.h"
+   },
+   "expect": {
+    "symbols": {
+     "$select": {
+      "kind": "method"
+     },
+     "$are": [
+      {
+       "name": "Current"
+      },
+      {
+       "name": "Next"
+      },
+      {
+       "name": "Start"
+      }
+     ]
+    }
+   }
+  }
+ ]
+}
