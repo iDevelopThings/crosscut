@@ -102,6 +102,14 @@ impl LanguagePlugin for Recording {
     fn check_settings(&self, table: &SettingValue) -> Vec<SettingsProblem> {
         self.inner.check_settings(table)
     }
+    fn links(
+        &self,
+        root: &std::path::Path,
+        known: Option<&crosscut_contracts::plugin::BuildLinks>,
+    ) -> crosscut_contracts::plugin::BuildLinks {
+        self.inner.links(root, known)
+    }
+
     fn projects(&self) -> Option<&dyn ProjectDiscovery> {
         self.inner.projects()
     }

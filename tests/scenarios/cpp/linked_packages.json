@@ -1,0 +1,217 @@
+{
+ "about": "What a CMake build fetched is linked as packages, seen only where the text leads to them (ADR 0009 Â§3, Â§6).",
+ "checkouts": {
+  "box": {
+   "repository": [],
+   "files": {
+    "box.h": [
+     "namespace box { struct Body { void Wake(); void Push(); }; }\n",
+     "void b3Step(int count);\n"
+    ],
+    "box.cpp": [
+     "#include \"box.h\"\n",
+     "void box::Body::Wake() {}\n",
+     "void box::Body::Push() {}\n",
+     "void b3Step(int count) {}\n",
+     "void Clear() {}\n"
+    ]
+   }
+  },
+  "g": {
+   "repository": [],
+   "files": {
+    "phys.cpp": [
+     "#include \"box.h\"\n",
+     "struct Mine { void Push(); };\n",
+     "void Mine::Push() {}\n",
+     "void Typed(box::Body& body) { body.Wake(); body.Push(); b3Step(1); }\n",
+     "void Untyped() { auto x = Elsewhere(); x.Wake(); }\n",
+     "void Vague() { auto x = Elsewhere(); x.Push(); }\n"
+    ]
+   }
+  }
+ },
+ "steps": [
+  {
+   "open": "g"
+  },
+  {
+   "about": "Not built, so nothing says what it is built from.",
+   "call": "graph.search_symbols",
+   "params": {
+    "workspace_id": "$g",
+    "name": "Body",
+    "match": "exact"
+   },
+   "expect": {
+    "symbols": [],
+    "coverage": {
+     "complete": true
+    }
+   }
+  },
+  {
+   "about": "Once configured, what its build fetched is read.",
+   "write": {
+    "g/out/Debug/CMakeCache.txt": [
+     "FETCHCONTENT_BASE_DIR:PATH=../deps\n",
+     "FETCHCONTENT_SOURCE_DIR_BOX:PATH=../box\n"
+    ]
+   },
+   "call": "graph.search_symbols",
+   "params": {
+    "workspace_id": "$g",
+    "name": "Body",
+    "match": "exact"
+   },
+   "expect": {
+    "symbols": [
+     {
+      "path": "../box/box.h",
+      "qualified_name": "box.Body"
+     }
+    ]
+   }
+  },
+  {
+   "call": "workspace.status",
+   "params": {
+    "workspace_id": "$g"
+   },
+   "expect": {
+    "links": [
+     {
+      "path": "../box",
+      "package": true
+     }
+    ]
+   }
+  },
+  {
+   "about": "What the text leads to a package's member means it, and a function of it called by its own name.",
+   "call": "graph.neighbors",
+   "params": {
+    "workspace_id": "$g",
+    "symbol": {
+     "name": "Typed"
+    },
+    "direction": "outgoing",
+    "kinds": [
+     "calls"
+    ]
+   },
+   "expect": {
+    "answers": [
+     {
+      "edges": {
+       "$unordered": [
+        {
+         "candidates": 1,
+         "to": {
+          "qualified_name": "box.Body.Wake"
+         }
+        },
+        {
+         "candidates": 1,
+         "to": {
+          "qualified_name": "box.Body.Push"
+         }
+        },
+        {
+         "candidates": 1,
+         "to": {
+          "qualified_name": "b3Step"
+         }
+        }
+       ]
+      }
+     }
+    ]
+   }
+  },
+  {
+   "about": "What nothing says the type of is no package's.",
+   "call": "graph.neighbors",
+   "params": {
+    "workspace_id": "$g",
+    "symbol": {
+     "name": "Untyped"
+    },
+    "direction": "outgoing",
+    "kinds": [
+     "calls"
+    ]
+   },
+   "expect": {
+    "answers": [
+     {
+      "edges": {
+       "$unordered": [
+        {
+         "name": "Elsewhere",
+         "candidates": 0
+        },
+        {
+         "name": "Wake",
+         "candidates": 0
+        }
+       ]
+      }
+     }
+    ]
+   }
+  },
+  {
+   "about": "A checkout's own is still a candidate, alone.",
+   "call": "graph.neighbors",
+   "params": {
+    "workspace_id": "$g",
+    "symbol": {
+     "name": "Vague"
+    },
+    "direction": "outgoing",
+    "kinds": [
+     "calls"
+    ]
+   },
+   "expect": {
+    "answers": [
+     {
+      "edges": {
+       "$unordered": [
+        {
+         "name": "Elsewhere",
+         "candidates": 0
+        },
+        {
+         "candidates": 1,
+         "to": {
+          "qualified_name": "Mine.Push"
+         }
+        }
+       ]
+      }
+     }
+    ]
+   }
+  },
+  {
+   "about": "Detection can be turned off.",
+   "write": {
+    "g/crosscut.toml": "[links]\ndetect = false\n"
+   },
+   "call": "graph.search_symbols",
+   "params": {
+    "workspace_id": "$g",
+    "name": "Body",
+    "match": "exact"
+   },
+   "expect": {
+    "symbols": [],
+    "coverage": {
+     "complete": true
+    }
+   }
+  }
+ ]
+}

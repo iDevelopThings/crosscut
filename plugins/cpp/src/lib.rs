@@ -10,12 +10,14 @@
 //!
 //! [`Signature::declares`]: crosscut_contracts::graph::Signature::declares
 
+mod cmake;
+
 use crosscut_contracts::analysis::{ArchitectureRules, EntryPointRule};
 use crosscut_contracts::capability::CapabilitySet;
 use crosscut_contracts::graph::{
     GrammarEntry, ParameterRules, StructuralRules, SymbolKind, TypedParameters,
 };
-use crosscut_contracts::plugin::{LanguageId, LanguagePlugin, WalkExclusion};
+use crosscut_contracts::plugin::{BuildLinks, LanguageId, LanguagePlugin, WalkExclusion};
 use crosscut_contracts::project::ProjectDiscovery;
 use crosscut_contracts::semantic::SemanticBackend;
 use crosscut_contracts::settings::{SettingValue, SettingsProblem};
@@ -197,6 +199,10 @@ impl LanguagePlugin for CppPlugin {
             // A variable, enumerator or macro read by its bare name is not captured.
             unseen_kinds: vec![SymbolKind::Variable, SymbolKind::Constant, other("macro")],
         }
+    }
+
+    fn links(&self, root: &std::path::Path, known: Option<&BuildLinks>) -> BuildLinks {
+        cmake::links(root, known)
     }
 
     fn projects(&self) -> Option<&dyn ProjectDiscovery> {
